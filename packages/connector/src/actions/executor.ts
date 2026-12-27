@@ -749,7 +749,7 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
   return after.length > 0 && previous.includes(next) && (next.length < previous.length || after.length < before.length);
 }
 
-/** The sends a page may offer to cancel: every waiting message must be an operator's own, else none. */
+/** The sends a page may offer to cancel: every waiting message must be an operator's own, or none is offered. */
 async function waitingSends(reader: ReturnType<TranscriptReaderRegistry["readerFor"]>, sessionId: string): Promise<string[] | undefined> {
   const queue = await reader.readQueue?.(sessionId);
   const ids = queue?.waiting.map(({ sendId }) => sendId) ?? [];
@@ -1979,7 +1979,7 @@ export class ActionExecutor {
     }
     const waiting = await waitingSends(reader, sessionId);
     const whole = { ...fitted.result, ...(waiting === undefined ? {} : { waiting }) };
-    // The list is a button's worth of information, never a reason to refuse the page.
+    // The list only drives a button; it is never a reason to refuse the page.
     return frameBytes(whole) <= transcripts.replyFrameBytes ? whole : fitted.result;
   }
 
@@ -2358,9 +2358,9 @@ export class ActionExecutor {
   }
 
   /**
-   * The operator's Cancel. No key unless everything waiting is what he asked to take back and the input
+   * The operator's Cancel. No key unless everything waiting is what they asked to take back and the input
    * line is empty. "canceled" only when the record's `popAll` names each send and nothing else, and only
-   * then is the line cleared: anything else taken back stays there for him to see.
+   * then is the line cleared: anything else taken back stays there for them to see.
    */
   private async executeCancelWaiting(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
     const { paneId, expectedTerminalId: terminalId, cancelWaiting } = payload;

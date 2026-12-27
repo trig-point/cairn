@@ -2202,7 +2202,7 @@ export const wireMessageTable = {
       guardedStop: { kind: "boolean", optional: true },
       // The operator's Clear line: the rows of the input line he was shown.
       clearLine: { kind: "object", optional: true, fields: { rows: inputLineRowsField } },
-      // The operator's Cancel: the sends he was told are waiting, all of them.
+      // The operator's Cancel: the sends they were told are waiting, all of them.
       cancelWaiting: { kind: "object", optional: true, fields: { sendIds: waitingSendIdsField } },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
@@ -3300,7 +3300,7 @@ export const wireMessageTable = {
       items: { kind: "array", items: transcriptItemField },
       cursor: nonEmptyStringField,
       reachedEnd: { kind: "boolean" },
-      // Only for a live operator, and only when everything waiting at the agent is his own sends.
+      // Only for a live operator, and only when everything waiting at the agent is their own sends.
       waiting: { ...waitingSendIdsField, optional: true },
     },
   },

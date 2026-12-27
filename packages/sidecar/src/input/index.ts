@@ -161,7 +161,7 @@ export type InputAdmissionValidator = Readonly<{
   guardedStop?: true;
   /** The rows the operator was shown; marks the pane.keys write as his Clear line. */
   clearLineRows?: readonly string[];
-  /** The waiting sends the operator canceled; marks the pane.keys write as his Cancel. */
+  /** The waiting sends the operator canceled; marks the pane.keys write as their Cancel. */
   cancelSendIds?: readonly string[];
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;

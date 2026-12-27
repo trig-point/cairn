@@ -31,7 +31,7 @@ export interface ChatSessionState {
   /** Why the last read never reached the machine; the next read retries it. */
   readonly connectionNote: string | null;
   readonly newestRecordedAt: string | null;
-  /** The send IDs waiting at the agent, when all that waits is the operator's own. */
+  /** The send IDs waiting at the agent, when every waiting message is the operator's own. */
   readonly waiting?: readonly string[] | undefined;
 }
 

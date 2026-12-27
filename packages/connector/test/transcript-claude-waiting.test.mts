@@ -9,7 +9,7 @@ const own = (id: string): string => `[cairn-sender: operator id=${id}]\nWait for
 const FIRST = "a".repeat(32);
 const SECOND = "b".repeat(32);
 
-void test("only an operator's own send counts as his among what waits", () => {
+void test("only an operator's own send counts as theirs among what waits", () => {
   const foreign = [
     "[cairn-sender: lane name=other machine=m1 id=544c4d9ae01eac9f]\nfrom another agent",
     "typed in the terminal",
