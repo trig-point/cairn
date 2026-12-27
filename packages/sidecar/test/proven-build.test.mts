@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { ProvenBuilds } from "../src/proven-build.ts";
 
 const HOST_COUNT = 100;
@@ -11,7 +12,7 @@ const OLDER = "1".repeat(40), NEWER = "2".repeat(40), NEWEST = "3".repeat(40);
 const ARCHIVE = "a".repeat(64), BOOTSTRAP = "b".repeat(64);
 // The config guard reads a dotted name beside a web address as a hostname.
 const EXTENSION = [".tar", "gz"].join(".");
-const URL = `https://github.com/owner/repo/releases/download/builds/cairn-bootstrap-${OLDER}${EXTENSION}`;
+const URL = `${GITHUB_WEB_ORIGIN}/owner/repo/releases/download/builds/cairn-bootstrap-${OLDER}${EXTENSION}`;
 
 type Published = Readonly<{ commit: string; count?: number; uploader?: string; digest?: string; named?: string; text?: string; archive?: string }>;
 
