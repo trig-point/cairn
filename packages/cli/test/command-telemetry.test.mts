@@ -13,43 +13,15 @@ import { resolveModelSettingsPaths } from "@cairn/contract/config";
 import { emitCommandRun, emitHelperRun } from "../src/command-telemetry.ts";
 import { runSettingsCommand } from "../src/settings.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { listener } from "./support/otlp-listener.mts";
 import { isAlive, waitFor } from "./support/processes.mts";
 import { stepTelemetryClock } from "./support/telemetry-git-fixture.mts";
 
-type Received = { url: string | undefined; authorization: string | undefined; body: string };
 type OtlpValue = { stringValue?: string; intValue?: string };
 type LogRecord = { body: { stringValue: string }; attributes: { key: string; value: OtlpValue }[] };
 function eventFrom(body: string): LogRecord {
   const payload = JSON.parse(body) as { resourceLogs: { scopeLogs: { logRecords: LogRecord[] }[] }[] };
   return payload.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
-}
-async function listener(context: test.TestContext, status = 200, stall = false) {
-  const received: Received[] = [];
-  let ready = Promise.withResolvers<void>();
-  const server = createServer((request, response) => {
-    let body = "";
-    request.setEncoding("utf8");
-    request.on("data", (chunk: string) => { body += chunk; });
-    request.on("end", () => {
-      received.push({ url: request.url, authorization: request.headers.authorization, body });
-      ready.resolve();
-      ready = Promise.withResolvers<void>();
-      if (!stall) response.writeHead(status).end("{}");
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  let closing: Promise<void> | undefined;
-  function close() {
-    return closing ??= new Promise<void>((resolve, reject) => {
-      server.closeAllConnections();
-      server.close((error) => error ? reject(error) : resolve());
-    });
-  }
-  context.after(close);
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  return { received, nextRequest: () => ready.promise, endpoint: `http://127.0.0.1:${address.port}/collector/`, close };
 }
 const headers = "authorization=Bearer%20synthetic-test-token";
 const authorizationHeaderPattern = /authorization['"]?\s*(?:[=:]|=>)\s*['"]?bearer/iu;

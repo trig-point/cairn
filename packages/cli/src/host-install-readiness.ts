@@ -47,6 +47,8 @@ export type ReadinessInputs = Readonly<{
   relayLookup?: RelayLookup;
   /** Guided setup creates the relay record beforehand, so a relay hostname that does not resolve fails readiness. */
   relayMustResolve?: boolean;
+  /** The sidecar answers over HTTP again, whatever the later checks find. */
+  onHttpReady?: () => void;
 }>;
 export type HostReadiness = (inputs: ReadinessInputs) => Promise<FeedReadiness>;
 
@@ -94,6 +96,7 @@ export const checkHostReadiness: HostReadiness = async (inputs) => {
 
 async function waitSidecar(inputs: ReadinessInputs, signal: AbortSignal): Promise<Readonly<{ httpFailure: string | undefined; result: FeedReadiness }>> {
   const httpFailure = await waitHttp(inputs, signal);
+  if (httpFailure === undefined) inputs.onHttpReady?.();
   return { httpFailure, result: httpFailure === undefined ? await waitFeed(inputs, signal) : { ready: false, reason: httpFailure } };
 }
 
