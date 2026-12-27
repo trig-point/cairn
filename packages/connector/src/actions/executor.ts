@@ -736,6 +736,14 @@ type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
 
 /** Ends a clear before its next key: what stands in the line is not what the key was for. */
+class CancelHeld extends Error {
+  public readonly outcome: CancelOutcome;
+  public constructor(outcome: CancelOutcome) {
+    super("Cancel held");
+    this.outcome = outcome;
+  }
+}
+
 class InputLineStands extends Error {
   public readonly rows: readonly string[];
   public constructor(rows: readonly string[]) {
@@ -2393,11 +2401,15 @@ export class ActionExecutor {
           await this.requireClearTarget(entry, target);
           const line = await this.inputLineOf(entry, paneId);
           if (line.state !== "empty") throw new InputLineStands(line.state === "text" ? line.rows : []);
+          // The first reading is old by now; something else may have joined the queue since.
+          const since = heldFromCancel(await reader.readQueue!(sessionId), sendIds);
+          if (since !== undefined) throw new CancelHeld(since);
           pressedAt = Date.now();
         },
       });
     } catch (error: unknown) {
       if (error instanceof InputLineStands) return cancelAnswer("refused", error.rows);
+      if (error instanceof CancelHeld) return cancelAnswer(error.outcome);
       throw error;
     }
     return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));

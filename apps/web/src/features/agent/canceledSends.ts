@@ -2,6 +2,8 @@
  * The one place a canceled message comes back into the box. It writes into the draft Cancel was pressed
  * on, so the text reaches that agent even when another one is open by then.
  */
+import { toast } from "sonner";
+
 import { CANCEL_NOTICES, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
 import type { ComposerDraft } from "./composerDrafts.ts";
 
@@ -17,7 +19,17 @@ function putBack(draft: ComposerDraft, sends: readonly CanceledSend[]): void {
   if (draft.box === undefined) draft.text = append(draft.text);
   else draft.box.write(append);
   const pictures = fresh.flatMap((send) => send.images ?? []);
-  if (pictures.length > 0) void draft.images.add(pictures.map(fileOfPicture)).then((refusal) => draft.box?.notice(refusal));
+  if (pictures.length > 0) void restorePictures(draft, pictures);
+}
+
+/** One at a time, so a picture over the box's limit is counted and the ones after it still get their turn. */
+async function restorePictures(draft: ComposerDraft, pictures: readonly string[]): Promise<void> {
+  const refusals = await Promise.all(pictures.map((picture, index) => draft.images.add([fileOfPicture(picture, index)])));
+  const lost = refusals.filter((refusal) => refusal !== null).length;
+  if (lost === 0) return;
+  const notice = `${String(lost)} ${lost === 1 ? "picture" : "pictures"} not restored`;
+  if (draft.box === undefined) toast.error(notice);
+  else draft.box.notice(notice);
 }
 
 /** Without an answer, the transcript still says what was taken back. */
@@ -30,6 +42,12 @@ function putBackWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[
   const stop = store.subscribe(() => {
     if (look()) stop();
   });
+}
+
+/** A refusal that shows rows is about the input line; one without is about what else waits. */
+function noticeFor(reply: Exclude<CancelReply, Readonly<{ failed: string }>>): string {
+  if (reply.cancel === "refused" && reply.inputLine !== undefined) return "Input line has text";
+  return CANCEL_NOTICES[reply.cancel as keyof typeof CANCEL_NOTICES];
 }
 
 export function cancelSends({ draft, sends, store, request }: Readonly<{
@@ -48,7 +66,7 @@ export function cancelSends({ draft, sends, store, request }: Readonly<{
       putBack(draft, sends);
       return;
     }
-    draft.box?.notice("failed" in reply ? reply.failed : CANCEL_NOTICES[reply.cancel as keyof typeof CANCEL_NOTICES]);
+    draft.box?.notice("failed" in reply ? reply.failed : noticeFor(reply));
     if (unanswered && store !== undefined) putBackWhenRecorded(draft, sends, store);
   });
 }

@@ -6764,7 +6764,9 @@ const foreign = { content: "", sendId: undefined };
 const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
 const stillWaiting = { waiting: [mine], popped: [] };
 const cancelCases: readonly Readonly<{
-  title: string; queues: readonly ClaudeQueue[]; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  title: string; queues: readonly ClaudeQueue[];
+  /** What the read just before the key finds, when it differs from the first. */
+  beforeKey?: ClaudeQueue; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
@@ -6788,6 +6790,8 @@ const cancelCases: readonly Readonly<{
   { title: "Cancel reads again when popAll is recorded before the box shows the text", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
     screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
+  { title: "Cancel presses nothing when something foreign joins between the reading and the key", keys: [], queues: [stillWaiting],
+    beforeKey: { waiting: [mine, foreign], popped: [] }, screens: [[""]], result: { accepted: true, cancel: "refused" } },
 ];
 
 for (const scenario of cancelCases) {
@@ -6797,7 +6801,7 @@ for (const scenario of cancelCases) {
     for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
     // One spare: the fake asks for a script before the check that may stop the key.
     for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
-    const queues = [...scenario.queues];
+    const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
     class QueueReader extends ListReader {
       public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
     }

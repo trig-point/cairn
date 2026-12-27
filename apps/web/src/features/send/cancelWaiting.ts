@@ -13,7 +13,7 @@ export const CancelWaitingContext = createContext<MutableRefObject<((sends: read
 export const CANCEL_NOTICES: Readonly<Record<Exclude<CancelOutcome, "canceled">, string>> = {
   "already-received": "Already received",
   refused: "Other messages are waiting too",
-  partly: "Input line has text",
+  partly: "Taken back into the input line",
   unknown: "Cancel unconfirmed",
 };
 

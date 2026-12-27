@@ -187,6 +187,7 @@ function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>
       <button onClick={() => cancel?.current?.(sent())} type="button">Cancel A&apos;s sends</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
       <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "five", text: "five pictures", images: Array.from({ length: 5 }, () => PICTURE) }, { sendId: "six", text: "no picture" }])} type="button">Cancel five pictures</button>
     </div>
   );
 }
@@ -243,6 +244,8 @@ function ComposerDraftsPage(): React.JSX.Element {
             <>
               <button onClick={() => answerCancel.current({ cancel: "canceled" })} type="button">Answer the Cancel</button>
               <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
+              <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { rows: ["half a draft"] } })} type="button">Refuse the Cancel over line text</button>
+              <button onClick={() => answerCancel.current({ cancel: "partly", inputLine: { rows: ["more than asked"] } })} type="button">Answer the Cancel partly</button>
               <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
             </>
           ) : null}

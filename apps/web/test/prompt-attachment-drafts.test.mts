@@ -776,3 +776,29 @@ void test("a Cancel answered after another agent is opened puts the text in the 
     await box.holds("for A only");
   });
 });
+
+for (const [title, answer, notice] of [
+  ["a Cancel refused over text in the input line says so", "Refuse the Cancel over line text", "Input line has text"],
+  ["a Cancel that took back more than asked says where it went", "Answer the Cancel partly", "Taken back into the input line"],
+] as const) {
+  void test(title, async () => {
+    await withComposer(async (page, box) => {
+      await box.send("still waiting");
+      await page.getByRole("tab", { name: "Chat" }).click();
+      await box.press("Cancel A's sends");
+      await box.press(answer);
+      await page.getByText(notice, { exact: true }).first().waitFor();
+      assert.equal(await box.input.inputValue(), "");
+    });
+  });
+}
+
+void test("pictures over the box's limit are counted in the notice, and the text still comes back", async () => {
+  await withComposer(async (page, box) => {
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel five pictures");
+    await box.holds("five pictures\n\nno picture");
+    await page.getByText("1 picture not restored").waitFor();
+    assert.equal(await page.getByRole("img", { name: /canceled-/ }).count(), 4);
+  });
+});
