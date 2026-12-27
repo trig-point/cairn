@@ -184,12 +184,13 @@ void test("setup finds Codex on the login shell PATH", { skip: process.platform 
   await assert.rejects(check(join(home, "setup-missing-codex.jsonl")), { message: /^Install these prerequisites, then rerun:\n {2}- Codex: missing\. https:\/\/\S+$/u });
 });
 
-void test("a new machine needs Claude Code 2.1.330, and an update names an older one and goes on", { skip: process.platform === "win32" }, async context => {
+void test("a new machine needs Claude Code 2.1.330, also when it is missing or gives no version, and an update names an older one and goes on", { skip: process.platform === "win32" }, async context => {
   const answers = { nodeId: "member", agents: ["claude"], destination: { modelGatewayMachine: null } } as Parameters<typeof checkSetupPrerequisites>[0];
-  for (const [version, updating] of [["2.1.329", false], ["2.1.330", false], ["2.1.329", true]] as const) {
+  for (const [version, updating] of [["2.1.329", false], ["2.1.330", false], ["2.1.329", true], ["broken", false], [undefined, false]] as const) {
     const home = await mkdtemp(join(tmpdir(), "prerequisite-claude-"));
     context.after(() => rm(home, { recursive: true, force: true }));
-    const { environment } = await loginShellAgent(home, "claude", `console.log("${version} (Claude Code)");`);
+    const { environment, executable } = await loginShellAgent(home, "claude", `console.log("${version ?? ""} (Claude Code)");`);
+    if (version === undefined) await rm(executable);
     await writeFile(join(home, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
     if (updating) {
       await mkdir(join(home, ".config", "cairn"), { recursive: true });
@@ -198,9 +199,11 @@ void test("a new machine needs Claude Code 2.1.330, and an update names an older
     const progress: string[] = [];
     const checked = checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => progress.push(text) });
     const old = "Update Claude Code to 2.1.330 or newer";
-    if (version === "2.1.329" && !updating) await assert.rejects(checked, error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
-    else await checked;
-    assert.equal(progress.includes(`cairn: ${old}\n`), updating);
+    const refused = updating || version === "2.1.330" ? undefined : version === "2.1.329" ? old
+      : `Claude Code: ${version === undefined ? "missing" : "unexpected version (broken (Claude Code))"}. Setup needs Claude Code 2.1.330 or newer`;
+    if (refused === undefined) await checked;
+    else await assert.rejects(checked, error => { assert.equal((error as Error).message.split(" https://")[0], `Install these prerequisites, then rerun:\n  - ${refused}.`); return true; });
+    assert.equal(progress.includes(`cairn: ${old}, or it can't review.\n`), updating);
   }
 });
 

@@ -22,8 +22,8 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
-  /** Says why a Claude Code version is too old. The bootstrap runs without packages, so each caller passes the contract's rule. */
-  claudeRefusal: (version: string) => string | undefined;
+  /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
+  claudeRefusal: (version: string | undefined) => string | undefined;
   /** Set on a machine that already runs Cairn, where an old Claude Code is only named. */
   updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
@@ -71,10 +71,10 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
 }
 
 function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
-  const old = claudeRefusal(version.split(" ")[0]!);
+  const old = claudeRefusal(version.split(" ")[0]);
   if (old === undefined) return [];
   if (updating === undefined) return [`${old}. ${CLAUDE_SETUP_GUIDE}`];
-  updating.warn(old);
+  updating.warn(`${old}, or it can't review.`);
   return [];
 }
 
@@ -133,7 +133,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   for (const agent of new Set(runtime.selection.agents)) {
     let version = "";
     const { name, reply, guide } = AGENTS[agent];
-    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, guide);
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${guide}` : guide);
     if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {

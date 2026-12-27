@@ -200,6 +200,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         assert.equal(await runSetupCommand([...invocation, "--answers", file], options), 0, lines.join("\n"));
         assert.ok((await readSetupParts(setupContext)).parts.agents);
         assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+        assert.equal(lines[lines.indexOf("Setup complete.") + 1], "Reviews are not active. Run cairn review-panel activate.");
       }
       if (role === "host" && process.getuid?.() !== 0) {
         const directory = dirname(setupPartsPath(environment));

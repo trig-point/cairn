@@ -28,7 +28,7 @@ import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPat
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
-import { setupReviewStep } from "./setup-reviews.ts";
+import { reviewsNotActiveLine, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
@@ -557,6 +557,13 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
     && (legacySetup.expected !== undefined || (options.steps === undefined && options.partSteps === undefined));
 }
 
+/** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
+async function printSetupComplete(answers: SetupAnswers, { environment, platform, print }: SetupCommandOptions): Promise<void> {
+  const reviews = await reviewsNotActiveLine({ answers, environment, platform });
+  print("Setup complete.");
+  if (reviews !== undefined) print(reviews);
+}
+
 /** An install that left agents out still finished, so only a clean run takes the manual-resume code. */
 function setupExitCode(exitCode: number, herdrResume: readonly HerdrResumeIssue[]): number {
   return exitCode === 0 && herdrManualResume(herdrResume) !== undefined ? HERDR_MANUAL_RESUME_EXIT_CODE : exitCode;
@@ -620,7 +627,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     succeeded = result.exitCode === 0;
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
+    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) await printSetupComplete(answers, options);
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     gatewayLines = succeeded ? gatewayClosingLines(part, answers, previous, options.environment) : [];

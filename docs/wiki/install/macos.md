@@ -4,7 +4,7 @@
 
 The installer supports Apple Silicon and Intel Macs and Windows x64 PCs. The bootstrap does not support Windows ARM64 or Linux.
 
-On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon. Setup needs Claude Code 2.1.330 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
+On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon. With Claude Code, setup needs version 2.1.330 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
 
 ## Get the bootstrap
 

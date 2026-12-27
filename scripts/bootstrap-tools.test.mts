@@ -273,7 +273,7 @@ void test("the bootstrap refuses an older Claude Code on a new machine and only 
   mkdirSync(join(root, ".config", "cairn"), { recursive: true });
   writeFileSync(join(root, ".config", "cairn", "config.json"), "{}");
   await provision();
-  assert.ok(said.includes(old), said.join("\n"));
+  assert.ok(said.includes(`${old}, or it can't review.`), said.join("\n"));
   assert.equal(said.at(-1), "Tools ready.");
 });
 
