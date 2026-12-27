@@ -24,4 +24,4 @@ None.
 
 Cairn gains server-side review packages and installed review entry points. Existing review records, tool names and review reads keep their contracts. The research fan-out port is a separate follow-up.
 
-This is a Web V1 fast follow. The operator's Nov 20 capacity-first request in CAI-4172 permits the work during the freeze. The base V1 scope fence still applies.
+The operator's Nov 20 capacity-first request in CAI-4172 permitted this work during the Web V1 freeze, which ended on Nov 25, 2026. The base V1 scope fence still applies.

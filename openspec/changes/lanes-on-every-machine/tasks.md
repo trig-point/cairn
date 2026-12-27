@@ -163,7 +163,7 @@ Every open ticket in Linear project P-CAI-121 appears once below. Sections group
 
 ## 2. Follow-ups and deploy-dependent work
 
-Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is canceled. Task 2.7 is In Progress.
+Tasks 2.1, 2.2, 2.3, 2.4, 2.6, 2.7, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is canceled.
 
 - [x] 2.1 CAI-5718 A Codex lane started on the M5 takes its brief instead of stopping on hooks review
   - Cell: M5 codex. Needs the member upgrade that 1.1's deploy carries (CAI-5654's fix reaching the M5). Closes as a duplicate if the cause is CAI-5195, 4.7 or 4.8.

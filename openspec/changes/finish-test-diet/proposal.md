@@ -5,7 +5,7 @@ Test diet closes with original per-package validity outcomes and merged PR evide
 ## What Changes
 
 - Use Nightly for the Linux journeys and package timing evidence. Keep the shared 150-second file ceiling and record the PR job timings.
-- Track the deployed pairings and the Windows window watcher (CAI-3826) in Web V1 fast follows. The tickets first filed for the pairings (CAI-3324 and CAI-4459) are canceled. Installed product supplies their receipts after the nightly Install check.
+- Track the deployed pairings and the Windows window watcher (CAI-3826) outside Test diet; CAI-3826 is in the Setup, uninstall and deploys project. The tickets first filed for the pairings (CAI-3324 and CAI-4459) are canceled. Installed product supplies their receipts after the nightly Install check.
 - Record the disposition of each remaining Test diet issue and any open external blocker. CAI-3545 remains separate.
 
 ## Capabilities

@@ -28,7 +28,7 @@ Where the checker is installed, `cairn lane start` SHALL ask it before every new
 - **THEN** a lane for it is refused
 
 ### Requirement: The rules are written down
-The repo `AGENTS.md` SHALL state each rule with its check, or "review" where review is the check: approved tickets only; cuts under existing journeys before new journeys and the full validity pass; the allowlist rules; a test-time ceiling per CI job; slow journeys move to nightly; banned test shapes; no sibling test files; source and test line baselines; each new test's purpose and red proof; delete what you replace; two in-memory fixtures per new guard; no whole-repository PR step without whole-repository context; no refusal layer without a new boundary outcome; journeys before new unit tests; operator checks for UI changes; and exceptions only by the `guardrail-exception` label that the operator or a director applies. It SHALL also carry the validity procedure, refusal-chain rules, guard rule and agent-written-test rule from `specs/test-validity/spec.md`. That spec is the approved text. `AGENTS.md` and the Test diet project description SHALL state the same rules before cut-related test deletions or the later validity pass are dispatched. A stale copy SHALL be corrected to the approved text. A PR template SHALL carry `Tests:`, `Source-growth:` and `Validity outcomes:`. The orchestrator's brief rules, `/ship`, `/drydock` and the PR body skill SHALL point to that section instead of restating it. A lane brief SHALL name one ticket and its scope, propose out-of-scope findings as tickets, and require the local red flip in the PR body. `/drydock` SHALL ask one seat question per review rule, and `/ship` SHALL read the `Tests:` and `Source-growth:` lines before merging.
+The repo `AGENTS.md` SHALL state each rule with its check, or "review" where review is the check: approved tickets only; cuts under existing journeys before new journeys and the full validity pass; the allowlist rules; a test-time ceiling per CI job; slow journeys move to nightly; banned test shapes; no sibling test files; each new test's purpose and red proof; delete what you replace; two in-memory fixtures per new guard; no whole-repository PR step without whole-repository context; no refusal layer without a new boundary outcome; journeys before new unit tests; and operator checks for UI changes. It SHALL also carry the validity procedure, refusal-chain rules, guard rule and agent-written-test rule from `specs/test-validity/spec.md`. That spec is the approved text. `AGENTS.md` and the Test diet project description SHALL state the same rules before cut-related test deletions or the later validity pass are dispatched. A stale copy SHALL be corrected to the approved text. A PR template SHALL carry `Tests:` and `Validity outcomes:`. The orchestrator's brief rules, `/ship`, `/drydock` and the PR body skill SHALL point to that section instead of restating it. A lane brief SHALL name one ticket and its scope, propose out-of-scope findings as tickets, and require the local red flip in the PR body. `/drydock` SHALL ask one seat question per review rule, and `/ship` SHALL read the `Tests:` lines before merging.
 
 #### Scenario: A rule with no check
 - **WHEN** a rule in the section names neither a check nor review
@@ -50,7 +50,7 @@ Until Web V1 ships, the testing rules, the PR body skill and the global agent ru
 - **THEN** neither the testing rules, the PR body skill nor the global agent rules ask for one
 
 ### Requirement: Tests fit their job's time ceiling
-`ci/targets.json` SHALL hold each PR job's target in minutes, starting at 10 and moving to 5 when the operator says the cut and diet are done, each job's setup allowance, and one shared runner timeout value. Each test step in `.github/workflows/ci.yml` SHALL set GitHub's `timeout-minutes` to its job's target minus its setup allowance. The existing CI layout guard SHALL reject a mismatch and SHALL have one accepted and one rejected in-memory fixture. Node package tests SHALL use `--test --test-timeout`, and Vitest SHALL use `testTimeout`, reading the single shared value from `ci/targets.json`. A Node file or Vitest test exceeding the shared limit SHALL fail with the runner's own timeout error. Build-test overflow, including the parallel jobs introduced by CAI-3667, SHALL use `ubicloud-standard-4`. The existing nightly push-to-green report SHALL track the trend; no predictive file-duration estimator, committed timing files, weekly timing-data PR or bot exemption SHALL be added. The layout check SHALL reject a PR edit to `ci/targets.json`, including `requiredPlatforms`, even when the PR carries a valid operator exception.
+`ci/targets.json` SHALL hold each PR job's target in minutes, starting at 10 and moving to 5 when the operator says the cut and diet are done, each job's setup allowance, and one shared runner timeout value. Each test step in `.github/workflows/ci.yml` SHALL set GitHub's `timeout-minutes` to its job's target minus its setup allowance. The existing CI layout guard SHALL reject a mismatch and SHALL have one accepted and one rejected in-memory fixture. Node package tests SHALL use `--test --test-timeout`, and Vitest SHALL use `testTimeout`, reading the single shared value from `ci/targets.json`. A Node file or Vitest test exceeding the shared limit SHALL fail with the runner's own timeout error. Build-test overflow, including the parallel jobs introduced by CAI-3667, SHALL use `ubuntu-latest`. The existing nightly push-to-green report SHALL track the trend; no predictive file-duration estimator, committed timing files, weekly timing-data PR or bot exemption SHALL be added. The layout check SHALL reject a PR edit to `ci/targets.json`, including `requiredPlatforms`.
 
 #### Scenario: A PR over the ceiling
 - **WHEN** a CI test step runs past its job target minus setup allowance
@@ -79,19 +79,11 @@ A PR that adds a test file whose module stem (the name without `.test` and any `
 - **THEN** the check fails
 
 ### Requirement: Line counts go down unless the PR says why
-Each package's hand-written source lines and test lines SHALL be counted under a committed counting policy, with generated files, vendored code and lockfiles excluded by an explicit list. Counts SHALL NOT be stored. JSON data files under `scripts/` and `ci/` SHALL NOT count as source, and hand-written fixtures SHALL count as test code. PR growth SHALL be computed from tracked files in the CI merge tree HEAD and its current-main first parent HEAD^1 under that parent's counting policy. Missing comparison history or output SHALL fail the check. A PR that raises a package's source count SHALL carry a `Source-growth:` line naming the inventory behaviour it adds. `scripts/` SHALL grow only with the operator's exception label or for a ticket on the file's `approvedGrowth` list, which holds this initiative's CI pipeline and Guardrails tickets. That list permits growth in a PR that is otherwise allowed; it does not make a ticket ready. Test lines SHALL NOT be capped: `scripts/guardrails/line-baseline.mts` SHALL accept a PR that adds only test lines, except in `scripts/`, where added test lines need the same permission as source growth (CAI-5880). `packages/journeys` SHALL be counted apart and not held to the test-line rule, but only for the harness and the inventory journeys: a new journey file SHALL name its inventory journey in the PR body, and anything else in the package SHALL count as ordinary test code.
+Retired on Dec 15, 2026, when the line baseline and its exception were removed from the repository (`Retire the line baseline and operator exception`, #3024 in the private history). No check SHALL count source or test lines, and no PR body needs a `Source-growth:` line.
 
-#### Scenario: Source grows without a reason
-- **WHEN** a PR raises a package's source lines and its body has no `Source-growth:` line
-- **THEN** the check fails
-
-#### Scenario: A bug-fix test with no deletions
-- **WHEN** a PR adds a bug-fix test to a package outside `scripts/` and deletes no test lines there
-- **THEN** the check passes
-
-#### Scenario: A journeys file that names no journey
-- **WHEN** a PR adds a file to `packages/journeys` and its body names no inventory journey for it
-- **THEN** its lines count as ordinary test code
+#### Scenario: A PR adds source lines
+- **WHEN** a PR raises a package's source lines
+- **THEN** no guardrail check fails because of the count
 
 ### Requirement: New test cases state their purpose
 For each test case a PR adds, in a new file or an existing one, the PR body's `Tests:` section SHALL have a line naming the case, the behaviour and defect class it protects, the closest existing test as a path that exists (or `none` with a reason), why that test falls short, and the flip that turned the new case red. A missing line or a closest-test path that does not exist SHALL fail the check. Editing the PR body SHALL rerun only this check.
@@ -101,19 +93,11 @@ For each test case a PR adds, in a new file or an existing one, the PR body's `T
 - **THEN** the check fails and names the case
 
 ### Requirement: Only the operator or a director grants an exception
-A guardrail exception SHALL be valid only when the PR is open, its head branch is in this repository, it carries the `guardrail-exception` label, the latest `guardrail-exception` label event comes from the operator or a director and applies the label. A director SHALL record the waiver and its reason for the operator to review. Later pushes to the same PR SHALL keep the exception. If the events API cannot be read, there SHALL be no exception. The label SHALL skip the whole line-baseline.mts PR check: growth, Source-growth format and reasons, approvedGrowth consumption and ticket key, counting-policy edits, and journey inventory IDs. The line count coverage step SHALL still check schema, unmapped packages and unlisted binaries on PRs. ci-layout, pr-tests-lines and sibling-tests SHALL remain enforced and their failures SHALL fail the PR. The report SHALL name the full scope of the skipped line-baseline.mts PR check. The label SHALL NOT waive the CAI-3446 hold, a ticket's blockers or an operator hold. Adding or removing the label SHALL rerun the checks.
+Retired on Dec 15, 2026, when the line baseline and its exception were removed from the repository (`Retire the line baseline and operator exception`, #3024 in the private history). No label SHALL waive a guardrail check: `guardrail-exception` has no effect, and every remaining check runs on every PR.
 
-#### Scenario: A push after the label keeps the exception
-- **WHEN** the operator applies `guardrail-exception` to an open PR from this repository and a later push updates that PR while the label remains
-- **THEN** the exception remains valid
-
-#### Scenario: A label applied by the bot
-- **WHEN** `cairn-loop[bot]` applies `guardrail-exception`
-- **THEN** no check treats the PR as excepted
-
-#### Scenario: The label is removed
-- **WHEN** the operator removes `guardrail-exception` from a PR that passed only because of it
-- **THEN** the checks rerun and the PR is no longer excepted
+#### Scenario: A PR carries the old label
+- **WHEN** a PR carries `guardrail-exception`
+- **THEN** every remaining guardrail check still runs and can fail the PR
 
 ### Requirement: Nightly triage sorts failures and reports them
 Triage SHALL run as the nightly's last job, on `ubuntu-latest`, and SHALL run even when an earlier job failed or lost its runner, so a lost runner is still reported as infrastructure. It SHALL sort each failure:
@@ -143,7 +127,7 @@ The proposed tickets SHALL appear in the nightly's job summary. A triage failure
 - **THEN** it is marked unclassified
 
 ### Requirement: Nightly triage files only once the operator turns filing on
-Triage SHALL file nothing until the operator, after reading a week of its report-only nightlies, sets the repository variable `NIGHTLY_TRIAGE_FILING=on`. No agent SHALL set it. After that, it SHALL file each proposed ticket as `cairn-loop[bot]` with its fingerprint as the dedupe key, after a fresh Linear read for that key and for the team's issues from the last hour. An open match SHALL get a comment with the run link, a closed match SHALL be reopened, and otherwise a new ticket SHALL be filed. An unclassified record SHALL never be filed and SHALL stay in the job summary. A failed Linear read SHALL stop all filing for that run and turn the nightly red. Real product failures SHALL go to the Web V1 project; a lane picks one up only after the orchestrator records its individual approval under the V1 freeze. Flakes SHALL go to Test diet, blocked by CAI-3446 while it is open, and infrastructure failures to CI pipeline. After filing, an agent SHALL add a diagnosis comment to each new or updated ticket, and SHALL NOT edit code or skip, quarantine or delete a test.
+Triage SHALL file nothing until the operator, after reading a week of its report-only nightlies, sets the repository variable `NIGHTLY_TRIAGE_FILING=on`. No agent SHALL set it. After that, it SHALL file each proposed ticket as `cairn-loop[bot]` with its fingerprint as the dedupe key, after a fresh Linear read for that key and for the team's issues from the last hour. An open match SHALL get a comment with the run link, a closed match SHALL be reopened, and otherwise a new ticket SHALL be filed. An unclassified record SHALL never be filed and SHALL stay in the job summary. A failed Linear read SHALL stop all filing for that run and turn the nightly red. Real product failures SHALL go to the Web V1 project; a lane picks one up only when its project is approved or it has its own allowlist entry. Flakes SHALL go to Test diet, blocked by CAI-3446 while it is open, and infrastructure failures to CI pipeline. After filing, an agent SHALL add a diagnosis comment to each new or updated ticket, and SHALL NOT edit code or skip, quarantine or delete a test.
 
 #### Scenario: Filing is off
 - **WHEN** triage finds a real failure and `NIGHTLY_TRIAGE_FILING` is not `on`

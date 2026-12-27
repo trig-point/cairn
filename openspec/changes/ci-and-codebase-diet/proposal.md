@@ -9,7 +9,7 @@ This change records the plan approved that day: make CI fast and honest, cut the
 - **CI pipeline.** Make each push reach a trustworthy green fast: one ESLint pass, no multi-process red proofs, three Linux jobs on three runners, and one required result that fails closed. Windows and macOS move to a nightly run that shows red when it fails, and timing is measured every night. Pushes to main never cancel each other.
 - **Source cut.** Remove the code Cairn does not need, one package at a time. Each cut deletes the tests that pinned the removed code in the same PR. Each major package gets its own source audit, which the review panel discusses and the operator okays before that package's cut and diet tickets are filed. The audit order: `scripts/` first, then cli, connector, host-service and sidecar, then `apps/web`, movement with the eight small packages, corpus-core and contract.
 - **Test diet.** After CAI-3446 is Done, build the missing inventory journeys on the cut code. Each must merge to main and run in the nightly before the full validity procedure, steps 0 to 8, is applied across the repo. Every deletion carries step 8's evidence.
-- **Guardrails.** Put the rules in writing and in checks, so CI time, test count and source size cannot quietly grow back, and lanes work only approved tickets.
+- **Guardrails.** Put the rules in writing and in checks, so CI time and test count cannot quietly grow back, and lanes work only approved tickets.
 - **Order.** Cut each package under its existing merged journeys, run before the first cut and once after the last cut, with local flips for kept behaviour. Each PR removes the tests that pinned only the removed code (validity step 0); tests of kept behaviour stay through the cuts. A package finishes when all its approved cuts are Done (a cut blocked by a later package's pass moves into that pass) and those existing journeys passed after the last cut, without waiting for a new journey or an install run. No install run gates the Source cut gate either; the end-of-cut install and uninstall run continues in parallel as CAI-3545 (ruling `install-run-not-a-gate`, [source-cut spec](specs/source-cut/spec.md#requirement-the-reconciled-inventory-closes-the-source-cut-gate)). At most two package passes are open in audit order. New journeys, harness and runner changes, the full validity pass, Guardrails, CI pipeline, flake and test-only work wait for CAI-3446. CAI-3449 alone repairs the existing journeys' public boundary now and lands before any cut touching `agent-config/codex/cairn-tooling/plane-client.mts`. CAI-3369 keeps its CAI-3389 blocker and does not block CAI-3446. `specs/source-cut/spec.md` defines the holds, failure handling and Linear relations.
 - **The V1 freeze.** The Web V1 freeze ended on Nov 25, 2026. A ticket outside the approved projects needs its own `scripts/lane-allowlist.json` entry with reason `install-run-fix` or `operator-request`.
 - **Targets.** Measured from push to the last required check, queue included, as p90 over the last 30 PR runs and 20 main runs:
@@ -24,7 +24,7 @@ This change records the plan approved that day: make CI fast and honest, cut the
 - `ci-pipeline`: what a push to a PR or to main runs, the one required result, the nightly run, the Windows and macOS runs, and the published timing.
 - `source-cut`: how existing journeys guard each package's cuts, what each cut PR shows, the order of the later work, and the V1 freeze.
 - `test-validity`: the journeys, the validity procedure and the refusal-chain rules that decide which tests stay.
-- `guardrails`: the written rules, the checks that stop CI time, test lines and source lines from growing back, the ticket check at lane start, and nightly triage.
+- `guardrails`: the written rules, the checks that stop CI time and tests from growing back (the line-count check was retired on Dec 15, 2026), the ticket check at lane start, and nightly triage.
 
 ### Modified Capabilities
 
@@ -33,9 +33,9 @@ None. The repo has no published specs under `openspec/specs/`, and this change a
 ## Impact
 
 - `.github/workflows/ci.yml`, a new `.github/workflows/nightly.yml`, and branch protection on main.
-- Self-hosted runners: the three self-hosted Linux runners and the live Windows runner, `mac-cairn` on the operator's live Mac (package suites only), and new runners on the macOS test machine and the Windows test machine for the install journeys.
+- Runners: every workflow in this repository runs on GitHub-hosted runners. The install journeys run from `trig-point/cairn-install-ops` on the test machines.
 - `scripts/`: lint, baselines, the guardrail checks under `scripts/guardrails/`, `agent-config/codex/cairn-tooling/lane-start.mts` and nightly triage. New data files under `ci/`.
 - A new test-only workspace package, `packages/journeys`.
 - Every package's source and tests, one package at a time, in the order the per-package source audits set.
-- The repo `AGENTS.md`, a new `.github/pull_request_template.md`, and the claude-config skills that write lane briefs and review PRs.
+- The repo `AGENTS.md`, a new `.github/pull_request_template.md`, and the agent-config skills that write lane briefs and review PRs.
 - Linear: tickets CAI-3301 to CAI-3336 in the projects CI pipeline, Source cut, Test diet and Guardrails, the tickets split from CAI-3310 and CAI-3312, CAI-3348 for the sidecar flake that turned main red, and CAI-3337 for this change, with CAI-3447 for its Oct 27 change of order.

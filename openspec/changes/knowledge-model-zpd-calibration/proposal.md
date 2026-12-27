@@ -88,8 +88,8 @@ by an AI. Its spec is deleted so it cannot become active on archive; the text is
 ## Impact
 
 - New package `packages/knowledge-model`, following the `@cairn/fleet-settings` shape.
-- New tools on the `cairn-aidb` MCP server. That server is user-scope by deliberate convention; do not
-  add a project-scoped entry.
+- New tools on the Cairn MCP server, registered as `cairn-corpus`. The registration is user-scope by
+  deliberate convention; do not add a project-scoped entry.
 - The explain skill family gains a read step, gated on the artifact's audience.
 - The global agent rules gain the contract. **That file lives in the `trig-point/agent-config` repository**, so
   that task needs its own worktree and PR there.

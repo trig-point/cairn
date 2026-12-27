@@ -2,7 +2,7 @@ Each task is one PR. The Keel block at the end of this file lists edges within t
 
 ## 1. Deployed journeys
 
-CAI-3826 is tracked in Web V1 fast follows for Installed product; CAI-3324 and CAI-4459 are canceled. Test diet uses a passing Linux `journeys` job from a scheduled Nightly on main (cut-orch, director-approved freeze cleanup, Dec 2).
+CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed product; CAI-3324 and CAI-4459 are canceled. Test diet uses a passing Linux `journeys` job from a scheduled Nightly on main (cut-orch, director-approved freeze cleanup, Dec 2).
 
 - [ ] 1.1 Enforce child-window detection in the Cloudzy Windows install
   - The Cloudzy install is gone (CAI-6029). CAI-3826 now watches the Windows install on the UM870 guest.
