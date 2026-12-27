@@ -889,7 +889,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.managedOccupancy.endSession(machine.source.nodeId, machine.inventorySession);
     this.reservations?.endInventory(machine.source.nodeId);
     resetInventory(machine, sessionId);
-    machine.away = new Set();
   }
 
   public laneCountInventory(): readonly LaneCountInventory[] {
@@ -1275,6 +1274,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.replacement = undefined;
     // A dead feed cannot retain a browser-visible roster because its count would be stale.
     machine.agents.clear();
+    machine.away = new Set();
     this.options.launchRecords?.forgetMachine(machine.source.nodeId);
     // Pending kills survive the clear: they are the only record that a launch the feed no longer
     // knows about was being killed, and the table below needs their original identities.
@@ -1441,16 +1441,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     const replacement = machine.replacement;
-    const vacated = vacatedBySwitch(machine, snapshotsByAgentId);
-    const returning = machine.away;
-    machine.away = new Set([...vacated].filter(agentId => machine.agents.get(agentId)?.sessionId !== undefined));
-    for (const agentId of machine.away) {
-      replacement?.graceAgentIds.delete(agentId);
-      replacement?.missingAgentIds.delete(agentId);
-      this.holdAwayRecord(machine, agentId, snapshotsByAgentId.get(agentId), receivedAt);
-    }
+    const { vacated, returning } = this.holdAwayAgents(machine, snapshotsByAgentId, receivedAt);
+    const staying = new Set([...snapshotsByAgentId.keys(), ...machine.away]);
     for (const agentId of machine.agents.keys()) {
-      if (!snapshotsByAgentId.has(agentId) && !machine.away.has(agentId)) {
+      if (!staying.has(agentId)) {
         const record = machine.agents.get(agentId);
         if (record === undefined) {
           throw new Error(`Agent record disappeared during snapshot reconciliation: ${agentId}`);
@@ -1467,8 +1461,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     const mappingContext = this.mappingContextFor(machine, snapshotsByAgentId);
-    for (const [agentId, snapshot] of snapshotsByAgentId) {
-      if (machine.away.has(agentId)) continue;
+    const arriving = [...snapshotsByAgentId].filter(([agentId]) => !machine.away.has(agentId));
+    for (const [agentId, snapshot] of arriving) {
       replacement?.graceAgentIds.delete(agentId);
       replacement?.missingAgentIds.delete(agentId);
       this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, mappingContext, true, returning.has(agentId));
@@ -1498,7 +1492,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     for (const listener of [...this.rosterCompleteListeners.values()]) {
       listener(machine.source.nodeId);
     }
-    return [...new Set([...snapshotsByAgentId.keys(), ...machine.away])].flatMap((agentId) => {
+    return [...staying].flatMap((agentId) => {
       const message = machine.agents.get(agentId)?.message;
       return message === undefined ? [] : [message];
     });
@@ -2249,6 +2243,19 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     // An open switch keeps its lane until it closes, unless the pane itself closed.
     if (reason !== "pane-closed" && (keepsLane || switchTerminals(machine).has(agentId))) return;
     this.recordLaneClose(machine.source.nodeId, agentId, record);
+  }
+
+  /** Decides who is away in this list, before any departure is judged. */
+  private holdAwayAgents(machine: MachineState, listed: ReadonlyMap<string, RawAgentSnapshot>, receivedAt: string) {
+    const vacated = vacatedBySwitch(machine, listed);
+    const returning = machine.away;
+    machine.away = new Set([...vacated].filter(agentId => machine.agents.get(agentId)?.sessionId !== undefined));
+    for (const agentId of machine.away) {
+      machine.replacement?.graceAgentIds.delete(agentId);
+      machine.replacement?.missingAgentIds.delete(agentId);
+      this.holdAwayRecord(machine, agentId, listed.get(agentId), receivedAt);
+    }
+    return { vacated, returning };
   }
 
   /** An away agent stays as it was listed; only the state of its switch moves on. */

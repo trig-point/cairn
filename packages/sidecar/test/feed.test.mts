@@ -1286,6 +1286,14 @@ void test("an agent away for its switch keeps its place and is no target, with a
   }
 });
 
+void test("an away agent is still no target after the inventory session changes", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  rig.emit(switchList(away.terminal_id));
+  rig.source.inventorySession("next-feed");
+  assert.equal(rig.consumer.lookupKillTarget(rig.source.nodeId, away.terminal_id), undefined);
+});
+
 void test("an agent back from its switch under the same session is a new occurrence", (context) => {
   const rig = switchRig(context);
   rig.emit(switchList(away.terminal_id, away));
@@ -1313,7 +1321,9 @@ void test("an away agent does not hold up the inventory of a replaced connection
   rig.emit(switchList(away.terminal_id, away, other));
   rig.consumer.evictSessionlessRecords(rig.source.nodeId);
   rig.emit(switchList(away.terminal_id, other));
-  assert.equal(Array.isArray((rig.consumer.liveFleetInventory(rig.source.nodeId) as { agents?: unknown }).agents), true);
+  const inventory = rig.consumer.liveFleetInventory(rig.source.nodeId);
+  assert.ok(typeof inventory === "object");
+  assert.deepEqual(inventory.agents.map(({ agentId }) => agentId).sort(), [away.terminal_id, other.terminal_id]);
   rig.emit(switchList(away.terminal_id));
   assert.deepEqual(rig.gone().map(({ agentId }) => agentId), [other.terminal_id]);
 });

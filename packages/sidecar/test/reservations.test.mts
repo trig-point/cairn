@@ -1891,5 +1891,5 @@ void test("another session in a switching pane does not take the lane, which clo
   assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined]);
   rig.setNow("2026-12-27T13:05:00.000Z");
   rig.emit({ event: "agent.list", agents: [other] });
-  assert.equal(rig.readFields("req-switch").endedAt, "2026-12-27T13:05:00.000Z");
+  assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["done", "2026-12-27T13:05:00.000Z"]);
 });

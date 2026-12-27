@@ -891,18 +891,7 @@ export class LaneReservations {
       const matches = observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position))
         || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
       const live = matches.length === 1 ? matches[0] : undefined;
-      const switching = phase === "live" && observation.switching?.has(binding.terminalId) === true;
-      if (switching !== (row.switchOpen === true)) {
-        const next: Row = { ...row };
-        if (switching) next.switchOpen = true;
-        else {
-          delete next.switchOpen;
-          // The switch closed without its agent: it left, whether or not a list ever showed it go.
-          if (phase === "live" && matches.length === 0) next.endedAt ??= observation.observedAt ?? new Date().toISOString();
-        }
-        this.store(next);
-        row = next;
-      }
+      row = this.followSwitch(row, observation, matches.length === 0);
       const relisted = live === undefined ? this.relistedSessionless(row, observation) : undefined;
       if (relisted !== undefined) {
         this.store(relisted);
@@ -910,7 +899,7 @@ export class LaneReservations {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
-      } else if (!switching && this.departed(row, observation)) {
+      } else if (this.departed(row, observation)) {
         this.store({ ...row, phase: "done" });
       }
     }
@@ -921,10 +910,25 @@ export class LaneReservations {
     }
   }
 
-  private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
+  /** Saves whether a switch is open for the lane's terminal, and closes a lane its switch ended without. */
+  private followSwitch(row: Row, { switching: open, observedAt }: Observation, unmatched: boolean): Row {
+    const switching = row.phase === "live" && row.binding !== undefined && open?.has(row.binding.terminalId) === true;
+    if (switching === (row.switchOpen === true)) return row;
+    const next: Row = { ...row };
+    if (switching) next.switchOpen = true;
+    else {
+      delete next.switchOpen;
+      // The switch closed without its agent: it left, whether or not a list ever showed it go.
+      if (row.phase === "live" && unmatched) next.endedAt ??= observedAt ?? new Date().toISOString();
+    }
+    this.store(next);
+    return next;
+  }
+
+  private departed(row: Row, { agents, panes, deferred, position, switching }: Observation): boolean {
     const { binding } = row;
     return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
-      && deferred?.has(binding.terminalId) !== true
+      && deferred?.has(binding.terminalId) !== true && switching?.has(binding.terminalId) !== true
       // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
       && provesManagedDeparture(agents, binding.paneId,
         row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
