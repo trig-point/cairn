@@ -243,7 +243,10 @@ connector reads that file before every spawn. On a member's first install, spawn
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
 keeps refusing spawns until a rerun writes the route. After that, a member changes the file by
 itself in one case: the host announces that the gateways have moved to another machine. The member
-then switches to that machine without a rerun.
+then switches to that machine without a rerun. If it can't, it keeps its old gateway, and the host's page shows an operator
+ask, `<machine> didn't follow the gateways to <gateway machine>`, with the reason. A missing certificate shows up only after
+10 minutes. The ask clears once the member has switched, or once the host announces what the member already uses. The old and
+the new gateway machine change only with their own install, so a move raises no ask for them.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay

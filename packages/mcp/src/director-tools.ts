@@ -166,7 +166,7 @@ function startupAsksAnswer(reply: ServerMessage) {
 	const {result} = reply;
 	// "unavailable" is worded for Tracked work, which this read does not touch.
 	if (result.kind === "error") return result.code === "unavailable" ? failure("asks-unavailable") : failure(result.code);
-	return line(result.asks.length === 0 ? "No start-up or stopped-host ask is open." : JSON.stringify(result.asks));
+	return line(result.asks.length === 0 ? "No start-up, stopped-host or gateway ask is open." : JSON.stringify(result.asks));
 }
 
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
@@ -622,8 +622,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
 		roles: ROLES,
-		title: "Read the open start-up and stopped-host asks",
-		description: `Returns as JSON the open asks for agents stuck at a start-up screen and for a machine that stopped as host because another one is, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
+		title: "Read the open start-up, stopped-host and gateway asks",
+		description: `Returns as JSON the open asks for agents stuck at a start-up screen, for a machine that stopped as host because another one is, and for a machine that did not follow a move of the gateways, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
