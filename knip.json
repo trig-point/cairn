@@ -250,7 +250,7 @@
       "ignoreBinaries": ["yo"]
     },
     "packages/review-store": {
-      "entry": ["src/index.ts", "src/types.ts", "src/round/index.ts", "src/judge-round.ts", "src/validity-judge-fence.ts", "src/parity.mts", "test/**/*.test.mts"],
+      "entry": ["src/index.ts", "src/types.ts", "src/round/index.ts", "src/judge-round.ts", "src/validity-judge-fence.ts", "src/risk/index.ts", "src/parity.mts", "test/**/*.test.mts"],
       "project": ["src/**/*.{ts,mts}", "test/**/*.mts"]
     },
     "packages/agent-environment": {
