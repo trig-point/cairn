@@ -359,7 +359,8 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "host-state": return runHostStateCommand(argumentList.slice(1), {
-      environment: process.env, platform: process.platform,
+      progress: bindInstallProgress(),
+      environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });

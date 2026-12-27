@@ -32,7 +32,9 @@ export async function useTemporaryStateHome(context: TestContext): Promise<strin
 /** Everything a sidecar leaves in its state folder is on the list that a failed host update puts back, or named there as left alone. */
 export async function assertHostStateListed(statePath: string): Promise<void> {
   const names = await readdir(dirname(statePath)).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return []; throw error; });
-  assert.deepEqual(unlistedHostState(names, "state", basename(statePath)), [], "add these to packages/contract/src/host-state-list.ts");
+  const [fleet, state] = [names.filter((name) => name.startsWith(basename(statePath))), names.filter((name) => !name.startsWith(basename(statePath)))];
+  assert.deepEqual([...unlistedHostState(fleet.map((name) => name.slice(basename(statePath).length)), "fleet"), ...unlistedHostState(state, "state")], [],
+    "add these to packages/contract/src/host-state-list.ts");
 }
 
 /** Owner-only as the platform defines it: mode 0600 or 0700 on POSIX, the owner-and-administrators access list on Windows. A link never counts. */

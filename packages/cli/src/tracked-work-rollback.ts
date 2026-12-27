@@ -18,10 +18,10 @@ type Hold = Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Re
 const operatorAsksPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-asks`;
 const operatorRulingsPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-rulings`;
 /** SQLite's side files; a leftover one would be replayed onto a restored file on its next open. */
-const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
+export const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
 export const stagedPath = (store: Readonly<{ livePath: string }>): string => `${store.livePath}.restore`;
-const ORIGINAL_SUFFIX = ".original";
-const RESTORE_CHANGED_EXIT_CODE = 2;
+export const ORIGINAL_SUFFIX = ".original";
+export const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
@@ -46,7 +46,7 @@ const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freez
 });
 
 const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  "lane_attempts.state": "Each start writes the new connection into every running lane's row. A new lane is a new row, which is compared.",
+  "lane_attempts.state": "Each start writes the new connection into every running lane's row. A new lane is a new row, which is compared. A lane that ended meanwhile is found again by the next list of agents (reservations.ts, observe); only its closing time is lost.",
   launches: "Each start marks the launches it finds, and the update's own check adds one. A new lane also has a row in lane_attempts.",
 });
 
@@ -177,7 +177,8 @@ export async function swapStagedIn(stores: readonly Readonly<{ livePath: string;
 /** Finishes what a killed swap left: a file still under its aside name goes back, and one already replaced loses its original. */
 export async function settleStoppedSwap(livePath: string, renamer: Renamer): Promise<void> {
   const replaced = existsSync(livePath);
-  for (const path of [livePath, ...SIDE_SUFFIXES.map((suffix) => `${livePath}${suffix}`)]) {
+  // The side files go first: with the main file back, a second run would take them for leftovers.
+  for (const path of [...SIDE_SUFFIXES.map((suffix) => `${livePath}${suffix}`), livePath]) {
     const original = `${path}${ORIGINAL_SUFFIX}`;
     if (!existsSync(original)) continue;
     if (replaced) rmSync(original);
@@ -267,7 +268,9 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   const live = new DatabaseSync(livePath, { readOnly: true });
   try {
     const liveVersion = checkedVersion(live, livePath);
-    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
+    // Reading an inbox creates it, so only rows count.
+    if (!backedUp) return [...tableDefinitions(live, "main").keys()].find((table) => !Object.hasOwn(EXCLUSIONS[store.name] ?? {}, table)
+      && live.prepare(`SELECT 1 FROM "${table.replaceAll('"', '""')}" LIMIT 1`).get() !== undefined);
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
     // Compare the standalone backup file that the restore will install.

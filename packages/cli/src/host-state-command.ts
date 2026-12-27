@@ -1,13 +1,18 @@
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { loadConfig, resolveFleetStatePath, type CairnConfig } from "@cairn/contract/config";
+import { readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { dirname } from "node:path";
+import { loadConfig, resolveConfigFilePath, resolveFleetStatePath, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { installedAdmissionDirectory } from "@cairn/critic-harness";
 import { putTaskXml, readTaskXml } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
+import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
-import { flipReleaseLink, readReleaseLink } from "./release-link.ts";
+import { installWait, type InstallProgress } from "./install-progress.ts";
+import { flipReleaseLink, readReleaseLink, releaseLinkMode, requireReleaseLinkTarget } from "./release-link.ts";
 import type { Output } from "./tracked-work-rollback.ts";
+import { bootstrapPaths } from "./uninstall-layout.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 
 export const HOST_STATE_USAGE = [
@@ -15,7 +20,7 @@ export const HOST_STATE_USAGE = [
   "  cairn host-state restore <saved folder>",
 ].join("\n");
 
-type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform }>;
+type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
 
 export async function runHostStateCommand(args: readonly string[], context: Context): Promise<number> {
   const started = process.hrtime.bigint();
@@ -27,33 +32,51 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
       return exitCode = 64;
     }
     const host = { system: windowsSystem(context), output: context };
-    if (action === "restore") return exitCode = await restoreHostState(host, folder);
-    return exitCode = await saveHostState({ ...host, paths: hostStatePaths(await loadConfig({ environment: context.environment }), context) }, folder);
+    const computer = hostname();
+    if (action === "restore") {
+      const machine = { nodeId: liveNodeId(context), computer };
+      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder));
+    }
+    const config = await loadConfig({ environment: context.environment });
+    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context) };
+    return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(saving, folder));
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
     return exitCode;
   } finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
 }
 
+/** The failed update may have left a config that cannot be read. Its text can hold keys, so only the kind of error is said. */
+function liveNodeId({ environment, warn }: Context): string | undefined {
+  try { return (JSON.parse(readFileSync(resolveConfigFilePath(environment), "utf8")) as { daemon?: { nodeId?: string } }).daemon?.nodeId; }
+  catch (error) {
+    warn(`The config cannot be read (${(error as Error).name}). The computer's name is checked instead.`);
+    return undefined;
+  }
+}
+
 export function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {
   const paths = resolveHostInstallPaths(environment, "");
-  const launcher = platform === "win32" && environment.LOCALAPPDATA !== undefined ? join(environment.LOCALAPPDATA, "Cairn") : undefined;
+  const home = environment.HOME ?? homedir();
+  const bootstrap = bootstrapPaths(environment, platform, home);
   return {
     fleetStatePath: resolveFleetStatePath(config.sidecar.fleet?.statePath, environment),
     roots: {
-      state: dirname(paths.recordPath), config: dirname(paths.configPath), publisher: dirname(paths.publisherConfigPath),
-      history: config.reviewHistory?.databasePath ?? resolveReviewStorePath(environment, environment.HOME ?? homedir()),
+      state: dirname(paths.recordPath), config: dirname(paths.configPath), publisher: dirname(paths.publisherConfigPath), herdr: paths.herdr,
+      account: dirname(installedAdmissionDirectory(home)),
+      history: config.reviewHistory?.databasePath ?? resolveReviewStorePath(environment, home),
       ...(config.connector === undefined ? {} : { connector: config.connector.paths.stateRoot }),
       ...(config.notifications?.kind === "configured" ? { notify: config.notifications.config.stateDirectory } : {}),
-      ...(launcher === undefined ? {} : { launcher }),
+      ...(bootstrap === undefined ? {} : { launcher: bootstrap.root, commands: bootstrap.bin }),
     },
   };
 }
 
-function windowsSystem({ environment, platform, warn }: Context): HostSystem | undefined {
+function windowsSystem({ environment, platform, repositoryRoot, warn }: Context): HostSystem | undefined {
   if (platform !== "win32") return undefined;
-  if (environment.LOCALAPPDATA === undefined) throw new Error("LOCALAPPDATA is not set.");
-  const releases = join(environment.LOCALAPPDATA, "Cairn", "tools", "releases");
+  const mode = releaseLinkMode({ platform, role: "host", ownRoot: repositoryRoot, localAppData: environment.LOCALAPPDATA });
+  if (mode.kind === "refused") throw new Error(mode.reason);
+  const releases = mode.kind === "link" ? mode.releases : undefined;
   return {
     async readTasks(names) {
       const reading = await readTaskXml(names);
@@ -66,9 +89,14 @@ function windowsSystem({ environment, platform, warn }: Context): HostSystem | u
     },
     variable: windowsUserEnvironment,
     readRelease() {
-      const link = readReleaseLink(releases);
+      const link = releases === undefined ? { kind: "missing" as const } : readReleaseLink(releases);
+      if (link.kind === "broken" || link.kind === "not-link") throw new Error("The link to the current release cannot be read.");
       return link.kind === "link" ? link.target : undefined;
     },
-    async switchRelease(release) { (await flipReleaseLink(releases, release)).warnings.forEach(warn); },
+    releaseProblem(release) {
+      if (releases === undefined) return "This cairn does not run from the releases folder.";
+      try { requireReleaseLinkTarget(releases, release); return undefined; } catch (error) { return (error as Error).message; }
+    },
+    async switchRelease(release) { if (releases !== undefined) (await flipReleaseLink(releases, release)).warnings.forEach(warn); },
   };
 }
