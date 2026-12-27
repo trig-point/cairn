@@ -1,3 +1,4 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
@@ -456,6 +457,8 @@ export type FleetConnectorOptions = Readonly<{
   }>;
   /** This release's build, sent in every hello; absent sends the explicit unknown value. */
   releaseBuild?: string;
+  /** Said in the control hello; absent reports nothing. */
+  corpusTools?: CorpusToolsReport;
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -2167,7 +2170,7 @@ export class FleetConnector {
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
-      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
+      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...(this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools }),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       ...this.googleSignInHello(control),

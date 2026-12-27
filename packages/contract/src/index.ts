@@ -64,6 +64,9 @@ export {
 export {
   CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, INSTALLED_CORPUS_MCP_SERVER_NAMES,
   typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
+  SETUP_CHECK_CORPUS_TOOL,
+  corpusToolsReportSchema,
+  type CorpusToolsReport,
 } from "./corpus-mcp-tools.ts";
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {

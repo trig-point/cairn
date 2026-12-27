@@ -189,7 +189,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, setupCheckToolFlags, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -4951,7 +4951,7 @@ export class ActionExecutor {
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
-        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned);
+        ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name)], resume, github, pinned);
       mayHaveStarted = true;
       return result;
     } catch (error: unknown) {

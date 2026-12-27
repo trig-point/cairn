@@ -1,3 +1,4 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
@@ -1045,6 +1046,7 @@ async function composeStartedSidecar(
   const machineUpdates: { current?: MachineUpdates | undefined } = {};
   // The uplink listens before the updates exist, and a hello from that time still settles a run.
   const reportedBuilds = new Map<string, string>();
+  const reportedCorpusTools = new Map<string, CorpusToolsReport>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     github, config, statePath, diagnostics, policy: lanePolicyFor(config),
@@ -1147,6 +1149,8 @@ async function composeStartedSidecar(
           // A refused connector dials again several times a second, so only a change goes to the pages.
           if (machineReports.record(nodeId, generation, report)) restateHost();
           reportedBuilds.set(nodeId, report.build);
+          // A refused connector's report names no tools, so the last full hello's stay.
+          if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),
@@ -1321,6 +1325,8 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
+    buildFor: nodeId => reportedBuilds.get(nodeId),
+    corpusToolsFor: nodeId => reportedCorpusTools.get(nodeId),
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;

@@ -13,12 +13,15 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, readExpectation, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
+import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
 import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
 import { openPlaneConnection, readPlaneUsage, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { GATEWAY_LOGIN_COMMAND, GEMINI_ACCOUNT_POLL_MILLISECONDS } from "./model-gateway-record.ts";
+
+const UNREPORTED = "Installed agent presence is unreported.";
 
 type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini: boolean };
 
@@ -30,6 +33,8 @@ type Runtime = {
   progress?: (progress: SetupPlaneProgress) => void;
   pause?: (signal: AbortSignal) => Promise<void>;
   only?: string;
+  /** Held against the one machine `only` names. */
+  expect?: SetupCheckExpectation;
 };
 
 function pauseOptions(pause: Runtime["pause"]): Pick<Runtime, "pause"> {
@@ -112,7 +117,7 @@ type InstalledInventory =
   | { kind: SetupFinalAgent | "unknown"; reason: string };
 
 function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway): InstalledInventory {
-  if (status.agentCliPresence === undefined) return { kind: "unknown", reason: "Installed agent presence is unreported." };
+  if (status.agentCliPresence === undefined) return { kind: "unknown", reason: UNREPORTED };
   const kinds: SetupFinalAgent[] = [];
   for (const kind of ["claude", "codex"] as const) {
     if (status.agentCliPresence[kind] === "present") kinds.push(kind);
@@ -140,7 +145,40 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
   if (reason.startsWith(prefix)) reason = reason.slice(prefix.length);
   if (result.cleanup !== "gone") reason += result.cleanup === "unconfirmed"
     ? ` Agent ${result.name} may still be running: ${result.cleanupReason ?? "Cleanup unconfirmed."}` : ` ${result.cleanupReason ?? "No agent was started."}`;
-  return { machine, kind, stage, reason };
+  return { machine, kind, stage, reason, fault: result.fault ?? "uncertain", ...(result.code === undefined ? {} : { code: result.code }) };
+}
+
+/** Before any agent starts: the machine runs the named build and has every named kind. */
+function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInventory, expect: SetupCheckExpectation, noAccount: boolean, visit: (kind: SetupFinalAgent) => void): void {
+  if (expect.build !== undefined && status.build !== expect.build) {
+    if (status.build === undefined || !/^[a-f0-9]{40}$/u.test(status.build)) throw new SetupCheckFailure("uncertain", "build-unreported", "The machine's build is unreported.");
+    throw new SetupCheckFailure("build", "build-mismatch", `The machine reports build ${status.build}.`);
+  }
+  for (const expected of expect.kinds ?? []) {
+    if ("kinds" in inventory && inventory.kinds.includes(expected)) continue;
+    const why = "notice" in inventory ? inventory.notice : "reason" in inventory ? inventory.reason : undefined;
+    visit(expected);
+    const presence = status.agentCliPresence?.[expected];
+    if (presence === "missing") throw new SetupCheckFailure("build", "kind-missing", `${expected} is missing.`);
+    if (presence === undefined) throw new SetupCheckFailure("uncertain", "kind-unconfirmed", UNREPORTED);
+    // Only Gemini can be present and still left out: by its gateway's account, or by no gateway.
+    if (noAccount) throw new SetupCheckFailure("outside", "no-account", why ?? GEMINI_NO_ACCOUNT);
+    throw new SetupCheckFailure("uncertain", "kind-unconfirmed", why ?? GEMINI_NOT_SET_UP);
+  }
+}
+
+/** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
+function toolPlan(status: AgentFeedStatusMessage, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" {
+  const reported = status.corpusTools?.[kind];
+  return reported === undefined ? "not-reported" : reported === "registered" ? "required" : "not-registered";
+}
+
+function toolNotices(results: SetupPlaneReport["results"]): string[] {
+  const kinds = (proof: SetupToolProof) => [...new Set(results.filter(result => result.tools === proof).map(result => result.kind))].join(", ");
+  return ([
+    ["answered", "Cairn's tools answer"], ["answered-locally", "Cairn's tools answer on this machine"],
+    ["not-registered", "Cairn's tools are not registered"], ["not-reported", "Cairn's tools are not reported"],
+  ] as const).flatMap(([proof, line]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}.`]);
 }
 
 /** The machines to check: the named one, or every reported one once none expected is missing. */
@@ -160,9 +198,10 @@ function targetStatuses(statuses: Map<string, AgentFeedStatusMessage>, only: str
 
 export async function checkSetupPlane(expected: readonly string[], environment: NodeJS.ProcessEnv, signal: AbortSignal, runtime: Runtime = {}): Promise<SetupPlaneReport> {
   const report: SetupPlaneReport = { version: 1, ok: false, machines: [], results: [] };
-  const { only } = runtime;
+  const { only, expect = {} } = runtime;
   let machine = only ?? expected[0] ?? "unknown";
   let kind: SetupFinalAgent | "unknown" = "unknown";
+  const plans = new Map<string, ReturnType<typeof toolPlan>>();
   try {
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
@@ -175,9 +214,11 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
       // Read once, and only when a machine has Gemini to check.
       if (status.agentCliPresence?.gemini === "present") gemini ??= await readGeminiGateway(environment, signal, runtime);
       const inventory = installedKinds(status, gemini ?? "not-served");
+      if (only !== undefined) requireExpected(status, inventory, expect, gemini === "no-account", missing => { kind = missing; });
       if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
       if (inventory.notice !== undefined) report.notices = [...new Set([...report.notices ?? [], inventory.notice])];
       report.machines.push({ nodeId, kinds: inventory.kinds });
+      for (const agentKind of inventory.kinds) plans.set(JSON.stringify([nodeId, agentKind]), toolPlan(status, agentKind));
     }
     for (const target of report.machines) {
       for (const agentKind of target.kinds) {
@@ -185,11 +226,15 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
         signal.throwIfAborted();
         const nonce = randomUUID();
         runtime.progress?.({ machine, kind, name: planeAgentCheckName(nonce) });
-        const result = await (runtime.checkAgent ?? checkPlaneAgent)({ machine, kind, workingDirectory: SETUP_PROBE_DIRECTORY }, environment, {
+        const plan = plans.get(JSON.stringify([machine, kind])) ?? "not-reported";
+        const result = await (runtime.checkAgent ?? checkPlaneAgent)({ machine, kind, workingDirectory: SETUP_PROBE_DIRECTORY,
+          ...(plan === "required" ? { tool: true } : {}) }, environment, {
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
           ...pauseOptions(runtime.pause),
         });
-        report.results.push(result);
+        // The check runs on the host, where the tool's read never leaves the machine.
+        const proof: SetupToolProof = plan !== "required" ? plan : machine === expected[0] ? "answered-locally" : "answered";
+        report.results.push(result.ok ? { ...result, tools: proof } : result);
         if (!result.ok) {
           report.failure = agentFailure(result);
           return report;
@@ -197,8 +242,11 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
       }
     }
     report.ok = true;
+    const notices = [...report.notices ?? [], ...toolNotices(report.results)];
+    if (notices.length > 0) report.notices = notices;
   } catch (error) {
-    report.failure = { machine, kind, stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet." };
+    report.failure = { machine, kind, stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
+      ...(error instanceof SetupCheckFailure ? { fault: error.fault, code: error.code } : { fault: "uncertain" }) };
   }
   return report;
 }
@@ -213,16 +261,18 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
   process.on("SIGINT", cancel); process.on("SIGTERM", cancel);
   let exitCode = 1;
   try {
-    const { values } = parseArgs({ args: [...args], allowPositionals: false, options: { machine: { type: "string" }, host: { type: "string" }, only: { type: "string" }, "cancel-via-stdin": { type: "boolean" } } });
+    const { values } = parseArgs({ args: [...args], allowPositionals: false, options: { machine: { type: "string" }, host: { type: "string" }, only: { type: "string" }, "expect-kinds": { type: "string" }, build: { type: "string" }, "cancel-via-stdin": { type: "boolean" } } });
     if (values.machine === undefined || values.host === undefined) throw new Error("Machine and host are required.");
     if (values["cancel-via-stdin"]) disposeStdin = listenForStdinCancel(runtime.input ?? process.stdin, cancel);
+    const expect = readExpectation(values["expect-kinds"], values.build);
+    if (values.only === undefined && Object.keys(expect).length > 0) throw new Error("Name the machine to check.");
     const result = await checkSetupPlane([...new Set([values.machine, values.host])], environment, controller.signal,
-      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only }) });
+      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only, expect }) });
     print(JSON.stringify(result));
     exitCode = result.ok ? 0 : 1;
   } catch (error) {
     print(JSON.stringify({ version: 1, ok: false, machines: [], results: [], failure: {
-      machine: "unknown", kind: "unknown", stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
+      machine: "unknown", kind: "unknown", stage: "start", fault: "uncertain", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
     } }));
   } finally {
     disposeStdin?.();

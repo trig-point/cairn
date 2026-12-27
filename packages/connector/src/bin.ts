@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
@@ -626,7 +627,9 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
+  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined);
   const connector = new FleetConnector({
+    corpusTools,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),

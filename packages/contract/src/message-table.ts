@@ -2885,6 +2885,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.

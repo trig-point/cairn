@@ -1,3 +1,4 @@
+import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
@@ -1990,6 +1991,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
@@ -5801,6 +5804,12 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
+// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
+  const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
+  return parsed.success ? { corpusTools: parsed.data } : {};
+}
+
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
   const route = result.route;
   if (route === undefined) return {};
@@ -5862,6 +5871,7 @@ function parseHelloFrame(
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
     ...geminiKindField(record),
+    ...corpusToolsField(record),
     ...directorRoleField(record),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),

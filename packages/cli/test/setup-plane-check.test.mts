@@ -21,6 +21,7 @@ import { SteppedClock } from "./support/setup-clock.mts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
 import { checkSetupPlane, runSetupPlaneCli } from "../src/setup-plane-check.ts";
 import { checkPlaneAgent } from "../src/setup-plane-agent.ts";
+import { CANARY_FAILURES } from "../src/setup-check-fault.ts";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 
@@ -187,7 +188,7 @@ void test("a named machine that is unreported, offline or without agents fails a
     const plane = await startFakePlane({ statuses: [status("host"), member] });
     try {
       const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
-      assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason }]);
+      assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason, fault: "uncertain" }]);
     } finally { await plane.close(); }
   }
 });
@@ -333,7 +334,7 @@ void test("a configured admitted member missing from the feed cannot be silently
     } }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot." });
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot.", fault: "uncertain" });
   } finally { await plane.close(); }
 });
 
@@ -354,7 +355,7 @@ void test("Gemini is checked when reported and the fleet gateway serves Gemini",
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(checked, ["claude", "codex", "gemini"]);
     assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
-    assert.equal(result.notices, undefined);
+    assert.deepEqual(result.notices, ["Cairn's tools are not reported: claude, codex, gemini."]);
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -376,7 +377,7 @@ void test("Gemini reported without a Gemini gateway prints one notice and does n
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(checked, ["claude", "codex"]);
       assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex"] }]);
-      assert.deepEqual(result.notices, ["Gemini is not set up on the gateway."]);
+      assert.deepEqual(result.notices, ["Gemini is not set up on the gateway.", "Cairn's tools are not reported: claude, codex."]);
       assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
     } finally { await plane.close(); }
   }
@@ -397,7 +398,7 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
         reason: `${input.machine} gemini reply: Agent exited before replying.`, evidence: [] }),
     });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying." });
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying.", fault: "uncertain" });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -413,7 +414,7 @@ void test("a machine with only Gemini installed fails at start when the fleet ga
     }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "start", reason: "Gemini is not set up on the gateway, and no other agent is installed." });
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "start", reason: "Gemini is not set up on the gateway, and no other agent is installed.", fault: "uncertain" });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -433,10 +434,49 @@ void test("Gemini notice stays in the failure report when a later machine fails 
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
     assert.deepEqual(result.notices, ["Gemini is not set up on the gateway."]);
-    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable." });
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable.", fault: "uncertain" });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
+
+void test("the check's copy of the canary failure table matches the deploy runner's", async () => {
+  const runner = await import("../../../scripts/host-deploy-runner.mts");
+  assert.deepEqual(CANARY_FAILURES, runner.CANARY_FAILURES);
+});
+
+const BUILD = "a".repeat(40);
+for (const [name, member, expect, kind, fault, code] of [
+  ["a named kind that is missing", { agentCliPresence: { claude: "missing", codex: "present" } }, { kinds: ["claude"] }, "claude", "build", "kind-missing"],
+  ["a named kind that is unreported", { agentCliPresence: { codex: "present" } }, { kinds: ["claude"] }, "claude", "uncertain", "kind-unconfirmed"],
+  ["another build", { build: "b".repeat(40) }, { build: BUILD }, "unknown", "build", "build-mismatch"],
+  ["an unreported build", {}, { build: BUILD }, "unknown", "uncertain", "build-unreported"],
+] as const) {
+  void test(`${name} fails the named check and starts nothing`, SOCKET, async () => {
+    const plane = await startFakePlane({ statuses: [status("member", member)] });
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", expect,
+        loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
+      assert.deepEqual([result.ok, result.failure?.kind, result.failure?.fault, result.failure?.code], [false, kind, fault, code], result.failure?.reason);
+    } finally { await plane.close(); }
+  });
+}
+
+for (const [name, node, corpusTools, asked, proof, notice] of [
+  ["a member with the tool", "member", { claude: "registered" }, true, "answered", "Cairn's tools answer: claude."],
+  ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on this machine: claude."],
+  ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools are not registered: claude."],
+  ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools are not reported: claude."],
+] as const) {
+  void test(`the check says what it proved for ${name}`, SOCKET, async () => {
+    const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { claude: "present" }, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
+    const tools: (boolean | undefined)[] = [];
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
+        checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
+      assert.deepEqual([tools, result.results[0]?.tools, result.notices], [[asked], proof, [notice]]);
+    } finally { await plane.close(); }
+  });
+}
 
 void test("the check starts a served Gemini agent only when the gateway is not known to lack an account", SOCKET, async () => {
   const noAccount = "Gemini skipped: no account or key. On the gateway machine, run: cairn model-gateway login gemini";
@@ -469,7 +509,19 @@ void test("the check starts a served Gemini agent only when the gateway is not k
         loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: true }),
         readGeminiUsage: () => { const next = left.length > 1 ? left.shift() : left[0]; return next === undefined ? Promise.reject(new Error("no plane")) : Promise.resolve(next); },
         checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
-      assert.deepEqual({ checked, notices: result.notices, failure: result.failure?.reason }, expected, name);
+      // What was proved about Cairn's tools has its own cases.
+      const notices = result.notices?.filter(line => !line.startsWith("Cairn's tools"));
+      assert.deepEqual({ checked, notices: notices?.length === 0 ? undefined : notices, failure: result.failure?.reason }, expected, name);
     } finally { await plane.close(); }
   }
+});
+
+void test("a named Gemini whose gateway has no account is an outside fault and starts nothing", SOCKET, async () => {
+  const plane = await startFakePlane({ statuses: [status("member", { agentCliPresence: { claude: "present", gemini: "present" } })] });
+  try {
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", expect: { kinds: ["gemini"] },
+      loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: true }), readGeminiUsage: () => Promise.resolve(geminiReading(0)),
+      checkAgent: () => assert.fail("must not spawn") });
+    assert.deepEqual([result.ok, result.failure?.kind, result.failure?.fault, result.failure?.code], [false, "gemini", "outside", "no-account"], result.failure?.reason);
+  } finally { await plane.close(); }
 });

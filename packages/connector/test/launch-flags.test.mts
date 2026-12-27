@@ -17,7 +17,7 @@ import {
 } from "../src/actions/launch-flags.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
-import { geminiTrustFlags } from "../src/actions/launch-flags.ts";
+import { geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -296,3 +296,14 @@ void test("geminiTrustFlags leaves a copy that already holds its content unwritt
     rename: () => { throw new Error("file in use"); },
   }), first);
 });
+
+for (const [kind, flags] of [
+  ["claude", ["--allowedTools=mcp__cairn-corpus__index_status"]],
+  ["codex", ["-c", "mcp_servers.cairn-corpus.tools.index_status.approval_mode='approve'"]],
+  ["gemini", []],
+] as const) {
+  void test(`a check's ${kind} agent is allowed the one tool the check asks for, and no other agent is`, () => {
+    assert.deepEqual(setupCheckToolFlags(kind, `setup-check-${"0".repeat(20)}`), flags);
+    assert.deepEqual(setupCheckToolFlags(kind, "setup-check-mine"), []);
+  });
+}

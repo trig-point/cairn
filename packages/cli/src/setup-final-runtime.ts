@@ -5,7 +5,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { SetupContext } from "./setup-runner.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import type { ToolProcessOptions, ToolProcessResult } from "./setup-tool-process-types.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 
 function readFinalReport(result: ToolProcessResult, machines: readonly string[]): SetupPlaneReport {
   const report = readSetupPlaneOutput(result.stdout, machines);
@@ -14,9 +14,10 @@ function readFinalReport(result: ToolProcessResult, machines: readonly string[])
 }
 
 // A named check expects only that machine; the helper still reads the host's config through --host.
-function checkTarget({ answers }: SetupContext<SetupCheckMachines>, only: string | undefined): { expected: string[]; flags: string[] } {
+function checkTarget({ answers }: SetupContext<SetupCheckMachines>, only: string | undefined, expect: SetupCheckExpectation): { expected: string[]; flags: string[] } {
   const host = answers.destination.hostNodeId;
-  return only === undefined ? { expected: [answers.nodeId, host], flags: [] } : { expected: [only], flags: ["--only", only] };
+  const named = [...(expect.kinds === undefined ? [] : ["--expect-kinds", expect.kinds.join(",")]), ...(expect.build === undefined ? [] : ["--build", expect.build])];
+  return only === undefined ? { expected: [answers.nodeId, host], flags: named } : { expected: [only], flags: ["--only", only, ...named] };
 }
 
 export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines>, options: Pick<ToolProcessOptions, "clock"> = {}): SetupFinalRuntime {
@@ -47,8 +48,8 @@ export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines
     throw new Error(`Final check interrupted. Output: ${path}`, { cause });
   };
   return {
-    async plane(signal, only) {
-      const { expected, flags } = checkTarget(context, only);
+    async plane(signal, only, expect = {}) {
+      const { expected, flags } = checkTarget(context, only, expect);
       output = undefined;
       let result;
       try {

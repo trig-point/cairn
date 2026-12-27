@@ -103,6 +103,8 @@ export type FeedConsumerOptions = Readonly<{
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
+  buildFor?: (nodeId: string) => string | undefined;
+  corpusToolsFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusTools"];
   updateBlockedFor?: (nodeId: string) => UpdateBlock | undefined;
   hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
@@ -2285,13 +2287,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate" | "build" | "corpusTools"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = this.options.harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
     const blocked = update === undefined ? undefined : this.options.updateBlockedFor?.(machine.source.nodeId);
     const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
+    const build = this.options.buildFor?.(machine.source.nodeId);
+    const corpusTools = this.options.corpusToolsFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2303,6 +2307,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(update === undefined ? {} : { updateCommand: update.command, updateBuild: update.build }),
       ...(blocked === undefined ? {} : { updateBlocked: blocked }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
+      ...(build === undefined ? {} : { build }),
+      ...(corpusTools === undefined ? {} : { corpusTools }),
     };
   }
 

@@ -490,6 +490,8 @@ async function endsBlocked(options: Partial<FakePlaneOptions>, state: AgentState
     clock.advance(BLOCK_WAIT);
     const result = await pending;
     assert.equal(result.reason, `${INPUT.machine} claude ${stage}: ${expected}`);
+    // Only a usage limit is clearly outside; a screen nobody can read is nobody's known fault.
+    assert.equal(result.fault, expected === LIMITED ? "outside" : "uncertain");
     assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
     assert.equal(plane.received.filter(message => message.type === "session.prompt").length, stage === "prompt" ? 2 : 1);
   });
@@ -578,3 +580,39 @@ void test("an agent that is only slow keeps its full time", SOCKET_TEST, async (
     const result = await pending;
     assert.equal(result.ok, true, result.reason);
   }));
+
+const TOOL_ANSWER = "engine: bm25\ndocs: 12\nembedder: none (0d): DISABLED";
+function toolItem(text: string): Item {
+  return { itemId: "tool", revision: 1, recordedAt: null, kind: "tool", toolName: "mcp__cairn-corpus__index_status",
+    inputSummary: "", text, clip: { clipped: false }, abandoned: false };
+}
+
+for (const toolName of ["mcp__cairn-corpus__index_status", "cairn-corpus.index_status"]) {
+  void test(`the check passes on the answer of ${toolName}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [{ ...toolItem(TOOL_ANSWER), toolName } as Item, reply()] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    const [asked] = markers(plane);
+    assert.ok(asked?.type === "session.prompt" && asked.prompt.includes("index_status"), JSON.stringify(asked));
+  }));
+}
+
+for (const [name, items, fault, code] of [
+  ["no call", [], "uncertain", "tool-not-called"],
+  ["an unreachable host", [toolItem("[host-unreachable] The corpus host cannot be reached.")], "uncertain", "tool-no-answer"],
+  ["a tool the agent does not have", [toolItem("Error: No such tool available: mcp__cairn-corpus__index_status")], "build", "tool-missing"],
+] as const) {
+  void test(`a tool check with ${name} fails as ${fault}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [...items, reply()] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.deepEqual([result.ok, result.fault, result.code, result.cleanup], [false, fault, code, "gone"], result.reason);
+    assert.equal(kills(plane).length, 1);
+  }));
+}
+
+for (const [daemonCode, fault] of [
+  ["claude-signed-out", "outside"], ["gateway_unreachable", "outside"], ["invalid-payload", "build"], ["something-new", "uncertain"],
+] as const) {
+  void test(`a start refused with ${daemonCode} is ${fault}`, SOCKET_TEST, async () => withPlane({ spawnError: { code: "spawn-failed", daemonCode, message: "refused" } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.deepEqual([result.ok, result.fault, result.code], [false, fault, daemonCode], result.reason);
+  }));
+}

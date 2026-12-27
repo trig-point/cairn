@@ -20,6 +20,10 @@
       "types": "./dist/yo-adapter/setup.d.ts",
       "import": "./dist/yo-adapter/setup.js"
     },
+    "./mcp-registration": {
+      "types": "./dist/mcp-registration.d.ts",
+      "import": "./dist/mcp-registration.js"
+    },
     "./paid-conversations": {
       "types": "./dist/paid-conversations.d.ts",
       "import": "./dist/paid-conversations.js"
