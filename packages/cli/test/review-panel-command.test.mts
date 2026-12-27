@@ -9,6 +9,7 @@ import { delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
+import type { CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
@@ -18,6 +19,7 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { openSeatLogins } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
@@ -1043,14 +1045,25 @@ async function geminiRound(openAdmission: () => Promise<ReviewAdmission>, args: 
   return { exitCode, seats, stored, printed: output.join("") + seats.map(seat => seat.answer).join("") };
 }
 
+/** Private key folders that hold this fixture's Gemini key; other rounds on the machine share the parent. */
+function geminiKeyFolders(): string[] {
+  const root = join(realpathSync(tmpdir()), `cairn-review-credentials-${process.geteuid!()}`);
+  if (!existsSync(root)) return [];
+  return readdirSync(root).filter(entry => {
+    const header = join(root, entry, "authorization.header");
+    return existsSync(header) && readFileSync(header, "utf8").includes("fixture-gemini-key");
+  });
+}
+
 const geminiArgs = (prompt: string, id: string, include = "gemini-neon") => [...approachArgs(prompt, id).slice(0, -1), include];
 
 void test("the approach Gemini seat answers through this machine's Gemini gateway with its key", posix, async context => {
   const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
-  const gemini = await geminiGateway(context, scratch, ({ body }, response) => approveStream(response, body.model));
-  const credentials = join(realpathSync(tmpdir()), `cairn-review-credentials-${process.geteuid!()}`);
-  const held = () => existsSync(credentials) ? readdirSync(credentials) : [];
-  const before = held();
+  const during: number[] = [];
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
+    during.push(geminiKeyFolders().length);
+    approveStream(response, body.model);
+  });
   const round = await geminiRound(openAdmission, geminiArgs(prompt, "gemini-brief"));
   assert.equal(round.exitCode, 0, round.printed);
   assert.deepEqual(gemini.requests.map(({ authorization, body }) => [authorization, body.model, body.reasoning_effort]),
@@ -1059,7 +1072,8 @@ void test("the approach Gemini seat answers through this machine's Gemini gatewa
   assert.match(round.printed, /^BILLING_PATH: Gemini gateway$/mu);
   assert.match(round.printed, /^AUTONOMY_PIN: none \(api transport\)$/mu);
   assert.doesNotMatch(round.printed, /fixture-gemini-key/u);
-  assert.deepEqual(held().filter(entry => !before.includes(entry)), [], "the key file outlived the round");
+  assert.deepEqual(during, [1], "no private key file while the gateway answered");
+  assert.deepEqual(geminiKeyFolders(), [], "the key file outlived the round");
 });
 
 void test("the approach Gemini seat reads the repository at the judged commit and its record says so", posix, async context => {
@@ -1104,6 +1118,68 @@ void test("an approach Gemini seat the gateway cannot serve is unavailable with 
   assert.deepEqual(await run("gemini-key"), [["gemini-neon", 3, "The Gemini gateway refused this machine's key"], other]);
   await gemini.close();
   assert.deepEqual(await run("gemini-closed"), [["gemini-neon", 3, "The Gemini gateway gave no usable answer on its configured port"], other]);
+});
+
+const unfinishedStream = (response: ServerResponse, model: string, finish: string) => void response
+  .writeHead(200, { "content-type": "text/event-stream" })
+  .end(reviewStream(model, "No verdict yet").replace('"finish_reason":"stop"', `"finish_reason":"${finish}"`));
+
+void test("an approach Gemini seat that stops short of a verdict names why it stopped", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let finish = "stop";
+  let asked = 0;
+  await geminiGateway(context, scratch, ({ body }, response) => {
+    if (++asked > 1) return void response.writeHead(429).end("quota");
+    unfinishedStream(response, body.model, finish);
+  });
+  const [seat] = (await geminiRound(openAdmission, geminiArgs(prompt, "gemini-follow-up"))).seats;
+  assert.deepEqual([seat?.exitCode, seat?.reason],
+    [4, "Reply has no terminal verdict and follow-up failed: Gateway answered HTTP 429 for model gemini-4-neon"]);
+  assert.match(seat!.answer, /^No verdict yet$/mu);
+  [finish, asked] = ["length", 0];
+  const [cut] = (await geminiRound(openAdmission, geminiArgs(prompt, "gemini-cut"))).seats;
+  assert.deepEqual([cut?.exitCode, cut?.reason], [3, "Seat answer was cut off at the answer limit"]);
+});
+
+void test("an approach Gemini repository seat that fails after its start still records its read access", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let answers = 0;
+  await geminiGateway(context, scratch, ({ body }, response) => {
+    if (answers-- <= 0) return void response.writeHead(429).end("quota");
+    approveStream(response, body.model);
+    response.end();
+  });
+  const checkout = join(scratch, "plan");
+  mkdirSync(checkout);
+  gitIn(checkout, ["init", "--quiet"]);
+  gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "plan"]);
+  const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  const run = async (id: string) => (await geminiRound(openAdmission,
+    [...geminiArgs(prompt, id, "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
+  const failed = await run("gemini-first");
+  assert.equal(failed.exitCode, 3, failed.answer);
+  assert.match(failed.answer, /^AUTONOMY_PIN: read-only committed view$/mu);
+  assert.match(failed.answer, new RegExp(`^REPO_ACCESS: ${commit}$`, "mu"));
+});
+
+void test("a Gemini key check or another seat's route that throws still ends the round's Gemini key file", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  await geminiGateway(context, scratch, () => assert.fail("No model request is made"));
+  const good = (JSON.parse(readFileSync(join(scratch, "cairn", "config.json"), "utf8")) as CairnConfig).connector!;
+  // A connector without its paths makes each route throw as it opens.
+  const broken = { ...good, paths: undefined, modelGateway: { ...good.modelGateway!, claude: { port: 1, caCertPath: "absent" } } } as unknown as typeof good;
+  context.mock.method(process.stderr, "write", () => true);
+  const seats = [{ kind: "gemini" }, { kind: "claude" }];
+  const thrown = openSeatLogins({ kind: "own", gemini: broken }, seats, context.signal);
+  assert.deepEqual(await thrown.for(seats[0]!), { refusal: "The Gemini seat's gateway could not be checked" });
+  await thrown.release();
+  const logins = openSeatLogins({ kind: "pool", connector: broken, gemini: good }, seats, context.signal);
+  const claudeFails = assert.rejects(logins.for(seats[1]!), TypeError);
+  assert.ok((await logins.for(seats[0]!)).route);
+  await claudeFails;
+  assert.equal(geminiKeyFolders().length, 1);
+  await logins.release();
+  assert.deepEqual(geminiKeyFolders(), []);
 });
 
 void test("a machine with no Gemini gateway names the approach Gemini seat as not run", posix, async context => {

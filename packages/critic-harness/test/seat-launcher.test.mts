@@ -324,7 +324,7 @@ void test("API approach seats read the repository view through the harness and n
     const answer = await ask(gatewayRoute, view);
     assert.equal(answer.exitCode, 3);
     assert.match(answer.reason ?? "", /^[^\n]+$/u);
-    assert.equal(answer.repoAccess, undefined);
+    assert.equal(answer.repoAccess, view.commit);
     assert.equal(bodies.length, 1);
     assert.match(bodies[0]!, /"name":"read_file"/u);
   });

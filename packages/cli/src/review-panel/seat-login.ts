@@ -68,23 +68,28 @@ export type SeatLogins = Readonly<{
 }>;
 
 async function openGeminiSeatRoute(connector: NonNullable<CairnConfig["connector"]>, signal: AbortSignal) {
-  const accepted = await openReviewGeminiKey(connector, { signal });
+  // Only the error's code is printed: its message can name a path on this machine.
+  const reportFailure = (what: string, error: unknown) =>
+    process.stderr.write(`Review panel: could not ${what} (${(error as NodeJS.ErrnoException).code ?? "unknown error"})\n`);
+  let accepted: Awaited<ReturnType<typeof openReviewGeminiKey>>;
+  try { accepted = await openReviewGeminiKey(connector, { signal }); }
+  catch (error) {
+    reportFailure("check the Gemini seat's gateway", error);
+    return { refusal: "The Gemini seat's gateway could not be checked" };
+  }
   if ("refusal" in accepted) return accepted;
   const baseUrl = `http://127.0.0.1:${accepted.port}/v1`;
   let directory: string | undefined;
-  // Only the error's code is printed: its message can name a path of this machine.
-  const reportFailure = (what: string, error: unknown) =>
-    process.stderr.write(`Review panel: could not ${what} the Gemini seat's credential file (${(error as NodeJS.ErrnoException).code ?? "unknown error"})\n`);
   const release = () => {
     try { if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 3 }); }
-    catch (error) { reportFailure("remove", error); }
+    catch (error) { reportFailure("remove the Gemini seat's credential file", error); }
   };
   try {
     directory = createCredentialDirectory(credentialOwnerRoot());
     const header = writeOwnerCredential(directory, "gateway", new URL(`${baseUrl}/chat/completions`), accepted.key);
     return { route: { kind: "gateway" as const, baseUrl, credentialHeaderFile: header }, release };
   } catch (error) {
-    reportFailure("write", error);
+    reportFailure("write the Gemini seat's credential file", error);
     release();
     return { refusal: "The Gemini seat's credential file could not be written" };
   }
@@ -130,7 +135,10 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
       return "refusal" in opened ? { refusal: opened.refusal } : { claudeRoute: { env: opened.env } };
     },
     async release() {
-      for (const opened of await Promise.all([claude, codex, gemini, geminiSeat])) if (opened && "release" in opened) opened.release();
+      // Each opener by itself: one that threw must not keep the others open.
+      for (const settled of await Promise.allSettled([claude, codex, gemini, geminiSeat])) {
+        if (settled.status === "fulfilled" && settled.value && "release" in settled.value) settled.value.release();
+      }
     },
   };
 }
