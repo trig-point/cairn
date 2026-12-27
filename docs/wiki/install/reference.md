@@ -525,6 +525,27 @@ If the host refuses a browser join, the default path prints
 Corpus ready: <corpus folder>
 ```
 
+## Corpus restore output
+
+`cairn corpus restore <folder>` makes a [backed-up corpus folder](backup.md#restore) this host's
+corpus. It prints:
+
+```text
+Corpus ready: <corpus folder> (<number> files)
+Next: cairn setup
+```
+
+If it can't, it says why and exits 1:
+
+| Message | What to do |
+| --- | --- |
+| `<folder> is not a corpus: it has no _global folder.` | Name the corpus folder itself, not the folder around it. |
+| `<corpus folder> already holds documents, such as <file>. Nothing was changed.` | Move that folder somewhere else, then run the command again. |
+| `<file> is a link, and a corpus can't hold one.` | Copy the backup, replace the link in the copy with the file it names, then restore the copy. |
+| `<file> didn't arrive whole in the copy. Nothing was changed.` | This disk may not accept the file's name. Rename the file in a copy of the backup, then restore the copy. |
+| `This machine is a member. Run this on the host.` | Run it on the host. |
+| `The corpus is in <corpus folder>, but not finished. Run the same command again.` | Run the same command again. |
+
 ## Knowledge read count
 
 Agents read the knowledge log before they explain something to you. The corpus host records

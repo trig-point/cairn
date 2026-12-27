@@ -34,10 +34,37 @@ Keep the original until you've checked that you can recover from the backup.
 
 ## Restore
 
-Cairn can only restore around a corpus folder that's still in place, on the machine that had it. Setup checks that the corpus folder is the one it made, so it refuses a folder copied back from a backup, even at the same path.
+What to do depends on what you lost. In both cases, close your agents first so nothing writes to the corpus while you work.
+
+### The corpus folder is still in place
 
 Put the configs, state and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
 
 If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, but it removes the configs and state, and its preview says which. Put those back before you run setup.
 
-If the corpus folder itself is gone, keep your backup and stop there. Your documents are still in the copy, but Cairn can't set up from it. Don't create an empty corpus in its place.
+### The corpus folder or the whole host is gone
+
+You need the backup of the corpus folder. On a new machine, leave the old configs and state in the backup, because setup makes new ones.
+
+1. On a new machine, [install the host](../onboarding.md#install-in-order). Setup makes an empty corpus.
+2. Connect the drive with the backup, or copy the backup to this machine.
+3. Run this with the path of the backed-up corpus folder (the one containing `_global`):
+
+   ```text
+   cairn corpus restore "<folder>"
+   ```
+
+   It copies the folder to the corpus path, checks every file in the copy, and prints:
+
+   ```text
+   Corpus ready: <corpus folder> (<number> files)
+   Next: cairn setup
+   ```
+
+   Your backup stays as it is. If the command is interrupted, run it again.
+4. Run `cairn setup`.
+5. Open **Corpus** in the web app and look for a document you know.
+
+If you put the backup back at the corpus path yourself, run the command with that path. It copies nothing and accepts the folder as it is.
+
+The command never replaces documents. If it says the corpus folder already holds documents, move that folder somewhere else and run the command again. Add any documents you want to keep from it afterward.
