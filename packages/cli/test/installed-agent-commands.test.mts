@@ -55,7 +55,7 @@ for (const { system, target, paired, sole } of SYSTEMS) {
 
 for (const { others, uncertain, kinds, problems } of [
   { others: ["claude"], uncertain: false, kinds: ["claude"], problems: [] },
-  { others: [], uncertain: true, kinds: undefined, problems: ["Could not check agy: shell failed"] },
+  { others: [] as string[], uncertain: true, kinds: undefined, problems: ["Could not check agy: shell failed"] },
 ]) void test(`an agy that cannot be checked ${uncertain ? "stops a check when it is the only hope" : "is no problem beside Claude Code"}`, async () => {
   const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
   const found: string[] = [];

@@ -203,7 +203,8 @@ void test("Windows host upgrade repoints the PATH launcher even when Claude regi
   assert.deepEqual({ status: version.status, output: version.stdout.trim() }, { status: 0, output: "cairn new release" }, version.error?.message ?? version.stderr);
 }));
 
-for (const present of ["claude", "codex", "neither"]) void test(`Windows host installs with ${present} agent CLI`, () => sandbox(async (state) => {
+for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows host installs with ${present} agent CLI`, () => sandbox(async (state) => {
+  const kind = present === "agy" ? "gemini" : present;
   state.record.admissions = [];
   await writeInstallRecord(state.paths.recordPath, state.record);
   const credentials = join(state.root, "tunnel.json");
@@ -216,7 +217,7 @@ for (const present of ["claude", "codex", "neither"]) void test(`Windows host in
     herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }) };
   const before = await treeBytes(state.root);
   const outcome = await runHostInstall(present === "neither" ? state.request : gateway, { ...state.context, host: { ...host,
-    resolveCli: (command) => Promise.resolve(["claude", "codex"].includes(command) && command !== present
+    resolveCli: (command) => Promise.resolve(["claude", "codex", "agy"].includes(command) && command !== present
       ? { found: false, command, detail: "not installed" }
       : { found: true, command, directory: dirname(process.execPath) }),
   } });
@@ -228,16 +229,17 @@ for (const present of ["claude", "codex", "neither"]) void test(`Windows host in
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     for (const spec of state.rendered.filter((spec) => /\.(herdr|connector)$/u.test(serviceName(spec.target)))) {
       assert.deepEqual(spec.agentCommands, [present]);
-      if (serviceName(spec.target).endsWith(".connector")) assert.equal(spec.environment.CAIRN_INSTALLED_AGENT_KINDS, present);
+      if (serviceName(spec.target).endsWith(".connector")) assert.equal(spec.environment.CAIRN_INSTALLED_AGENT_KINDS, kind);
     }
-    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [present]);
+    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, [kind]);
     state.rendered.length = 0;
     // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
     const rerun = await runHostInstall({ ...state.request, restartHerdr: true }, { ...state.context, host: { ...host,
-      resolveCli: (command) => Promise.resolve({ found: true, command, directory: dirname(process.execPath) }),
+      resolveCli: (command) => Promise.resolve(command === "agy" && present !== "agy" ? { found: false, command, absent: true, detail: "not installed" }
+        : { found: true, command, directory: dirname(process.execPath) }),
     } });
     assert.equal(rerun.status, "written", rerun.status === "refused" ? rerun.reason : "");
-    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
+    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex", ...(present === "agy" ? ["gemini"] : [])]);
     for (const spec of state.rendered.filter((spec) => /\.(herdr|connector)$/u.test(serviceName(spec.target)))) assert.deepEqual(spec.agentCommands, ["codex", "claude"]);
   }
 }));
