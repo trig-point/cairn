@@ -144,6 +144,7 @@ void test("the clean-up deletes nothing when a proof cannot be read or does not 
   const cases: [string, unknown, RegExp][] = [
     ["a field is missing", { ...proofOf(1), needs: undefined }, /proof\.json: it is not a valid proof/u],
     ["a run has no attempt", { ...proofOf(1), runs: { ...proofOf(1).runs, install: { id: 5 } } }, /it is not a valid proof/u],
+    ["the build's number is missing", { ...proofOf(1), commitCount: undefined }, /it is not a valid proof/u],
     ["a later schema", { ...proofOf(1), schemaVersion: 2 }, /it is not a valid proof/u],
     ["another commit", proofOf(2), /does not match the build's files/u],
     ["other archive bytes", { ...proofOf(1), archiveSha256: "a".repeat(64) }, /does not match the build's files/u],
