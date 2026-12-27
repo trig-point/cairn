@@ -1349,8 +1349,10 @@ void test("a machine that cannot tell which switches are open leaves them open",
 void test("a saved switch whose agent still runs takes a message, and the row says nothing of being away", (context) => {
   const rig = switchRig(context);
   rig.emit(switchList(away.terminal_id, away));
-  assert.deepEqual(rig.consumer.locateSession(rig.source.nodeId, "session-away")?.agentId, away.terminal_id);
-  assert.equal(rig.listed()[0]?.away, undefined);
+  const before = rig.listed()[0]!;
+  rig.emit(switchList(away.terminal_id, away));
+  assert.deepEqual(rig.consumer.locateSession(rig.source.nodeId, "session-away")?.occurrenceId, before.occurrenceId);
+  assert.deepEqual([rig.listed()[0]?.away, rig.gone()], [undefined, []]);
 });
 
 void test("the away agent's conversation resumed in another pane is the only target", (context) => {

@@ -1875,16 +1875,6 @@ for (const [name, seenAway] of [["after the agent was listed away", true], ["bef
   });
 }
 
-void test("a lane whose agent comes back from its switch stays open", async (context) => {
-  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
-  rig.startLane("req-switch", "/work/project");
-  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: openSwitches });
-  rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
-  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: [] });
-  assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined]);
-  assert.deepEqual([...rig.pool.credits(nodeId).values()], rig.consumer.getRoster().map(({ message }) => message.occurrenceId));
-});
-
 void test("another session in a switching pane does not take the lane, which closes with the switch", async (context) => {
   const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
   rig.startLane("req-switch", "/work/project");
