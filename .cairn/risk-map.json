@@ -127,7 +127,6 @@
     {"kind":"data","match":"name","pattern":"relay*","reason":"Carries sessions or keys between machines","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"name","pattern":"tunnel*","reason":"Carries sessions or keys between machines","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"name","pattern":"*model-gateway*","reason":"Carries sessions or keys between machines","addedOn":"2026-12-27","notUnder":["apps/web/"]},
-    {"kind":"data","match":"name","pattern":"*gateway-route*","reason":"Carries sessions or keys between machines","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"prefix","pattern":"packages/model-relay/","reason":"Carries sessions or keys between machines","addedOn":"2026-12-27"},
     {"kind":"data","match":"name","pattern":"write*","reason":"Writes the store or the corpus","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"name","pattern":"*writer*","reason":"Writes the store or the corpus","addedOn":"2026-12-27","notUnder":["apps/web/"]},

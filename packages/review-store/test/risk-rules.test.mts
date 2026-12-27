@@ -10,6 +10,7 @@ import { openReviewHistory, openReviewRoundWriter } from "../src/index.ts";
 import {
   assessReview, decideReview, generalRiskEntries, parseRiskMap, RISK_RULES, riskScore, type DecideInput, type ReviewedFile,
 } from "../src/risk/index.ts";
+import { TEST } from "../src/risk/diff-facts.ts";
 import { matchesEntry } from "../src/risk/risk-map.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { loadSql } from "./support.mts";
@@ -270,7 +271,8 @@ void test("Cairn's map is valid, names its earlier repository, and each of its o
   assert.ok("map" in parsed, JSON.stringify(parsed));
   assert.deepEqual(parsed.map.earlierNames, ["trig-point/cairn-private-archive"]);
   const general = new Set(generalRiskEntries.map((entry) => JSON.stringify(entry)));
-  const paths = repositoryPaths();
+  // An entry that only a test file matches guards nothing.
+  const paths = repositoryPaths().filter((path) => !TEST.test(path));
   const idle = parsed.map.hardFlags.filter((entry) => !general.has(JSON.stringify(entry)) && !paths.some((path) => matchesEntry(path, entry)));
   assert.deepEqual(idle.map((entry) => entry.pattern), []);
 });
