@@ -36,7 +36,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       }
       if (line.startsWith("volume create")) { volumes.set(last, { content: "", label: /cairn\.move=(\w+)/u.exec(line)![1]! }); return answer(); }
       if (line.startsWith("volume rm")) { volumes.delete(last); return answer(); }
-      if (line.includes("--entrypoint sh")) return answer(`regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content}  ./data\n`);
+      if (line.includes("--entrypoint sh")) return answer(`regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
       if (line.includes("alembic_version")) return answer(STORE);
       if (line.includes("get_heads")) return answer(state.image);
@@ -76,7 +76,7 @@ async function machines(t: TestContext) {
   const claudeCaPath = join(old.stateDirectory, "ca.pem");
   await put(claudeCaPath, "made-up certificate");
   for (const file of gatewayMoveFiles(old)) await put(file.path, `made-up ${file.name}`);
-  const from = engine({ "claude-volume": "claude data", "codex-volume": "codex data" });
+  const from = engine({ "claude-volume": "claude data", "codex-volume": "codex data~unlisted" });
   const pack = (changes: Partial<PackGatewayInputs> = {}) => packGateway({ ...old, connector: undefined, claudeCaPath, held, containers: source.containers, signal: SIGNAL,
     run: { adapter: from.adapter } as PackGatewayInputs["run"], ...changes });
   const to = engine();
@@ -95,7 +95,7 @@ void test("a packed gateway arrives whole, its private files readable by their o
   const { values } = await unpack(await pack());
   assert.deepEqual(values, { codexReader: false, claudeCa: "made-up certificate" });
   assert.deepEqual([...to.volumes].map(([name, volume]) => [name, volume.content, volume.label]),
-    [["claude-volume", "claude data", OLD_ID.claude], ["codex-volume", "codex data", OLD_ID.codex]]);
+    [["claude-volume", "claude data", OLD_ID.claude], ["codex-volume", "codex data~unlisted", OLD_ID.codex]]);
   for (const file of gatewayMoveFiles(next)) {
     assert.equal(await readFile(file.path, "utf8"), `made-up ${file.name}`);
     if (process.platform !== "win32") assert.equal((await stat(file.path)).mode & 0o777, 0o600);
@@ -169,10 +169,10 @@ void test("codex-lb's login files are read where the config names them", async (
 void test("a damaged stream is refused and leaves nothing", async (t) => {
   const { pack, unpack, left, arrived } = await machines(t);
   const whole = await bytes(pack());
-  const changed = Buffer.from(whole);
-  changed[changed.indexOf("codex data")]! ^= 1;
+  const changedAt = (text: string) => { const changed = Buffer.from(whole); changed[changed.indexOf(text)]! ^= 1; return changed; };
   for (const [name, data, message] of [
-    ["a changed byte", changed, /codex-volume did not arrive as it was/u],
+    ["a changed byte that no file list shows", changedAt("unlisted"), /codex-volume did not arrive as it was/u],
+    ["a changed byte in a file beside the volumes", changedAt("made-up keys"), /keys\.json did not arrive as it was/u],
     ["a cut stream", whole.subarray(0, whole.length - 40), /cut off or damaged/u],
     ["no end mark", whole.subarray(0, whole.length - 5), /cut off or damaged/u],
   ] as const) {
@@ -204,7 +204,7 @@ void test("unpacking never writes over something", async (t) => {
   });
   await t.test("named leftovers are replaced", async () => {
     await unpack(stream(whole), { leftovers: ["codex-volume", file] });
-    assert.deepEqual([to.volumes.get("codex-volume")!.content, await readFile(file, "utf8")], ["codex data", "made-up keys"]);
+    assert.deepEqual([to.volumes.get("codex-volume")!.content, await readFile(file, "utf8")], ["codex data~unlisted", "made-up keys"]);
   });
 });
 

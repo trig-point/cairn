@@ -142,7 +142,6 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: st
   const parts: Buffer[] = [];
   const end = await readItem(read, name, (bytes) => { parts.push(bytes); });
   const bytes = Buffer.concat(parts);
-  if (end.received !== end.sha256) throw damaged(path);
   const windows = inputs.platform === "win32";
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   if (windows) await securePrivateDirectory(dirname(path));
