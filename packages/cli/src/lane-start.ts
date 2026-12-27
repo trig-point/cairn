@@ -51,6 +51,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane templates\n"
   + `${LANE_SET_PARENT_USAGE}\n${LANE_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
   + `${LANE_STOP_USAGE}\n${LANE_NOT_BACK_USAGE}`;
+/** Every start a lane start sends. A start-only request, the operator's on a paid key, names no pane. */
+type LaneSpawnRequest = Exclude<SpawnRelayRequest, { startOnly: true }>;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
@@ -639,7 +641,7 @@ const checkNote = (options: LaneStartOptions, endLine: () => void) => (line: str
 async function runGuardedLaneStart(
   command: LaneStartArguments, ticket: string, firstPrompt: string, invokedAt: number,
   connector: NonNullable<CairnConfig["connector"]>, credential: MachineCredential,
-  sendOnce: (request: SpawnRelayRequest, signal?: AbortSignal) => Promise<SpawnRelayReply>,
+  sendOnce: (request: LaneSpawnRequest, signal?: AbortSignal) => Promise<SpawnRelayReply>,
   retryStaleFence: (attempt: () => Promise<SpawnRelayReply>) => Promise<SpawnRelayReply>, options: StartOptions,
   endLine: () => void, setStage: (stage: string) => void,
 ): Promise<number> {
@@ -649,7 +651,7 @@ async function runGuardedLaneStart(
   } };
   // The connector and the sidecar's spawn path both answer machine-not-connected before creating a pane,
   // and the start ID makes a resend idempotent.
-  const send = (request: SpawnRelayRequest) => retryConnect(() => sendOnce(request),
+  const send = (request: LaneSpawnRequest) => retryConnect(() => sendOnce(request),
     reply => reply.outcome === "refused" && reply.code === "machine-not-connected" ? reply.code : undefined,
     { clock: planeRetry.clock, signal: options.signal, onRetry: (cause, elapsed) => {
       const line = planeWaitLine(cause, elapsed);
@@ -899,9 +901,10 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
         stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         // The host takes --orchestrator only from the director's proven pane, on every message of the start.
-        const send = async (payload: SpawnRelayRequest, signal?: AbortSignal) =>
-          requestSpawnRelay(socket, key, command.orchestrator === true ? { ...payload, senderPane: await provenPane(options) } : payload,
-            signal === undefined ? undefined : () => signal);
+        const send = async (payload: LaneSpawnRequest, signal?: AbortSignal) => {
+          const director = command.orchestrator === true ? { senderPane: await provenPane(options) } : {};
+          return await requestSpawnRelay(socket, key, { ...payload, ...director }, signal === undefined ? undefined : () => signal);
+        };
         if (command.oneShot && parentName === undefined) { options.warn(`cairn: ${ONE_SHOT_NEEDS_PARENT}`); return exitCode = 2; }
         if (managed && ticket !== undefined) {
           exitCode = await runGuardedLaneStart(command, ticket, firstPrompt, invokedAt, connector, credential, send,
