@@ -394,10 +394,12 @@ cairn workflow-change withdraw <id>
 ```
 
 `send` compares what git would commit from the working tree with the pushed head of the branch, and
-prints what it read. Sending
-again for the same branch replaces your change. One agent at a time can have an open change for a
-branch, and only that agent can list, replace or withdraw it. The change stays after the agent has
-ended.
+prints what it read. Sending again for the same branch replaces your change. Sending the same content
+again leaves it as it is.
+
+Each agent has its own open change for a branch, and only that agent can list, replace or withdraw
+it. The change stays after the agent has ended. If you no longer see your change after a restart or
+`/clear`, hand it in again. The older one stays open.
 
 Agents can do the same with the `workflow_change` tool. It isn't available on a Mac host, where the
 agent uses the command.
