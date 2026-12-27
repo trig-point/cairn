@@ -39,6 +39,7 @@ void test("the rules give the level at each limit, with every reason that holds"
     [decide([change("src/a.ts", { modeChanged: true })], 0.01), "quick: mode-change very-low-score"],
     [decide("src/a.ts", 0.01, { map: undefined }), "quick: no-map very-low-score"],
     [decide("src/a.ts", 0.01, { recentRound: false }), "quick: no-recent-round very-low-score"],
+    [decide("src/a.ts", 0.01, { recentRound: undefined }), "quick: no-recent-round very-low-score"],
     [decide("src/a.ts", 0.01, { workflows: ["on: [push]\n"] }), "quick: no-pr-workflow"],
     [decide("src/a.ts", 0.01, { workflows: [...onPulls, "on: [unclosed\n"] }), "quick: workflow-not-parsed"],
     [decide("src/a.ts", 0.2, { workflows: ["on: [unclosed\n"] }), "quick: ordinary"],
@@ -162,6 +163,8 @@ void test("an unread workflow or store leaves the level undecided", async (conte
   store.close();
   const closed = await assessReview(target, answering, store);
   assert.deepEqual([closed.level, closed.reasons.includes("unread-store"), closed.causes.length], ["could-not-decide", true, 1]);
+  const unreadChange = await assessReview(target, () => Promise.reject(new Error("503")), store);
+  assert.deepEqual([unreadChange.level, String(unreadChange.causes[0])], ["could-not-decide", "Error: 503"]);
 });
 
 void test("a change that edits the map is judged by the map of its base", async (context) => {

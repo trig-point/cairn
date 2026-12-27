@@ -99,7 +99,7 @@ export function decideReview(input: DecideInput): ReviewDecision {
     [modeChange, "mode-change"],
     [paths.some((path) => NEVER_HARMLESS.test(path)), "instruction-file"],
     [code && map === undefined && unread.length === 0, "no-map"],
-    [code && input.recentRound === false, "no-recent-round"],
+    [code && input.recentRound !== true && !unread.includes("unread-store"), "no-recent-round"],
   ]);
   const low = holds([
     [veryLow && workflow === "found", "very-low-score"],

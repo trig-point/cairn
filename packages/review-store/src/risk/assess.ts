@@ -33,7 +33,7 @@ export async function assessReview(
   };
   const pull = Number.isNaN(Date.parse(target.at)) ? { read: false as const, missing: "target" as const }
     : await readPullFiles(target, request);
-  if (!pull.read) return { ...decideReview({ files: [], unread: ["unread-change"] }), causes: [pull.missing] };
+  if (!pull.read) return { ...decideReview({ files: [], unread: ["unread-change"] }), causes: ["cause" in pull ? pull.cause : pull.missing] };
 
   const { repository } = target;
   const baseRead = await attempt(async () => {

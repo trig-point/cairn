@@ -1,34 +1,56 @@
 import { posix } from "node:path";
-import { z } from "zod";
 
 export const RISK_MAP_PATH = ".cairn/risk-map.json";
 
-const entrySchema = z.strictObject({
-  kind: z.enum(["auth", "permission", "ci", "data", "concurrency", "money"]),
-  // "component" matches any folder or file name of the path, "name" only the file's own.
-  match: z.enum(["path", "prefix", "component", "name"]),
-  pattern: z.string().min(1),
-  reason: z.string().trim().min(1),
-  addedOn: z.iso.date(),
-  notUnder: z.array(z.string().regex(/^[^/\\][^\\]*\/$/u)).readonly().optional(),
-}).refine(({ match, pattern }) => {
+const KINDS = ["auth", "permission", "ci", "data", "concurrency", "money"] as const;
+// "component" matches any folder or file name of the path, "name" only the file's own.
+const MATCHES = ["path", "prefix", "component", "name"] as const;
+
+export type RiskMapEntry = Readonly<{
+  kind: (typeof KINDS)[number];
+  match: (typeof MATCHES)[number];
+  pattern: string;
+  reason: string;
+  addedOn: string;
+  notUnder?: readonly string[];
+}>;
+
+export type RiskMap = Readonly<{
+  version: 1;
+  /** Names this repository's rounds were stored under before. */
+  earlierNames?: readonly string[];
+  hardFlags: readonly RiskMapEntry[];
+}>;
+
+type Fields = Record<string, unknown>;
+const hasOnly = (value: unknown, keys: readonly string[]): value is Fields =>
+  value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
+const listOf = (value: unknown, shape: RegExp) =>
+  value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string" && shape.test(item)));
+
+function validPattern(match: RiskMapEntry["match"], pattern: string): boolean {
   if (pattern !== pattern.trim() || pattern.includes("\\")) return false;
   if (Array.from(pattern).some((character) => character.charCodeAt(0) < 32)) return false;
   if (match === "prefix" && !pattern.endsWith("/")) return false;
   const parts = (match === "prefix" ? pattern.slice(0, -1) : pattern).split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
   return (match !== "component" && match !== "name") || (parts.length === 1 && !/[![\]{}()#]/u.test(pattern));
-}, { path: ["pattern"], message: "Expected a Git path, a directory prefix ending in /, or a one-name glob" }).readonly();
+}
 
-const riskMapSchema = z.strictObject({
-  version: z.literal(1),
-  /** Names this repository's rounds were stored under before. */
-  earlierNames: z.array(z.string().regex(/^[\w-]+\/[\w.-]+$/u)).readonly().optional(),
-  hardFlags: z.array(entrySchema).readonly(),
-}).readonly();
+function isEntry(value: unknown): value is RiskMapEntry {
+  if (!hasOnly(value, ["kind", "match", "pattern", "reason", "addedOn", "notUnder"])) return false;
+  const { kind, match, pattern, reason, addedOn, notUnder } = value;
+  return KINDS.some((known) => known === kind) && MATCHES.some((known) => known === match) &&
+    typeof pattern === "string" && validPattern(match as RiskMapEntry["match"], pattern) &&
+    typeof reason === "string" && reason.trim() !== "" &&
+    typeof addedOn === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(addedOn) && !Number.isNaN(Date.parse(addedOn)) &&
+    listOf(notUnder, /^[^/\\][^\\]*\/$/u);
+}
 
-export type RiskMap = z.infer<typeof riskMapSchema>;
-export type RiskMapEntry = RiskMap["hardFlags"][number];
+function isRiskMap(value: unknown): value is RiskMap {
+  return hasOnly(value, ["version", "earlierNames", "hardFlags"]) && value.version === 1 &&
+    listOf(value.earlierNames, /^[\w-]+\/[\w.-]+$/u) && Array.isArray(value.hardFlags) && value.hardFlags.every(isEntry);
+}
 
 function entries(kind: RiskMapEntry["kind"], reason: string, patterns: readonly string[]): RiskMapEntry[] {
   return patterns.map((pattern) => ({
@@ -80,13 +102,12 @@ export function parseRiskMap(text: string): { map: RiskMap } | { problem: RiskMa
   } catch (error) {
     return { problem: "map-not-json", cause: error };
   }
-  const parsed = riskMapSchema.safeParse(value);
-  if (!parsed.success) return { problem: "map-invalid", cause: parsed.error };
-  const byKey = new Map(parsed.data.hardFlags.map((entry) => [entryKey(entry), entry]));
-  if (byKey.size !== parsed.data.hardFlags.length) return { problem: "map-invalid", cause: "duplicate entry" };
+  if (!isRiskMap(value)) return { problem: "map-invalid", cause: "not a risk map" };
+  const byKey = new Map(value.hardFlags.map((entry) => [entryKey(entry), entry]));
+  if (byKey.size !== value.hardFlags.length) return { problem: "map-invalid", cause: "duplicate entry" };
   // An exclusion on a general entry would drop it for part of the repository.
   const lacking = generalRiskEntries.find((entry) => !byKey.has(entryKey(entry)) || byKey.get(entryKey(entry))?.notUnder !== undefined);
-  return lacking ? { problem: "map-lacks-general-entry", cause: lacking.pattern } : { map: parsed.data };
+  return lacking ? { problem: "map-lacks-general-entry", cause: lacking.pattern } : { map: value };
 }
 
 export function matchesEntry(path: string, entry: RiskMapEntry): boolean {
