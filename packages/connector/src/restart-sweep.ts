@@ -14,7 +14,7 @@ import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
 import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
 import { argvNamesSession } from "./launch-readback.ts";
-import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
+import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
@@ -565,6 +565,7 @@ export class RestartSweep {
         return assessed.kind === "reason" ? { reason: assessed.reason } : { folder: assessed.folder };
       },
       shellState: async (paneId) => await this.shellState(paneId),
+      platform: options.platform,
       launch: async (cairnAgentId, work) => await this.launch(cairnAgentId, this.epoch, work),
       current: (epoch) => epoch === this.epoch,
       passes: (error) => !error.routeMissing && !error.final && !error.asks && !error.paid
@@ -639,7 +640,8 @@ export class RestartSweep {
     if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== place.cwd) return reason("another folder");
+    const named = (cwd: string) => saved !== undefined && this.options.platform === "win32" ? withoutClosingSeparator(cwd) : cwd;
+    if (named(pane.cwd) !== named(place.cwd)) return reason("another folder");
     const unfit = this.settingsReason(record, saved);
     if (unfit !== undefined) return reason(unfit);
     try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }

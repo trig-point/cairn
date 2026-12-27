@@ -89,6 +89,8 @@ import { AgentCompactControl } from "./AgentCompactControl.tsx";
 import { agentIsIdle, type CompactActions } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { InputLineNotice } from "./InputLineNotice.tsx";
+import type { ClearLineReply } from "../../send/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -228,6 +230,7 @@ interface PromptInputProps {
   outcomeShown: boolean;
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
+  onClearLine?: AgentSurfaceProps["onClearLine"];
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
@@ -468,6 +471,8 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
+  /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
+  onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
@@ -959,6 +964,7 @@ function PromptInput({
   onStop,
   attachmentsAvailable = false,
   sendStore,
+  onClearLine,
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -1124,6 +1130,8 @@ function PromptInput({
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
+      {images.inputLine === undefined ? null : <InputLineNotice className="order-first basis-full"
+        inputLine={images.inputLine} onClear={onClearLine} onChange={images.setInputLine} />}
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
@@ -1468,6 +1476,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       stopIsVisible={stopIsVisible}
       onStop={onStop}
       sendStore={props.sendStore}
+      onClearLine={props.onClearLine}
       phone={phone}
     />
   ) : promptSlot ?? null;

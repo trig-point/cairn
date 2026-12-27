@@ -213,6 +213,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     sessionCommandsAvailable,
     sendSessionCommand,
     sendPrompt,
+    clearInputLine,
     attachmentsNegotiated,
     sendAnswer,
     spawnAgent,
@@ -293,6 +294,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         sessionCommandsAvailable={sessionCommandsAvailable}
         sendSessionCommand={sendSessionCommand}
         sendPrompt={sendPrompt}
+        clearInputLine={clearInputLine}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
         spawnAgent={spawnAgent}
@@ -364,6 +366,7 @@ function AppContent({
   sessionCommandsAvailable,
   sendSessionCommand,
   sendPrompt,
+  clearInputLine,
   attachmentsNegotiated,
   sendAnswer,
   spawnAgent,
@@ -432,6 +435,7 @@ function AppContent({
   sessionCommandsAvailable?: SendTransportContextValue["sessionCommandsAvailable"];
   sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
+  clearInputLine?: SendTransportContextValue["clearInputLine"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];
@@ -540,7 +544,9 @@ function AppContent({
     ...(sendSessionCommand === undefined ? {} : { sendSessionCommand }),
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
+    ...(clearInputLine === undefined ? {} : { clearInputLine }),
   }), [
+    clearInputLine,
     activeKeyboardStore,
     activeSendStore,
     attachmentsNegotiated,

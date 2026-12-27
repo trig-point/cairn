@@ -102,6 +102,8 @@ type HostInstallOptions = Readonly<{
   manager?: ServiceManager;
   resolveCli?: AgentCliResolver;
   readiness?: HostReadiness;
+  recordOutage?: typeof import("./host-outage.ts").emitHostOutage;
+  sidecarHealth?: (config: CairnConfig, signal: AbortSignal) => Promise<boolean>;
   clock?: AdmissionClock;
   keyRunner?: KeyRunner;
   servicePrefix?: string;

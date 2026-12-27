@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
@@ -36,7 +37,7 @@ import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession,
 import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { claudePaidKey } from "../model-gateway/paid-panes.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
-import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice, withoutClosingSeparator } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
@@ -254,6 +255,10 @@ import {
 } from "../process-capture.ts";
 
 const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
+/** Claude takes the second Ctrl+C only shortly after the first, so its hint is not waited for longer. */
+const SWITCH_EXIT_HINT_MS = 500;
+// A clean exit runs SessionEnd hooks and closes MCP servers: 2.4 s measured with one server and a 2 s hook.
+const SWITCH_EXIT_WAIT_MS = 10_000;
 
 const MANAGED_LAUNCH_READS = new Set(["agent.get", "agent.list", "pane.get", "pane.list", "pane.process_info", "pane.read"]);
 
@@ -445,6 +450,8 @@ export type ActionExecutorOptions = Readonly<{
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
   endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  /** Replaces the real check, for tests. */
+  processAlive?: (pid: number) => boolean;
   /**
    * The Cairn agent ID records (CAI-2034). Absent, an agent.start that carries an ID launches as
    * before and reports it unrecorded with reason no-store.
@@ -559,6 +566,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
+  /** The single input-line check for a marked prompt, shared by both runs of a write hook. */
+  inputLineCheck?: Promise<string | undefined>;
   /** A Codex resume with no paid record, until its file has been looked at. */
   codexSession?: { sessionId: string; named?: string };
   /** A resume replaces it once, to add the saved model and effort. */
@@ -704,6 +713,8 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+/** Maximum time the input-line check may delay an operator's message. */
+const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
 const COMMAND_PROOF_POLL_MILLISECONDS = 250;
 /** Past Claude's own start limit, for it to write the two entries. */
@@ -768,6 +779,15 @@ const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
+
+class InputLineRefusalError extends ActionRefusalError {
+  public readonly reason: Extract<UplinkRefusalReason, { code: "prompt-draft-present" }>;
+
+  public constructor(rows: readonly string[]) {
+    super("prompt-draft-present", "Input line has text");
+    this.reason = { code: "prompt-draft-present", inputLine: inputLineRows(rows) };
+  }
+}
 
 class NodeVersionRefusalError extends ActionRefusalError {
   public readonly reason: Extract<UplinkRefusalReason, { code: "node-version-unavailable" }>;
@@ -1088,6 +1108,7 @@ export class ActionExecutor {
   private readonly processTable: ProcessTablePort | undefined;
   private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
+  private readonly processAlive: (pid: number) => boolean;
   private readonly maxObservationActions: number;
   private readonly fenceOutstanding: FenceOutstandingSet;
   private readonly seenRequestIds = new Map<ActionControlLink, Set<string>>();
@@ -1225,6 +1246,7 @@ export class ActionExecutor {
     this.processTable = options.processTable;
     this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
+    this.processAlive = options.processAlive ?? isProcessAlive;
     this.maxObservationActions = options.maxObservationActions ?? 2;
     if (!Number.isInteger(this.maxObservationActions) || this.maxObservationActions <= 0) {
       throw new RangeError("maxObservationActions must be a positive integer");
@@ -3060,12 +3082,54 @@ export class ActionExecutor {
   private writeAgentPrompt(entry: PendingAction, paneId: string, text: string) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
-    const hooks = checkGemini || checkImages ? { beforeWrite: async () => {
+    const checkLine = entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true;
+    const hooks = checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
+      // Ahead of the held image draft, so text that stands there is shown with its rows.
+      if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
       if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
     } } : undefined;
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
+  }
+
+  /**
+   * Refuses, with nothing typed, when a Claude pane's input line holds text. A read that is late, fails or stays
+   * unclear lets the message go. Returns the screen it read, undefined without one.
+   */
+  private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
+    return entry.inputLineCheck;
+  }
+
+  private async readInputLineBeforeTyping(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    let screen: string | undefined;
+    let line: InputLineReading = { state: "unclear" };
+    let outcome: string = "failed";
+    try {
+      if (deadline.expired() || classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true }, deadline)) !== "claude") return undefined;
+      for (;;) {
+        screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+        entry.composerReads += 1;
+        line = readInputLine(screen);
+        // A redraw reads unclear for a moment.
+        if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
+      outcome = line.state;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
+    }
+    this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
+    if (line.state !== "text") return screen;
+    entry.composerReading = "draft";
+    throw new InputLineRefusalError(line.rows);
+  }
+
+  private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
+    this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
   }
 
   private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
@@ -3080,7 +3144,8 @@ export class ActionExecutor {
     occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
     const { paneId } = payload;
     await this.resizesSettled(entry, paneId);
-    const baseline = await this.promptBaselineOf(entry, paneId);
+    const screen = payload.inputLineCheck === true ? await this.checkInputLine(entry, paneId) : undefined;
+    const baseline = screen === undefined ? await this.promptBaselineOf(entry, paneId) : promptBaseline(screen);
     this.refuseHeldImageDraft(paneId, baseline);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
     const imagePaths = result.attachmentPaths ?? [];
@@ -3211,10 +3276,21 @@ export class ActionExecutor {
     const idle = status === "idle" || status === "done";
     if (!idle && terminalId === undefined) refuse("busy", "the agent is not idle");
     const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
+    const startedAt = this.clock();
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
-    const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
+    const shown = requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read");
     entry.composerReads += 1;
+    if (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true) {
+      // Asked before busy and menu: text in the box is what the operator can clear.
+      const line = readInputLine(shown);
+      this.logInputLineCheck(entry.request.requestId, line.state, this.clock() - startedAt);
+      if (line.state === "text") {
+        entry.composerReading = "draft";
+        throw new InputLineRefusalError(line.rows);
+      }
+    }
+    const reading = readIdleEmptyComposer(shown);
     if (reading !== "ready") {
       refuse(reading, `the composer reads ${reading}`, terminalId === undefined ? undefined : SESSION_COMMAND_SCREEN_REFUSALS.get(reading));
     }
@@ -4251,18 +4327,100 @@ export class ActionExecutor {
     if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
     const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
       this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
-    dispatch(tree === undefined ? undefined : deadlineAtMs);
+    // Until then nobody else may call the end over. A key needs the action's time, and a hard end begun within it has its own limit.
+    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
+      saved.deadlineAtMs);
+    dispatch(tree === undefined ? undefined : latestWriteAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
-    const outcome = await this.endCapturedProcesses(tree.targets, { deadlineAtMs, connectorPid: process.pid });
+    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs);
+  }
+
+  private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
+    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number): Promise<boolean | "endLate"> {
+    const { process: target } = saved;
+    // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
+    if (this.wallClock().getTime() >= deadlineAtMs) {
+      entry.sent = false;
+      return "endLate";
+    }
+    await this.askSwitchClaudeToLeave(entry, saved);
+    const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
+    if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
+    const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
+      entry.sent = false;
+      return lookedAtMs === undefined ? false : "endLate";
+    }
+    const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
+    // It may have left by itself meanwhile.
+    if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
+      return this.endLeftBySwitchClaude(entry, targets.filter(({ pid }) => !outcome.ended.includes(pid)), target.pid);
+    }
     if (outcome.ended.length === 0) {
       entry.sent = false;
       return outcome.late === true ? "endLate" : false;
     }
     if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
-    const unconfirmed = tree.targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
+    const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
+  }
+
+  /** Claude is gone: what it left running is ended, within what the action has left. */
+  private async endLeftBySwitchClaude(entry: PendingAction, targets: readonly WindowsProcessIdentity[], gone: number): Promise<true> {
+    const left = targets.filter(({ pid }) => pid !== gone);
+    if (left.length > 0 && await this.withinCloseReserve(entry, () => this.endCapturedProcesses(left)) === undefined) {
+      this.onDiagnostic("What Claude left running was not ended in time");
+    }
+    return true;
+  }
+
+  /** Ctrl+C twice, as a person leaves an idle Claude; only the process being gone says that it worked. */
+  private async askSwitchClaudeToLeave(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
+    const pressCtrlCForExit = async () => {
+      try {
+        await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+      } catch (error: unknown) {
+        this.onDiagnostic("Could not ask Claude to leave", safeErrorName(error));
+      }
+    };
+    await pressCtrlCForExit();
+    // Both waits leave the action what a hard end needs.
+    const hint = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_HINT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    let hinted = false;
+    while (this.processAlive(target.pid) && !(hinted = await this.showsExitHint(entry, home.paneId, hint)) && !hint.expired()) {
+      await this.waitForLaunchPoll(hint);
+    }
+    // Without the hint a second key could reach whatever holds the pane by now.
+    if (!hinted || !this.processAlive(target.pid)) return;
+    await pressCtrlCForExit();
+    const gone = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+  }
+
+  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
+        "pane_read", deadline, { readOnly: true });
+      return /again to exit/iu.test(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read Claude's exit hint", safeErrorName(error));
+      return false;
+    }
+  }
+
+  /** When a look that showed this Claude idle and empty was begun, as a leaving one also reads; else undefined. */
+  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch): Promise<number | undefined> {
+    try {
+      // The screen is as old as the request for it, however late the answer comes.
+      const lookedAtMs = this.wallClock().getTime();
+      await this.requireSwitchIdleAndEmpty(entry, saved);
+      return this.admit(entry).kind === "ok" ? lookedAtMs : undefined;
+    } catch (error: unknown) {
+      this.onDiagnostic("Claude did not leave", error instanceof ActionRefusalError ? error.message : safeErrorName(error));
+      return undefined;
+    }
   }
 
   private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
@@ -5279,8 +5437,9 @@ export class ActionExecutor {
   private async checkLocalResumePane(entry: PendingAction, local: PlacedResume): Promise<void> {
     let cwd: unknown;
     const terminal = await this.readPaneTerminalId(entry, local.paneId, pane => { cwd = pane.cwd; });
+    const named = local.readyLine === undefined ? (path: string) => path : withoutClosingSeparator;
     const directory = (path: string) => this.platform === "win32" && local.duringUpgrade === true
-      ? win32.resolve(path).toLowerCase() : this.platform === "win32" ? win32.normalize(path).toLowerCase() : normalize(path);
+      ? win32.resolve(path).toLowerCase() : this.platform === "win32" ? win32.normalize(named(path)).toLowerCase() : normalize(path);
     const absolute = this.platform !== "win32" || local.duringUpgrade !== true || typeof cwd === "string" && win32.isAbsolute(cwd);
     if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || directory(cwd) !== directory(local.cwd)) {
       throw new ActionRefusalError("not-authorized", "Resume pane changed.");
@@ -5293,13 +5452,12 @@ export class ActionExecutor {
    * is left as it was.
    */
   private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
-    if (local.readyLine === undefined) return;
-    await this.awaitReadyLine(entry, local.readyLine);
+    if (local.readyLine === undefined || await this.awaitReadyLine(entry, local.readyLine) === "unproved") return;
     await this.clearPaneLine(entry, local);
     await this.awaitReadyLine(entry, local.readyLine);
   }
 
-  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<void> {
+  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<"ready" | "unproved"> {
     // A slow prompt hook runs again after each Ctrl+C, so the wait has all of the start's time but the agent's own.
     const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
     let state = await readyLine();
@@ -5307,7 +5465,8 @@ export class ActionExecutor {
       await this.waitForLaunchPoll(deadline);
       state = await readyLine();
     }
-    if (state !== "ready") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+    if (state !== "ready" && state !== "unproved") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+    return state;
   }
 
   /**
@@ -7780,7 +7939,7 @@ export class ActionExecutor {
         entry.startFailureDetail = loggableId(`HerdrDaemonResponseError:${error.daemonError.code}`);
       } else entry.startInternalFailure ??= redactedStartFailure(error);
     }
-    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError) && !entry.sent) {
+    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError || error instanceof InputLineRefusalError) && !entry.sent) {
       this.settle(entry, {
         type: "connector.action.reply", requestId: entry.request.requestId, action: entry.request.action,
         outcome: "refused", reason: error.reason,

@@ -129,6 +129,7 @@ import {
   sendKeysForStartingAgent,
   namedSend,
   sendPromptForAgent,
+  clearLineForAgent,
   sendPromptForStartingAgent,
 } from "./agentSend.ts";
 import type { TerminalDataSource } from "../../features/send/index.ts";
@@ -336,6 +337,7 @@ function createAgentSurfaceProps({
     question: questionFor(agent),
     sends: sends ?? [],
     sendStore: sendTransport.store,
+    onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
       return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
