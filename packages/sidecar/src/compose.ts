@@ -49,6 +49,7 @@ import { updateCommands } from "./update-command.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
+import { directorInboxWake } from "./director-inbox-wake.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -2158,6 +2159,15 @@ async function composeStartedSidecar(
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
   });
+  const inboxWake = directorInboxWake({
+    inbox, asks, feed: consumer,
+    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    authority: machineAuthority, leases, input: inputHandler,
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    sendLimitMs: config.input.deliveryTimeoutMilliseconds,
+    timer: options.fenceReadinessTimer, diagnostics,
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2184,6 +2194,7 @@ async function composeStartedSidecar(
         stopReviewStamps();
         laneFinishedNotices.close();
         reviewLine?.close();
+        inboxWake.close();
         startupAsks.current?.close();
         failedSwitchAsks.current?.close();
         reportPrompts.close();
