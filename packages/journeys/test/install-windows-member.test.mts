@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { joinArtifactReady, memberCleanup, memberCommandEnvironment, memberKeyPaths, memberLifecycle, memberUninstallReceipt, memberVerify, requireWindowsMemberHandoff, runWindowsMemberBootstrap, verifyWindowsMemberReinstall,
   waitForJoinArtifact, WINDOWS_MEMBER_FINISH_CEILING_MS, windowsMemberFailure, workerFailureText, writeWindowsMemberHandoff } from "../support/install-windows-member.mts";
 
@@ -44,6 +46,52 @@ void test("a Windows guest gets the newest Claude Code before its stand-in model
   assert.deepEqual(JSON.parse((await guest.text(".claude.json"))!), { installMethod: "native", hasCompletedOnboarding: true });
   assert.equal((JSON.parse((await guest.text(".claude/settings.json"))!) as { env: Record<string, string> }).env.ANTHROPIC_AUTH_TOKEN, STAND_IN_TOKEN);
   assert.equal(await guest.text(".claude/.credentials.json"), "saved sign-in");
+});
+
+void test("the Windows member's preflight installs Claude Code before its stand-in model, and is not ready without it", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "windows-member-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const identity = { account: "GUEST\\tester", computer: "guest-member", session: 1, runnerId: 123, accountSid: "S-1-5-21-100-1001" };
+  await writeFile(join(directory, ".runner"), JSON.stringify({ agentId: identity.runnerId }));
+  await writeFile(join(directory, "member.json"), JSON.stringify({ ...identity, machineName: identity.computer, agents: ["codex"] }));
+  const preload = `
+    import childProcess from "node:child_process";
+    import os from "node:os";
+    import { EventEmitter } from "node:events";
+    import { existsSync } from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { PassThrough } from "node:stream";
+    const home = ${JSON.stringify(directory)}, identity = ${JSON.stringify(identity)};
+    Object.defineProperty(process, "platform", { value: "win32" });
+    os.homedir = () => home;
+    os.hostname = () => identity.computer;
+    childProcess.spawn = (program, args) => {
+      const line = [program, ...args].join(" ");
+      let output = "", code = 0;
+      if (line.includes("PID eq")) output = '"node.exe","1","Console","1","1 K"';
+      else if (line.includes("IMAGENAME eq")) output = '"explorer.exe","2","Console","1","1 K"';
+      else if (line.includes("/user")) output = '"' + identity.account + '","' + identity.accountSid + '"';
+      else if (line.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
+      else if (line.includes("| iex")) { console.log("install after stand-in: " + existsSync(home + "/.claude/settings.json")); code = Number(process.env.FIXTURE_INSTALL_EXIT); }
+      else if (line.includes("Get-Command claude")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
+      else if (!/gh --version|\\/groups|SetEnvironmentVariable|codex login/.test(line)) throw new Error("Unexpected fixture command");
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      queueMicrotask(() => { child.stdout.end(output); child.stderr.end(); setImmediate(() => child.emit("close", code, null)); });
+      return child;
+    };
+    syncBuiltinESMExports();
+  `;
+  for (const [exit, output] of [["1", undefined], ["0", "ready=true\n"]] as const) {
+    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL("../support/install-windows-member.mts", import.meta.url)), "preflight"], {
+      encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, LOCALAPPDATA: directory, COMPUTERNAME: identity.computer, RUNNER_TEMP: directory,
+        RUNNER_WORKSPACE: join(directory, "work", "repository"), GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, `output-${exit}`),
+        GITHUB_PATH: join(directory, "path"), CAIRN_MEMBER_MACHINE: identity.computer, CAIRN_WINDOWS_MEMBER_INPUT: join(directory, "member.json"), FIXTURE_INSTALL_EXIT: exit },
+    });
+    assert.match(result.stdout, /^install after stand-in: false$/mu, result.stderr);
+    const outputs = await readFile(join(directory, `output-${exit}`), "utf8").catch(() => undefined);
+    if (output !== undefined) assert.equal(outputs, output, result.stderr);
+    else { assert.doesNotMatch(outputs ?? "", /^ready=true$/mu); assert.match(await readFile(join(directory, "summary"), "utf8"), /Claude Code install failed in the guest: exit 1/u); }
+  }
 });
 
 void test("a Windows guest never goes on with an old Claude Code", async context => {

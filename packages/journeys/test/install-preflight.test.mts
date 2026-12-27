@@ -160,7 +160,9 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
       } else if (source.includes("GetFolderPath")) output = join(home, "profile.ps1");
       else if (source.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: process.env.FIXTURE_RUNNING ? ["cairn-fixture"] : [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
       else if (source.includes("uninstall --yes")) output = process.env.FIXTURE_UNINSTALL_FAILED ? "Unconfirmed uninstall\\nHarness exit code: 0" : "Cairn uninstall completed.\\nHarness exit code: 0";
-      else if (!source.includes("codex login")) throw new Error("Unexpected PowerShell fixture command");
+      else if (source.includes("| iex")) console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")));
+      else if (source.includes("Get-Command claude")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
+      else if (!source.includes("codex login") && !source.includes("SetEnvironmentVariable")) throw new Error("Unexpected PowerShell fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       const close = () => { child.stdout.end(output); child.stderr.end(); child.emit("close", defender && output === "fixture-query-error" ? 1 : 0, null); };
       if (privateFile) {
@@ -179,7 +181,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
     const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, driver, stage], {
       encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ...inheritedModuleCachePath(process.env), FIXTURE_HOME: directory,
         LOCALAPPDATA: directory, RUNNER_WORKSPACE: directory, RUNNER_NAME: "fixture", GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1",
-        GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, "output"), CAIRN_WINDOWS_REPLICA_INPUT: inputs,
+        GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, "output"), GITHUB_PATH: join(directory, "path"), CAIRN_WINDOWS_REPLICA_INPUT: inputs,
         CAIRN_REPLICA_ACCESS_FILE: join(directory, ".config/cairn-replica-access/fixture"), CAIRN_REPLICA_ACCESS_TOKEN_ID: tokenId,
         RUNNER_TEMP: directory, ...overrides },
     });
@@ -279,12 +281,16 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
       assert.match(rejected.stderr, /WINDOWS_RECEIPT_IDENTITY/u);
     }
   });
+  const printed: string[] = [];
   for (const stage of ["preflight", "inventory", "save"]) {
     const result = run(stage, receiptEnv);
+    printed.push(result.stdout);
     assert.equal(result.status, 0, `${stage}: ${result.stderr}`);
-    if (stage === "save") assert.match(result.stdout, /Claude status after stand-in: true/u);
-    else assert.doesNotMatch(result.stdout, /Claude status after stand-in/u);
   }
+  const [preflight, inventory, save] = printed as [string, string, string];
+  assert.match(save, /Claude status after stand-in: true/u);
+  assert.doesNotMatch(preflight + inventory, /Claude status after stand-in/u);
+  assert.match(inventory, /Claude Code install after stand-in: false\nClaude Code in a new shell: \S+claude\.exe, 2\.1\.340/u);
   assert.deepEqual(JSON.parse(await readFile(join(receiptFolder, "machine-ready.json"), "utf8")), { ...machine, stage: "machine-ready", outcome: "passed" });
   assert.match(await readFile(join(directory, "cairn-evidence-staging-1-1", "defender.txt"), "utf8"), /1\.451\.2\.0/u);
   const wrongAttempt = run("uninstall", { GITHUB_RUN_ATTEMPT: "2", CAIRN_WINDOWS_INSTALL_ATTEMPT: "1" });
