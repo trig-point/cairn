@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { machineUpdateOutcome, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateOutcome, type MachineUpdateRun, isFailureOver, updateOffered } from "@cairn/contract";
 import { create } from "zustand";
 import type { MachineFeed } from "./model.ts";
 
@@ -34,9 +34,7 @@ export type UpdatableMachine = Readonly<{
 
 /** What one machine offers now. The host alone decides, and names why there is no Update. */
 export function updateOffer(feed: UpdatableMachine | undefined, run: MachineUpdateRun | undefined): "run" | "copy" | undefined {
-  if (feed?.updateCommand === undefined || feed.updateBlocked === "updating") return undefined;
-  // This page's own list can be ahead of the machine's status.
-  if (run !== undefined && machineUpdateOutcome(run) === "unfinished") return undefined;
+  if (feed === undefined || !updateOffered(feed, run)) return undefined;
   return feed.feed === "live" && feed.updateBlocked === undefined && feed.actionCapabilities?.includes("terminal.run") === true ? "run" : "copy";
 }
 
@@ -72,11 +70,6 @@ export const useSeenUpdates = create<Readonly<{ seen: Seen; see: (nodeId: string
 /** A finished update reads "Updated" only where it was seen going, so a new browser does not list every old one. */
 export function isUpdateShown(run: MachineUpdateRun, seenRunId: string | undefined): boolean {
   return machineUpdateOutcome(run) !== "updated" || seenRunId === run.id;
-}
-
-/** A failure goes once the host has no update for its machine, as after an update by the copied command. */
-export function isFailureOver(run: MachineUpdateRun, feed: UpdatableMachine | undefined): boolean {
-  return machineUpdateOutcome(run) === "failed" && feed?.updateCommand === undefined;
 }
 
 /** The machines whose line says how an update stands. */

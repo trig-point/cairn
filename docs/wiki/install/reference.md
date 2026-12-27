@@ -664,7 +664,8 @@ tasks off, puts everything back and registers the tasks as they were at the save
 was off at the save stays off. Its last line names what is not started and prints the command that starts Cairn.
 
 If it stops halfway, also through a restart of Windows, Cairn stays off: run the same restore again. It goes on where it
-stopped.
+stopped. If it stopped after the tasks were registered, they can start Cairn when you sign in. All your data is back by
+then, but the `cairn` commands may still be the newer ones, so run the restore again here too.
 
 If somebody changed a file or installed a release after it stopped, the next run changes nothing, names what changed
 and prints the way on: the same command with `--replace-changed`. That puts the saved files back and keeps each
