@@ -282,7 +282,7 @@ Each machine records the host you chose in `host-record.json` in Cairn's state f
 (the `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set). The newest entry decides. A machine starts as host
 only if that entry names it.
 
-If the sidecar log says `Stopped: <machine> answers as host`, your public address reached another machine
+If the sidecar log says `Stopped: <machine> answers as host (number 4)`, your public address reached another machine
 whose record is at least as new as this one's. This machine no longer runs as host or writes to the corpus, and
 a restart doesn't clear that.
 
@@ -293,18 +293,20 @@ machine's tunnel your connector address uses. This is your decision, so make the
   Cairn and add it again as a member.
 - **This machine is right.**
   1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
-  2. On this machine, look at the last `host` entry in `host-record.json`. If its `outcome` is `open` or `started`,
-     change it to `went-back`.
-  3. Add an entry at the end of `entries`. Its `number` is one higher than the number in `host-fault.json` and than
-     every `host` number in the file. `at` is the current UTC time. `machine` and `previousMachine` are node IDs:
-     each machine's is `daemon.nodeId` in its Cairn config.
+  2. On this machine, open `host-record.json`. If the last `host` entry has the `outcome` `open` or `started`, change it
+     to `went-back`.
+  3. Add an entry at the end of `entries`. For its `number`, take the highest number for this role, from the message or
+     from the file, and add one. `at` is the current UTC time. `machine` and `previousMachine` are node IDs: each
+     machine's is `daemon.nodeId` in its Cairn config.
 
      ```json
      { "role": "host", "number": 5, "machine": "this-machine", "previousMachine": "other-machine",
        "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
      ```
 
-  4. Run `cairn role-move end`. It removes what is left of an unfinished move. If it says `No move is running.`, go on.
+  4. Run `cairn role-move end`, which removes what is left of an unfinished move. `No move is running.` is fine too. If
+     it says `Can't end it` and names the other role, settle that role first with its own section:
+     [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
 
   The sidecar starts at its next retry: within about 10 seconds on macOS and a minute on Windows. If a Windows
   machine has been stopped for more than 16 hours, sign out and back in. The old `host-fault.json` no longer
@@ -324,11 +326,13 @@ model gateway: no move can start: laptop knows mini for gateways (number 5); thi
 restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them:
 
 1. Find out which machine runs the gateways now. In this example it is `mini`.
-2. On the host, look at the last `gateways` entry in `host-record.json`, which is in Cairn's state folder (the `cairn`
-   folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set). If its `outcome` is `open` or `started`,
-   change it to `went-back`.
-3. Add an entry at the end of `entries`. Its `number` is one higher than the number in the message and than every
-   `gateways` number in the file. `at` is the current UTC time. `machine` is the node ID of the machine from step 1.
+2. If this host has gateways of its own and step 1 names another machine, run `cairn model-gateway stop` on the host.
+   Otherwise two machines use the same accounts.
+3. On the host, open `host-record.json` in Cairn's state folder (the `cairn` folder in `.local/state` under `~`, or
+   `XDG_STATE_HOME/cairn` if set). If the last `gateways` entry has the `outcome` `open` or `started`, change it to
+   `went-back`.
+4. Add an entry at the end of `entries`. For its `number`, take the highest number for this role, from the message or
+   from the file, and add one. `at` is the current UTC time. `machine` is the node ID of the machine from step 1.
    `previousMachine` is the machine that the message names for this host's record, or `null` if it says `has no entry`.
 
    ```json
@@ -336,27 +340,31 @@ restored from an old copy. The host refuses to move the gateways until you tell 
      "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
    ```
 
-4. On the host, run `cairn role-move end`. It removes what is left of an unfinished move. If it says
-   `No move is running.`, go on.
-5. On the host, name the machine from step 1 in the host's settings:
+5. Run `cairn role-move end`, which removes what is left of an unfinished move. `No move is running.` is fine too. If
+   it says `Can't end it` and names the other role, settle that role first with its own section:
+   [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
+6. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
+   `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if set). Note the address in `connector.modelGateway.relayUrl`
+   without `wss://`: that is the relay hostname. The host's own copy can be too old.
+7. On the host, run this with the machine from step 1. The host node is `daemon.nodeId` in the host's `config.json`. The
+   install keeps the other settings. If it asks for agent kinds, choose the ones the fleet has.
 
    ```text
    cairn install --role host --node-id <host node> --model-gateway-machine <machine from step 1> --relay-hostname <relay hostname> --overwrite
    ```
 
-   The host node and the relay hostname are `daemon.nodeId` and `tunnel.relayHostname` in the host's Cairn config. The
-   install keeps the other settings.
-6. Restart the computer.
+8. Restart the computer.
+9. If you stopped gateways in step 2, run `cairn model-gateway stop` again, now and after every later restart: they
+   start with the computer.
+10. Wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder. On
+    Windows, look for the same lines in the two files.
 
-To check, wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder:
+    ```text
+    grep "model gateway:" sidecar.log connector.log
+    ```
 
-```text
-grep "model gateway:" sidecar.log connector.log
-```
-
-The last line from `connector.log` says `now using mini (number 6)`. Old `no move can start` lines stay in
-`sidecar.log`. If moves were still refused, a new one would say `this host's record has mini (number 6)`. On Windows,
-look for the same lines in the two files.
+    The last line with `now using` contains `now using mini (number 6)`. Old `no move can start` lines stay in
+    `sidecar.log`. If moves were still refused, a new one would contain `this host's record has mini (number 6)`.
 
 If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
 instead. `cairn revoke` refuses the host and the machine that the host's settings name for the gateways.

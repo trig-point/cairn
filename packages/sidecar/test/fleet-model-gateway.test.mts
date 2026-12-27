@@ -481,6 +481,9 @@ void test("a host behind its members says so once, and again after a restart wit
           (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
       }
       await waitForUplinkCondition(() => count(5) > 0, "the host takes a higher number from a heartbeat");
+      // A number for the other role makes the host check again, with the same refusal.
+      await leg.exchange({ type: "connector.heartbeat", nonce: "three", sentAtMilliseconds: 1, roles: [...roles(5), { role: "host", number: 1, machine: "host-node" }] },
+        (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "three");
     } finally { await first.close(); }
     assert.deepEqual([count(4), count(5)], [1, 1]);
     assert.equal(await readMoveRefusal("gateways", statePath), refusal(5));
