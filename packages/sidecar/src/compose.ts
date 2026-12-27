@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
+import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
@@ -2086,6 +2087,7 @@ async function composeStartedSidecar(
     sidecar = await startSidecar(config.sidecar, {
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
+      hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,

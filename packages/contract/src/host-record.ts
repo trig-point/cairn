@@ -66,7 +66,7 @@ async function absent(path: string): Promise<boolean> {
   }
 }
 
-async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
+export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
   if (await absent(path)) return undefined;
   let cause: unknown = "not a private file";
   const folder = dirname(path);
