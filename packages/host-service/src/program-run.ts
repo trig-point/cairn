@@ -27,15 +27,19 @@ export type ProgramRunOptions = Readonly<{
 type Direction = "on" | "back" | "again";
 const text = (error: unknown): string => (error instanceof Error ? error.message : String(error)) || "unknown error";
 
-/** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
-export async function continueProgramRun({ run, steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
+async function readStartedRun(run: string, steps: readonly ProgramStep[], environment: ConfigEnvironment): Promise<ProgramRun> {
   const reading = await readProgramRun(run, environment);
   if (reading.kind === "none") throw new Error(`No ${run} run was started.`);
   if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
-  let journal = reading.run;
+  const known = reading.run.steps.map(({ name }) => name).join(", ");
+  if (reading.run.end === null && known !== steps.map(({ name }) => name).join(", ")) throw new Error(`${reading.run.id} was started with other steps: ${known}.`);
+  return reading.run;
+}
+
+/** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
+export async function continueProgramRun({ run, steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
+  let journal = await readStartedRun(run, steps, environment);
   if (journal.end !== null) return journal.end;
-  const known = journal.steps.map(({ name }) => name).join(", ");
-  if (known !== steps.map(({ name }) => name).join(", ")) throw new Error(`${journal.id} was started with other steps: ${known}.`);
 
   async function save(change: Partial<ProgramRun>): Promise<void> {
     const next = { ...journal, ...change };
