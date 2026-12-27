@@ -205,6 +205,7 @@ function ComposerDraftsPage(): React.JSX.Element {
   const [sendStore] = useState(() => new SendStateStore());
   const sentFromA = useRef<string[]>([]);
   const answerCancel = useRef<(reply: CancelReply) => void>(() => undefined);
+  const [cancelAsked, setCancelAsked] = useState(false);
   const [takenBack] = useState(() => () => sendStore.receivePage({ nodeId: agentA.machine, sessionId: agentA.sessionId ?? "",
     items: [{ kind: "you", itemId: "taken-back", revision: 1, recordedAt: "2026-12-27T10:00:00.000Z", text: "taken back", clip: { clipped: false }, abandoned: false, canceled: true, sends: sentFromA.current }] }));
   const source = useFixtureSource(snapshot);
@@ -237,9 +238,14 @@ function ComposerDraftsPage(): React.JSX.Element {
           <button onClick={() => waitingFromA().slice(-1).forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's newest send</button>
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.markRequestUnknown(requestId, "connection lost"))} type="button">Lose A's sends</button>
           <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
-          <button onClick={() => answerCancel.current({ cancel: "canceled" })} type="button">Answer the Cancel</button>
-          <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
-          <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
+          {/* Only once a Cancel is out: the other cases' phone layouts have no room for them. */}
+          {cancelAsked ? (
+            <>
+              <button onClick={() => answerCancel.current({ cancel: "canceled" })} type="button">Answer the Cancel</button>
+              <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
+              <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
+            </>
+          ) : null}
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.receive({ type: "error", requestId, code: "operator-session-required",
             message: "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: Input line has text",
             inputLine: { rows: ["half a draft"] } }))} type="button">Hold back A's send over line text</button>
@@ -267,7 +273,10 @@ function ComposerDraftsPage(): React.JSX.Element {
             // The first press finds other rows, the second fails, the third empties the line.
             onCancelWaiting={(sendIds) => {
               // A real send is answered by hand; the made-up ones at once.
-              if (sendIds[0]?.startsWith("fixture-") === true) return new Promise((resolve) => { answerCancel.current = resolve; });
+              if (sendIds[0]?.startsWith("fixture-") === true) {
+                setCancelAsked(true);
+                return new Promise((resolve) => { answerCancel.current = resolve; });
+              }
               return Promise.resolve(sendIds.length > 1 ? { cancel: "canceled" } : { cancel: "refused" });
             }}
             onClearLine={(rows) => {
