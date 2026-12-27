@@ -8,6 +8,7 @@ import { createLaunchdServiceManager, createWindowsTaskServiceManager } from "@c
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import { applyServicePlan, HostServiceFailure, markApplicationPending, planService, verifyPlannedAntigravity, type InstallRecord, type ServicePlan } from "../src/host-install-record.ts";
 import { herdrConsentRefusal } from "../src/install-herdr-lanes.ts";
+import { ownedDefinitions } from "../src/uninstall-services.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 
@@ -109,6 +110,28 @@ void test("final paired verification keeps the Herdr invocation proved before re
   reloaded = true;
   await verifyPlannedAntigravity(manager, [plan], record);
   assert.equal(saved.antigravityInvocation, currentInvocation);
+});
+
+void test("a Mac whose start folder is gone stays Cairn's: the connector is replaced, Herdr only started, and both can be removed", async () => {
+  const digest = "a".repeat(64);
+  const renderer = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: "/fixture/agents" });
+  const outcomes = [];
+  for (const [label, restartHerdr, home] of [["cairn.connector", false, "/fixture"], ["cairn.herdr", false, "/fixture"], ["cairn.herdr", true, "/fixture"], ["cairn.connector", false, "/elsewhere"]] as const) {
+    const target = { kind: "launchd", label } as const;
+    const spec: ServicePlan["spec"] = { target, program: "/fixture/node", arguments: ["/fixture/bin.js"], workingDirectory: "/fixture", environment: { HOME: "/fixture" }, agentCommands: [], run: { kind: "always" } };
+    const rendered = await renderer.render(spec);
+    assert.ok(rendered.status === "rendered");
+    const start = `${home}/.local/state/cairn/services/${label}/current/${label.replace(".", "-")}`;
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${label}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/>`
+      + `<key>ProgramArguments</key><array><string>${start}</string></array></dict></plist>\n`;
+    const inspection: ServiceInspection = { status: "present", name: label, definitions: [{ path: rendered.definitions[0]!.path, text }], loaded: true, running: true, pid: 2101, loadedProgram: start };
+    const saved = { target, recorded: rendered.definitions, pending: null, adopted: false, appliedDigest: digest };
+    const record: InstallRecord = { version: 1, services: { [label]: saved }, pendingRestarts: [], tunnelDigest: null };
+    const problems: string[] = [];
+    const plan = await planService(renderer, spec, digest, record, false, problems, inspection, restartHerdr);
+    outcomes.push([plan?.operation, problems.length, ownedDefinitions(saved, undefined, inspection) === inspection.definitions]);
+  }
+  assert.deepEqual(outcomes, [["replace", 0, true], ["start", 0, true], ["replace", 0, true], [undefined, 1, false]]);
 });
 
 void test("an unverified pair replaces an unchanged service but refuses a kept-winner connector", async () => {

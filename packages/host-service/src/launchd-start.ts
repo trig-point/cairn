@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFi
 import { basename, dirname, join } from "node:path";
 import { resolveFleetStatePath } from "@cairn/contract/config";
 import { trustedPath } from "./antigravity-service.ts";
+import type { ServiceDefinition } from "./service.ts";
 import type { ServiceToolRunner } from "./command-policy.ts";
 import { escapeXml, launchdProgramArguments, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 import { serviceProgramArguments } from "./service-log.ts";
@@ -19,12 +20,15 @@ const startFile = (root: string) => basename(root).replaceAll(".", "-");
 /** Where one service's start folders are, the fixed program launchd starts, and the service file that names it. */
 export type LaunchdStart = Readonly<{ root: string; program: string; file: string }>;
 
-/** `definition` is the full job; the service file keeps only what launchd itself needs, so no build changes it. */
-export function launchdStart(label: string, definition: string): LaunchdStart {
+/**
+ * `definition` is the full job; the service file keeps only what launchd itself needs, so no build changes it.
+ * A system service passes its `account`: launchd runs a system job that names none as root.
+ */
+export function launchdStart(label: string, definition: string, account?: string): LaunchdStart {
   const plist = readLaunchdPlist(definition);
-  const environment = textEntries(plist?.get("EnvironmentVariables"));
-  const state = dirname(resolveFleetStatePath(undefined, Object.fromEntries(environment)));
-  const root = join(state, SERVICES_FOLDER, label);
+  const user = plist?.get("UserName");
+  if (account !== undefined && (user?.kind !== "string" || user.value !== account)) throw new Error(`The system service ${label} must name the Cairn account`);
+  const root = startRoot(label, definition);
   const program = join(root, LINK, startFile(root));
   const entries = SERVICE_FILE_KEYS.flatMap(key => {
     const value = plist?.get(key);
@@ -34,18 +38,36 @@ export function launchdStart(label: string, definition: string): LaunchdStart {
   return { root, program, file: `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${entries.join("")}</dict></plist>\n` };
 }
 
+function startRoot(label: string, definition: string): string {
+  const named = launchdProgramArguments(definition)?.[0];
+  if (isStartProgram(named, label)) return dirname(dirname(named));
+  const environment = textEntries(readLaunchdPlist(definition)?.get("EnvironmentVariables"));
+  return join(dirname(resolveFleetStatePath(undefined, Object.fromEntries(environment))), SERVICES_FOLDER, label);
+}
+
 export function isStartProgram(program: string | undefined, label: string): program is string {
   return program?.endsWith(`/${SERVICES_FOLDER}/${label}/${LINK}/${startFile(label)}`) === true;
 }
 
 export type InstalledStart = Readonly<{ definition: string; root: string; folder: string }>;
 
-/** The job behind a service file that names a start program; undefined when the file itself holds the whole job. */
+/** The job behind a service file that names a start program; undefined when the file holds the whole job, or nothing is behind it. */
 export async function readInstalledStart(serviceFile: string, label: string): Promise<InstalledStart | undefined> {
   const program = launchdProgramArguments(serviceFile)?.[0];
   if (!isStartProgram(program, label)) return undefined;
   const link = dirname(program);
-  return { definition: await readFile(join(link, DEFINITION_FILE), "utf8"), root: dirname(link), folder: await readlink(link) };
+  try { return { definition: await readFile(join(link, DEFINITION_FILE), "utf8"), root: dirname(link), folder: await readlink(link) }; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** Whether `live` is the service file of the recorded job and its start folder is gone: with the folder there, `live` is the whole job. */
+export function launchdStartMissing(label: string, recorded: readonly ServiceDefinition[] | null, live: readonly ServiceDefinition[]): boolean {
+  const [job, file] = [recorded?.[0], live[0]];
+  return recorded?.length === 1 && live.length === 1 && job!.path === file!.path && isStartProgram(launchdProgramArguments(file!.text)?.[0], label)
+    && launchdStart(label, job!.text).file === file!.text;
 }
 
 export function startFolderName(definition: string): string {

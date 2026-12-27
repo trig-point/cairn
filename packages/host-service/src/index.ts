@@ -38,6 +38,7 @@ export type { LaunchdServiceOptions, ToolRun, ToolRunner } from "./launchd.ts";
 export { createLaunchdServiceManager, launchdDaemonRestartInvocation, launchdServiceEnvironment, LAUNCHD_SYSTEM_PATH, SERVICE_ENVIRONMENT_KEYS } from "./launchd.ts";
 export { LAUNCH_DAEMONS_DIRECTORY, type LaunchdStartChoice } from "./launchd-daemon.ts";
 export { connectorAgentKinds, keepAgentWinners, launchdPathStillServes, launchdPriorAgents, launchdRecordedEnvironment, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
+export { launchdStartMissing } from "./launchd-start.ts";
 export { launchdPlistDifferences, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 export { resolveDarwinExecutable } from "./darwin-executable.ts";
 export { programPastLaunchShim } from "./agent-launch-shim.ts";

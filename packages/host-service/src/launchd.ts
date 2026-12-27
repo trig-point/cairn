@@ -8,8 +8,8 @@ import { CONNECTOR_SUPERVISOR_EXECUTABLES } from "@cairn/contract/config";
 import { agentCliRefusal } from "./agent-cli-refusal.ts";
 import { launchdAgentDirectories, resolveAgentCliInLoginShell, resolveServiceAgentCli, servicePathDirectories, type AgentCliLookup, type AgentCliResolver } from "./agent-cli-lookup.ts";
 import { keepAgentWinners, launchdRecordedEnvironment } from "./launchd-agent-winners.ts";
-import { launchdLaunchCommand, launchdPlistDifferences, escapeXml } from "./launchd-plist.ts";
-import { isStartProgram, launchdStart, moveStartLink, pruneStartFolders, readInstalledStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
+import { launchdLaunchCommand, launchdPlistDifferences, launchdProgramArguments, escapeXml } from "./launchd-plist.ts";
+import { isStartProgram, launchdStart, launchdStartMissing, moveStartLink, pruneStartFolders, readInstalledStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
 import { createLaunchdDaemon, launchdRemovalCommand, SYSTEM_LAUNCHCTL, UPDATE_NEEDS_SUDO, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY, antigravityPathProblem, antigravityRenderEvidence, definitionHasAntigravity, readAntigravityPaths,
   matchAcceptedDefinitions, revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
@@ -201,6 +201,7 @@ export async function launchdDaemonRestartInvocation(label: string, options: Lau
   if (actual.status !== "present" || !actual.loaded || actual.definitions[0]?.path !== system.definitionPath(label)) {
     throw new Error(`${label} LaunchDaemon is unloaded. Rerun cairn install to start it.`);
   }
+  if (isStartProgram(launchdProgramArguments(actual.definitions[0].text)?.[0], label)) throw new Error(`The start program of ${label} is gone. Rerun cairn install.`);
   if (actual.pid === undefined) throw new Error(`${label} is not running yet. launchd is about to start it.`);
   const running = await readProcess(options.runTool ?? runToolProcess, actual.pid);
   if (running?.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(actual.pid)} of ${label} belongs to another account.`);
@@ -528,7 +529,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       const { environment, pair } = asRecorded === undefined ? await keptPathReading(spec, identified) : { environment: identified, pair: undefined };
       const plist = renderPlist(name, spec, environment, identity);
       const linked = options.boot?.labels.includes(name) === true && spec.run.kind === "always";
-      return { label: name, definitionPath: definitionPathFor(name), plist, environment, ...(linked ? { start: launchdStart(name, plist) } : {}),
+      return { label: name, definitionPath: definitionPathFor(name), plist, environment, ...(linked ? { start: launchdStart(name, plist, daemon?.username()) } : {}),
         ...(pair === undefined ? {} : { pair }), ...(agentWinners === undefined ? {} : { agentWinners }) };
     } catch (error) { return refused(name, "invalid-spec", errorText(error)); }
   }
@@ -560,7 +561,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   /** Whether installing `definition` leaves the service file as it is, so an update only moves the link. */
   async function keepsServiceFile(label: string, definition: string): Promise<boolean> {
-    return await readServiceFile(label) === launchdStart(label, definition).file && await isLoaded(label);
+    const file = await readServiceFile(label);
+    return file === launchdStart(label, definition).file && await readInstalledStart(file, label) !== undefined && await isLoaded(label);
   }
 
   const printJob = (name: string, signal: AbortSignal) => runTool(launchctl, ["print", `${domain()}/${name}`], signal);
@@ -922,7 +924,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   /** Without a result the service file has to change, and may. */
   async function replaceLinkOrAuthorize(job: PreparedJob, previous: string | undefined,
     { migration, wasLoaded }: Readonly<{ migration: boolean; wasLoaded: boolean }>, hooks: LinkHooks): Promise<ServiceResult | undefined> {
-    if (job.start !== undefined && previous !== undefined && !migration && wasLoaded && installedAs.get(previous)?.file === job.start.file) return replaceBehindLink(job, previous, hooks);
+    const installed = previous === undefined ? undefined : installedAs.get(previous);
+    if (previous !== undefined && !migration && wasLoaded && installed?.start !== undefined && installed.file === job.start?.file) return replaceBehindLink(job, previous, hooks);
     const denied = await daemon?.authorize(migration ? undefined : UPDATE_NEEDS_SUDO);
     return denied === undefined ? undefined : refused(job.label, "replacement-blocked", denied);
   }
@@ -1078,13 +1081,19 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (typeof existing === "object") return failed(name, existing);
       if (existing === undefined) return refused(name, "not-registered", `${name} is not registered; use register`);
       // Planning calls a plutil reformat of the expected plist the same definition, so start must too.
-      if (expected.length !== 1 || expected[0]!.path !== path
-        || (expected[0]!.text !== existing && launchdPlistDifferences(expected[0]!.text, existing)?.length !== 0)) {
+      const missing = launchdStartMissing(name, expected, [{ path, text: existing }]);
+      if (!missing && (expected.length !== 1 || expected[0]!.path !== path
+        || (expected[0]!.text !== existing && launchdPlistDifferences(expected[0]!.text, existing)?.length !== 0))) {
         return failed(name, { step: "ownership", message: `${path} differs from the expected definition` });
       }
       try {
         const job = await readJob(name, teardownDeadline());
         if (job.loaded && job.path !== path) return failed(name, { step: "ownership", message: `${name} is loaded from ${job.path}, expected ${path}` });
+        // The running process goes on: only the folder launchd starts from next time was gone.
+        if (missing) {
+          const { root } = launchdStart(name, existing);
+          await moveStartLink(root, await writeStartFolder(root, expected[0]!.text, runTool));
+        }
         if (job.loaded && job.running) return { outcome: "started", name, definitionPath: path, alreadyRunning: true };
         const denied = await daemon?.authorize();
         if (denied !== undefined) return refused(name, "replacement-blocked", denied);

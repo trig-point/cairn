@@ -36,6 +36,7 @@ import {
   type ToolRun,
 } from "../src/index.ts";
 import { runToolProcess } from "../src/launchd.ts";
+import { launchdStart } from "../src/launchd-start.ts";
 
 const LABEL = "test.cairn.host-service";
 const USER_ID = 501;
@@ -336,6 +337,69 @@ for (const [kind, key] of bothKinds) {
     assert.equal(jobs.get(key)!.pid, now.pid);
   });
 }
+
+for (const [kind, key] of bothKinds) {
+  void test(`a ${kind} whose start folder is gone is repaired by a rerun`, { skip: process.platform === "win32" }, async context => {
+    const { root, jobs, connector, manager, path, launchd, bootOptions, allowSudo } = await installedConnector(context, kind === "LaunchDaemon");
+    const file = await readFile(path, "utf8");
+    await rm(join(root, ".local", "state", "cairn", "services"), { recursive: true });
+    const broken = await manager.inspect(connector.target);
+    assert.ok(broken.status === "present" && broken.running, JSON.stringify(broken));
+    const next = nextBuild(connector);
+    const rerun = () => manager.replace(next, undefined, { expectedDefinitions: broken.definitions });
+    if (kind === "LaunchDaemon") {
+      launchd.calls.length = 0;
+      const refused = await rerun();
+      assert.ok(refused.outcome === "refused" && "message" in refused && refused.message === "Run sudo -v in this terminal, then run the update again.", JSON.stringify(refused));
+      assert.deepEqual(launchd.calls.filter(([, verb]) => verb === "bootout"), []);
+      await assert.rejects(launchdDaemonRestartInvocation("cairn.connector", bootOptions()), /start program of cairn\.connector is gone/u);
+      allowSudo();
+    }
+    const result = await rerun();
+    assert.equal(result.outcome, "replaced", JSON.stringify(result));
+    assert.equal(await readFile(path, "utf8"), file);
+    assert.ok(jobBehind(path).includes("/opt/cairn-next/packages/connector/dist/bin.js"));
+    assert.ok(jobs.get(key)?.pid !== undefined);
+  });
+
+  void test(`a ${kind} whose start folder is gone can be removed`, { skip: process.platform === "win32" }, async context => {
+    const { root, jobs, connector, manager, path, allowSudo } = await installedConnector(context, kind === "LaunchDaemon");
+    const services = join(root, ".local", "state", "cairn", "services");
+    await rm(join(services, "cairn.connector", "current"));
+    const broken = await manager.inspect(connector.target);
+    assert.ok(broken.status === "present", JSON.stringify(broken));
+    allowSudo();
+    const result = await manager.remove(connector.target, broken.definitions);
+    assert.equal(result.outcome, "removed", JSON.stringify(result));
+    assert.equal(existsSync(path), false);
+    assert.equal(existsSync(join(services, "cairn.connector")), false);
+    assert.equal(jobs.has(key), false);
+  });
+}
+
+void test("starting Herdr puts its missing start folder back and leaves its process alone", { skip: process.platform === "win32" }, async context => {
+  const { root, manager, job, jobs, launchd } = await bootServices(context);
+  const herdr = job("cairn.herdr");
+  assert.equal((await manager().register(herdr)).outcome, "registered");
+  const recorded = await manager().inspect(herdr.target);
+  assert.ok(recorded.status === "present");
+  const { pid } = jobs.get(`gui/${USER_ID}/cairn.herdr`)!;
+  await rm(join(root, ".local", "state", "cairn", "services"), { recursive: true });
+  launchd.calls.length = 0;
+  const started = await manager().start(herdr.target, recorded.definitions);
+  assert.ok(started.outcome === "started" && started.alreadyRunning === true, JSON.stringify(started));
+  assert.deepEqual(await manager().inspect(herdr.target), recorded);
+  assert.equal(jobs.get(`gui/${USER_ID}/cairn.herdr`)?.pid, pid);
+  assert.deepEqual(launchd.calls.filter(([, verb]) => ["bootout", "bootstrap", "kickstart"].includes(verb!)), []);
+});
+
+void test("a system service file that does not name the Cairn account is never built", { skip: process.platform === "win32" }, () => {
+  const job = (user: string) => `<plist version="1.0"><dict><key>Label</key><string>cairn.connector</string>${user}<key>EnvironmentVariables</key><dict><key>HOME</key><string>/fixture</string></dict></dict></plist>`;
+  for (const user of ["", "<key>UserName</key><string>root</string>"]) {
+    assert.throws(() => launchdStart("cairn.connector", job(user), "operator"), /must name the Cairn account/u);
+  }
+  assert.ok(launchdStart("cairn.connector", job("<key>UserName</key><string>operator</string>"), "operator").file.includes("<key>UserName</key><string>operator</string>"));
+});
 
 void test("an old daemon changes over once with sudo and refuses first without it", { skip: process.platform === "win32" }, async context => {
   const { manager, job, jobs, directory, oldForm, denySudo, allowSudo } = await bootServices(context);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { AgentWinner, ServiceApplyOptions, ServiceDefinition, ServiceInspectionOptions, ServiceInspection, ServiceManager, ServiceResult, ServiceSpec } from "@cairn/host-service";
-import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
+import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, launchdStartMissing, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS } from "@cairn/contract/config-values";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS, MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
@@ -287,6 +287,7 @@ function recordedServiceChanges(name: string, saved: OwnershipRecord | undefined
   // launchd can keep running an executable the plist on disk no longer names, even one that matches the record.
   if (loadedProgram !== undefined && loadedProgram !== launched?.[0]) return undefined;
   if (savedServiceOwnsDefinitions(saved, live)) return [];
+  if (launchdStartMissing(name, saved.pending, live) || launchdStartMissing(name, saved.recorded, live)) return ["start program"];
   const sameInstall = RESERVED_SERVICE_NAME.test(name) && launched !== undefined
     && [saved.recorded, saved.pending].some(definitions => definitions !== null && recordedLaunchCommand(definitions, kind)?.join("\0") === launched.join("\0"));
   return sameInstall ? changedParts(saved.recorded ?? saved.pending!, live) : undefined;
@@ -374,14 +375,18 @@ function withRecordedHerdrPath(spec: ServiceSpec, record: InstallRecord): Servic
 async function keptHerdrPlan(manager: ServiceManager, spec: ServiceSpec, rendered: Extract<Awaited<ReturnType<ServiceManager["render"]>>, { status: "rendered" }>,
   inspection: ServiceInspection, changes: ServicePlan["changed"], record: InstallRecord, restartHerdr: boolean): Promise<Omit<ServicePlan, "adopted"> | undefined> {
   // An empty change list means the live definition is owned and is what the record holds.
-  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label) || inspection.status !== "present" || changes?.length !== 0) return undefined;
+  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label) || inspection.status !== "present") return undefined;
   const name = serviceName(spec.target);
-  const saved = record.services[name]!;
-  const definitions = saved.recorded;
+  const saved = record.services[name];
+  const definitions = saved?.recorded ?? null;
+  const missing = launchdStartMissing(name, definitions, inspection.definitions);
+  if (saved === undefined || (!missing && changes?.length !== 0)) return undefined;
   if (definitions?.length !== 1 || saved.appliedDigest === null || record.pendingRestarts.includes(name)
-    || !sameDefinitions(definitions, inspection.definitions)) return undefined;
+    || (!missing && !sameDefinitions(definitions, inspection.definitions))) return undefined;
   const environment = launchdRecordedEnvironment(definitions[0]!.text);
   if (environment === undefined) return undefined;
+  // A start puts the folder back and leaves a running Herdr, with its terminals, alone.
+  if (missing) return restartHerdr || (!inspection.running && environment.antigravityPaths !== undefined) ? undefined : { spec, definitions, digest: saved.appliedDigest, operation: "start" };
   const added = !sameDefinitions(definitions, rendered.definitions);
   if (added && (restartHerdr || !await onlyAdds(manager, spec, environment, rendered, definitions[0]!.text, record))) return undefined;
   const paths = environment.antigravityPaths;
