@@ -435,8 +435,8 @@ cases.push(suite.test("the way that a stopped restore names over changed files e
       lines.length = 0;
       assert.equal(await restoreHostState(saved, folder), 1, String(when));
       assert.equal(lines.at(-1), `To put the saved files back and keep the changed ones beside them, run: cairn host-state restore "${folder}" --replace-changed`);
-      // The way itself can stop too.
-      assert.equal(await restoreHostState(stopping(each, 4, false).host, folder, true), 1);
+      // The way itself can stop too, also at its first change.
+      assert.equal(await restoreHostState(stopping(each, when % 2 === 0 ? 1 : 4, false).host, folder, true), 1);
       lines.length = 0;
     }
     assert.equal(await restoreHostState(saved, folder), 0, `${String(when)}: ${lines.join("\n")}`);

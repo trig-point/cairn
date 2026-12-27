@@ -190,7 +190,7 @@ void test("after a failed host update went back, the next release installs its c
   const published = () => Object.fromEntries([...fs.readdirSync(commands).map(name => join(commands, name)), join(runtime.tools, "launcher.json"), join(runtime.tools, "checkout.json")].map(path => [path, readFileSync(path, "utf8")]));
   const before = published(), lines: string[] = [], set = join(temporary(), "saved set");
   const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
-  const host = { system: undefined, output, machine: { nodeId: "host-a", computer: "computer-a" },
+  const host = { system: undefined, program: "cairn", output, machine: { nodeId: "host-a", computer: "computer-a" },
     paths: { fleetStatePath: join(runtime.home, "state", "fleet-revocation.json"), roots: { launcher: dirname(runtime.tools), commands } } };
   mkdirSync(join(runtime.home, "state"));
   assert.equal(await saveHostState(host, set), 0, lines.join("\n"));

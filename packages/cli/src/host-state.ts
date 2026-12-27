@@ -488,7 +488,7 @@ const otherRelease = (set: SavedSet, plan: Plan, system: HostSystem | undefined)
 async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan): Promise<Plan> {
   const now = await planRestore(set, folder, host, earlier);
   const byPath = (one: Plan["back"], other: Plan["back"]): Plan["back"] => [...new Map([...one, ...other].map((file) => [file.live, file])).values()];
-  const back = byPath(earlier.back, now.back), extra = byPath(earlier.extra, now.extra), kept: Record<string, string> = {}, lines = [...earlier.lines];
+  const back = byPath(earlier.back, now.back), extra = byPath(earlier.extra, now.extra), kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
   const replaced = new Set([...back, ...extra].map(({ live }) => live));
   if (otherRelease(set, earlier, host.system)) lines.push("The current release was changed since. The saved one is back.");
   // A file that the first run did not know came since.
@@ -500,10 +500,11 @@ async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan
     }
     let count = 1;
     while (existsSync(`${live}.changed-${String(count)}`)) count += 1;
-    kept[live] = `${live}.changed-${String(count)}`;
-    lines.push(`${live} was changed since. It is kept as ${kept[live]}`);
+    const own = `${live}.changed-${String(count)}`;
+    kept.set(live, own);
+    lines.push(`${live} was changed since. It is kept as ${own}`);
   }
-  return { ...now, back, extra, inPlace: byPath(earlier.inPlace, now.inPlace), lines, kept: { ...earlier.kept, ...kept }, step: "begun" };
+  return { ...now, back, extra, inPlace: byPath(earlier.inPlace, now.inPlace), lines, kept: Object.fromEntries(kept), step: "begun" };
 }
 
 /** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
@@ -521,15 +522,27 @@ async function savePlan(folder: string, plan: Plan): Promise<Plan> {
 const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher" || entry.root === "commands";
 const planned = (files: Plan["back"]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
 
+/** A file that somebody changed goes to its `own` name once; what is there afterwards is this restore's. */
+async function moveAside(live: string, own: string | undefined, renamer: Renamer): Promise<void> {
+  for (const side of ["", ...SIDE_SUFFIXES].filter((each) => existsSync(live + each))) {
+    await renamer.renameTemporaryDocument(live + side, own === undefined || existsSync(own + side) ? live + side + ORIGINAL_SUFFIX : own + side);
+  }
+}
+
+async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void> {
+  const variables = await readVariables(system);
+  for (const [name, value] of Object.entries(set.variables)) {
+    if (variables[name] !== value) await system.variable(name, value === null ? { action: "delete" } : { action: "set", value });
+  }
+  if (set.release !== null && system.readRelease() !== set.release) await system.switchRelease(set.release);
+}
+
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   for (const file of back) await stage(file, folder);
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
-    for (const side of ["", ...SIDE_SUFFIXES].filter((each) => existsSync(file.live + each))) {
-      const own = plan.kept?.[file.live];
-      await renamer.renameTemporaryDocument(file.live + side, own === undefined || existsSync(own + side) ? file.live + side + ORIGINAL_SUFFIX : own + side);
-    }
+    await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
   for (const { live, saved } of plan.inPlace) {
@@ -537,13 +550,7 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
     const source = new DatabaseSync(join(folder, saved), { readOnly: true });
     try { await backup(source, live); } finally { source.close(); }
   }
-  if (system !== undefined) {
-    const variables = await readVariables(system);
-    for (const [name, value] of Object.entries(set.variables)) {
-      if (variables[name] !== value) await system.variable(name, value === null ? { action: "delete" } : { action: "set", value });
-    }
-    if (set.release !== null && system.readRelease() !== set.release) await system.switchRelease(set.release);
-  }
+  if (system !== undefined) await putSettingsBack(set, system);
   for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
 }
 
@@ -553,7 +560,7 @@ async function putCommandsBack(plan: Plan, folder: string, { output, renamer = n
   const isLast = ({ live }: StateFile): number => Number(basename(live) === "cairn.mjs");
   for (const file of [...extra, ...back].sort((one, other) => isLast(one) - isLast(other))) {
     const own = plan.kept?.[file.live];
-    if (own !== undefined && !existsSync(own) && existsSync(file.live)) copyFileSync(file.live, own);
+    if (own !== undefined && !existsSync(own) && existsSync(file.live)) linkSync(file.live, own);
     if (back.includes(file)) {
       await stage(file, folder);
       await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
