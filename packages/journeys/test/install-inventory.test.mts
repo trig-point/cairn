@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cairnProcesses, changedOwnedFiles, keychainInventory, launchdInventory, macRunning, plantOwnedFiles, scheduledTaskInventory, unnamedKeys, windowsRunning } from "../support/install-inventory.mts";
+import { cairnKeyPaths, cairnProcesses, changedOwnedFiles, keychainInventory, launchdInventory, macRunning, plantOwnedFiles, scheduledTaskInventory, unnamedKeys, windowsRunning } from "../support/install-inventory.mts";
 
 void test("nothing-running names a Cairn task, service and process and passes the harness's own processes", async () => {
   const listing = (tasks: unknown[], processes: unknown[], services = ["Spooler"]) => JSON.stringify({ tasks, services, processes });
@@ -39,6 +39,28 @@ void test("owned-files-unchanged names a changed or missing planted file and pas
   await writeFile(profile, "export EDITOR=vim\n# install check 123-1: uninstall must keep this line\n");
   assert.deepEqual(await changedOwnedFiles(planted), [`Planted file changed: ${join(home, ".ssh/install-check-123-1")}`,
     `Planted file missing: ${join(home, "install-check-corpus-123-1/_inbox/draft.md")}`, `Profile line 2 missing or changed: ${profile}`]);
+});
+
+void test("a leftover under the second name is found and named, and a name inside a longer word is not", async () => {
+  const listing = (task: string, service: string, command: string) => JSON.stringify({ tasks: [{ path: "\\", name: task }], services: [service], processes: [{ pid: 40, ppid: 4, command }] });
+  const tool = "C:\\Local\\Tidewaiter\\tools\\herdr.exe", cleaner = "cmd.exe /d /c tidewaiter-uninstall-1234.cmd";
+  assert.deepEqual(windowsRunning(listing("tidewaiter-connector", "TidewaiterRelay", tool), "C:\\Local", [9]),
+    ["Tidewaiter task still registered: \\tidewaiter-connector", "Tidewaiter Windows service still present: TidewaiterRelay", `Tidewaiter process still running: 40 ${tool}`]);
+  assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", cleaner), "C:\\Local", [9]), [`Tidewaiter process still running: 40 ${cleaner}`]);
+  for (const name of ["cairn", "tidewaiter"]) assert.deepEqual(windowsRunning(listing(`my${name}er`, `my${name}er`, `C:\\Local\\my${name}er\\app.exe`), "C:\\Local", [9]), []);
+
+  const mac = (program: string) => Promise.resolve(program.endsWith("launchctl") ? "PID\tStatus\tLabel\n-\t0\ttidewaiter.herdr\n-\t0\tcom.example.mytidewaiterer\n"
+    : "  7 1 /srv/replica/.local/share/tidewaiter/tools/herdr server\n  8 1 /srv/replica/.local/bin/tidewaiter status\n  9 1 /srv/replica/.local/bin/tidewaiterd\n  10 1 /srv/replica/.local/bin/cairnfield\n");
+  assert.deepEqual(await macRunning("/srv/replica", mac), ["Tidewaiter service still loaded: tidewaiter.herdr",
+    "Tidewaiter process still running: 7 /srv/replica/.local/share/tidewaiter/tools/herdr server", "Tidewaiter process still running: 8 /srv/replica/.local/bin/tidewaiter status"]);
+
+  const record = (service: string) => `keychain: "synthetic.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n    "svce"<blob>="${service}"\n`;
+  assert.match(keychainInventory(record("tidewaiter-test"))[0]!, /^tidewaiter-test:/u);
+  assert.deepEqual(["mytidewaiterer", "Cairngorm"].flatMap(service => keychainInventory(record(service))), []);
+
+  const key = cairnKeyPaths("/state", "/home", "node").find(path => path.endsWith("tidewaiter-node-corpus"));
+  assert.equal(key, join("/state", "tidewaiter", "keys", "tidewaiter-node-corpus"));
+  assert.deepEqual(unnamedKeys([key], [], ""), [`Tidewaiter key left and not named: ${key}`]);
 });
 
 void test("native inventories reject malformed output and retain Cairn records", () => {
