@@ -26,7 +26,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import type {
   DaemonInputPort,
-  InputAdmissionValidator,
+  InputAdmissionValidator, CancelReceipt,
   InputAdmissionVerdict,
   InputTimer,
 } from "./index.ts";
@@ -156,14 +156,21 @@ export class RemoteInputPort implements DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void | string | InputLineRows> {
+  ): Promise<void | string | InputLineRows | CancelReceipt> {
     const { sessionId } = admission.inputAdmission;
     const payload = { paneId, keys: [...keys],
       ...(admission.guardedStop ? { stopSessionId: sessionId } : {}),
       ...(admission.clearLineRows === undefined ? {} : {
         clearLine: { sessionId, rows: admission.clearLineRows }, expectedTerminalId: admission.expectedTerminalId,
+      }),
+      ...(admission.cancelSendIds === undefined ? {} : {
+        cancelWaiting: { sessionId, sendIds: admission.cancelSendIds }, expectedTerminalId: admission.expectedTerminalId,
       }) };
     const result = await this.#dispatch(nodeId, paneId, "pane.keys", payload, admission);
+    if (admission.cancelSendIds !== undefined) {
+      const { cancel, inputLine } = (result ?? {}) as Partial<CancelReceipt>;
+      return cancel === undefined ? undefined : { cancel, ...(inputLine === undefined ? {} : { inputLine }) };
+    }
     if (admission.clearLineRows !== undefined) return (result as { inputLine?: InputLineRows } | undefined)?.inputLine;
     return admission.guardedStop && typeof result === "object" && result !== null && "stopNotice" in result
       && typeof result.stopNotice === "string" ? result.stopNotice : undefined;

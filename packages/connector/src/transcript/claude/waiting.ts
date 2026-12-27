@@ -2,6 +2,9 @@ import { parsePromptSenderHeaders } from "@cairn/contract";
 
 /** One message still in Claude's queue: the id of an operator's own send, or undefined for anything else. */
 export type WaitingEntry = Readonly<{ content: string; sendId: string | undefined }>;
+/** One entry a `popAll` took back, and when the record says so. */
+export type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
+export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[] }>;
 
 function operatorSendId(content: string): string | undefined {
   if (!content.startsWith("[cairn-sender: operator ")) return undefined;
@@ -15,11 +18,12 @@ function operatorSendId(content: string): string | undefined {
  * took out, less task notifications, which Up leaves in the queue. A line that cannot be read may have
  * queued anything, so it counts as something foreign.
  */
-export function waitingEntries(record: string): readonly WaitingEntry[] {
+export function claudeQueue(record: string): ClaudeQueue {
   const waiting: WaitingEntry[] = [];
+  const popped: PoppedEntry[] = [];
   for (const line of record.split("\n")) {
     if (!line.includes('"queue-operation"')) continue;
-    let entry: Readonly<{ type?: unknown; operation?: unknown; content?: unknown }>;
+    let entry: Readonly<{ type?: unknown; operation?: unknown; content?: unknown; timestamp?: unknown }>;
     try {
       entry = JSON.parse(line) as typeof entry;
     } catch {
@@ -34,7 +38,8 @@ export function waitingEntries(record: string): readonly WaitingEntry[] {
       // A dequeue names nothing and takes the oldest; the others name what they took.
       const index = content === undefined ? 0 : waiting.findIndex((candidate) => candidate.content === content);
       if (index >= 0) waiting.splice(index, 1);
+      if (entry.operation === "popAll") popped.push({ sendId: operatorSendId(content ?? ""), at: Date.parse(String(entry.timestamp)) });
     }
   }
-  return waiting.filter((entry) => !entry.content.startsWith("<task-notification>"));
+  return { waiting: waiting.filter((entry) => !entry.content.startsWith("<task-notification>")), popped };
 }

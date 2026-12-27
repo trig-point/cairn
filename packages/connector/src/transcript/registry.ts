@@ -84,6 +84,8 @@ export type TranscriptItemReadRequest = Readonly<{
 export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: number }>;
 
 export interface TranscriptReader {
+  /** Present only for a kind whose record proves a take-back. */
+  readQueue?(sessionId: string): Promise<import("./claude/waiting.ts").ClaudeQueue | undefined>;
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;
   readItem?(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput>;
 }

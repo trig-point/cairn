@@ -63,6 +63,7 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
+import { claudeQueue, type ClaudeQueue } from "./waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
 import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
 
@@ -495,6 +496,9 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   toolResultsFileSystem?: ClaudeToolResultsFileSystem;
 }>;
 
+/** A message waits at most one turn, so its entry is among the newest records. */
+const QUEUE_SCAN_RECORDS = 2_000;
+
 export class ClaudeTranscriptReader implements TranscriptReader {
   private readonly options: ClaudeTranscriptReaderOptions;
   private readonly sessions = new Map<string, SessionState>();
@@ -546,6 +550,20 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       return page;
     });
+  }
+
+  /** What the session's queue holds now, by its newest records; undefined when the file cannot be read. */
+  public async readQueue(sessionId: string): Promise<ClaudeQueue | undefined> {
+    try {
+      const { records } = await readClaudeSessionBackwards({
+        claudeHome: this.options.claudeHome, sessionId, limit: QUEUE_SCAN_RECORDS,
+        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+      });
+      return claudeQueue(records.toSorted((first, second) => first.startOffset - second.startOffset).map((record) => record.raw).join("\n"));
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`claude transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
   }
 
   /**

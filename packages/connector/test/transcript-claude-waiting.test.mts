@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { waitingEntries } from "../src/transcript/claude/waiting.ts";
+import { claudeQueue } from "../src/transcript/claude/waiting.ts";
 
 const queued = (operation: string, content?: string): string =>
   JSON.stringify({ type: "queue-operation", operation, timestamp: "2026-12-27T09:55:00.000Z", sessionId: "session", ...(content === undefined ? {} : { content }) });
@@ -16,7 +16,7 @@ void test("only an operator's own send counts as his among what waits", () => {
     `${own(FIRST)}\n${own(SECOND)}`,
   ];
   const record = [queued("enqueue", own(FIRST)), ...foreign.map((content) => queued("enqueue", content)), '{"type":"queue-operation", cut'].join("\n");
-  assert.deepEqual(waitingEntries(record).map((entry) => entry.sendId), [FIRST, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(claudeQueue(record).waiting.map((entry) => entry.sendId), [FIRST, undefined, undefined, undefined, undefined]);
 });
 
 void test("what Claude took out of its queue no longer waits", () => {
@@ -24,6 +24,7 @@ void test("what Claude took out of its queue no longer waits", () => {
     queued("enqueue", "<task-notification>\n<task-id>b87</task-id>"), queued("enqueue", "typed first"), queued("enqueue", own(FIRST)), queued("enqueue", own(SECOND)),
     queued("dequeue"), queued("enqueue", "<task-notification>\n<task-id>b88</task-id>"), queued("remove", own(SECOND)), queued("dequeue"),
   ];
-  assert.deepEqual(waitingEntries(record.join("\n")).map((entry) => entry.sendId), [FIRST]);
-  assert.deepEqual(waitingEntries([...record, queued("popAll", own(FIRST))].join("\n")), []);
+  assert.deepEqual(claudeQueue(record.join("\n")).waiting.map((entry) => entry.sendId), [FIRST]);
+  const taken = claudeQueue([...record, queued("popAll", own(FIRST))].join("\n"));
+  assert.deepEqual(taken, { waiting: [], popped: [{ sendId: FIRST, at: Date.parse("2026-12-27T09:55:00.000Z") }] });
 });
