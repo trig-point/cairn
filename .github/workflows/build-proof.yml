@@ -41,6 +41,6 @@ jobs:
       - name: Prove the newest build that passed
         env:
           GH_TOKEN: ${{ github.token }}
-          CAIRN_INSTALL_RUNS_TOKEN: ${{ secrets.CAIRN_INSTALL_RUNS_TOKEN }}
+          TIDEWAITER_INSTALL_RUNS_TOKEN: ${{ secrets.TIDEWAITER_INSTALL_RUNS_TOKEN }}
           BUILD_COMMIT: ${{ inputs.commit }}
         run: node scripts/build-proof.mts --commit "$BUILD_COMMIT"
