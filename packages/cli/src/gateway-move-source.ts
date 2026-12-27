@@ -206,7 +206,7 @@ function settingsThatStay(container: Inspected, image: InspectedImage, kind: Mod
   const { HostConfig: host, Config: config, Mounts: mounts } = container;
   const found: string[] = UNSET_SETTINGS.filter((name) => !unset(host[name]));
   const gemini = kind === "gemini";
-  if (host["ShmSize"] !== undefined && host["ShmSize"] !== DOCKER_SHM_BYTES) found.push("ShmSize");
+  if (!same(host["ShmSize"] ?? DOCKER_SHM_BYTES, DOCKER_SHM_BYTES)) found.push("ShmSize");
   if (!same(host["CapDrop"] ?? [], gemini ? ["ALL"] : [])) found.push("CapDrop");
   if (!same(host["SecurityOpt"] ?? [], gemini ? ["no-new-privileges"] : [])) found.push("SecurityOpt");
   if (host.LogConfig.Type !== (gemini ? "none" : logDriver) || !unset(host.LogConfig.Config)) found.push("LogConfig");
