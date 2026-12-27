@@ -6,7 +6,7 @@ import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import { gatewayCeiling, hasLocalGateway, installCeiling } from "./setup-restart-ceiling.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
-import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH } from "./model-gateway-record.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import { OLD_HERDR_NOT_RESTARTED } from "./member-install-services.ts";
 import type { InstallOutcome } from "./install-types.ts";
@@ -61,7 +61,7 @@ export function setupMemberSteps(options: {
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "member";
   const print = (line: string) => {
     // Setup names its own next step for accounts.
-    if (!line.includes(ADD_ACCOUNTS_WITH)) options.print(line);
+    if (!line.includes(ADD_ACCOUNTS_WITH) && !line.startsWith(ADD_GEMINI_KEY_WITH)) options.print(line);
     if (line.startsWith("cairn admit ")) options.print("Run the admit line on the host.");
   };
   const runInstall = async (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal): Promise<InstallOutcome> => {
