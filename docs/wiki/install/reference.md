@@ -71,7 +71,7 @@ To change a saved choice, omit this flag.
 
 ## Bootstrap commit selector
 
-To install another public build, give both the base and `--ref`:
+To install another public build, give `--ref`; `--downloads` is optional:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url> --ref <full-commit-SHA>

@@ -1,0 +1,56 @@
+import { z } from "zod";
+
+/** The screen of one move: what it reads and sends. Browser-safe; the plan file is in host-move.ts. */
+export const MOVE_PATH = "/move";
+export const MOVE_VIEW_API_PATH = "/cairn/move";
+export const MOVE_YES_API_PATH = "/cairn/move/yes";
+
+const lineSchema = z.string().trim().min(1).max(200);
+const machineSchema = z.strictObject({ nodeId: lineSchema, name: lineSchema });
+const agentSchema = z.strictObject({
+  name: lineSchema,
+  machine: lineSchema,
+  kind: z.enum(["lane", "orchestrator"]),
+  ends: z.boolean(),
+  busy: z.boolean(),
+  /** Null when the machine couldn't be asked. */
+  unsavedFiles: z.int().nonnegative().nullable(),
+});
+
+export const movePlanSchema = z.strictObject({
+  role: z.enum(["host", "gateways"]),
+  from: machineSchema,
+  to: machineSchema,
+  moves: z.array(lineSchema).min(1),
+  away: z.strictObject({ minutes: z.int().positive(), measuredAt: z.iso.datetime() }),
+  copyCheckedAt: z.iso.datetime(),
+  modelCalls: z.enum(["go-on", "stop"]),
+  agents: z.array(agentSchema),
+  /** What the move deletes before it starts. */
+  leftovers: z.array(lineSchema),
+  wayBack: lineSchema,
+  /** After a power cut, the new machine goes on only once somebody signs in to Windows. */
+  waitsForWindowsSignIn: z.boolean(),
+  madeAt: z.iso.datetime(),
+}).refine(({ from, to }) => from.nodeId !== to.nodeId, "a move needs two machines");
+export type MovePlan = z.infer<typeof movePlanSchema>;
+
+export const moveViewSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over"]) }),
+  /** The time left is relative, so a phone with a wrong clock shows it right. */
+  z.strictObject({ kind: z.literal("ready"), plan: movePlanSchema, digest: z.string(), validForMilliseconds: z.number().positive(),
+    /** Why the move program refused the yes before this plan. */
+    lastRefusal: z.string().optional() }),
+  z.strictObject({ kind: z.literal("given"), plan: movePlanSchema, at: z.iso.datetime(), programSilent: z.boolean() }),
+]);
+export type MoveView = z.infer<typeof moveViewSchema>;
+
+export const moveYesSchema = z.strictObject({ digest: z.string().min(1) });
+
+/** Why a yes didn't count, with what the screen shows now. */
+export const moveYesRefusalSchema = z.strictObject({
+  refused: z.enum(["changed", "program-silent", "time-over", "already-given"]),
+  view: moveViewSchema,
+});
+export type MoveYesRefusal = z.infer<typeof moveYesRefusalSchema>;
