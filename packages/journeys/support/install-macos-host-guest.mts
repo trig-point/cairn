@@ -365,12 +365,37 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
-export async function macGuestReadiness(config: GuestConfig, folder: string, provision: () => Promise<void>, machine: string,
-  failedCheck?: () => ReadyCheck): Promise<boolean> {
+/** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
+  const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
+    const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
+      (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
+    if (failure !== undefined) throw new Error(`${name} failed in the guest: ${failure}`);
+  };
+  await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
+  // Named by program only: a configured argument may hold a secret.
+  for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
+  // Loaded here because the sweep runs this file before any workspace package is built.
+  const { managedCodexInstall } = await import("./managed-codex.mts");
+  const install = managedCodexInstall(dirname(dirname(config.codex)));
+  await step(`npm install ${install.at(-1)!}`, "npm", install);
+  await pointAgentsAtStandIn(config.home, () => step("Codex sign-in", config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n` }).then(() => true));
+  await step("Login shell check", "/bin/zsh", ["-lc", 'printf "Codex in the login shell: %s, %s\\n" "$(command -v codex)" "$(codex --version)"']);
+}
+
+async function requireGuestDesktop(config: GuestConfig): Promise<void> {
+  if (process.platform !== "darwin") throw new Error("macOS guest required");
+  await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
+}
+
+export async function macGuestReadiness(config: GuestConfig, folder: string, output: number, before: () => Promise<void>, machine: string,
+  failedCheck?: () => ReadyCheck, { desktop = requireGuestDesktop, run = execute } = {}): Promise<boolean> {
+  // A minute before the controller stops waiting, so a hung step can still be reported.
+  const endBy = Date.now() + GUEST_PROVISION_MS - 60_000;
   const ready = await machineReady(machine, async () => {
-    if (process.platform !== "darwin") throw new Error("macOS guest required");
-    await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
-    await provision();
+    await desktop(config);
+    await before();
+    await prepareGuestAgents(config, output, () => Math.max(1, endBy - Date.now()), run);
     const { existingPaths, macRunning } = await import("./install-inventory.mts");
     const leftovers = [...await macRunning(config.home, checked), ...await existingPaths([join(config.home, ".local/bin/cairn")])];
     if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
@@ -1461,11 +1486,9 @@ async function guestTask(taskPath: string): Promise<void> {
     if (!task.environment.CAIRN_INSTALL_RECEIPT_DIR) delete process.env.CAIRN_INSTALL_RECEIPT_DIR;
     await writeFile(task.environment.GITHUB_STEP_SUMMARY!, "", { mode: 0o600 });
     let check: "desktop-session" | "guest-preparation" = "desktop-session";
-    const ready = await macGuestReadiness(config, folder, async () => {
+    const ready = await macGuestReadiness(config, folder, log.fd, () => {
       check = "guest-preparation";
-      await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
-      for (const command of config.provision) if ((await execute(command[0]!, command.slice(1), { output: log.fd })).code !== 0) throw new Error("Guest provisioning failed");
-      await pointAgentsAtStandIn(config.home, async () => (await execute(config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n`, timeoutMs: 60_000 })).code === 0);
+      return Promise.resolve();
     }, "Mac host guest", () => check);
     if (!ready) {
       if (task.environment.CAIRN_MAC_CAPTURE_ID) throw new Error("Mac capture guest was not ready");
