@@ -7,6 +7,7 @@ import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
+import { recordFirstHost } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 
 import {
@@ -280,6 +281,7 @@ async function startLocalPlane(logDirectory: string, show: ShowStep): Promise<Lo
     await writeFile(credentialPath, JSON.stringify({ nodeId, secret: token }), { encoding: "utf8", mode: 0o600 });
 
     const environment = { ...herdr.environment, XDG_CONFIG_HOME: configHome };
+    await recordFirstHost(nodeId, environment);
     show("Starting a sidecar");
     const sidecar = spawn(process.execPath, [resolve(repositoryRoot, "packages/sidecar/dist/bin.js")], { cwd: repositoryRoot, env: environment, stdio: "pipe", windowsHide: true });
     processes.push(sidecar);

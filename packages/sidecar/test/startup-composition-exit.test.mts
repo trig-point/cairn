@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
+import { recordFirstHost } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
@@ -14,8 +15,8 @@ type ChildExit = Readonly<{ code: number | null; signal: NodeJS.Signals | null }
 const PACKAGE = join(import.meta.dirname, "..");
 
 /** Starts the sidecar program in `packageDirectory` on a config whose fleet registry cannot be saved. */
-async function startThatFails(context: TestContext, packageDirectory: string): Promise<Readonly<{ exit: ChildExit; standardError: string }>> {
-  const root = await mkdtemp(join(tmpdir(), "cai2781-startup-"));
+async function startThatFails(context: TestContext, packageDirectory: string, hostNodeId = "host-fixture"): Promise<Readonly<{ exit: ChildExit; standardError: string; fleetFolder: string[] }>> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cai2781-startup-")));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const statePath = join(root, "fleet", "fleet-revocation.json");
   const installConfig = buildInstallConfig({
@@ -46,6 +47,7 @@ async function startThatFails(context: TestContext, packageDirectory: string): P
   };
   await mkdir(join(environment.XDG_CONFIG_HOME, "cairn"), { recursive: true });
   await writeFile(join(environment.XDG_CONFIG_HOME, "cairn", "config.json"), JSON.stringify(config), "utf8");
+  await recordFirstHost(hostNodeId, environment);
   // A directory at the temporary file path fails the startup commit on every platform.
   await mkdir(`${statePath}.next`, { recursive: true });
   await writeFile(join(`${statePath}.next`, "occupied"), "", "utf8");
@@ -72,7 +74,7 @@ async function startThatFails(context: TestContext, packageDirectory: string): P
       // "close", not "exit": only close guarantees stderr has drained.
       child.once("close", (code, signal) => resolve({ code, signal }));
     });
-    return { exit, standardError };
+    return { exit, standardError, fleetFolder: await readdir(dirname(statePath)) };
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
@@ -89,6 +91,14 @@ void test("a fleet composition failure at startup ends the sidecar with a non-ze
   const { exit, standardError } = await startThatFails(context, PACKAGE);
   assert.match(standardError, /FleetCompositionError: the fleet registry could not be loaded: the revocation store refused the commit/u);
   assert.deepEqual(exit, { code: 1, signal: null });
+});
+
+void test("a machine the record does not name as host exits before it opens a store", {
+  timeout: TEST_HANG_CEILING_MILLISECONDS,
+}, async (context) => {
+  const { exit, standardError, fleetFolder } = await startThatFails(context, PACKAGE, "other-host");
+  assert.match(standardError, /NotHostError: other-host is host \(number 1\)\./u);
+  assert.deepEqual([exit, fleetFolder], [{ code: 1, signal: null }, ["fleet-revocation.json.next"]]);
 });
 
 void test("the sidecar program reads the installer address stamped beside its own release", {

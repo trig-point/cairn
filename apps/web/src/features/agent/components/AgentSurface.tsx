@@ -66,6 +66,7 @@ import {
   type SendOutcomeLine,
 } from "../surfaceState.js";
 import { lineageLabel, machineLabel } from "../identityText.js";
+import { markedRole } from "../../../shared/fleet/roleMarks.ts";
 import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
 import { statusWord } from "../../../shared/fleet/statusWord.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
@@ -655,6 +656,7 @@ function SurfaceTopBar({
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
       launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
       launchTitle={launchTitleForRow(agent)}
+      role={markedRole(agent.role)}
       lineage={lineageLabel(agent, machineNames)}
       leaseState={displayedLeaseState.kind}
       commands={commands}
