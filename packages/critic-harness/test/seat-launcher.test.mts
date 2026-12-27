@@ -17,7 +17,7 @@ import { Worker } from "node:worker_threads";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefusal, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { MessageChannel } from "node:worker_threads";
@@ -37,7 +37,7 @@ import { prepareCli, qualifyCli, reviewCliQualification, reviewCodexStore, SeatU
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
-import { createReviewSnapshot, ReviewContextOverflow, snapshotGitEnvironment } from "../src/seat-snapshot.ts";
+import { createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
@@ -753,7 +753,7 @@ else if (args[0] === "exec") {
   assert.match(text, /^Prompt names path: true$/mu);
 });
 
-async function promptEchoSeat(context: TestContext, files: Parameters<typeof checkout>[1]) {
+async function promptEchoSeat(context: TestContext, files: Parameters<typeof checkout>[1], exclusion?: PatchExclusion) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-link-review-")));
   const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
   context.after(() => {
@@ -785,7 +785,7 @@ else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin
   symlinkSync("/usr/bin/git", join(bin, "git"));
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
-  return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture",
+  return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture", ...(exclusion && { exclusion }),
     expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
@@ -824,6 +824,42 @@ void test("a CLI seat input for a checkout without links is unchanged", { skip: 
     "Committed post-image \"plain.txt\":\nreviewed text\n",
     "END BOUNDARY",
   ].join("\n\n"));
+});
+
+void test("a CLI seat is told which files the caller left out and is not told its patch is complete", { skip: process.platform === "win32" }, async context => {
+  const outcome = await promptEchoSeat(context, [["generated.txt", "generated text\n", "100644"], ["plain.txt", "reviewed text\n", "100644"]],
+    { paths: ["generated.txt"], files: ["generated.txt"] });
+  if (outcome.status !== "reviewed") assert.fail(JSON.stringify(outcome));
+  assert.match(outcome.text, /^Files the caller left out of the patch: 1\..*\n"generated\.txt"$/mu);
+  assert.match(outcome.text, /reviewed text/u);
+  assert.doesNotMatch(outcome.text, /generated text/u);
+  assert.doesNotMatch(outcome.text, /complete/u);
+});
+
+void test("the left-out notice names 50 files and counts the rest", () => {
+  const [notice] = excludedNotice(Array.from({ length: 52 }, (_, index) => `file-${index}`));
+  assert.match(notice!, /left out of the patch: 52\..*\n"file-0"\n/u);
+  assert.match(notice!, /"file-49"\nand 2 more$/u);
+});
+
+void test("a left-out file, renamed or not, is in no seat patch and no longer counts against the size check", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-leave-out-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const moved = "moved text\n".repeat(20);
+  const base = checkout(repo, [["old-name.txt", moved, "100644"]]);
+  const head = checkout(repo, [["kept.txt", "kept row\n", "100644"], ["large.txt", "large row\n".repeat(20_000), "100644"],
+    ["new-name.txt", moved, "100644"]], base);
+  const exclusion = { paths: ["large.txt", "new-name.txt", "old-name.txt"], files: ["large.txt", "new-name.txt", "old-name.txt"] };
+  const snapshot = await createReviewSnapshot(repo, scratch, head, base, snapshotGitEnvironment(process.env),
+    Date.now() + 30_000, new AbortController().signal, "git", undefined, undefined, exclusion);
+  assert.deepEqual(snapshot.excluded, exclusion.files);
+  assert.match(snapshot.patch, /kept row/u);
+  assert.doesNotMatch(snapshot.patch, /large|moved text|old-name|new-name/u);
+  assert.deepEqual(snapshot.files.map(file => file.path), ["kept.txt"]);
+  const fit = { repo, head, baseRef: base, prompt: "Review fixture", seats: [{ id: "sonnet", kind: "sonnet" as const }], signal: new AbortController().signal };
+  assert.equal((await findPatchRefusal(fit))?.id, "sonnet");
+  assert.equal(await findPatchRefusal({ ...fit, exclusion }), undefined);
 });
 
 void test("a CLI seat that cannot prepare its inputs names the step and the path", { skip: process.platform === "win32" }, async context => {
@@ -2557,6 +2593,37 @@ void test("launches a pinned seat and isolates credential and route failures", {
     assert.ok(own.status === "config_error", own.status);
     assert.notEqual(own.reason, "Seat stopped");
   });
+});
+
+void test("a gateway seat's request holds no left-out file", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-leave-out-api-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const base = checkout(repo, [["kept.txt", "kept row\n", "100644"]]);
+  const head = checkout(repo, [["kept.txt", "changed row\n", "100644"], ["large.txt", "large row\n", "100644"]], base);
+  const bodies: string[] = [];
+  const server = createServer((request, response) => {
+    void text(request).then(body => {
+      bodies.push(body);
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ model: "model-fixture",
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Review complete" } }],
+        usage: { prompt_tokens: 7, completion_tokens: 2 } }));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const gateway = new URL(`http://127.0.0.1:${address.port}/v1`);
+  const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway",
+    new URL("/v1/chat/completions", gateway), "fixture-only");
+  const result = await launchReviewSeat({ repo, head, baseRef: base, input: { focus: "Review this diff" },
+    provider: "fixture", model: "model-fixture", providerUrls: { gateway }, route: { kind: "gateway", baseUrl: gateway.href, credentialHeaderFile },
+    reasoningEffort: "default", maxCompletionTokens: 2000, exclusion: { paths: ["large.txt"], files: ["large.txt"] } });
+  assert.equal(result.status, "reviewed", JSON.stringify(result));
+  assert.match(bodies[0]!, /changed row/u);
+  assert.doesNotMatch(bodies[0]!, /large row/u);
 });
 
 void test("returns read-only tool results and keeps the seat running after refusals", { skip: unsupportedCredentialPlatform }, async (context) => {

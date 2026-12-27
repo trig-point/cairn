@@ -9,7 +9,7 @@ import { LINEAR_CONNECTIONS_PATH, linearConnectionsResponseSchema, linearWebhook
 import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
+import { CredentialVaultError, takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { LinearConnectionRoutes } from "../src/linear-connections-route.ts";
 import { linearWebhookRoute } from "../src/linear-webhook.ts";
@@ -210,6 +210,42 @@ void test("CAI-5821: Settings refuses a change with 503 until startup has read t
     body: JSON.stringify({ operation: "add", name: "work", workspace: "cairn", key: KEY }),
   });
   assert.deepEqual([response.status, JSON.parse(await response.text()), written, outbound], [503, { error: "Linear connections are still loading" }, [], []]);
+});
+
+/** What a composed host with no tracked project answers the page's read, with the given key store. */
+async function firstPageRead(context: test.TestContext, read: () => Promise<string | undefined>, waitFor: "read" | "failure" | "nothing"): Promise<string> {
+  const directory = mkdtempSync(join(tmpdir(), "linear-connections-first-read-"));
+  const vault: CredentialVault = { label: "Linear", read, takeWriteLock: () => takeVaultWriteLock(directory, "Linear"), write: () => Promise.resolve() };
+  const sidecar = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN] };
+  const failed = Promise.withResolvers<void>();
+  const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath: join(directory, "state.json"), quota: new LinearQuota(() => new Date()), linearVault: vault,
+    diagnostics: (message) => { if (String(message).startsWith("Linear connections from Settings are off")) failed.resolve(); }, schedule: () => () => {} });
+  context.after(async () => {
+    await started.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  if (waitFor === "failure") await failed.promise;
+  while (waitFor === "read" && started.linear!.loading()) await new Promise((resolve) => setImmediate(resolve));
+  const route = createTrackedWorkDispositions(started.access)["tracked-work.page.get"];
+  const sent: { type: string; code?: string }[] = [];
+  if (route.kind === "handler") await route.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) },
+    { operatorAuthenticated: true, send: (message: { type: string; code?: string }) => sent.push(message) } as unknown as Parameters<typeof route.handle>[1]);
+  return sent[0]?.code ?? sent[0]?.type ?? "no answer";
+}
+
+void test("a host whose saved Linear keys cannot be read answers a failed read, not a missing key", async (context) => {
+  const unreadable = () => Promise.reject(new CredentialVaultError("corrupt", "Linear credential store unreadable"));
+  assert.equal(await firstPageRead(context, unreadable, "failure"), "internal");
+});
+
+void test("a host that has not read its saved Linear keys yet answers a failed read, not a missing key", async (context) => {
+  const held = Promise.withResolvers<string | undefined>();
+  context.after(() => held.resolve(undefined));
+  assert.equal(await firstPageRead(context, () => held.promise, "nothing"), "internal");
+});
+
+void test("a host that read its key store and holds no Linear key answers not-configured", async (context) => {
+  assert.equal(await firstPageRead(context, () => Promise.resolve(undefined), "read"), "not-configured");
 });
 
 void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 with its own body", async (context) => {

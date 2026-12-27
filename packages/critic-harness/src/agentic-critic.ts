@@ -7,6 +7,7 @@ import {
 } from "./core/critic.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { runReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
+import { excludedNotice, reviewDiffArgs, type PatchExclusion } from "./seat-snapshot.ts";
 
 export interface CriticDependencies extends CriticCoreDependencies {
   setExitCode(exitCode: number): void;
@@ -29,6 +30,7 @@ export interface CriticDependencyOptions {
   readonly gitCommand?: string;
   readonly baseCommit?: string;
   readonly preparation?: { readonly signal: AbortSignal; readonly gate: SeatProcessGate };
+  readonly exclusion?: PatchExclusion;
 }
 
 async function readDiffOutput(
@@ -81,6 +83,7 @@ export function defaultCriticDependencies(
   const diffMaxBufferBytes = dependencyOptions.diffMaxBufferBytes ?? MAX_DIFF_BUFFER_BYTES;
   const headRef = dependencyOptions.headRef ?? "HEAD";
   const baseCommit = dependencyOptions.baseCommit;
+  const exclusion = dependencyOptions.exclusion;
   return {
     argv: process.argv,
     ...adapters,
@@ -94,16 +97,21 @@ export function defaultCriticDependencies(
     },
     // `baseRef` arrives fully resolved (see core/options.ts). Diff against it verbatim. Prepending
     // a remote here is what let a run silently review the wrong repo's diff (CAI-528).
-    readDiff: async (repoRoot, baseRef) => ({
-      changed: (await readDiffOutput(
+    readDiff: async (repoRoot, baseRef) => {
+      const tail = reviewDiffArgs(`${baseCommit ?? baseRef}...${headRef}`, exclusion?.paths);
+      const changed = (await readDiffOutput(
         repoRoot,
-        ["diff", "--name-only", "--end-of-options", `${baseCommit ?? baseRef}...${headRef}`, "--"],
+        ["diff", "--name-only", ...tail],
         "changed-file list",
         diffMaxBufferBytes,
         dependencyOptions,
-      )).trim(),
-      diff: await readDiffOutput(repoRoot, ["diff", "--end-of-options", `${baseCommit ?? baseRef}...${headRef}`, "--"], "patch", diffMaxBufferBytes, dependencyOptions),
-    }),
+      )).trim();
+      return {
+        // The critic's prompts have no other place for a notice, so it follows the list it qualifies.
+        changed: [changed, ...excludedNotice(exclusion?.files)].join("\n\n"),
+        diff: await readDiffOutput(repoRoot, ["diff", ...tail], "patch", diffMaxBufferBytes, dependencyOptions),
+      };
+    },
     setExitCode: (exitCode) => {
       process.exitCode = exitCode;
     },

@@ -82,6 +82,27 @@ void test("row A: the original terminal on the same session stalls and buries no
   }
 });
 
+void test("row A: a launch without a session, still in its pane, stalls and buries nothing", () => {
+  const fixture = createKillFixture();
+  try {
+    const sessionless = rawAgent("a", { agent_session: null });
+    fixture.source.open(1);
+    fixture.source.list([sessionless]);
+    const target = fixture.consumer.lookupKillTarget(NODE_ID, "terminal-a")!;
+    const settled: unknown[] = [];
+    fixture.consumer.registerPendingKill(NODE_ID, { agentId: "terminal-a", terminalId: target.terminalId, paneId: target.paneId,
+      occurrenceId: target.occurrenceId, sessionId: undefined, generation: target.generation, agentStatus: target.agentStatus }, "member",
+    { onSettled: (settlement) => settled.push(settlement), onCancelled: () => undefined })?.markWriteAttempted();
+    fixture.source.close("socket closed");
+    fixture.source.open(2);
+    fixture.source.list([sessionless]);
+    assert.deepEqual(settled, [{ kind: "stalled", evidence: "post-reset-occupant" }]);
+    assert.deepEqual(departureOccurrences(fixture.published), []);
+  } finally {
+    fixture.close();
+  }
+});
+
 void test("row D: an empty completed roster publishes one departure and no stalled", async () => {
   const { fixture, originalOccurrenceId } = await killThenResetFeed();
   try {

@@ -77,6 +77,15 @@ function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Con
   };
 }
 
+export async function registeredAgents(environment: NodeJS.ProcessEnv): ReturnType<HostSystem["registeredAgents"]> {
+  const found: string[] = [], unread: { agent: string; reason: string }[] = [];
+  for (const agent of ["claude", "codex"] as const) {
+    try { if (await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir())) !== undefined) found.push(agent); }
+    catch (error) { unread.push({ agent, reason: (error as Error).name }); }
+  }
+  return { found, unread };
+}
+
 function windowsSystem({ environment, platform, repositoryRoot, warn }: Context, action: "save" | "restore"): HostSystem | undefined {
   if (platform !== "win32") return undefined;
   const mode = releaseLinkMode({ platform, role: "host", ownRoot: repositoryRoot, localAppData: environment.LOCALAPPDATA });
@@ -112,14 +121,7 @@ function windowsSystem({ environment, platform, repositoryRoot, warn }: Context,
       if (releases === undefined) return "There is no releases folder.";
       try { requireReleaseLinkTarget(releases, release); return undefined; } catch (error) { return (error as Error).message; }
     },
-    async registeredAgents() {
-      const found: string[] = [], unread: string[] = [];
-      for (const agent of ["claude", "codex"] as const) {
-        try { if (await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir())) !== undefined) found.push(agent); }
-        catch (error) { unread.push(`${agent} (${(error as Error).name})`); }
-      }
-      return { found, unread };
-    },
+    registeredAgents: () => registeredAgents(environment),
     async switchRelease(release) { if (releases !== undefined) (await flipReleaseLink(releases, release)).warnings.forEach(warn); },
   };
 }
