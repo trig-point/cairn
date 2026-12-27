@@ -1,7 +1,9 @@
+import { waitingOnRun } from "@cairn/contract";
+
 import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
 import type { AgentRow } from "./types.ts";
 
-/** The word an agent's own row shows in the rail: an open pull request and a lost feed have short words here. */
+/** The word for an agent in the rail: its row, its card and the card's counts all read it here. */
 export function railWord(row: StatusWordRow): StatusWord {
   if (row.feed !== "live") {
     return { word: "stale", tone: "caution", title: "stale: the feed stopped" };
@@ -9,7 +11,10 @@ export function railWord(row: StatusWordRow): StatusWord {
   if (isInReview(row)) {
     return { word: "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
   }
-  return statusWord(row);
+  const read = statusWord(row);
+  return waitingOnRun(read.word === "idle", row.activeRun) === undefined
+    ? read
+    : { word: "waiting on run", tone: read.tone, title: "waiting on run" };
 }
 
 /** An orchestrator's card speaks only of itself: a turn or a shell of its own is "working". */
@@ -22,7 +27,7 @@ export function ownWord(row: StatusWordRow): StatusWord {
   return read;
 }
 
-/** One part of a card's second line. A part with no drop rank is never cut. */
+/** One part of a card's second line. A part with no drop rank never leaves. */
 export interface LinePart {
   readonly key: string;
   readonly text: string;
@@ -36,52 +41,74 @@ const countedWords = ["live", "idle", "in PR", "starting"];
 
 function countedWord(lane: AgentRow): string {
   const word = railWord(lane).word;
-  return word === "working" || word === "background" ? "live" : word;
+  // A run goes on by itself, so a lane waiting on one is live.
+  return word === "working" || word === "background" || word === "waiting on run" ? "live" : word;
+}
+
+function toneOf(word: string): { readonly tone?: StatusTone } {
+  if (word === "question" || word === "stale") return { tone: "caution" };
+  return word === "blocked" ? { tone: "needs-human" } : {};
+}
+
+function counted(words: readonly string[], ordered: readonly string[], keyPrefix = ""): LinePart[] {
+  return ordered.flatMap((word): LinePart[] => {
+    const count = words.filter((other) => other === word).length;
+    return count === 0 ? [] : [{ key: `${keyPrefix}${word}`, text: `${String(count)} ${word}`, ...toneOf(word) }];
+  });
+}
+
+/** An unread screen may hide a blocked lane, so it stays like the states that need the operator. */
+function alwaysStays(word: string): boolean {
+  return leadingWords.includes(word) || word.startsWith("input unknown");
 }
 
 /**
  * The second line of a card with lanes. Each lane counts once, by the word its own row shows.
- * `marks` are what needs the operator and is not a count; `stuck` sits after question and blocked.
- * Cut order: "N lanes:" first, then the counts from the end.
+ * Ahead of "N lanes:" stands what does not speak of the lanes: `marks`, the orchestrators below
+ * that ask or are blocked, and `stuck`. Cut order: "N lanes:" first, then the counts from the end.
  */
 export function laneLineParts(
   below: readonly AgentRow[],
   marks: readonly LinePart[] = [],
   stuck: LinePart | undefined = undefined,
+  orchestratorsBelow: readonly AgentRow[] = [],
 ): readonly LinePart[] {
-  const words = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director")
-    // A lane not yet confirmed after a reconnect may have finished, so it is not counted as live.
-    .filter((lane) => lane.rosterPending !== true || countedWord(lane) !== "live")
-    .map(countedWord);
+  const words = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director").map(countedWord);
   const known = [...leadingWords, ...countedWords];
   const ordered = [...leadingWords, ...countedWords, ...new Set(words.filter((word) => !known.includes(word)))];
-  const counts = ordered.flatMap((word): LinePart[] => {
-    const count = words.filter((other) => other === word).length;
-    if (count === 0) return [];
-    const tone: StatusTone | undefined = word === "question" || word === "stale" ? "caution"
-      : word === "blocked" ? "needs-human" : undefined;
-    return [{ key: word, text: `${String(count)} ${word}`, ...(tone === undefined ? {} : { tone }) }];
-  });
+  const counts = counted(words, ordered);
   const lead = counts.filter((part) => part.key === "question" || part.key === "blocked");
   const rest = counts.filter((part) => !lead.includes(part));
   const prefix: LinePart[] = words.length === 0 ? []
     : [{ key: "lanes", text: `${String(words.length)} ${words.length === 1 ? "lane" : "lanes"}:`, drop: 0 }];
-  const ranked = rest.map((part, index) => leadingWords.includes(part.key) ? part : { ...part, drop: rest.length - index });
-  return [...marks, ...prefix, ...lead, ...(stuck === undefined ? [] : [stuck]), ...ranked];
+  const ranked = rest.map((part, index) => alwaysStays(part.key) ? part : { ...part, drop: rest.length - index });
+  const above = counted(orchestratorsBelow.map((row) => railWord(row).word), ["question", "blocked"], "orchestrator-");
+  return [...marks, ...above, ...(stuck === undefined ? [] : [stuck]), ...prefix, ...lead, ...ranked];
 }
 
 interface Droppable {
-  hidden: boolean;
-  readonly dataset: { readonly drop?: string | undefined };
+  readonly classList: { add(name: string): void; remove(name: string): void };
+  readonly dataset: { drop?: string | undefined; fitHidden?: string | undefined };
 }
 
-/** Hides ranked parts, lowest rank first, until the line no longer overflows. */
+/** What the fitting hides leaves the screen only: a screen reader still has it. */
+const HIDDEN_CLASS = "fleet-rail__hidden-text";
+
+/**
+ * Hides ranked parts, lowest rank first, until the line no longer overflows. It first gives back
+ * what an earlier fit hid, so a part that has since lost its rank shows again.
+ */
 export function fitParts(parts: readonly Droppable[], overflows: () => boolean): void {
-  for (const part of parts) part.hidden = false;
+  for (const part of parts) {
+    if (part.dataset.fitHidden === undefined) continue;
+    delete part.dataset.fitHidden;
+    part.classList.remove(HIDDEN_CLASS);
+  }
   const ranked = parts.filter((part) => part.dataset.drop !== undefined)
     .sort((left, right) => Number(left.dataset.drop) - Number(right.dataset.drop));
   for (const part of ranked) {
     if (!overflows()) return;
-    part.hidden = true;
+    part.dataset.fitHidden = "";
+    part.classList.add(HIDDEN_CLASS);
   }
 }

@@ -176,6 +176,8 @@ void test("a collapsed director shows nested question and stale alerts", ceiling
   // Test contract corrected because: CAI-7167 removes the frozen tag; the stale count says it.
   assert.doesNotMatch(markup, />frozen</u);
   assert.doesNotMatch(markup, /data-agent-name="web-lane"/u);
+  const blocked = render([{ ...linkedOrchestrator, assignment: "blocked" }, director], undefined, { expandedGroupIds: [] });
+  assert.match(blocked, />1 blocked</u);
 });
 
 void test("a collapsed director counts a lane two levels down once", ceiling, () => {
@@ -202,6 +204,7 @@ interface RailHarness {
   readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
   readonly RailGroupsContext: { readonly Provider: unknown };
   readonly RailWithGroups: unknown;
+  readonly FleetRail: unknown;
   readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
   readonly createRoot: (container: HTMLElement) => { readonly render: (children: unknown) => void };
 }
@@ -220,13 +223,13 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows, railWidth?: number): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`);
-  await page.evaluate(async ({ origin, rows, machineFeeds, groups }) => {
+  await page.evaluate(async ({ origin, rows, machineFeeds, groups, railWidth }) => {
     const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
     const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
       typeof import("../src/features/fleet/components/RailRowMenu.tsx");
@@ -238,9 +241,10 @@ async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGr
     );
     const root = harness.createRoot(document.getElementById("root")!);
     const show = (next: readonly AgentRow[]) => root.render(harness.createElement(harness.RailGroupsContext.Provider, { value: store },
-      harness.createElement(harness.RailWithGroups, {
+      harness.createElement(railWidth === undefined ? harness.RailWithGroups : harness.FleetRail, {
         rows: next,
         machineFeeds,
+        ...(railWidth === undefined ? {} : { railWidth }),
         renderRowShell: (row: AgentRow, rowElement: unknown, items: unknown) => row.name === "renaming"
           ? harness.createElement("div", { className: "fleet-rail__row" },
             harness.createElement("input", { defaultValue: row.name }))
@@ -251,7 +255,7 @@ async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGr
     store.connect();
     store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups });
     show(rows);
-  }, { origin, rows, machineFeeds: feeds, groups });
+  }, { origin, rows, machineFeeds: feeds, groups, railWidth });
   await page.locator('[data-agent-name="scratch"]').waitFor();
   return page;
 }
@@ -340,10 +344,50 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
       element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis");
     assert.equal(await clipped(".fleet-rail__row-name"), true);
     // Test contract corrected because: CAI-7167 shortens the lane line by whole words; question and blocked stay.
-    const shown = await row.locator(".fleet-rail__line-part:not([hidden])").allTextContents();
+    const shown = await row.locator(".fleet-rail__line-part:not(.fleet-rail__hidden-text)").allTextContents();
     assert.deepEqual(shown.slice(0, 2), ["1 question", "1 blocked"]);
     assert.ok(!shown.includes("5 lanes:") && !shown.includes("1 starting"), shown.join(" | "));
     assert.match(await row.locator(".fleet-rail__lane-line").getAttribute("title") ?? "", /5 lanes/u);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("at the narrowest rail and large text, what needs the operator is all on screen", ceiling, async () => {
+  const under = (name: string) => ({ parentRef: { kind: "name", node: "mac", name } as const });
+  const rows = [
+    agent("boss", "boss", { role: "director", agentKind: "claude", livePermissionMode: "bypass" }),
+    agent("deep", "deep-orch", { role: "orchestrator", paidKey: "work", ...under("boss") }),
+    agent("asks", "asks", { assignment: "question", ...under("deep-orch") }),
+    agent("stuck", "stuck", { assignment: "blocked", ...under("deep-orch") }),
+    agent("busy", "busy", { assignment: "working", quietSeconds: 20, ...under("deep-orch") }),
+    // openRail waits for this row.
+    agent("term_e", "scratch"),
+  ];
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, 180);
+  try {
+    await page.addStyleTag({ content: "html { font-size: 150% } #root { width: 180px }" });
+    const toggle = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
+    while (await toggle.count() > 0) await toggle.first().click();
+    /** The texts of `selector` that reach past their line's box, so are not all on screen. */
+    const offScreen = (selector: string) => page.locator(selector).evaluateAll((elements) => elements.flatMap((element) => {
+      if (element.closest(".fleet-rail__hidden-text") !== null) return [];
+      const line = element.closest(".fleet-rail__row-meta")!.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      const inner = element.scrollWidth > element.clientWidth && element.clientWidth > 0;
+      return inner || box.left < line.left - 0.5 || box.right > line.right + 0.5 ? [element.textContent ?? ""] : [];
+    }));
+    assert.equal(await page.locator("aside.fleet-rail").getAttribute("data-rail-band"), "narrow");
+    assert.equal(await page.locator("aside.fleet-rail").evaluate((rail) => rail.getBoundingClientRect().width), 180);
+    const card = page.locator('[data-agent-id="deep"]');
+    await card.locator(".fleet-rail__lane-line[data-wrap]").waitFor();
+    for (const part of ["paid", "question", "blocked"]) assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
+    assert.deepEqual(await offScreen(".fleet-rail__line-part, .fleet-rail__row-status, .fleet-rail__mark"), []);
+    assert.match(await card.innerText(), /1 question[^]*1 blocked/u);
+    assert.equal(await page.locator('[data-agent-id="boss"] .quieter.fleet-rail__hidden-text').textContent(), "Director", "the role gives way first");
+    // What the line has no room for is still in the button's name.
+    assert.match(await page.locator('[data-agent-id="boss"]').textContent() ?? "", /Director[^]*Bypass|Bypass[^]*Director/u);
+    assert.match(await card.textContent() ?? "", /3 lanes:/u);
   } finally {
     await page.context().close();
   }

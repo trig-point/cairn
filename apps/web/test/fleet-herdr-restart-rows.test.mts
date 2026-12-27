@@ -170,7 +170,8 @@ void test("a lane that finished during a disconnect is excluded from the reconne
   source.setTransportState("live");
   source.receive(agentState(member, "term_kept", "occurrence-kept", { sessionId: "session-kept", name: "kept" }));
   source.receive(agentState(mac, "term_mac", "occurrence-mac", { sessionId: "session-mac", name: "on-mac" }));
-  assert.doesNotMatch(railMarkup(), />1 live</u);
+  // Test contract corrected because: CAI-7167 counts what a lane's row says, and an unconfirmed lane still reads working.
+  assert.match(railMarkup(), />1 live</u);
   source.receive(feedStatus(member, "feed-available"));
 
   // The mac status has not arrived yet, so the member's reconciliation must leave its rows alone.

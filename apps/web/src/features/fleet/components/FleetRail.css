@@ -92,7 +92,6 @@
 }
 
 .fleet-rail .tag--stale,
-.fleet-rail .tag--starting,
 .fleet-rail .caution {
   color: var(--color-caution);
 }
@@ -250,14 +249,13 @@
   flex-basis: 100%;
 }
 
+/* Only a name ends in dots. A status, a count, a time or a mark is whole, or has left the line. */
 .fleet-rail__row-meta {
   overflow: hidden;
   white-space: nowrap;
 }
 
-.fleet-rail__row-name,
-.fleet-rail__row-status,
-.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
+.fleet-rail__row-name {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -265,9 +263,9 @@
   white-space: nowrap;
 }
 
-.fleet-rail__row-status {
-  flex: 0 0 auto;
-  max-inline-size: 100%;
+.fleet-rail__row-status,
+.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
+  flex: none;
 }
 
 .fleet-rail__bypass-mark {
@@ -319,35 +317,53 @@
 }
 
 .fleet-rail__lane-line {
-  display: block;
+  display: flex;
   flex: 1 1 0;
+  align-items: baseline;
+  column-gap: 0.5ch;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   color: var(--color-ink-2);
   font-size: var(--step--1);
   /* As high as a status line, so a card with lanes is no higher than one without. */
   line-height: calc(var(--step-0) * 1.45);
 }
 
-/* Spacing goes before a part: a margin after the last one can pass the edge and draw an ellipsis. */
-.fleet-rail__line-part:not([hidden]) ~ .fleet-rail__line-part {
-  margin-inline-start: 0.5ch;
+.fleet-rail__line-part {
+  flex: none;
 }
 
-.fleet-rail__lane-line [data-drop][hidden],
-.fleet-rail__row-primary > [data-drop][hidden],
-.fleet-rail__row-meta > [data-drop][hidden] {
-  display: none;
+/* "shared" and a status word share a narrow line only with the small gap. */
+.fleet-rail__row-meta:has(> .fleet-rail__mark) {
+  column-gap: var(--spacing-1);
 }
 
-.fleet-rail__line-part:not([hidden]) ~ .fleet-rail__line-part::before {
+/* A fitted part sits at the line's start, so it cannot add width of its own. */
+.fleet-rail [data-fit-hidden] {
+  inset-inline-start: 0;
+}
+
+/* The last resort: what must stay goes on in another row, broken between words. */
+.fleet-rail__row-meta[data-wrap],
+.fleet-rail__lane-line[data-wrap] {
+  row-gap: 0;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+[data-wrap] > :not(.fleet-rail__hidden-text),
+[data-wrap] .fleet-rail__line-part:not(.fleet-rail__hidden-text) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.fleet-rail__line-part:not(.fleet-rail__hidden-text) ~ .fleet-rail__line-part::before {
   color: var(--color-ink-3);
   content: "· ";
 }
 
-.fleet-rail__line-part[data-part="lanes"]:not([hidden]) + .fleet-rail__line-part::before {
+.fleet-rail__line-part[data-part="lanes"]:not(.fleet-rail__hidden-text) + .fleet-rail__line-part::before {
   content: none;
 }
 

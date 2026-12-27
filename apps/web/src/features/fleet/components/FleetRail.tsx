@@ -58,6 +58,7 @@ import type {
   MachineFeed,
 } from "../types.js";
 import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
+import { paidKeyText } from "../../../shared/ui/PaidKeyMark.tsx";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
 
@@ -80,7 +81,9 @@ interface RailRenderContext {
 function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | undefined): void {
   if (line === null) return;
   line.title = Array.from(line.children)
-    .filter((part) => !part.classList.contains("fleet-rail__hidden-text"))
+    // What a screen reader alone gets stays out of the hover, unless it was only fitted away.
+    .filter((part) => !part.classList.contains("fleet-rail__hidden-text")
+      || part.hasAttribute("title") || part.hasAttribute("data-fit-hidden"))
     .map((part) => part.getAttribute("title") ?? part.textContent?.trim())
     .filter(Boolean)
     .join(" · ");
@@ -166,24 +169,23 @@ function renderStuckRow(
   );
 }
 
-function renderStatus(row: AgentRow, context: RailRenderContext, status: StatusWord = railWord(row)): React.JSX.Element {
-  const run = waitingOnRun(status.word === "idle", row.activeRun);
+function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.JSX.Element {
+  const run = waitingOnRun(status.word === "waiting on run", row.activeRun);
   if (run !== undefined) {
     const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
     return (
       <span className="fleet-rail__row-status">
         <span className={`state status--${status.tone}`} title={`waiting on run: ${text}`}>waiting on run</span>
-        {context.band === "narrow" ? null : <>{" · "}<span className="num quieter">{text}</span></>}
+        <span data-drop={1}> · <span className="num quieter">{text}</span></span>
       </span>
     );
   }
-  // A lost feed's word is "stale" already; the time it was read is for a row with room.
-  const detail = row.feed !== "live" && row.liveness !== "starting" && context.band === "narrow" ? null : renderActivity(row);
+  const detail = renderActivity(row);
   return (
     <span className="fleet-rail__row-status">
       <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
-      {/* Beside "paid" or "shared" the time may have no room, and then leaves whole. */}
-      {detail === null ? null : <span data-drop={rowMarks(row, context).length > 0 ? 1 : undefined}> · {detail}</span>}
+      {/* A time with no room leaves whole, never cut to dots. */}
+      {detail === null ? null : <span data-drop={1}> · {detail}</span>}
     </span>
   );
 }
@@ -196,9 +198,7 @@ function renderBypassMark(row: AgentRow): React.JSX.Element | null {
 
 /** Paid key and shared conversation are rare, and need the operator: they lead the second line at every width. */
 function rowMarks(row: AgentRow, context: RailRenderContext): readonly LinePart[] {
-  const paid = row.paidKey !== undefined ? `Paid key: ${row.paidKey}`
-    : row.paidRecord === undefined ? undefined
-      : row.paidRecord === "unreadable" ? "Paid record unreadable" : "Paid conversation, not on its key";
+  const paid = paidKeyText(row);
   const shared = context.sharedConversations.get(sharedConversationRowKey(row));
   return [
     ...(paid === undefined ? [] : [{ key: "paid", text: "paid", title: paid, tone: "caution" as const }]),
@@ -338,6 +338,112 @@ function getGroupRowBehavior(
   };
 }
 
+/** What both lines of an orchestrator's card are drawn from. */
+interface CardReading {
+  readonly group: AgentGroup;
+  readonly isExpanded: boolean;
+  readonly context: RailRenderContext;
+  readonly behavior: ReturnType<typeof getGroupRowBehavior>;
+  readonly label: string;
+  readonly hover: ReturnType<typeof rowHover>;
+  /** Null for a group with no orchestrator of its own, a stub included. */
+  readonly orchestrator: AgentRow | null;
+  readonly own: StatusWord | null;
+  readonly permission: string | null;
+  readonly lanes: readonly AgentRow[];
+  /** The orchestrators a closed card hides that ask or are blocked. */
+  readonly waiting: readonly AgentRow[];
+}
+
+/** True when the card's second line counts what is below it, rather than showing its own state. */
+function showsCounts({ lanes, waiting }: CardReading): boolean {
+  return lanes.length > 0 || waiting.length > 0;
+}
+
+function renderCardHead(card: CardReading): React.JSX.Element {
+  const { group, isExpanded, context, behavior, label, hover, orchestrator, own } = card;
+  const full = context.band === "full";
+  // Over a line of counts, the orchestrator's own word is a dot, or a word on the widest rail.
+  const word = showsCounts(card) ? own : null;
+  return (
+    <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
+      {word !== null && !full ? (
+        <span className={`fleet-rail__card-dot status--${word.tone}`} title={word.title}>
+          <span className="fleet-rail__state-dot" aria-hidden="true" />
+          <span className="fleet-rail__hidden-text">{word.word === "unknown" ? word.title : word.word}</span>
+        </span>
+      ) : null}
+      {renderRowName(label, context.band, "name", hover.title)}
+      {group.orchestrator?.role === "director" ? <span className="quieter" data-drop="1">Director</span> : null}
+      {behavior.isNavigable ? null : (
+        <span aria-hidden="true" className="fleet-rail__group-disclosure">
+          {isExpanded ? "⌄" : "›"}
+        </span>
+      )}
+      {word !== null && full ? <span className={`state status--${word.tone}`} title={word.title}>{word.word}</span> : null}
+      {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
+    </RailFittedLine>
+  );
+}
+
+/** The second line of a card with no lanes: the orchestrator's marks and its own state. */
+function renderOwnState(orchestrator: AgentRow, own: StatusWord, permission: string | null, context: RailRenderContext): React.JSX.Element {
+  return (
+    <>
+      {renderMarks(orchestrator, context)}
+      {isStartingAgentStuck(orchestrator) ? renderStuckSentence(orchestrator) : renderStatus(orchestrator, own)}
+      {context.band !== "full" && permission !== null
+        ? <span className="fleet-rail__hidden-text" title={permission}>{permission}</span>
+        : null}
+    </>
+  );
+}
+
+/** The second line of a card with lanes: what they are doing. */
+function renderLaneCounts({ context, orchestrator, own, permission, lanes, waiting }: CardReading): React.JSX.Element {
+  const stuck: LinePart | undefined = orchestrator !== null && isStartingAgentStuck(orchestrator)
+    ? { key: "stuck", text: stuckStartingText, tone: "caution" }
+    : undefined;
+  return (
+    <>
+      {/* The hover keeps what line 1 shows as a dot or leaves out. */}
+      {own === null ? null : (
+        <span className="fleet-rail__hidden-text" title={[own.title, permission].filter(Boolean).join(" · ")}>
+          {context.band === "full" ? null : permission}
+        </span>
+      )}
+      <RailLaneLine parts={laneLineParts(lanes, orchestrator === null ? [] : rowMarks(orchestrator, context), stuck, waiting)} />
+    </>
+  );
+}
+
+function renderCardMeta(card: CardReading): React.JSX.Element {
+  const { behavior, context, hover, orchestrator, own, permission } = card;
+  const titled = (line: HTMLSpanElement | null): void => setRailMetaTitle(line, hover.title);
+  const details = behavior.disabled && hover.details !== undefined
+    ? <span className="fleet-rail__hidden-text">{hover.details}</span>
+    : null;
+  // The line of counts fits itself; a second fit around it would give back what it hid.
+  if (showsCounts(card)) {
+    return <span className="fleet-rail__row-meta" ref={titled}>{renderLaneCounts(card)}{details}</span>;
+  }
+  return (
+    <RailFittedLine className="fleet-rail__row-meta" onLine={titled}>
+      {orchestrator === null || own === null ? null : renderOwnState(orchestrator, own, permission, context)}
+      {details}
+    </RailFittedLine>
+  );
+}
+
+/** The orchestrators anywhere below a group that ask or are blocked. */
+function orchestratorsWaiting(group: AgentGroup): readonly AgentRow[] {
+  return (group.childGroups ?? []).flatMap((child) => {
+    const row = child.orchestrator;
+    const word = row === null || row.isParentStub === true ? null : railWord(row).word;
+    return [...(row !== null && (word === "question" || word === "blocked") ? [row] : []), ...orchestratorsWaiting(child)];
+  });
+}
+
 function renderGroupRow(
   group: AgentGroup,
   isExpanded: boolean,
@@ -374,9 +480,15 @@ function renderGroupRow(
   const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
   const own = orchestrator === null ? null : ownWord(orchestrator);
   const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
-  const full = context.band === "full";
-  const withLanes = lanes.length > 0;
-  const hover = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
+  const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
+  // The hover keeps the role when the line has no room for the word.
+  const hover = group.orchestrator?.role === "director" && named.title !== undefined
+    ? { ...named, title: `${named.title}\nDirector` }
+    : named;
+  const card: CardReading = {
+    group, isExpanded, context, behavior: groupRowBehavior, label: groupLabel, hover, orchestrator, own, permission, lanes,
+    waiting: isExpanded ? [] : orchestratorsWaiting(group),
+  };
 
   const groupRow = (
     <button
@@ -394,49 +506,8 @@ function renderGroupRow(
       title={groupRowBehavior.disabled ? undefined : hover.title}
       onClick={groupRowBehavior.onClick}
     >
-      <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
-        {withLanes && own !== null && !full ? (
-          <span className={`fleet-rail__card-dot status--${own.tone}`} title={own.title}>
-            <span className="fleet-rail__state-dot" aria-hidden="true" />
-            <span className="fleet-rail__hidden-text">{own.word === "unknown" ? own.title : own.word}</span>
-          </span>
-        ) : null}
-        {renderRowName(groupLabel, context.band, "name", hover.title)}
-        {group.orchestrator?.role === "director" ? <span className="quieter">Director</span> : null}
-        {groupRowBehavior.isNavigable ? null : (
-          <span aria-hidden="true" className="fleet-rail__group-disclosure">
-            {isExpanded ? "⌄" : "›"}
-          </span>
-        )}
-        {withLanes && own !== null && full ? (
-          <span className={`state status--${own.tone}`} title={own.title}>{own.word}</span>
-        ) : null}
-        {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
-      </RailFittedLine>
-      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
-        {withLanes ? (
-          <>
-            {/* The hover keeps what line 1 shows as a dot or leaves out. */}
-            {own === null ? null : <span hidden title={[own.title, permission].filter(Boolean).join(" · ")} />}
-            <RailLaneLine parts={laneLineParts(
-              lanes,
-              orchestrator === null ? [] : rowMarks(orchestrator, context),
-              orchestrator !== null && isStartingAgentStuck(orchestrator)
-                ? { key: "stuck", text: stuckStartingText, tone: "caution" }
-                : undefined,
-            )} />
-          </>
-        ) : orchestrator === null || own === null ? null : (
-          <>
-            {renderMarks(orchestrator, context)}
-            {isStartingAgentStuck(orchestrator) ? renderStuckSentence(orchestrator) : renderStatus(orchestrator, context, own)}
-            {!full && permission !== null ? <span hidden title={permission} /> : null}
-          </>
-        )}
-        {groupRowBehavior.disabled && hover.details !== undefined
-          ? <span className="fleet-rail__hidden-text">{hover.details}</span>
-          : null}
-      </span>
+      {renderCardHead(card)}
+      {renderCardMeta(card)}
     </button>
   );
 
@@ -483,11 +554,11 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
       </RailFittedLine>
       <RailFittedLine className="fleet-rail__row-meta" onLine={(line) => setRailMetaTitle(line, hover.title)}>
         {renderMarks(lane, context)}
-        {renderStatus(lane, context)}
+        {renderStatus(lane)}
         {!topLevel && context.band !== "narrow" ? renderBypassMark(lane) : null}
         {renderGroupingCaution(lane)}
         {livePermissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
-          ? <span hidden title={livePermissionLabel(lane) ?? undefined} />
+          ? <span className="fleet-rail__hidden-text" title={livePermissionLabel(lane) ?? undefined}>{livePermissionLabel(lane)}</span>
           : null}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
         {renderStuckSentence(lane)}

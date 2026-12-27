@@ -111,13 +111,17 @@ in the word's colour in place of the word, and no permission. The word is about 
 alone: `working` while a turn or a shell of its own runs, `idle` otherwise.
 
 The second line is about its lanes, open or closed, each counted once by the word its own row shows:
-`4 lanes: 2 live · 1 idle · 1 in PR`. `question`, `blocked` and `stale` come first, in their colour,
-and are never cut. When the line is too long, `4 lanes:` goes first, then words from the end. A
-director's line counts every lane below it. A card without lanes shows its own word and age there.
+`4 lanes: 2 live · 1 idle · 1 in PR`. A lane that is `waiting on run` counts as `live`. `question`,
+`blocked`, `stale` and `input unknown` never leave the line. When the line is too long, `4 lanes:` goes first, then words from the end. If what must
+stay still doesn't fit, the line continues in a second row. Only a name ever ends in `...`; a lane's
+time that has no room is left out whole. A director's line counts every lane below it, and on a closed
+director `1 question` or `1 blocked` ahead of `lanes:` is about an orchestrator below. A card without
+lanes shows its own word and age there.
 
-`Stuck starting` takes the second line when the orchestrator itself is stuck. `paid` (a paid key, or
-a paid conversation that isn't on its key) and `shared` (the same conversation as another row) lead
-it; hover for the whole note. A director's row is labelled `Director`.
+`Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
+conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
+line; hover for the whole note. A director's row is labelled `Director` where the line has room;
+the hover always says it.
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or

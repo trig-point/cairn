@@ -215,11 +215,11 @@ function renderRail(row: AgentRow, railWidth?: number): string {
 function wideReading(row: AgentRow): { chip: string; activity: string } {
   const markup = renderRail(row);
   const status = /<span class="fleet-rail__row-status">(.*?)<\/span><\/span>|<span class="fleet-rail__row-status">(.*)$/su.exec(markup);
-  const chip = /class="state status--[\w-]+"[^>]*>(\w+)<|fleet-rail__hidden-text--status">(\w+)</u.exec(markup);
+  const chip = /class="state status--[\w-]+"[^>]*>(\w+)</u.exec(markup);
   const activity = /<span class="num quieter">([^<]*)<\/span>/u.exec(markup);
   assert.ok(status !== null, "the rail rendered no row status");
   return {
-    chip: chip?.[1] ?? chip?.[2] ?? "",
+    chip: chip?.[1] ?? "",
     activity: activity?.[1] ?? "",
   };
 }
@@ -285,7 +285,8 @@ void test("a resting lane waiting on a live run reads waiting on run with its la
   const rowStatus = (markup: string) => /<span class="fleet-rail__row-status">(.*?)<\/span><\/span>/su.exec(markup)?.[1] ?? "";
 
   const waiting = rowStatus(resting({ activeRun: run }));
-  assert.match(waiting, /title="waiting on run: web tests, 12m">waiting on run<\/span> · <span class="num quieter">web tests, 12m/u);
+  // Test contract corrected because: CAI-7167 lets the run's name and time leave a line with no room for them, whole.
+  assert.match(waiting, /title="waiting on run: web tests, 12m">waiting on run<\/span><span data-drop="1"> · <span class="num quieter">web tests, 12m/u);
   assert.match(rowStatus(resting({})), />idle<\/span>/u);
 });
 

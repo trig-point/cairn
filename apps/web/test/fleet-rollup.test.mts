@@ -42,10 +42,21 @@ function createRow(
   };
 }
 
+/** What the fitting needs of an element: its rank, and the class that takes it off the screen. */
+function fakeElement(part: LinePart) {
+  const element = {
+    gone: false,
+    text: part.text,
+    dataset: { drop: part.drop === undefined ? undefined : String(part.drop) } as { drop?: string | undefined; fitHidden?: string },
+    classList: { add: () => { element.gone = true; }, remove: () => { element.gone = false; } },
+  };
+  return element;
+}
+
 /** The line as a rail `width` characters wide shows it. */
 function shown(parts: readonly LinePart[], width: number): string {
-  const elements = parts.map((part) => ({ hidden: false, dataset: { drop: part.drop === undefined ? undefined : String(part.drop) }, text: part.text }));
-  const read = (): string => elements.filter((element) => !element.hidden).map((element) => element.text).join(" ");
+  const elements = parts.map(fakeElement);
+  const read = (): string => elements.filter((element) => !element.gone).map((element) => element.text).join(" ");
   fitParts(elements, () => read().length > width);
   return read();
 }
@@ -74,12 +85,17 @@ void test("a card's second line counts each lane once and sheds words from the e
     ["then words from the end", laneLineParts(plain), 14, "2 live 1 idle"],
     ["question, blocked and stale lead", laneLineParts(urgent), 99, "8 lanes: 1 question 1 blocked 1 stale 2 live 1 idle 1 in PR 1 starting"],
     ["and are never cut", laneLineParts(urgent), 1, "1 question 1 blocked 1 stale"],
-    ["marks lead and stuck follows blocked", laneLineParts(urgent, [mark], stuck), 1, "paid 1 question 1 blocked Stuck starting 1 stale"],
+    ["what is not about the lanes leads", laneLineParts(urgent, [mark], stuck), 1, "paid Stuck starting 1 question 1 blocked 1 stale"],
+    ["orchestrators below that ask stand before the lane total", laneLineParts([plain[0]!], [], undefined, [lane("o", { role: "orchestrator", assignment: "question" }), lane("p", { role: "orchestrator" })]), 99, "1 question 1 lane: 1 live"],
+    ["a run goes on by itself, and an unconfirmed lane counts by its word", laneLineParts([lane("r", { ...resting, activeRun: { label: "build", elapsedSeconds: null } }), lane("s", { rosterPending: true })]), 99, "2 lanes: 2 live"],
+    ["an unread screen never leaves", laneLineParts([plain[0]!, lane("u", { assignment: "unknown", inputUnknownReason: "not-observed" })]), 1, "1 input unknown, screen not read"],
     ["one lane", laneLineParts([plain[0]!]), 99, "1 lane: 1 live"],
     ["stubs and directors are no lanes", laneLineParts([...uncounted, plain[0]!]), 99, "1 lane: 1 live"],
     ["no lanes", laneLineParts([]), 99, ""],
     // A lane's own line beside "paid": the permission leaves first, then the time, each whole.
     ["a marked row sheds its time", [mark, { key: "word", text: "working" }, { key: "time", text: "· 20s", drop: 1 }, { key: "permission", text: "Bypass", drop: 0 }], 14, "paid working"],
+    // The deepest lane on a narrow rail has no mark: its time still leaves whole.
+    ["an unmarked deep lane sheds its time whole", [{ key: "word", text: "working" }, { key: "time", text: "· 20s", drop: 1 }], 10, "working"],
   ];
   for (const [name, parts, width, expected] of table) assert.equal(shown(parts, width), expected, name);
 });
@@ -230,4 +246,18 @@ void test("the director role keeps orchestrators and their lanes in separate lev
   assert.deepEqual(summarize({ ...director, role: "lane" }), [{
     head: "cairn-director", lanes: ["v1-fleet-orch", "first-lane", "second-lane"], children: undefined,
   }]);
+});
+
+void test("a fit gives back what an earlier one hid, after the part lost its rank", () => {
+  const element = fakeElement({ key: "time", text: "· 20s", drop: 1 });
+  fitParts([element], () => true);
+  assert.equal(element.gone, true);
+  element.dataset.drop = undefined;
+  fitParts([element], () => false);
+  assert.equal(element.gone, false);
+});
+
+void test("a run is the word of the row and of its orchestrator's card", () => {
+  const waiting = createRow("orch", "orch", { assignment: "waiting", liveness: "idle", activeRun: { label: "build", elapsedSeconds: null } });
+  assert.deepEqual([railWord(waiting).word, ownWord(waiting).word], ["waiting on run", "waiting on run"]);
 });
