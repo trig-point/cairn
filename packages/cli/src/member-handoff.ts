@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join, resolve, isAbsolute } from "node:path";
 import type { CairnConfigInput, ConfigEnvironment } from "@cairn/contract/config";
@@ -8,7 +8,7 @@ import { parseMachineCredential } from "@cairn/contract/fleet";
 import { readCurrentProcessRecord } from "@cairn/connector";
 import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock,
   type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type QualifiedDarwinConnector } from "@cairn/host-service";
-import { fleetModeRecordPath, type FleetModeRecord } from "@cairn/sidecar/registry-install";
+import { fleetGatewayChangePath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { ROLES, applyMemberHandoff, readFileIdentity, readMemberHandoffJournal } from "./member-handoff-transaction.ts";
 import { memberHandoffPath } from "./member-handoff-guard.ts";
 import { handoffLaunchd } from "./member-handoff-launchd.ts";
@@ -16,7 +16,7 @@ import { handoffDeadline, prepareHandoffCa, probeMemberQualification, waitForHan
 import { retainGatewayClientPorts, parseSetupAnswers, type SetupAnswers } from "./setup-answer-schema.ts";
 import { decodeConfigBytes, memberConfigCopyPattern } from "./member-config-copy.ts";
 import { renderMemberConfig } from "./member-config-render.ts";
-import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, type GatewayClientPorts } from "./fleet-model-gateway.ts";
+import { decideMemberGateway, fleetModeFor, staleGatewayProblem, gatewayClientPorts, memberGatewayBlock, type GatewayClientPorts } from "./fleet-model-gateway.ts";
 import { socketPath } from "./member-install-record.ts";
 import { digest } from "./host-install-record.ts";
 import { checkMemberPathAncestors, checkMemberPaths, contained } from "./member-install-materials.ts";
@@ -193,6 +193,8 @@ async function handoffLocked(request: Request, answers: SetupAnswers, paths: Pat
   });
   need(host.nodeId === nodeId && host.hostNodeId === destination.hostNodeId && host.controlLegId !== null && host.readiness === null
     && host.canonicalCorpusNodeId !== nodeId, "Host qualification changed.");
+  const stale = staleGatewayProblem(host.modelGateway, readFleetModeRecord(fleetModeRecordPath(connector.paths.stateRoot)));
+  need(stale === undefined, stale ?? "");
   const gateway = decideMemberGateway(host.modelGateway, false, nodeId);
   need(gateway.kind === "client" && gateway.gatewayNodeId === destination.modelGatewayMachine, "Host gateway qualification changed.");
   const saved: Saved = { evidence, stateRoot: connector.paths.stateRoot, route: { source, uplink: destination.uplinkUrl, hostNodeId: host.hostNodeId, nodeId,
@@ -258,7 +260,7 @@ async function startQualifiedHandoff(request: Request, answers: SetupAnswers, pa
   signal.throwIfAborted();
   const { definition, record, spec } = adopted;
   const legacy = saved.evidence.connector;
-  const mode: FleetModeRecord = { mode: "gateway", gatewayNodeId: gateway.gatewayNodeId, relayUrl: gateway.relayUrl };
+  const mode = keepingRecorded(fleetModeFor(gateway, answers.nodeId), readFleetModeRecord(fleetModeRecordPath(saved.stateRoot)));
   need(definition.path === destinations[4], "Managed definition path changed.");
   const previousMode = await textAt(destinations[2]!);
   const texts = [plan.prior, renderMemberConfig(config, plan.prior, paths.configPath), json(mode), json(originalCredential), definition.text, json(record), json(handoffSavedAnswers(adopted.answers))];
@@ -325,6 +327,8 @@ async function startQualifiedHandoff(request: Request, answers: SetupAnswers, pa
       const ca = connector.modelGateway?.claude?.caCertPath;
       if (ca !== undefined) await prepareHandoffCa(paths.cairnState, ca, gateway);
       await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
+      // The handoff's route wins over a change the legacy connector was still following.
+      await rm(fleetGatewayChangePath(fleetModeRecordPath(saved.stateRoot)), { force: true });
       await services.startManaged();
     },
     ready: () => waitForHandoff(verifyManaged, "Waiting for the managed connector", "Managed connector readiness unconfirmed.", progress),

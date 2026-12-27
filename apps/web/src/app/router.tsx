@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import { AgentPage, PreSessionAgentPage } from "./pages/AgentPage.js";
 import { HomePage } from "./pages/HomePage.js";
 import { LoginPage } from "./pages/LoginPage.js";
+import { MovePage } from "./pages/MovePage.tsx";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
 import { SpawnPage } from "./pages/SpawnPage.js";
 import { TerminalPage } from "./pages/TerminalPage.tsx";
@@ -24,6 +25,7 @@ import { validateArchitectureSearch } from "../features/architecture/levels.ts";
 import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
 import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import { MOVE_PATH } from "@cairn/contract/host-move-view";
 import type { FleetHealthReader, PublishApprovalControl, TrackedWorkReader, UsageReader } from "../features/transport/index.ts";
 import { CorpusPage } from "../features/corpus/CorpusPage.tsx";
 import { InboxPage } from "../features/corpus/InboxPage.tsx";
@@ -182,6 +184,12 @@ const fleetHealthRoute = createRoute({
   component: FleetHealthPage,
 });
 
+const moveRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: MOVE_PATH,
+  component: MovePage,
+});
+
 const operatorAsksRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: OPERATOR_ASKS_PATH,
@@ -208,7 +216,7 @@ const operatorAnswerDetailRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   loginRoute,
-  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute,
+  authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute, moveRoute,
     operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
 ]);
 
