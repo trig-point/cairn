@@ -693,7 +693,7 @@ void test("the app theme, chart, terminal and code work under the policy", { tim
   assert.equal(await systemPage.locator('meta[name="theme-color"]').getAttribute("content"), "#131315");
   await systemPage.unroute(moduleRequest);
   await systemPage.reload();
-  await systemPage.locator("#root > *").first().waitFor();
+  await systemPage.locator("#root > *").filter({ visible: true }).first().waitFor();
   const mermaidAsset = (await readdir(join(dist, "assets"))).find((name) => name.startsWith("mermaid.core-") && name.endsWith(".js"));
   assert.ok(mermaidAsset, "built Mermaid module");
   const elkResponse = systemPage.waitForResponse((response) =>
