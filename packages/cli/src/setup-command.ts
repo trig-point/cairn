@@ -6,6 +6,7 @@ import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
+import { readHostStanding } from "@cairn/contract/host-record";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
 import { setupMemberSteps } from "./setup-member.ts";
@@ -491,6 +492,8 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */
 async function refuseStoppedHost(part: SetupPart | undefined, { answers: file, join: joining }: SetupValues, options: SetupCommandOptions): Promise<void> {
   if (part === "check" || part === "agents" || joining !== undefined) return;
+  // Reading the answers starts PowerShell on Windows, so only a machine with a host record or fault pays for it.
+  if ((await readHostStanding(options.environment)).kind === "no-entry") return;
   // The run reads the answers again and prints their notices then.
   const answers = file === undefined ? await readSavedAnswers({ ...options, print: () => undefined }, () => undefined)
     : parseSetupAnswers(setupObject(await readAnswersFile(file, options, () => readSetupDocument(file, options.platform)), ["answers", "confirmed"]).answers);
