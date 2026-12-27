@@ -175,10 +175,17 @@ void test("role-move end clears away a move that a person or a newer move closed
   const waits = step("copy", "begun", { reason: "The host's record has a newer gateways entry (number 8).", ahead: { machine: "new", role: "gateways", runsOn: "new" } });
   const newer = { ...MOVE, number: 8, machine: "third", at: at(0), outcome: "done" } as const;
   const own = { ...MOVE, at: at(60) };
+  const isHost = (name: string) => ({ ...own, role: "host", number: 1, machine: name, previousMachine: null, how: "setup", outcome: "done" }) as const;
+  const startOld = "Check that new doesn't run, then start old if it isn't running.";
   for (const { name, entries, direction = "forward", steps, says } of [
     { name: "closed before it opened anything", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "waiting")], says: [] },
     { name: "went back by hand", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "finished"), { ...waits, ahead: undefined }], says: LEFT_BACK },
     { name: "done by hand", entries: [{ ...own, outcome: "done" }], steps: [step("open", "finished"), step("started", "finished"), step("done", "waiting")], says: LEFT_DONE },
+    // This machine's own record is right already, so nothing is said about it.
+    { name: "the old machine is this host, went back", entries: [{ ...own, outcome: "went-back" }, isHost("old")], steps: [step("open", "finished"), step("copy", "begun")], says: [startOld, LEFT_BACK[1]!] },
+    { name: "the new machine is this host, went back", entries: [{ ...own, outcome: "went-back" }, isHost("new")], steps: [step("open", "finished"), step("copy", "begun")], says: [LEFT_BACK[0]!] },
+    { name: "the old machine is this host, done", entries: [{ ...own, outcome: "done" }, isHost("old")], steps: [step("open", "finished"), step("done", "waiting")], says: [LEFT_DONE[0]!] },
+    { name: "a move of the host, went back", entries: [{ ...own, role: "host", outcome: "went-back" }], steps: [step("open", "finished"), step("copy", "begun")], says: [startOld, LEFT_BACK[1]!] },
     { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")],
       says: ["If host-record.json on the old machine still says open, change it to went-back. Check that the new machine doesn't run, then start the old machine if it isn't running.",
         "The record on the new machine may still say open. It can't start then. The next move corrects that."] },
@@ -189,7 +196,7 @@ void test("role-move end clears away a move that a person or a newer move closed
     const { recordPath } = resolveHostRecordPaths(environment);
     const record = JSON.stringify({ version: 1, entries });
     await writeFile(recordPath, record, { mode: 0o600 });
-    await saveProgramRun({ ...run, direction, steps }, environment);
+    await saveProgramRun({ ...run, id: `${entries[0]?.role ?? "gateways"}-7`, direction, steps }, environment);
     await programSeen(31);
     assert.equal(await command("status"), 0, name);
     if (steps.some(({ reason }) => reason !== null)) assert.equal(lines.at(-1), "To end it: cairn role-move end", name);

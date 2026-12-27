@@ -96,12 +96,15 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   // Without an entry nothing was opened, so only a later step can have stopped the old side.
   if (own === undefined && run.steps.slice(opened + 1).every(({ state }) => state === "waiting")) return [];
   const old = own?.previousMachine ?? "the old machine", next = own?.machine ?? "the new machine";
-  const corrected = "The next move corrects that.";
-  if (own?.outcome === "done") return stateOf(run, "done") === "finished" ? [] : [
-    `The record on ${next} may still say started. It runs with that. ${corrected}`, `The record on ${old} may still say open. It can't start then. ${corrected}`];
+  // This machine's own record is right already. A move of the host is run by the old host.
+  const here = own?.role === "host" ? old : entries.findLast(({ role, outcome }) => role === "host" && outcome === "done")?.machine;
+  const mayStillSay = (machine: string, word: string, effect: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
+  const cannotStart = "It can't start then.";
+  if (own?.outcome === "done") return stateOf(run, "done") === "finished" ? [] : [...mayStillSay(next, "started", "It runs with that."), ...mayStillSay(old, "open", cannotStart)];
+  const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back. `;
   return [
-    ...stateOf(run, "start-old-again") === "undone" ? [] : [`If host-record.json on ${old} still says open, change it to went-back. Check that ${next} doesn't run, then start ${old} if it isn't running.`],
-    `The record on ${next} may still say open. It can't start then. ${corrected}`,
+    ...stateOf(run, "start-old-again") === "undone" ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
+    ...mayStillSay(next, "open", cannotStart),
   ];
 }
 
