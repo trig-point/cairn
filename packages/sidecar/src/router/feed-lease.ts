@@ -398,6 +398,7 @@ export class FeedLeaseRouterController {
       "director.startup-asks.request": { kind: "unsupported" },
       "director.gateway.request": { kind: "unsupported" },
       "gateway.pause.request": { kind: "unsupported" },
+      "gateway.move.agents.request": { kind: "unsupported" },
       "director.role.request": { kind: "unsupported" },
       "director.crew.request": { kind: "unsupported" },
       "fleet.health.get": { kind: "unsupported" },

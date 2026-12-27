@@ -33,15 +33,15 @@ function formatLoginProbeFailure(
     case "credential-refusal":
       return "That passphrase was not accepted.";
     case "version-mismatch":
-      return "This page and the Cairn service are different versions. Reload after the update finishes.";
+      return "This page and the Tidewaiter service are different versions. Reload after the update finishes.";
     case "transport-failed":
-      return "Cairn could not be reached. Check that it is running and try again.";
+      return "Tidewaiter could not be reached. Check that it is running and try again.";
     default:
       console.error("Login verification failed", {
         type: result.failure.type,
         reason: safeReason,
       });
-      return "Cairn could not check the passphrase.";
+      return "Tidewaiter could not check the passphrase.";
   }
 }
 
@@ -54,7 +54,7 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
   return (
     <main className="page-shell">
       <Panel>
-        <p className="eyebrow">Cairn access</p>
+        <p className="eyebrow">Tidewaiter access</p>
         {refusal === true ? (
           <p className="lede" role="alert" data-walk="login-access-refused">
             {lede}
@@ -64,8 +64,8 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
         )}
         <p className="m-0 text-step--1 text-ink-2">
           {passphraseFallback === undefined
-            ? "This page is served through the Cloudflare tunnel, so Cairn signs you in with your Cloudflare identity."
-            : "This page is served through the Cloudflare tunnel, so Cairn signs you in with your Cloudflare identity by default. A passphrase is the fallback."}
+            ? "This page is served through the Cloudflare tunnel, so Tidewaiter signs you in with your Cloudflare identity."
+            : "This page is served through the Cloudflare tunnel, so Tidewaiter signs you in with your Cloudflare identity by default. A passphrase is the fallback."}
         </p>
         <a
           data-walk="login-access-relogin"
@@ -134,7 +134,7 @@ export function LoginPage({
         token: submission.token,
       });
     } catch {
-      setErrorMessage("This page is not configured with a Cairn address.");
+      setErrorMessage("This page is not configured with a Tidewaiter address.");
       setIsProbing(false);
       return;
     }
@@ -160,7 +160,7 @@ export function LoginPage({
         }
       })
       .catch(() => {
-        setErrorMessage("Cairn could not be reached. Check that it is running and try again.");
+        setErrorMessage("Tidewaiter could not be reached. Check that it is running and try again.");
       })
       .finally(() => {
         setIsProbing(false);
@@ -216,7 +216,7 @@ export function LoginPage({
   if (tunnelReading === "structural") {
     return (
       <AccessSignInPanel
-        lede="This page looks like it is served through a tunnel, so Cairn offers Cloudflare Access before the passphrase."
+        lede="This page looks like it is served through a tunnel, so Tidewaiter offers Cloudflare Access before the passphrase."
         passphraseFallback={passphraseForm}
       />
     );
@@ -225,8 +225,8 @@ export function LoginPage({
   return (
     <main className="page-shell">
       <Panel>
-        <p className="eyebrow">Cairn access</p>
-        <h1>Sign in to Cairn</h1>
+        <p className="eyebrow">Tidewaiter access</p>
+        <h1>Sign in to Tidewaiter</h1>
         <p className="lede">Enter your passphrase.</p>
         {passphraseForm}
         <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>
