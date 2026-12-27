@@ -15,7 +15,7 @@ import { driverInputChecks, machineNotTested, machineReady, machineSkipReported,
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
-import { createNightlyRepository, deleteNightlyRepository, nightlyRepository, previousReceipt, previousReleaseMode, previousRepositoryOwner, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
+import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
 import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
 import { publishedBuild } from "./install-download.mts";
 import { installStages, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
@@ -365,12 +365,37 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
-export async function macGuestReadiness(config: GuestConfig, folder: string, provision: () => Promise<void>, machine: string,
-  failedCheck?: () => ReadyCheck): Promise<boolean> {
+/** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
+  const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
+    const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
+      (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
+    if (failure !== undefined) throw new Error(`${name} failed in the guest: ${failure}`);
+  };
+  await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
+  // Named by program only: a configured argument may hold a secret.
+  for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
+  // Loaded here because the sweep runs this file before any workspace package is built.
+  const { managedCodexInstall } = await import("./managed-codex.mts");
+  const install = managedCodexInstall(dirname(dirname(config.codex)));
+  await step(`npm install ${install.at(-1)!}`, "npm", install);
+  await pointAgentsAtStandIn(config.home, () => step("Codex sign-in", config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n` }).then(() => true));
+  await step("Login shell check", "/bin/zsh", ["-lc", 'printf "Codex in the login shell: %s, %s\\n" "$(command -v codex)" "$(codex --version)"']);
+}
+
+async function requireGuestDesktop(config: GuestConfig): Promise<void> {
+  if (process.platform !== "darwin") throw new Error("macOS guest required");
+  await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
+}
+
+export async function macGuestReadiness(config: GuestConfig, folder: string, output: number, before: () => Promise<void>, machine: string,
+  failedCheck?: () => ReadyCheck, { desktop = requireGuestDesktop, run = execute } = {}): Promise<boolean> {
+  // A minute before the controller stops waiting, so a hung step can still be reported.
+  const endBy = Date.now() + GUEST_PROVISION_MS - 60_000;
   const ready = await machineReady(machine, async () => {
-    if (process.platform !== "darwin") throw new Error("macOS guest required");
-    await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
-    await provision();
+    await desktop(config);
+    await before();
+    await prepareGuestAgents(config, output, () => Math.max(1, endBy - Date.now()), run);
     const { existingPaths, macRunning } = await import("./install-inventory.mts");
     const leftovers = [...await macRunning(config.home, checked), ...await existingPaths([join(config.home, ".local/bin/cairn")])];
     if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
@@ -442,12 +467,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
   await launchPhase(folder, "start");
-  let previous: PreviousInstall | undefined;
-  if (previousReleaseMode()) {
-    await validatePreviousArchive(checked);
-    previous = { head: publishedBuild().build, repository: await createNightlyRepository(previousRepositoryOwner(), id.run, "macos-guest", checked) };
-    await atomicJson(join(folder, previousReceipt), previous);
-  }
+  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild(), checked) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
     platform: "macos", run: id.run, attempt: id.attempt, image: config.image, instance: randomUUID(), build: publishedBuild().build,
   });
@@ -532,7 +552,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     ...(process.env.CAIRN_INSTALL_REINSTALL === "true" ? { CAIRN_INSTALL_REINSTALL: "true" } : {}),
     ...(deployedSignInEnabled() ? { CAIRN_DEPLOYED_JOURNEY_SIGN_IN: "1" } : {}),
     CAIRN_INSTALL_BUILD: required("CAIRN_INSTALL_BUILD"), CAIRN_INSTALL_DOWNLOADS: required("CAIRN_INSTALL_DOWNLOADS"),
-    ...(previous ? { CAIRN_MACOS_TEST_REPOSITORY_PREFIX: required("CAIRN_MACOS_TEST_REPOSITORY_PREFIX"), CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
+    ...(previous ? { CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
     CAIRN_MACOS_GUEST: "1", ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }) } };
   for (const [target, contents] of [[work(config, "workspace.tar.gz"), await readFile(archive)],
     [work(config, "answers.json"), JSON.stringify(answers)], [work(config, "cloudflare-token"), await privateFile(inputs.cloudflareTokenFile ?? process.env.CAIRN_CLOUDFLARE_FILE ?? required("NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE"))],
@@ -967,25 +987,11 @@ export async function finishMemberBeforeTeardown(
   }
 }
 
-async function teardownHostGuest(config: GuestConfig, id: Identity, folder: string, failures: string[], started: number, destroyAt: number): Promise<void> {
-  try {
-    if (previousReleaseMode()) {
-      const repository = nightlyRepository(previousRepositoryOwner(), id.run, "macos-guest");
-      try {
-        const previous = JSON.parse(await readFile(join(folder, previousReceipt), "utf8")) as PreviousInstall;
-        await deleteNightlyRepository(previous.repository, previousRepositoryOwner(), id.run, "macos-guest", (program, args) => {
-          const left = destroyAt - Date.now();
-          if (left <= 0) throw new DeadlinePassed();
-          return checked(program, args, { timeoutMs: Math.min(60_000, left) });
-        }, required("GITHUB_STEP_SUMMARY"));
-      } catch (error) { failures.push(`Run repository not deleted: ${repository}: ${error instanceof Error ? error.message : "cleanup failed"}`); }
-    }
-  } finally {
-    const count = failures.length;
-    await destroy(config, folder, failures, started + DESTROY_WITHIN_MS);
-    if ((process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_INSTALL_REINSTALL === "true") && failures.length === count)
-      await appendFile(required("GITHUB_OUTPUT"), "fixture_clean=true\n");
-  }
+async function teardownHostGuest(config: GuestConfig, folder: string, failures: string[], started: number): Promise<void> {
+  const count = failures.length;
+  await destroy(config, folder, failures, started + DESTROY_WITHIN_MS);
+  if ((process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_INSTALL_REINSTALL === "true") && failures.length === count)
+    await appendFile(required("GITHUB_OUTPUT"), "fixture_clean=true\n");
 }
 
 async function readMacGuestReceiptRows(config: GuestConfig, id: Identity, stages: readonly string[]) {
@@ -1039,7 +1045,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
     finally {
       console.log(`Launch receipt: ${await launchReceipt(folder).catch(() => undefined) ?? "none recorded"}`);
       const started = Date.now();
-      await teardownHostGuest(config, id, folder, failures, started, started + 9 * 60_000);
+      await teardownHostGuest(config, folder, failures, started);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
     return;
@@ -1072,7 +1078,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
       await flush();
     } finally {
       const receiptElapsed = Date.now() - receiptStarted;
-      await teardownHostGuest(config, id, folder, failures, started + receiptElapsed, destroyAt + receiptElapsed);
+      await teardownHostGuest(config, folder, failures, started + receiptElapsed);
     }
   }
   const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...carried, ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
@@ -1461,11 +1467,9 @@ async function guestTask(taskPath: string): Promise<void> {
     if (!task.environment.CAIRN_INSTALL_RECEIPT_DIR) delete process.env.CAIRN_INSTALL_RECEIPT_DIR;
     await writeFile(task.environment.GITHUB_STEP_SUMMARY!, "", { mode: 0o600 });
     let check: "desktop-session" | "guest-preparation" = "desktop-session";
-    const ready = await macGuestReadiness(config, folder, async () => {
+    const ready = await macGuestReadiness(config, folder, log.fd, () => {
       check = "guest-preparation";
-      await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
-      for (const command of config.provision) if ((await execute(command[0]!, command.slice(1), { output: log.fd })).code !== 0) throw new Error("Guest provisioning failed");
-      await pointAgentsAtStandIn(config.home, async () => (await execute(config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n`, timeoutMs: 60_000 })).code === 0);
+      return Promise.resolve();
     }, "Mac host guest", () => check);
     if (!ready) {
       if (task.environment.CAIRN_MAC_CAPTURE_ID) throw new Error("Mac capture guest was not ready");
