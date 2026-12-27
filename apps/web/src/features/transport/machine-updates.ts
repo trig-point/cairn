@@ -49,11 +49,11 @@ export function createMachineUpdateTransport(send: (text: string) => boolean) {
       return () => { listeners.delete(listener); };
     },
     view: () => view,
-    async run(nodeId, endedRunId) {
+    async run(nodeId, build, endedRunId) {
       // A click handed to a dead connection is delivered later. This read fails first, so none is left to arrive.
       const list = await askForList();
       if (typeof list === "string") return list;
-      const reply = await ask({ type: "machine.update.run", requestId: createClientRequestId("machine-update-run"), nodeId,
+      const reply = await ask({ type: "machine.update.run", requestId: createClientRequestId("machine-update-run"), nodeId, build,
         runId: crypto.randomUUID(), ...(endedRunId === undefined ? {} : { endedRunId }) }, "Not confirmed");
       if (typeof reply === "string") return reply;
       return reply.type === "machine.update.result" && reply.result.kind === "run" ? reply.result.run : "Not confirmed";
