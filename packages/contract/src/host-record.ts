@@ -154,6 +154,11 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
 }
 
+/** Every entry on this machine, oldest first. A damaged record throws. */
+export async function readRecordEntries(environment: ConfigEnvironment = process.env): Promise<readonly HostRecordEntry[]> {
+  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? [];
+}
+
 export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>
   & Readonly<{ previousMachine: string; how: "button" | "terminal" }>;
 

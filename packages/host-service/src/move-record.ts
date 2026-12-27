@@ -1,7 +1,8 @@
-import type { HostRecordEntry } from "@cairn/contract/host-record";
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { readRecordEntries, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
 import type { ProgramStep } from "./program-run.ts";
 
-export type MoveEntry = Omit<HostRecordEntry, "outcome">;
+export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
 export type MoveReference = Pick<HostRecordEntry, "role" | "number">;
 type Outcome = HostRecordEntry["outcome"];
 
@@ -18,6 +19,17 @@ export type RecordCopy = Readonly<{
   /** The move whose entry is open or started there, whichever role it is for. */
   running(): Promise<MoveReference | undefined>;
 }>;
+
+/** The copy on the machine the program runs on. */
+export function localRecordCopy(machine: string, environment: ConfigEnvironment): RecordCopy {
+  return {
+    machine,
+    open: async (entry) => { await recordOpenMove(entry, environment); },
+    settle: (move, outcome) => recordMoveOutcome(move, outcome, environment),
+    outcome: async ({ role, number }) => (await readRecordEntries(environment)).find((entry) => entry.role === role && entry.number === number)?.outcome,
+    running: async () => (await readRecordEntries(environment)).find(({ outcome }) => outcome === "open" || outcome === "started"),
+  };
+}
 
 /** `host` keeps the record that decides; in a move of the host it is the old machine. */
 export type RecordCopies = Readonly<{ host: RecordCopy; old: RecordCopy; new: RecordCopy }>;
@@ -100,7 +112,8 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
     openEverywhere,
     ...move,
-    { ...started("started", host), noWayBack: true },
+    // The host's record is the lasting mark: the new machine may start only once it says so.
+    { ...started("started", host), noWayBack: started("started", host).isDone },
     { ...started("started-new", copies.new), run: () => waitFor(copies.new, () => copies.new.settle(reference, "started")) },
     ...start,
     {
