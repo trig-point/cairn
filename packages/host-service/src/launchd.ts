@@ -9,7 +9,7 @@ import { agentCliRefusal } from "./agent-cli-refusal.ts";
 import { launchdAgentDirectories, resolveAgentCliInLoginShell, resolveServiceAgentCli, servicePathDirectories, type AgentCliLookup, type AgentCliResolver } from "./agent-cli-lookup.ts";
 import { keepAgentWinners, launchdRecordedEnvironment } from "./launchd-agent-winners.ts";
 import { launchdLaunchCommand, launchdPlistDifferences, launchdProgramArguments, escapeXml } from "./launchd-plist.ts";
-import { isStartProgram, launchdStart, launchdStartMissing, moveStartLink, pruneStartFolders, readInstalledStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
+import { confirmStartFolder, isStartProgram, launchdStart, launchdStartMissing, moveStartLink, pruneStartFolders, readConfirmedStart, readInstalledStart, readNextStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
 import { createLaunchdDaemon, launchdRemovalCommand, SYSTEM_LAUNCHCTL, UPDATE_NEEDS_SUDO, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY, antigravityPathProblem, antigravityRenderEvidence, definitionHasAntigravity, readAntigravityPaths,
   matchAcceptedDefinitions, revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
@@ -73,6 +73,8 @@ const RELEASE_START_MILLISECONDS = 45_000;
 type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; start?: LaunchdStart | undefined; environment: ReturnType<typeof launchdServiceEnvironment>;
   pair?: PreparedAntigravityPaths; agentWinners?: readonly AgentWinner[] }>;
 type EndedProcess = Readonly<{ pid?: number; runs?: number }>;
+/** A job launchd has just loaded: every start it counts is one of the new release. */
+const NEVER_STARTED: EndedProcess = { runs: 0 };
 type StepFailure = Readonly<{ step: string; message: string }>;
 type DefinitionState = Readonly<{ text: string | undefined; loaded: boolean }>;
 type StopMode = "stop" | "stop owned replacement" | "observe";
@@ -159,7 +161,9 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
       const name = serviceName(target);
       const definition = definitions.find(({ path }) => path === system.definitionPath(name));
       if (definition === undefined) return undefined;
-      if (operation !== "replace" || scope.current !== daemon) return system.authorize();
+      if (scope.current !== daemon) return system.authorize();
+      // launchd starts a loaded job again by itself.
+      if (operation !== "replace") return scope.inspection?.status === "present" && scope.inspection.loaded ? undefined : system.authorize();
       return await daemon.keepsServiceFile(name, definition.text) ? undefined : system.authorize(UPDATE_NEEDS_SUDO);
     },
     async register(spec, apply) {
@@ -204,7 +208,8 @@ export async function launchdDaemonRestartInvocation(label: string, options: Lau
   if (isStartProgram(launchdProgramArguments(actual.definitions[0].text)?.[0], label)) throw new Error(`The start program of ${label} is gone. Rerun cairn install.`);
   if (actual.pid === undefined) throw new Error(`${label} is not running yet. launchd is about to start it.`);
   const running = await readProcess(options.runTool ?? runToolProcess, actual.pid);
-  if (running?.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(actual.pid)} of ${label} belongs to another account.`);
+  if (running === undefined) throw new Error(`Cannot read process ${String(actual.pid)} of ${label}.`);
+  if (running.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(actual.pid)} of ${label} belongs to another account.`);
   // The daemon's KeepAlive starts it again, so the account needs no sudo to restart its own process.
   return { executable: "/bin/kill", arguments: ["-TERM", String(actual.pid)] };
 }
@@ -240,8 +245,11 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   const removeDefinition = daemon?.remove ?? files.remove;
   const now = options.now ?? (() => performance.now());
   const endProcess = options.endProcess ?? ((pid: number) => { process.kill(pid, "SIGTERM"); });
-  /** The service file and link behind each job text read here, for putting exactly that back. */
-  const installedAs = new Map<string, Readonly<{ file: string; start?: InstalledStart }>>();
+  type InstalledForm = Readonly<{ file: string; start?: InstalledStart }>;
+  /** The service file and link behind each job text, as last read. */
+  const installedAs = new Map<string, InstalledForm>();
+  /** The same as an update found it, for putting exactly that back: during the update the old text can lie behind the new file. */
+  const replacedFrom = new Map<string, InstalledForm>();
   async function publishDefinition(staged: string, job: PreparedJob, fresh: boolean, progress?: PublicationProgress): Promise<void> {
     if (daemon === undefined) {
       if (fresh) await link(staged, job.definitionPath);
@@ -412,7 +420,10 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (progress !== undefined) progress.bootstrapAttempted = true;
       const booted = await bootIn(job.label, guarded);
       if (booted !== undefined) return { step: "bootstrap", message: booted };
+      const replaces = progress !== undefined && job.start !== undefined;
+      if (replaces) await confirmStarted(job, NEVER_STARTED);
       if (job.pair !== undefined || clear || job.agentWinners !== undefined) await confirmEnvironment(job);
+      if (replaces) await confirmStartFolder(job.start.root, startFolderName(job.plist));
       return undefined;
     } catch (error) { return { step: "verify", message: errorText(error) }; }
   }
@@ -429,8 +440,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     try {
       let mode = stopMode;
       if (guardedJob !== undefined) {
-        const allowed = [guardedJob.plist, ...(previous === undefined ? [] : [previous])]
-          .map(text => ({ path: guardedJob.definitionPath, text }));
+        const allowed = await ownDefinitions(guardedJob, previous);
         const owned = await readOwnedDefinition(guardedJob, allowed, true);
         if (owned === undefined && mode !== "confirmed gone") mode = "observe";
       }
@@ -487,7 +497,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function writePreviousDefinition(path: string, previous: string, guardedJob?: PreparedJob, fresh = false): Promise<StepFailure | undefined> {
-    const { file, start } = installedAs.get(previous) ?? { file: previous };
+    const { file, start } = replacedFrom.get(previous) ?? { file: previous };
     if (start !== undefined) await moveStartLink(start.root, start.folder);
     if (guardedJob === undefined) {
       await files.write(path, file);
@@ -539,6 +549,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   async function readReplacedDefinition(spec: ServiceSpec, job: PreparedJob): Promise<string | undefined | ServiceResult> {
     const previous = await readDefinition(job.label);
     if (typeof previous === "object") return failed(job.label, previous, undefined, "untouched");
+    if (previous !== undefined) replacedFrom.set(previous, installedAs.get(previous)!);
     const drift = keptWinnerDrift(spec, job, definitionPathFor(job.label), previous);
     return drift === undefined ? previous : refused(job.label, "replacement-blocked", drift);
   }
@@ -572,8 +583,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   /** A linked job's environment lies behind the link; launchd's reading then only proves which program it starts. */
   async function environmentApplied(name: string, printed: ToolRun, program: string | undefined, path: string, pair?: ServiceSpec["antigravityPaths"]): Promise<boolean> {
     if (!isStartProgram(program, name)) return environmentMatches(name, printed, path, pair);
-    const definition = await readDefinition(name);
-    const applied = typeof definition === "string" ? launchdRecordedEnvironment(definition) : undefined;
+    const definition = await readNextStart(program);
+    const applied = definition === undefined ? undefined : launchdRecordedEnvironment(definition);
     return applied?.path === path && applied.antigravityPaths?.binary === pair?.binary && applied.antigravityPaths?.launcher === pair?.launcher;
   }
 
@@ -621,6 +632,12 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const text = file === undefined ? undefined : await readWholeJob(file, job.label);
     await verifyInstalled(path, text, expected, recovery);
     return text;
+  }
+
+  /** What a job's service file can stand for while it is replaced: the new job, the previous one or the confirmed one. */
+  async function ownDefinitions(job: PreparedJob, previous?: string): Promise<ServiceDefinition[]> {
+    const confirmed = job.start === undefined ? undefined : await readConfirmedStart(job.start.root);
+    return [job.plist, previous, confirmed?.definition].flatMap(text => text === undefined ? [] : [{ path: job.definitionPath, text }]);
   }
 
   async function verifyInstalled(path: string, text: string | undefined, expected: readonly ServiceDefinition[], recovery = false): Promise<void> {
@@ -735,7 +752,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const remove = launchdRemovalCommand(job.definitionPath);
     const bootout = `/usr/bin/sudo ${SYSTEM_LAUNCHCTL} bootout ${target}`;
     try {
-      const expected = [{ path: job.definitionPath, text: job.plist }];
+      const expected = await ownDefinitions(job);
       gone = !(await readJob(job.label, teardownDeadline(), job.definitionPath)).loaded;
       const owned = await readOwnedDefinition(job, expected, true);
       if (!gone) {
@@ -871,8 +888,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       const state = await readJob(job.label, signal, job.definitionPath);
       if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
       const pid = state.running && state.pid !== ended.pid ? state.pid : undefined;
-      // launchd counts a start that ended between two readings.
-      const endedAtOnce = started === undefined && !state.running && ended.runs !== undefined && state.runs !== undefined && state.runs > ended.runs;
+      // launchd counts a start that ended between two readings. With a process number the start is still under way.
+      const endedAtOnce = started === undefined && !state.running && state.pid === undefined && ended.runs !== undefined && state.runs !== undefined && state.runs > ended.runs;
       if (endedAtOnce || (started !== undefined && pid !== started.pid)) throw new Error(`${job.label} ended right after it started`);
       if (started === undefined && pid !== undefined) started = { pid, at: now() };
       if (started !== undefined && now() - started.at >= PROVEN_RUN_MILLISECONDS) return;
@@ -881,12 +898,22 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     }
   }
 
+  async function confirmRunning(label: string, path: string): Promise<void> {
+    for (const limit = now() + RELEASE_START_MILLISECONDS; now() <= limit;) {
+      const signal = teardownDeadline();
+      const state = await readJob(label, signal, path);
+      if (state.loaded && state.running) return;
+      await pauseCheck(signal);
+    }
+    throw new Error(`${label} did not start`);
+  }
+
   type LinkHooks = Readonly<{ beforeStop: Parameters<ServiceManager["replace"]>[1]; apply: Parameters<ServiceManager["replace"]>[2];
     beforeRestore: Parameters<ServiceManager["replace"]>[3]; guarded: boolean; accepted: readonly ServiceDefinition[] | undefined }>;
 
   /** The update of a job whose service file stays as it is: the link moves, the old process ends, launchd starts the new release. */
-  async function replaceBehindLink(job: PreparedJob, previous: string, hooks: LinkHooks): Promise<ServiceResult> {
-    const { root, folder } = installedAs.get(previous)!.start!;
+  async function replaceBehindLink(job: PreparedJob, previous: string, start: InstalledStart, hooks: LinkHooks): Promise<ServiceResult> {
+    const { root, folder } = start;
     let next: string;
     try { next = await writeStartFolder(root, job.plist, runTool); }
     catch (error) { return failed(job.label, { step: "stage", message: errorText(error) }, undefined, "untouched"); }
@@ -897,21 +924,34 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (blocked !== undefined) return refused(job.label, "replacement-blocked", blocked);
     let ended: EndedProcess | undefined;
     try {
+      // A Mac with one link has never moved it, so what it names is what ran.
+      await confirmStartFolder(root, folder);
       await moveStartLink(root, next);
       ended = await endOwnProcess(job);
       await confirmStarted(job, ended);
       await confirmEnvironment(job);
+      await confirmStartFolder(root, next);
     } catch (error) {
-      return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, previous, ended, hooks.beforeRestore));
+      return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, start, ended, hooks.beforeRestore));
     }
     await pruneStartFolders(root, [next, folder]).catch((error: unknown) => { process.emitWarning(`Could not remove old start folders: ${errorText(error)}`); });
     return appliedResult(job, "replaced");
   }
 
-  async function linkBack(job: PreparedJob, previous: string, ended: EndedProcess | undefined, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
-    const { root, folder } = installedAs.get(previous)!.start!;
+  /** A switch killed between the two service files leaves only the confirmed folder, so this register is still an update. */
+  async function confirmReturned(job: PreparedJob): Promise<ServiceResult | undefined> {
+    const confirmed = job.start === undefined ? undefined : await readConfirmedStart(job.start.root);
+    if (confirmed === undefined) return undefined;
     try {
-      const refusal = ended === undefined ? undefined : await beforeRestore?.([{ path: job.definitionPath, text: previous }]);
+      await confirmStarted(job, NEVER_STARTED);
+      await confirmStartFolder(confirmed.root, startFolderName(job.plist));
+      return undefined;
+    } catch (error) { return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, confirmed, NEVER_STARTED)); }
+  }
+
+  async function linkBack(job: PreparedJob, { root, folder, definition }: InstalledStart, ended: EndedProcess | undefined, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
+    try {
+      const refusal = ended === undefined ? undefined : await beforeRestore?.([{ path: job.definitionPath, text: definition }]);
       if (refusal !== undefined) return { state: "lost", note: refusal, refusal };
       await moveStartLink(root, folder);
       if (ended === undefined) return { state: "untouched", note: "the previous release still runs" };
@@ -923,11 +963,18 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     }
   }
 
+  /** Before the service file changes: the previous job goes behind the confirmed link, where every rerun finds it. */
+  async function keepWayBack(job: PreparedJob, previous: string | undefined): Promise<void> {
+    if (job.start === undefined || previous === undefined || isStartProgram(launchdProgramArguments(previous)?.[0], job.label)) return;
+    try { await confirmStartFolder(job.start.root, await writeStartFolder(job.start.root, previous, runTool)); }
+    catch (error) { process.emitWarning(`No way back to the previous release of ${job.label}: ${errorText(error)}`); }
+  }
+
   /** Without a result the service file has to change, and may. */
   async function replaceLinkOrAuthorize(job: PreparedJob, previous: string | undefined,
     { migration, wasLoaded }: Readonly<{ migration: boolean; wasLoaded: boolean }>, hooks: LinkHooks): Promise<ServiceResult | undefined> {
     const installed = previous === undefined ? undefined : installedAs.get(previous);
-    if (previous !== undefined && !migration && wasLoaded && installed?.start !== undefined && installed.file === job.start?.file) return replaceBehindLink(job, previous, hooks);
+    if (previous !== undefined && !migration && wasLoaded && installed?.start !== undefined && installed.file === job.start?.file) return replaceBehindLink(job, previous, installed.start, hooks);
     const denied = await daemon?.authorize(migration ? undefined : UPDATE_NEEDS_SUDO);
     return denied === undefined ? undefined : refused(job.label, "replacement-blocked", denied);
   }
@@ -957,6 +1004,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const stagedPath = stagedPathFor(job.label, guarded);
     const staged = await stage(job, stagedPath, guarded);
     if (staged !== undefined) return failed(job.label, staged, undefined, "untouched");
+    await keepWayBack(job, previous);
     // Runs whatever the loaded read said: a job can load during staging, and bootOut stops it either way.
     const blocked = await checkReplacementBoundary(beforeStop, guarded, apply, job, async () => {
       await checkStaged(job, stagedPath);
@@ -1037,7 +1085,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         }
       }
       const installFailure = await install(job, stagedPath, guarded, false, undefined, daemon !== undefined);
-      if (installFailure === undefined) return appliedResult(job, "registered");
+      if (installFailure === undefined) return await confirmReturned(job) ?? appliedResult(job, "registered");
       const cleanup = await restorePrevious(job.label, undefined, false, guarded ? job : undefined);
       return failed(job.label, installFailure, cleanup.note);
     },
@@ -1097,6 +1145,10 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
           await moveStartLink(root, await writeStartFolder(root, expected[0]!.text, runTool));
         }
         if (job.loaded && job.running) return { outcome: "started", name, definitionPath: path, alreadyRunning: true };
+        if (job.loaded && daemon !== undefined) {
+          await confirmRunning(name, path);
+          return { outcome: "started", name, definitionPath: path };
+        }
         const denied = await daemon?.authorize();
         if (denied !== undefined) return refused(name, "replacement-blocked", denied);
         if (!job.loaded) {

@@ -349,12 +349,14 @@ function filesIn(folder: string, pattern: RegExp): string[] {
  */
 function startDefinitions(services: string): string[] {
   if (nodeFs.statSync(services, { throwIfNoEntry: false }) === undefined) return [];
-  return nodeFs.readdirSync(services).flatMap((label) => {
+  // A killed update can leave a half-made folder or link; its name begins with a dot.
+  const named = (folder: string) => nodeFs.readdirSync(folder).filter((name) => !name.startsWith("."));
+  return named(services).flatMap((label) => {
     const link = join(services, label, "current");
     if (nodeFs.lstatSync(link, { throwIfNoEntry: false }) !== undefined && nodeFs.statSync(join(link, "service.plist"), { throwIfNoEntry: false }) === undefined) {
       throw new Error(`${link} leads to no service`);
     }
-    return nodeFs.readdirSync(join(services, label)).map((folder) => join(services, label, folder, "service.plist"));
+    return named(join(services, label)).map((folder) => join(services, label, folder, "service.plist"));
   });
 }
 

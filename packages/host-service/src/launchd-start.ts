@@ -11,6 +11,8 @@ import { serviceProgramArguments } from "./service-log.ts";
 // packages/cli/src/release-link.ts names this folder and these files too: it runs before the build.
 const SERVICES_FOLDER = "services";
 const LINK = "current";
+/** Names the last folder whose start was confirmed. It moves only then, so a killed update never loses the way back. */
+const CONFIRMED = "confirmed";
 const DEFINITION_FILE = "service.plist";
 const SERVICE_FILE_KEYS = ["Label", "UserName", "GroupName", "RunAtLoad", "KeepAlive", "ThrottleInterval"];
 
@@ -51,12 +53,27 @@ export function isStartProgram(program: string | undefined, label: string): prog
 
 export type InstalledStart = Readonly<{ definition: string; root: string; folder: string }>;
 
-/** The job behind a service file that names a start program; undefined when the file holds the whole job, or nothing is behind it. */
+/** The confirmed job behind a service file that names a start program, or the only one there is; undefined when the file holds the whole job, or nothing is behind it. */
 export async function readInstalledStart(serviceFile: string, label: string): Promise<InstalledStart | undefined> {
   const program = launchdProgramArguments(serviceFile)?.[0];
   if (!isStartProgram(program, label)) return undefined;
-  const link = dirname(program);
-  try { return { definition: await readFile(join(link, DEFINITION_FILE), "utf8"), root: dirname(link), folder: await readlink(link) }; }
+  const root = dirname(dirname(program));
+  const [current, confirmed] = await Promise.all([readStartLink(root), readConfirmedStart(root)]);
+  // Without `current` launchd has nothing to start, so the file alone stands for the job until a rerun.
+  return current === undefined && confirmed !== undefined ? { ...confirmed, definition: serviceFile } : confirmed ?? current;
+}
+
+/** The job launchd's next start runs, confirmed or not. */
+export async function readNextStart(program: string): Promise<string | undefined> {
+  return (await readStartLink(dirname(dirname(program))))?.definition;
+}
+
+export function readConfirmedStart(root: string): Promise<InstalledStart | undefined> {
+  return readStartLink(root, CONFIRMED);
+}
+
+async function readStartLink(root: string, link = LINK): Promise<InstalledStart | undefined> {
+  try { return { definition: await readFile(join(root, link, DEFINITION_FILE), "utf8"), root, folder: await readlink(join(root, link)) }; }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -92,19 +109,23 @@ export async function writeStartFolder(root: string, definition: string, runTool
 }
 
 /** The rename replaces the link in one step, so launchd finds the old folder or the new one, never none. */
-export async function moveStartLink(root: string, name: string): Promise<void> {
+export async function moveStartLink(root: string, name: string, link = LINK): Promise<void> {
   const user = process.getuid?.();
   if (user === undefined) throw new Error("The start link needs a POSIX user");
   await trustedPath(join(root, name, startFile(root)), user, "The service's start program");
   const next = join(root, `.link-${randomUUID()}`);
   await symlink(name, next);
-  try { await rename(next, join(root, LINK)); }
+  try { await rename(next, join(root, link)); }
   catch (error) { await rm(next, { force: true }); throw error; }
+}
+
+export function confirmStartFolder(root: string, name: string): Promise<void> {
+  return moveStartLink(root, name, CONFIRMED);
 }
 
 export async function pruneStartFolders(root: string, kept: readonly string[]): Promise<void> {
   for (const name of await readdir(root)) {
-    if (name !== LINK && !kept.includes(name)) await rm(join(root, name), { recursive: true, force: true });
+    if (name !== LINK && name !== CONFIRMED && !kept.includes(name)) await rm(join(root, name), { recursive: true, force: true });
   }
 }
 
@@ -112,7 +133,7 @@ export async function pruneStartFolders(root: string, kept: readonly string[]): 
  * The program launchd starts. It ends as the real program under the same process ID, so `ps` names the release.
  * With `--check` it prints the command it would become instead of starting it.
  */
-export function startScript(definition: string): string {
+function startScript(definition: string): string {
   const { directory, environment, words } = launchParts(definition);
   const program = serviceProgramArguments(words) ?? words;
   const files = [...new Set([words[0]!, ...program.slice(0, 2).filter(word => word.startsWith("/"))])];
