@@ -214,6 +214,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     sendSessionCommand,
     sendPrompt,
     clearInputLine,
+    cancelWaiting,
     attachmentsNegotiated,
     sendAnswer,
     spawnAgent,
@@ -295,6 +296,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         sendSessionCommand={sendSessionCommand}
         sendPrompt={sendPrompt}
         clearInputLine={clearInputLine}
+        cancelWaiting={cancelWaiting}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
         spawnAgent={spawnAgent}
@@ -367,6 +369,7 @@ function AppContent({
   sendSessionCommand,
   sendPrompt,
   clearInputLine,
+  cancelWaiting,
   attachmentsNegotiated,
   sendAnswer,
   spawnAgent,
@@ -436,6 +439,7 @@ function AppContent({
   sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
   clearInputLine?: SendTransportContextValue["clearInputLine"];
+  cancelWaiting?: SendTransportContextValue["cancelWaiting"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];
@@ -545,8 +549,10 @@ function AppContent({
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
     ...(clearInputLine === undefined ? {} : { clearInputLine }),
+    ...(cancelWaiting === undefined ? {} : { cancelWaiting }),
   }), [
     clearInputLine,
+    cancelWaiting,
     activeKeyboardStore,
     activeSendStore,
     attachmentsNegotiated,

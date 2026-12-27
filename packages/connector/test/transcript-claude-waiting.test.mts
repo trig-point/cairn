@@ -28,3 +28,9 @@ void test("what Claude took out of its queue no longer waits", () => {
   const taken = claudeQueue([...record, queued("popAll", own(FIRST))].join("\n"));
   assert.deepEqual(taken, { waiting: [], popped: [{ sendId: FIRST, at: Date.parse("2026-12-27T09:55:00.000Z") }] });
 });
+
+void test("a send Claude recorded as a paste with a picture is still the operator's", () => {
+  const pasted = (before: string) => `${before}<pasted_content id="1d26">\n${own(FIRST)}\n\nAttached image:\n</pasted_content id="1d26">`;
+  const record = [queued("enqueue", pasted("[Image #1] \n\n")), queued("enqueue", pasted("typed ahead of it\n"))].join("\n");
+  assert.deepEqual(claudeQueue(record).waiting.map((entry) => entry.sendId), [FIRST, undefined]);
+});

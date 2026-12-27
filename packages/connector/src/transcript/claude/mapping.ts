@@ -63,7 +63,7 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
-import { claudeQueue, type ClaudeQueue } from "./waiting.ts";
+import { claudeQueue, unwrapPastes, type ClaudeQueue } from "./waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
 import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
 
@@ -76,7 +76,6 @@ const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
 const BUILD_ATTEMPTS = 3;
 const CURSOR_CODEC = makeCursorCodec("c1", CLAUDE_VENDOR_LABEL);
 const INTERRUPT_PATTERN = /^\[Request interrupted by user/u;
-const PASTED_CONTENT_PATTERN = /<pasted_content id="([^"\r\n]+)">([\s\S]*?)<\/pasted_content(?: id="\1")?>/gu;
 const HARNESS_TAG_PATTERN = /^\s*<([a-z-]+)>/u;
 // Claude Code's own wrappers around a user turn; a prompt that merely starts with markup is not one.
 const HARNESS_TAGS: ReadonlySet<string> = new Set([
@@ -973,7 +972,7 @@ function promptBody(
   hiddenAs?: string,
 ): ParsedBody {
   // The chat shows what the operator typed, and a clip could cut a paste wrapper in half.
-  const text = mask(promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2") ?? "");
+  const text = mask(unwrapPastes(promptText(content) ?? ""));
   const drop = hiddenAs ?? promptDropOf(text);
   const found = findSentIds(text);
   // A background task's report is not the operator's prompt, and it can quote other prompts.

@@ -6,11 +6,18 @@ export type WaitingEntry = Readonly<{ content: string; sendId: string | undefine
 export type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
 export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[] }>;
 
+const PASTED_CONTENT_PATTERN = /<pasted_content id="([^"\r\n]+)">([\s\S]*?)<\/pasted_content(?: id="\1")?>/gu;
+
+/** Claude wraps a pasted message in tags that the operator never typed. */
+export const unwrapPastes = (text: string): string => text.replace(PASTED_CONTENT_PATTERN, "$2");
+
 function operatorSendId(content: string): string | undefined {
-  if (!content.startsWith("[cairn-sender: operator ")) return undefined;
-  const headers = parsePromptSenderHeaders(content);
+  const text = unwrapPastes(content);
+  // Only blank lines and image tokens may stand before the sender line.
+  const headers = parsePromptSenderHeaders(text);
+  if (headers === undefined || !text.slice(0, headers.leading.end).includes("[cairn-sender: operator ")) return undefined;
   // Two sender lines in one entry are two sends, which no single row of the page stands for.
-  return headers === undefined || headers.later.length > 0 ? undefined : headers.leading.deliveryId;
+  return headers.later.length > 0 ? undefined : headers.leading.deliveryId;
 }
 
 type QueueLine = Readonly<{ type?: unknown; operation?: unknown; content?: unknown; timestamp?: unknown }>;
