@@ -2670,6 +2670,27 @@ void test("a started ticket's new pull request link shows after a signal that na
   await run.refresher.stop();
 });
 
+void test("CAI-7389: a signalled read reads the plan too only when it would leave it more than the limit behind the tickets", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 60 * MINUTE, status: () => Promise.resolve(statusReply("PENDING", false, "a".repeat(40), "CLOSED")) });
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const planReads = run.keel.asked.length;
+  const signalledAt = async (minute: number) => {
+    signal("project-1", ["active"]);
+    run.fireDue(minute - 1);
+    await run.refresher.idle();
+    run.refresher.readSignals(signals);
+    run.fireDue(minute);
+    await run.refresher.idle();
+    assert.deepEqual(waiting(), [], `the signal at minute ${minute} was served`);
+    return run.keel.asked.length - planReads;
+  };
+  assert.equal(await signalledAt(15), 0, "the plan is young enough");
+  assert.equal(await signalledAt(16), 1, "the plan would be too far behind");
+  await run.refresher.stop();
+});
+
 void test("a named ticket's links refused for budget keep the signal, and links Linear answered with an error do not", async () => {
   for (const [reason, left] of [["rate-limited", ["project-1"]], ["unreachable", []]] as const) {
     const run = mergeSetup({ status: () => Promise.resolve(statusReply("PENDING")) });

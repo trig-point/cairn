@@ -27,6 +27,7 @@ import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyT
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
+import { KEEL_BEHIND_MEMBERSHIP_MS } from "./tracked-work-keel-notes.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
@@ -741,6 +742,8 @@ export class TrackedWorkRefresher {
           if (driver !== undefined && stored) {
             cost = addCost(cost, await this.#readLinks(ref, driver, item.itemId, signal, { ids: named, refusal: undefined }));
             if (this.#merges !== undefined) cost = addCost(cost, await this.#readOpenLinks(item, driver, signal, false, named));
+            // Tickets read this much after the plan make the whole plan unusable until the next poll.
+            if (this.#keelBehind(item)) await this.#readKeel(item, signal);
           }
           this.#log(ref, membership.outcome, cost, ", started by a webhook signal");
         }
@@ -916,6 +919,17 @@ export class TrackedWorkRefresher {
       }
     }
     return spent;
+  }
+
+  /** Whether the last accepted plan is now too far behind the tickets for `currentKeelReads`. */
+  #keelBehind(item: TrackedItem): boolean {
+    const project = this.#store.readObservation(item.projectRef, { role: "project" });
+    const source = keelSourceOf(item, "confirmed" in project ? project.confirmed : null);
+    if (!source) return false;
+    const keel = this.#store.readObservation(item.projectRef, { role: "keel", ...source });
+    const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+    return "confirmed" in keel && keel.confirmed !== null && "confirmed" in membership && membership.confirmed !== null
+      && Date.parse(membership.confirmed.readAt) - Date.parse(keel.confirmed.readAt) > KEEL_BEHIND_MEMBERSHIP_MS;
   }
 
   /** One read of the item's keel source on every membership interval; a failed attempt leaves the last accepted keel. */

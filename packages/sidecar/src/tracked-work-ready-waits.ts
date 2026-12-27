@@ -4,7 +4,7 @@ import { KEEL_NOTICE_STARTUP_GRACE_MS } from "./tracked-work-keel-notices.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type outsideMemberOf, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
-import { buildKeelTicketResolver, placeTickets, planTaskStates } from "./tracked-work-page.ts";
+import { buildKeelTicketResolver, placeTickets, planTaskStates, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import type { PlanTaskHold } from "./tracked-work-readiness.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
@@ -149,7 +149,8 @@ type Board = Readonly<{ ticketsOf: ReturnType<typeof buildKeelTicketResolver>; i
 export function boardOf(items: readonly BoardItem[]): Board {
   const keys = new Map(items.flatMap(({ evidence }) => (newestConfirmed(evidence.membership)?.snapshot?.members ?? [])
     .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member.identifier.toUpperCase()] as const] : [])));
-  return { ticketsOf: buildKeelTicketResolver(items, 0, () => null), issueOf: ticketIndex(items), keys, items };
+  // The page's order, so both name the same holder of a ticket that two projects list.
+  return { ticketsOf: buildKeelTicketResolver(railOrder(items), 0, () => null), issueOf: ticketIndex(items), keys, items };
 }
 
 /** A lane may be stamped with either key of a moved ticket. */

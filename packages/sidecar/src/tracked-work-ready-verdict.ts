@@ -79,13 +79,20 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
       : openBlockers(outsideBlockerSnapshots(item.projectRef.connectionId, outsideTicket.blockedBy), null, blockerState, Date.parse(answer.readAt));
     return { descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait), blockers };
   };
+  /** The first ticket without a current read: the row's own, else one of an earlier task. */
+  const unreadTicketOf = (ticket: string, task: KeelTask): string | undefined =>
+    [ticket, ...earlierTasks(task, tasks).map((earlier) => earlier.ticket)].find((key): key is string => key !== null && !isCurrent(key));
+  /**
+   * `placed.tracked` holds only tickets that the plan names, so a ticket of another project that no task names answers
+   * "not read".
+   */
   const verdictOf = (ticket: string | null, task?: KeelTask): ReadinessVerdict => judgeReadiness({
     planTasks: task === undefined ? [] : planTasksOf(task),
     planEvents: task === undefined ? [] : planEventsOf(task),
     earlierTaskUnread: !isCurrent(ticket) || (task !== undefined && (earlierUnreadOf(task) || planned.get(task.task)!.state === "unknown")),
     ...ticketFactsOf(ticket),
   });
-  return { verdictOf, isCurrent, memberOf, planTasksOf, planEventsOf, earlierUnreadOf, unheld };
+  return { verdictOf, unreadTicketOf, isCurrent, memberOf, planTasksOf, planEventsOf, earlierUnreadOf, unheld };
 }
 
 function earlierTasks(task: KeelTask, tasks: ReadonlyMap<string, KeelTask>): KeelTask[] {

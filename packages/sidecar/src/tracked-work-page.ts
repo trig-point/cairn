@@ -145,9 +145,14 @@ function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: n
   const notRead = (reason: KeelNotReadReason) => ({ state: "not-read", notRead: reason }) as const;
   if (!teamRead) return notRead("no-connection");
   const failure = entry?.failure ?? null;
+  return notRead(unreadReason(failure?.reason ?? null, answer !== null));
+}
+
+/** Why a ticket's own read gives nothing to judge by: its last try failed, it was never read, or the answer is old. */
+function unreadReason(failure: string | null, answered: boolean): KeelNotReadReason {
   // A single read's own request cap is not Linear's hourly limit.
-  if (failure !== null) return notRead(failure.reason !== "request-budget" && OPEN_LINKS_REFUSALS.has(failure.reason) ? "hourly-limit" : "failed");
-  return notRead(answer === null ? "never-read" : "too-old");
+  if (failure !== null) return failure !== "request-budget" && OPEN_LINKS_REFUSALS.has(failure) ? "hourly-limit" : "failed";
+  return answered ? "too-old" : "never-read";
 }
 
 /** What Linear said about a connection's outside tickets; `unread` and `urlOf` take an uppercase key. */
@@ -568,7 +573,7 @@ function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput
   return { snapshot, tracked: placed.tracked, isCurrent: ({ itemId }) => currentItems.has(itemId), ...planTaskStates(snapshot, present, placed, answersFor(input, item.projectRef.connectionId)) };
 }
 
-function railOrder<Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[]): Entry[] {
+export function railOrder<Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[]): Entry[] {
   const tierIndex = new Map(tierOrder(entries.map(({ item }) => item.tier)).map(({ tier }, index) => [tier, index]));
   return [...entries].sort((left, right) =>
     tierIndex.get(left.item.tier)! - tierIndex.get(right.item.tier)!
@@ -752,7 +757,7 @@ const rowReads = (input: PlanInput, connectionId: string, blockerState: BlockerS
 /** The verdict a ticket's row shows, asked with its task when the plan has one. `current` is false when the plan or tickets are not up to date. */
 function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null,
   placed: PlacedTickets, answers: OutsideAnswers, from: RowReads | undefined) {
-  const notCurrent = { current: false, verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }) };
+  const notCurrent = { verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }), whyUnread: (): KeelNotReadReason => "too-old" };
   // A list slice shows no plan row, so it brings nothing to judge one from.
   if (from === undefined) return notCurrent;
   const { entries, now, staleAfterMs, blockerState } = from;
@@ -764,8 +769,21 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Stored
   const { planned } = planTaskStates(snapshot, present, placed, answers.categories);
   const holderIsCurrent = (holder: TrackedItem): boolean => [...placed.tracked.values()]
     .some((held) => held.item.itemId === holder.itemId && isCurrentRead(held.membership, now, staleAfterMs));
-  const { verdictOf } = ticketVerdicts({ item, evidence, keel: snapshot, present, placed, planned, answered: answers.categories, outside: entries, blockerState, holderIsCurrent });
-  return { current: true, verdictOf };
+  const { verdictOf, unreadTicketOf } = ticketVerdicts({ item, evidence, keel: snapshot, present, placed, planned, answered: answers.categories, outside: entries, blockerState, holderIsCurrent });
+  /** The reason of the ticket that could not be read, the row's own or an earlier task's; with none, its own content was never read. */
+  const whyUnread = (ticket: string, task: StoredSnapshot<"keel">["tasks"][number]): KeelNotReadReason => {
+    const key = unreadTicketOf(ticket, task)?.toUpperCase();
+    if (key === undefined) return "never-read";
+    const membership = placed.tracked.get(key)?.membership;
+    if (membership !== undefined) {
+      if (!("latest" in membership)) return "never-read";
+      return unreadReason(membership.latest.outcome === "failed" ? membership.latest.failure : null, membership.confirmed !== null);
+    }
+    if (!placed.outside.has(key)) return "project-not-read";
+    const gap = answers.unread(key);
+    return gap.state === "not-read" ? gap.notRead : "never-read";
+  };
+  return { verdictOf, whyUnread };
 }
 
 /** What a plan's ready tickets and their order are read from. */
@@ -907,8 +925,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
     const planState = states.get(entry.task)!;
     if (planState !== "ready" || entry.ticket === null) return [entry.task, planState];
     const verdict = rows.verdictOf(entry.ticket, entry);
-    // "earlier-task" is also the answer for a ticket whose own read went stale or last failed.
-    if (verdict.kind === "not-read") unreadWhy.set(entry.task, !rows.current || verdict.missing === "earlier-task" ? "too-old" : "never-read");
+    if (verdict.kind === "not-read") unreadWhy.set(entry.task, rows.whyUnread(entry.ticket, entry));
     if (verdict.kind !== "held") return [entry.task, verdict.kind];
     if (verdict.by === "description") holds.set(entry.task, verdict.wait);
     if (verdict.by === "blocker") holds.set(entry.task, wholeKeys(verdict.blockers));

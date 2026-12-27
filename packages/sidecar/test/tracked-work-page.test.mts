@@ -9,6 +9,9 @@ import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { decodeOutsideEntries, dueOutsideKeys, encodeOutsideEntries, outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { boardOf, readinessOf } from "../src/tracked-work-ready-waits.ts";
+import { ticketVerdicts } from "../src/tracked-work-ready-verdict.ts";
+import { blockerStateReader } from "../src/tracked-work-status.ts";
 import { refKey, requestKey, type ItemEvidence } from "../src/tracked-work-state.ts";
 import type { StoredObservation } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
@@ -1103,7 +1106,7 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
   }
 });
 
-void test("CAI-7389: a ticket whose read went stale reads as too old on its row, not as never read", () => {
+void test("CAI-7389: an unread row gives the reason of the ticket that could not be read", () => {
   const ticketOf = (input: Parameters<typeof buildTrackedWorkPage>[0]) => detail(buildTrackedWorkPage(input)).keel!.tasks.map(({ state, notRead }) => [state, notRead]);
   const referring = (ticket: string) => ({ item: keeled, evidence: crossKeel([ticket]) });
   const holder = projectHolding("owner", [member("CAI-9", "todo")]);
@@ -1113,7 +1116,39 @@ void test("CAI-7389: a ticket whose read went stale reads as too old on its row,
   assert.deepEqual(ticketOf({ ...crossInput([referring("CAI-9"), stale]), policyFor: strict }), [["not-read", "too-old"]], "another project's ticket");
   const answer = answeredAt(0, "unstarted").get("PER-1")!.answer;
   const failed: OutsideEntries = new Map([["PER-1", { answer, failure: { at: iso(0), reason: "offline" } }]]);
-  assert.deepEqual(ticketOf({ ...crossInput([referring("PER-1")]), outsideTickets: () => failed }), [["not-read", "too-old"]], "an outside ticket whose last read failed");
+  assert.deepEqual(ticketOf({ ...crossInput([referring("PER-1")]), outsideTickets: () => failed }), [["not-read", "failed"]], "a fresh answer with a failed second try");
+  const finished = answeredAt(0, "completed").get("PER-1")!.answer;
+  const after = { item: keeled, evidence: crossKeel(["PER-1", "CAI-2"], evidence([member("CAI-2", "todo")])) };
+  const doneButFailed: OutsideEntries = new Map([["PER-1", { answer: finished, failure: { at: iso(0), reason: "offline" } }]]);
+  assert.deepEqual(ticketOf({ ...crossInput([after]), outsideTickets: () => doneButFailed }), [["done", undefined], ["not-read", "failed"]], "the row after it");
+});
+
+const readinessRows = (items: Parameters<typeof page>[0]) => readinessOf(keeled, items[0]!.evidence, [], boardOf(items), new Map(),
+  { now: T0, staleAfterMs: null, holderIsCurrent: () => true }).readiness.map(({ planKey, ready }) => [planKey, ready]);
+
+void test("CAI-7389: the rows and their ready count agree with readinessOf, also beside a lane answer", () => {
+  const members = [member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-9")]), member("CAI-3", "todo"), member("CAI-9", "todo")];
+  const items = [{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "CAI-1"], ["1.2", "CAI-2"], ["1.3", "CAI-3"]) } }];
+  // CAI-3 has somebody on it, so only the rows and readinessOf still call it ready.
+  const { keel, readyTickets: waiting } = detail(buildTrackedWorkPage({ ...crossInput(items), readyWaits: new Map([["a", answer(["CAI-1"])]]) }));
+  assert.deepEqual(keel!.tasks.map(({ ticket, state }) => [ticket?.identifier, state === "ready"]), readinessRows(items));
+  assert.deepEqual([keel!.tasks.filter(({ state }) => state === "ready").length, waiting?.map(({ identifier }) => identifier)], [2, ["CAI-1"]]);
+});
+
+void test("CAI-7389: a ticket that two projects list has one holder for its row and for readinessOf", () => {
+  const blocked = member("CAI-9", "todo", [blockedByLink("CAI-8")]);
+  // By item ID "x" comes first; on the rail "y" does, because it is in an earlier tier.
+  const items = [{ item: keeled, evidence: crossKeel(["CAI-9"]) }, projectHolding("x", [member("CAI-9", "todo")], "later"), projectHolding("y", [blocked, member("CAI-8", "todo")])];
+  const [shown] = detail(buildTrackedWorkPage(crossInput(items))).keel!.tasks;
+  assert.deepEqual([shown?.state, readinessRows(items)], ["waiting", [["CAI-9", false]]]);
+});
+
+void test("CAI-7389: a ticket without a plan task is judged by its own blockers and description", () => {
+  const members = [member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-1")])];
+  const rows = evidence(members);
+  const { verdictOf } = ticketVerdicts({ item: keeled, evidence: rows, keel: KEEL_SNAPSHOT, present: members, placed: { tracked: new Map(), outside: new Set() },
+    planned: new Map(), answered: new Map(), outside: new Map(), blockerState: blockerStateReader([{ evidence: rows }], undefined), holderIsCurrent: () => true });
+  assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf(ticket).kind), ["ready", "held", "not-read"]);
 });
 
 void test("CAI-7389: a row with more blockers than its line holds is cut after a whole key", () => {
