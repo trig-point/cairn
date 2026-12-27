@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -26,6 +26,7 @@ import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepare
 import { createNightlyRepository, deleteNightlyRepository, githubKeys, previousAnswers, previousCommit, previousKeysRemoved, previousReceipt, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, requirePreviousArchive, savePreviousReceipt } from "../support/install-previous-release.mts";
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
 import { BACKUP_GITHUB_SSH_HOST, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths, SNAPSHOT_PRODUCER_LABEL } from "@cairn/contract/install-config";
 import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
@@ -1182,6 +1183,33 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
   assert.deepEqual(rows.map(row => [row.timestamp, row.results.map(({ status }: { status: string }) => status)]),
     [["2026-11-17T12:00:00.000Z", ["saved", "saved"]], ["2026-11-17T12:00:05.000Z", ["missing", "missing"]], ["2026-11-17T12:00:10.000Z", ["saved", "saved"]]]);
   for (const row of rows) for (const { file } of row.results) if (file) assert.equal(await readFile(join(folder, file), "utf8"), "sample");
+});
+
+void test("a guest gets Cairn's Codex over the one it was provisioned with, before the stand-in key is saved", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  await prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [["brew", "install", "jq"], ["npm", "install", "old-codex"]] }, 1, (program, args) => {
+    calls.push([program, ...args]);
+    return Promise.resolve({ code: 0, exitCode: 0, stdout: "", stderr: "" });
+  });
+  assert.deepEqual(calls, [["brew", "install", "jq"], ["npm", "install", "old-codex"],
+    ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`], ["/opt/agents/bin/codex", "login", "--with-api-key"]]);
+});
+
+void test("a guest whose Codex install fails, hangs or cannot start names that step and saves no key", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  for (const [ended, reason] of [
+    [() => Promise.resolve({ code: 1, exitCode: 1, stdout: "", stderr: "" }), "exit 1"],
+    [() => Promise.reject(new Error("The operation was aborted due to timeout")), "The operation was aborted due to timeout"],
+    [() => Promise.reject(new Error("spawn npm ENOENT")), "spawn npm ENOENT"],
+  ] as const) {
+    const programs: string[] = [];
+    await assert.rejects(prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [] }, 1, program => { programs.push(program); return ended(); }),
+      { message: `npm install @openai/codex@${MANAGED_CODEX_VERSION} failed in the guest: ${reason}` });
+    assert.deepEqual(programs, ["npm"]);
+  }
 });
 
 void test("missing capture preserves the original stage failure", async context => {
