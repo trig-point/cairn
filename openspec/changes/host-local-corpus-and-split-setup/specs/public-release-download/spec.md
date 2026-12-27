@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Each release archive is published at a public URL with its checksum
-Each Cairn release archive and its checksum SHALL be published at a public URL that needs no sign-in. The source repository SHALL stay private; only the built archive and its checksum are public.
+Each Cairn release archive and its checksum SHALL be published at a public URL that needs no sign-in. The source repository is public.
 
 #### Scenario: Fetching without an account
 - **WHEN** a person with no GitHub account requests the release archive URL

@@ -214,7 +214,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
-- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+- The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
   New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
