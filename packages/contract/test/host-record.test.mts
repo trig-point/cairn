@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -66,7 +66,7 @@ void test("a record or fault that cannot be read is an error, never a missing re
     if (row.fault !== undefined) await save(faultPath, row.fault);
     const path = row.fault === undefined ? recordPath : faultPath;
     assert.partialDeepStrictEqual(await readHostStanding(environment, "this"), { kind: "unreadable", path }, row.name);
-    await assert.rejects(recordFirstHost("this", environment), undefined, row.name);
+    await assert.rejects(recordFirstHost("this", environment), Error, row.name);
   }
 });
 
@@ -82,6 +82,19 @@ void test("setup writes entry 1 once and keeps every entry already there", async
   await recordFirstHost("this", environment);
   assert.equal(await readFile(recordPath, "utf8"), written);
   await assert.rejects(recordFirstHost("renamed", environment), { message: "this is host (number 1)." });
+});
+
+void test("a home folder behind a link is read, and a linked state folder is not", async (context) => {
+  const { environment, recordPath, save } = await machine(context);
+  await save(recordPath, { version: 1, entries: [entry(1, "this")] });
+  const linkedHome = `${environment.HOME}-link`;
+  await symlink(environment.HOME, linkedHome, "junction");
+  context.after(() => rm(linkedHome, { force: true }));
+  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1 });
+  const folder = join(environment.HOME, ".local", "state", "cairn");
+  await rename(folder, `${folder}-moved`);
+  await symlink(`${folder}-moved`, folder, "junction");
+  assert.partialDeepStrictEqual(await readHostStanding(environment, "this"), { kind: "unreadable", path: recordPath });
 });
 
 void test("without a given name the Cairn config names this machine, and the stopped sentence names what a person needs", async (context) => {

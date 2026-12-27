@@ -25,6 +25,7 @@ Would remove <SCRATCH>/state/cairn/credentials.
 Would remove <SCRATCH>/state/cairn/keys.
 Would remove <SCRATCH>/state/cairn/connector.
 Would remove <SCRATCH>/state/cairn/logs.
+Would remove <SCRATCH>/state/cairn/host-record.json.
 Would remove <HOME>/.cairn/setup-check.
 Would remove <HOME>/.config/aidb-corpus.
 Would remove <SCRATCH>/config/cairn.

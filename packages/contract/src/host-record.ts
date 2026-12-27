@@ -1,6 +1,6 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
@@ -65,7 +65,10 @@ async function absent(path: string): Promise<boolean> {
 async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
   if (await absent(path)) return undefined;
   let cause: unknown = "not a private file";
-  const read = await readOwnerOnlyText(path, process.platform, (error) => { cause = error; });
+  const folder = dirname(path);
+  // A home folder may sit behind a link; the state folder itself and the file may not be one.
+  const parent = await realpath(dirname(folder)).catch((error: unknown) => { throw new UnreadableHostFile(path, error); });
+  const read = await readOwnerOnlyText(join(parent, basename(folder), basename(path)), process.platform, (error) => { cause = error; });
   if (read.kind !== "present") throw new UnreadableHostFile(path, cause);
   try {
     const parsed = schema.safeParse(JSON.parse(read.text));
