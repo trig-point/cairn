@@ -788,6 +788,7 @@ for (const [title, answer, notice] of [
       await box.press("Cancel A's sends");
       await box.press(answer);
       await page.getByText(notice, { exact: true }).first().waitFor();
+      assert.equal(await page.getByText("Other messages are waiting too").count(), 0);
       assert.equal(await box.input.inputValue(), "");
     });
   });
