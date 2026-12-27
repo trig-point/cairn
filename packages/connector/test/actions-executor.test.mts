@@ -6783,7 +6783,8 @@ void test("agent.start hides configured skills for Claude and Codex lanes outsid
     if (recordSession) client.enqueue("agent.list", { result: { agents: [] } });
     client.enqueue("pane.process_info", { result: processInfoResult(shell) });
     client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
-      const ready = /'([^']+\/ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1];
+      const ready = /'([^']+[\\/]ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1];
+      if (input.withGithubCommands !== false) assert.ok(ready !== undefined, "Missing ready marker");
       if (ready !== undefined) writeFileSync(ready, "");
     } });
     for (let index = 0; index < 8; index += 1) {
