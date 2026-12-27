@@ -1,6 +1,6 @@
 import type { RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 
-import { initiativeName, initiativeReading, initiatives, readyWithNoLane } from "./initiativeModel.ts";
+import { initiativeName, initiativeReading, initiatives, readyNote } from "./initiativeModel.ts";
 import { projectName, sectionsNotSetUp } from "./railText.ts";
 import "./TrackedWork.css";
 
@@ -40,8 +40,8 @@ export function InitiativeSummary({ page, initiativeId, onSelect }: InitiativeSu
   const unread = projects.filter(({ status }) => status.word === "not-read-yet").length;
   const lanesSetUp = !sectionsNotSetUp(page).has("lanes");
   const waiting = projects.flatMap((entry) => {
-    const count = readyWithNoLane(entry);
-    return count === 0 ? [] : [{ entry, note: count === null ? "not known" : `${count} ${count === 1 ? "ticket" : "tickets"}` }];
+    const note = readyNote(entry);
+    return note === null ? [] : [{ entry, note }];
   });
   const blocked = projects.flatMap((entry) => (entry.status.word === "blocked" ? [{ entry, note: entry.status.reason }] : []));
   const unled = lanesSetUp ? projects.filter((entry) => entry.orchestrator === null && entry.namedOrchestrator === undefined).map((entry) => ({ entry, note: null })) : [];

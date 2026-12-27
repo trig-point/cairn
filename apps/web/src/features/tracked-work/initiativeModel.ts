@@ -1,5 +1,6 @@
-import type { ProjectStatus, RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { readyWaitsLines, type ProjectStatus, type RailEntry, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 
+import { formatEastern } from "../../shared/easternTime.ts";
 import { statusText, type StatusView } from "./railText.ts";
 
 /**
@@ -56,18 +57,26 @@ export function initiativeReading({ name, projects }: Initiative): InitiativeRea
   const shown = headStatus(projects);
   const unread = projects.filter(({ status }) => status.word === "not-read-yet").length;
   const attention = projects.filter(needsAttention).length;
+  // Nothing may be claimed about a project that was not read, so the line says that instead.
+  const quiet = unread === 0 ? "Nothing needs attention" : `${unread} of ${projects.length} not read yet`;
+  const unsaid = attention > 0 && unread > 0 && shown.word !== "Not read yet";
   return {
     // One project's reason or counts would read as the whole initiative's.
-    status: { word: shown.word, tone: shown.tone, detail: unread > 0 && shown.word !== "Not read yet" ? `${unread} not read yet` : null },
-    line: attention === 0 ? "Nothing needs attention" : `${attention} of ${projects.length} ${attention === 1 ? "needs" : "need"} attention`,
+    status: { word: shown.word, tone: shown.tone, detail: unsaid ? `${unread} not read yet` : null },
+    line: attention === 0 ? quiet : `${attention} of ${projects.length} ${attention === 1 ? "needs" : "need"} attention`,
   };
 }
 
 /** The name on the head; an initiative has none before its first read. */
 export const initiativeName = ({ name }: Initiative): string => name ?? "Initiative";
 
-/** Ready tickets with no lane in one project; null when that is not known. */
-export function readyWithNoLane({ readyWaits }: RailEntry): number | null {
-  if (readyWaits === undefined || readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan")) return null;
-  return readyWaits.waiting;
+/** What one project's ready tickets with no lane read as, or null when it has none and that is certain. */
+export function readyNote({ readyWaits }: RailEntry): string | null {
+  if (readyWaits === undefined) return "not known";
+  const { waiting, cannotTell, judged } = readyWaits;
+  // Without its wait time the line that counts the waiting tickets is left out, so only the doubts remain.
+  const doubts = readyWaitsLines({ ...readyWaits, longestSince: null }, formatEastern).counts;
+  if (waiting > 0) return [`${waiting} ${waiting === 1 ? "ticket" : "tickets"}`, ...doubts].join(" · ");
+  if (cannotTell > 0) return doubts.join(" · ");
+  return judged === "yes" || judged === "no-plan" ? null : "not known";
 }

@@ -7,7 +7,7 @@ import type { BoardList, RailEntry, TrackedWorkPage } from "@cairn/contract/trac
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
-import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives } from "../src/features/tracked-work/initiativeModel.ts";
+import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
@@ -256,4 +256,28 @@ void test("CAI-7359: the summary counts done projects and lists what is waiting,
 
 void test("CAI-7359: the summary of an initiative that is not tracked says so", () => {
   assert.equal(summary(trackedWorkSamplePage(), "gone"), "|This initiative is not tracked|");
+});
+
+void test("CAI-7359: with nothing needing attention, unread projects are said instead of a claim about them", () => {
+  const rows: readonly [readonly Status[], string, string | null][] = [
+    [[unread, unread], "2 of 2 not read yet", null],
+    [[unread, running()], "1 of 2 not read yet", null],
+    [[unread, blocked], "1 of 2 needs attention", "1 not read yet"],
+  ];
+  for (const [statuses, line, detail] of rows) {
+    const reading = initiativeReading(initiatives(initiativePage(statuses))[0]!);
+    assert.deepEqual([reading.line, reading.status?.detail], [line, detail], statuses.map((entry) => entry.word).join(", "));
+  }
+});
+
+void test("CAI-7359: a known number of ready tickets is always shown, with what cannot be told beside it", () => {
+  const counted = (waiting: number, cannotTell: number, judged: "yes" | "no-plan" | "not-read-yet" = "yes") =>
+    ({ waiting, cannotTell, judged, longestSince: waiting === 0 ? null : "2026-12-01T00:00:00.000Z", notConnected: [] });
+  const rows = [undefined, counted(3, 0), counted(3, 1), counted(1, 0, "not-read-yet"), counted(0, 2), counted(0, 0, "not-read-yet"), counted(0, 0), counted(0, 0, "no-plan")];
+  const notes = rows.map((readyWaits) => readyNote(initiativePage([running()], () => ({ readyWaits })).rail[0]!));
+  assert.equal(notes[0], "not known");
+  assert.equal(notes[1], "3 tickets");
+  assert.equal(notes[2], "3 tickets · Cannot tell if waiting: 1 ticket");
+  assert.match(notes[3]!, /^1 ticket · Cannot tell if other tickets wait: /u);
+  assert.deepEqual(notes.slice(4), ["Cannot tell if waiting: 2 tickets", "not known", null, null]);
 });
