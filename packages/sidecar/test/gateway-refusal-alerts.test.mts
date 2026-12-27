@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { operatorAskRequestSchema, PROTOCOL_VERSION_MAX, type AskOperation, type ServerMessage } from "@cairn/contract";
 import type { RoleHolder, RoleReport } from "@cairn/contract/fleet";
@@ -20,18 +22,39 @@ const refusing = (reason: NonNullable<RoleReport["refused"]>["reason"], known: R
 
 async function host(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "gateway-refusal-"));
-  const clock = { now: 0 };
+  const file = join(directory, "asks.sqlite");
+  const clock = { now: 0, broken: false };
   const errors: Error[] = [];
+  const owners = new Map([["member", "credential"], ["other", "other-credential"]]);
+  const names = new Map<string, string>();
+  const fleet = { admission: (nodeId: string) => owners.has(nodeId) ? { owner: owners.get(nodeId)! } : null,
+    nameOf: (nodeId: string) => names.get(nodeId) ?? `${nodeId} Mac`, onError: (error: Error) => { errors.push(error); } };
   function start() {
-    const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
-    const alerts = new GatewayRefusalAlerts({ asks, announced: () => announced, admission: (nodeId) => nodeId === "stranger" ? null : { owner: "credential" },
-      nameOf: (nodeId) => `${nodeId} Mac`, now: () => clock.now, onError: (error) => errors.push(error) });
+    const asks = operatorAskDisposition(file, "https://127.0.0.1", true);
+    const endRoleFaults = (role: RoleReport["role"], machine: string) => {
+      if (clock.broken) throw new Error("disk full");
+      asks.endRoleFaults(role, machine);
+    };
+    const alerts = new GatewayRefusalAlerts({ ...fleet, asks: { ...asks, endRoleFaults }, announced: () => announced, now: () => clock.now });
     return { asks, alerts };
   }
   let current = start();
   context.after(() => { current.asks.close(); return rm(directory, { recursive: true, force: true }); });
   return {
-    clock, errors,
+    clock, errors, owners, names, file,
+    keepAdmitted: () => {
+      startRoleFaultAlerts({ nodeId: "host", number: 5, since: "2026-01-15T18:30:00.000Z" }, { ...fleet, asks: current.asks });
+      current.alerts.keepAdmitted();
+    },
+    /** Fills the list of open asks up to its limit of 256, and returns the ID of one that was added. */
+    fill: () => {
+      let id = "";
+      for (let open = current.asks.openAskIds().length; open < 256; open += 1) {
+        id = randomUUID();
+        assert.equal(current.asks.postRoleFaultAsk({ id, role: "host", machine: "filler", owner: "filler", hostNumber: 5, title: "Filler", body: "Filler" }), undefined);
+      }
+      return id;
+    },
     hear: (sender: string, report: RoleReport) => { current.alerts.hear(sender, [report]); },
     open: () => current.asks.readStartupAskWords()!,
     asks: () => current.asks,
@@ -128,4 +151,99 @@ void test("an ask the operator closed stays closed while the refusal stands, and
   restart();
   hear("member", refusing("not-saved"));
   assert.deepEqual(open().map(({ body }) => body), [first!.body]);
+});
+
+void test("a refusal counts only for what is announced now, and only from a machine that does not follow it yet", async (context) => {
+  const { hear, open } = await host(context);
+  const certificate: RoleReport = { ...followed, refused: { ...announced, reason: "not-saved" } };
+  hear("member", certificate);
+  hear("member", followed);
+  hear("member", certificate);
+  assert.deepEqual(open(), [], "it follows, and only a new certificate is missing");
+
+  hear("member", { ...greeting, refused: { machine: "earlier", number: 2, reason: "older" } });
+  assert.deepEqual(open(), [], "nobody announces that one any more");
+  hear("member", refusing("relay-address"));
+  const [ask] = open();
+  hear("member", { ...greeting, refused: { ...announced, number: 2, reason: "older" } });
+  hear("member", { ...followed, number: 2 });
+  assert.deepEqual(open(), [ask]);
+  assert.ok(ask);
+});
+
+void test("another reason ends the earlier ask whole, open or closed, and takes its place in a full list", async (context) => {
+  const { hear, open, answer, fill, errors } = await host(context);
+  hear("member", refusing("not-saved"));
+  await answer(open()[0]!);
+  hear("member", refusing("relay-address"));
+  fill();
+  hear("member", refusing("not-saved"));
+  assert.deepEqual(open().filter(({ machine }) => machine === "member").map(({ body }) => body), ["It couldn't save the change. Its connector log says why."]);
+  assert.deepEqual(errors, []);
+});
+
+void test("an ask that can't be saved or ended is tried again once a minute, and said once", async (context) => {
+  const { hear, open, asks, clock, errors, fill } = await host(context);
+  const ofMember = () => open().filter(({ machine }) => machine === "member").length;
+  const filler = fill();
+  hear("member", refusing("not-saved"));
+  asks().withdrawCommandAsk(filler);
+  clock.now = MINUTE - 1;
+  hear("member", refusing("not-saved"));
+  assert.equal(ofMember(), 0);
+  clock.now = MINUTE;
+  hear("member", refusing("not-saved"));
+  assert.equal(ofMember(), 1);
+
+  clock.broken = true;
+  hear("member", followed);
+  clock.now = 2 * MINUTE;
+  hear("member", followed);
+  clock.broken = false;
+  clock.now = 3 * MINUTE - 1;
+  hear("member", followed);
+  assert.equal(ofMember(), 1);
+  clock.now = 3 * MINUTE;
+  hear("member", followed);
+  assert.equal(ofMember(), 0);
+  assert.deepEqual(errors.map(({ message }) => message), ["Gateway refusal ask not posted: Too many open asks", "Gateway refusal ask not ended: disk full"]);
+});
+
+void test("a machine that was removed asks again when it comes back, with the same credential or a new one", async (context) => {
+  const { hear, open, owners, keepAdmitted } = await host(context);
+  hear("member", refusing("not-saved"));
+  const [first] = open();
+  owners.delete("member");
+  keepAdmitted();
+  assert.deepEqual(open(), []);
+  owners.set("member", "credential");
+  hear("member", refusing("not-saved"));
+  const [second] = open();
+  assert.partialDeepStrictEqual(second, { title: first!.title, body: first!.body });
+
+  owners.set("member", "new-credential");
+  keepAdmitted();
+  assert.deepEqual(open(), []);
+  hear("member", refusing("not-saved"));
+  assert.deepEqual(open().map(({ body }) => body), [first!.body]);
+});
+
+void test("a machine that follows ends only its own ask, and an ask saved without a role is a stopped host's", async (context) => {
+  const { hear, open, asks, file } = await host(context);
+  hear("member", refusing("not-saved"));
+  hear("other", refusing("not-saved"));
+  assert.equal(asks().postRoleFaultAsk({ id: randomUUID(), role: "host", machine: "member", owner: "credential", hostNumber: 5, title: "Stopped", body: "Stopped." }), undefined);
+  const saved = new DatabaseSync(file);
+  saved.exec("UPDATE asks SET record = json_remove(record, '$.roleFaultRole') WHERE json_extract(record, '$.roleFaultRole') = 'host'");
+  saved.close();
+  hear("member", followed);
+  assert.deepEqual(open().map(({ title, machine }) => [title, machine]), [["other Mac didn't follow the gateways to new Mac", "other"], ["Stopped", "member"]]);
+  assert.deepEqual(asks().openRoleFaultAsks().map(({ role }) => role), ["gateways", "host"]);
+});
+
+void test("two long machine names still fit an ask's title", async (context) => {
+  const { hear, open, names } = await host(context);
+  names.set("member", "m".repeat(64)).set("new", "n".repeat(64));
+  hear("member", refusing("not-saved"));
+  assert.deepEqual(open().map(({ title }) => title), [`${"m".repeat(43)}… didn't follow the gateways to ${"n".repeat(43)}…`]);
 });

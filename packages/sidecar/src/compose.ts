@@ -1379,6 +1379,7 @@ async function composeStartedSidecar(
       sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
       roleFaultAlerts.current?.keepAdmitted();
+      gatewayRefusalAlerts.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {

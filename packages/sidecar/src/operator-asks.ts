@@ -340,6 +340,8 @@ type AskDisposition = AskHandler & {
   /** One ask for a case, whatever became of it: an ID already used changes nothing. A refusal comes back as words. */
   postRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
   openRoleFaultAsks(): RoleFaultAsk[];
+  /** Ends every other fault of that machine in that role, then posts this ask. */
+  replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
   endRoleFaults(role: RoleReport["role"], machine: string): void;
   isRoleFaultOver(id: string): boolean;
   openAskIds(): string[];
@@ -679,21 +681,21 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       { roleFaultOwner: owner, roleFaultRole: role, roleFaultHostNumber: hostNumber });
   }
 
+  function replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return askTransaction(store(), () => {
+      endFaults(store(), post.role, post.machine, post.id);
+      return postRoleFaultAsk(post);
+    });
+  }
+
   function openRoleFaultAsks(): RoleFaultAsk[] {
     return closed ? [] : readOpenRecords(store(), "$.roleFaultOwner").map(({ id, machine, roleFaultOwner, roleFaultRole = "host", roleFaultHostNumber }) =>
       ({ id, role: roleFaultRole, machine, owner: roleFaultOwner!, hostNumber: roleFaultHostNumber }));
   }
 
   function endRoleFaults(role: RoleReport["role"], machine: string): void {
-    if (closed) return;
-    askTransaction(store(), () => {
-      for (const { record, position } of store().prepare("SELECT record, position FROM asks WHERE json_extract(record, '$.roleFaultRole') = ? " +
-        "AND json_extract(record, '$.machine') = ? AND json_extract(record, '$.roleFaultOver') IS NULL").all(role, machine)) {
-        const ask = readAsk(record);
-        const change = ask.status === "open" ? { status: "withdrawn" as const, updatedAt: nextAskUpdate(ask.updatedAt) } : {};
-        saveAsk(store(), { ...ask, ...change, roleFaultOver: true }, position, ask.status);
-      }
-    });
+    if (!closed) askTransaction(store(), () => { endFaults(store(), role, machine); });
   }
 
   function isRoleFaultOver(id: string): boolean {
@@ -732,7 +734,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -798,6 +800,15 @@ function changeCommandAsk(db: DatabaseSync, id: string): void {
     if (ask.startup !== undefined || ask.status !== "open") return;
     saveAsk(db, { ...ask, status: "withdrawn", updatedAt: nextAskUpdate(ask.updatedAt) }, row.position, "open");
   });
+}
+
+function endFaults(db: DatabaseSync, role: RoleReport["role"], machine: string, except = ""): void {
+  for (const { record, position } of db.prepare("SELECT record, position FROM asks WHERE json_extract(record, '$.roleFaultRole') = ? " +
+    "AND json_extract(record, '$.machine') = ? AND json_extract(record, '$.roleFaultOver') IS NULL AND id != ?").all(role, machine, except)) {
+    const ask = readAsk(record);
+    const change = ask.status === "open" ? { status: "withdrawn" as const, updatedAt: nextAskUpdate(ask.updatedAt) } : {};
+    saveAsk(db, { ...ask, ...change, roleFaultOver: true }, position, ask.status);
+  }
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,

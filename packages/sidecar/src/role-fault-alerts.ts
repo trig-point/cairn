@@ -72,7 +72,7 @@ export class RoleFaultAlerts {
     try {
       this.withdraw(over);
     } catch (error: unknown) {
-      this.options.onError(new Error("Stopped host ask not withdrawn", { cause: error }));
+      this.options.onError(new Error("Host or gateway ask not withdrawn", { cause: error }));
     }
   }
 
