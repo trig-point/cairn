@@ -17,3 +17,5 @@
 - 2026-12-27 | 4.3 | dependency | operator | It shows the notice of 8.6.
 - 2026-12-27 | 5.4 | dependency | split | It needed all of 4.3, which is now 4.3, 4.6 and 4.7.
 - 2026-12-27 | 6.2 | dependency | split | It needs the button of 4.6, which was part of 4.3.
+- 2026-12-27 | 5.5 | added | split | The app from Settings is about 1,400 lines; the host's half stays in 5.1, the page is its own task.
+- 2026-12-27 | 5.2 | dependency | split | It needs a real app, which the page of 5.5 creates.

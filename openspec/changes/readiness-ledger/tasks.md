@@ -34,10 +34,11 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 5. GitHub
 
-- [ ] 5.1 CAI-7503: the operator creates and connects Cairn's own GitHub app from Settings, and the host keeps its key
+- [ ] 5.1 CAI-7503: the host creates Cairn's own GitHub app from GitHub's prepared form, and keeps its key
 - [ ] 5.2 CAI-7523: the app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often
 - [ ] 5.3 CAI-7530: the readers of checks use the app in private repositories
 - [ ] 5.4 CAI-7531, OPS (no PR): the operator makes the ledger's check required on GitHub, one repository at a time, a private one only after 5.3 and only where GitHub's plan offers it. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
+- [ ] 5.5 CAI-7536: the operator creates, installs and removes that app from Settings. Done with one real app on a throwaway repository
 
 ## 6. Lifting a stop
 
@@ -86,9 +87,10 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "4.6", "ticket": "CAI-7533", "noPr": null, "dependsOn": ["4.3", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-7534", "noPr": null, "dependsOn": ["4.3"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.2", "ticket": "CAI-7523", "noPr": null, "dependsOn": ["4.1", "5.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-7523", "noPr": null, "dependsOn": ["4.1", "5.5"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-7530", "noPr": null, "dependsOn": ["2.2", "5.1"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "4.7", "5.2", "7.1", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "200 merges in a row while the ledger watched, with at most two wrong stops and every planted mistake caught, then the operator's yes, and no lane machine holds an admin login (CAI-4804)" },
+    { "task": "5.5", "ticket": "CAI-7536", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-7519", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": null, "noPr": null, "dependsOn": ["4.6", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": null, "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
