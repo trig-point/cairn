@@ -152,7 +152,7 @@ void test("the composed sidecar routes a member's relayed write and read to the 
 // A Linux host keeps no GitHub tokens, so it never answers that one is missing.
 void test("the composed host answers a missing GitHub owner with its public address", { skip: process.platform === "linux" }, async () => {
   const origin = "https://cairn-host";
-  await withMember(config => ({ ...config, sidecar: { ...config.sidecar, allowedOrigins: [origin] }, tunnel: { ...config.tunnel!, browserHostname: "cairn-host" } }), async member => {
+  await withMember(config => ({ ...config, sidecar: { ...config.sidecar, allowedOrigins: [origin] }, tunnel: { ...config.tunnel, browserHostname: "cairn-host" } }), async member => {
     const replied = frameOfType(member, "connector.github-token.reply");
     member.send(serializeFrame({ type: "connector.github-token.request", requestId: randomUUID(), owner: "nobody" }));
     assert.deepEqual((await awaitUplinkOperation(replied, "member token reply")).result, { kind: "missing", browserOrigin: origin });
