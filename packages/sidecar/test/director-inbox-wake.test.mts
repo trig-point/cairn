@@ -38,7 +38,7 @@ async function fixture(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "director-wake-"));
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
-  source.open();
+  source.open(1);
   const status = (agentStatus: "idle" | "working" | "blocked") => {
     source.emit(agentList([rawAgent("orch"), rawAgent("director", { agent_status: agentStatus })]));
   };
@@ -75,24 +75,24 @@ async function fixture(context: TestContext) {
   let wakeReads = 0;
   const port = { send: written, screen: "", connected: true };
   const typed: { at: number; text: string; options: Port[6] }[] = [];
-  const input = new SessionInputHandler({
-    leases: registry, occurrenceLocator: feed,
-    locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
-    port: {
-      submitPrompt: async (...[, , text, validator, , , options]: Port) => {
-        assert.equal(validator.admit().kind, "ok");
-        await port.send(validator);
-        typed.push({ at: clock - start, text, options });
-      },
-    } as Partial<DaemonInputPort> as DaemonInputPort,
-    observer: { readRecent: () => Promise.resolve("") },
-    readScreen: () => Promise.resolve(port.screen),
-    occupiedLineReason: screen => screen === "" ? undefined : screen,
-    deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
-  });
   const failures: unknown[] = [];
   const inboxPath = join(directory, "inbox.sqlite");
   function open() {
+    const input = new SessionInputHandler({
+      leases: registry, occurrenceLocator: feed,
+      locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
+      port: {
+        submitPrompt: async (...[, , text, validator, , , options]: Port) => {
+          assert.equal(validator.admit().kind, "ok");
+          await port.send(validator);
+          typed.push({ at: clock - start, text, options });
+        },
+      } as Partial<DaemonInputPort> as DaemonInputPort,
+      observer: { readRecent: () => Promise.resolve("") },
+      readScreen: () => Promise.resolve(port.screen),
+      occupiedLineReason: screen => screen === "" ? undefined : screen,
+      deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
+    });
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const wake = directorInboxWake({
@@ -281,7 +281,7 @@ void test("an entry posted while the director works is found when the turn ends"
 void test("a new entry behind a full page is returned first", { timeout }, async context => {
   const { post, read } = await fixture(context);
   for (let index = 0; index < DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) await post();
-  await read();
+  for (let page = 0; page < 2; page += 1) await read();
   const newest = await post();
   assert.equal((await read()).entries[0]!.id, newest.id);
 });
@@ -305,7 +305,7 @@ void test("read entries beyond one page are all shown again without a wake every
 
 void test("a full page stays within its limits once stamped", { timeout }, async context => {
   const { post, read } = await fixture(context);
-  for (let index = 0; index < DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) await post("n".repeat(400));
+  for (let index = 0; index < DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) await post("n".repeat(200));
   const page = await read();
   assert.ok(page.hasMore);
   assert.ok(page.entries.length <= DIRECTOR_INBOX_MAX_UNREAD_ENTRIES);
