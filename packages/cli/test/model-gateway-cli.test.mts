@@ -8,7 +8,7 @@ import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
 
 const CHANGING = [["login"], ["login", "gemini"], ["open", "gemini"], ["close", "gemini"], ["update", "--yes"], ["stop", "--yes"], ["start"],
   ["remove", "gemini", "0123456789ab", "--yes"], ["replace", "gemini", "0123456789ab"],
-  ["endpoint", "add", "one", "--base-url", "https://example.invalid", "--model", "m"], ["endpoint", "change", "one", "--model", "m"],
+  ["endpoint", "add", "one", "--base-url", "not-a-url", "--model", "m"], ["endpoint", "change", "one", "--model", "m"],
   ["endpoint", "key", "one"], ["endpoint", "on", "one"], ["endpoint", "off", "one"], ["endpoint", "remove", "one"], ["a-new-subcommand"]];
 const READING = [["usage", "gemini"], ["endpoint", "list"]];
 const MOVE = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
