@@ -2,13 +2,16 @@ Each task is one PR. The Keel block at the end of this file lists edges within t
 
 ## 1. Deployed journeys
 
-CAI-3324, CAI-4459, and CAI-3826 are tracked in Web V1 fast follows for Installed product. Test diet uses a passing Linux `journeys` job from a scheduled Nightly on main (cut-orch, director-approved freeze cleanup, Dec 2).
+CAI-3826 is tracked in the Setup, uninstall and deploys project for Installed product; CAI-3324 and CAI-4459 are canceled. Test diet uses a passing Linux `journeys` job from a scheduled Nightly on main (cut-orch, director-approved freeze cleanup, Dec 2).
 
 - [ ] 1.1 Enforce child-window detection in the Cloudzy Windows install
+  - The Cloudzy install is gone (CAI-6029). CAI-3826 now watches the Windows install on the UM870 guest.
   - CAI-3826. Enable the existing watcher in the reusable Windows install workflow. Include the installed Cairn service roots started by Task Scheduler. Verify zero owned windows passes with identified roots, a missing root fails, and both an installer child and an installed connector child showing a window fail. Keep proof for setup, browser, and reinstall.
 - [ ] 1.2 Hold the Cloudzy and M1 Tart endpoints through their paired lifecycle
+  - Retired: CAI-6029 removed the cloud Windows install code. The home Windows guest follows `nightly-install-check`.
   - NEW. Own the Windows-host reusable workflow and macOS member driver barrier. Put all Install runs targets in one queue. Exercise the paired barrier with readiness success and refusal. Either failed check stops both installers. Hold host and member through the joint outcome and verify the member reinstall and run-owned cleanup. Task 1.7 wires the actual sign-in and journey checks. Task 1.1 owns the watcher steps.
 - [ ] 1.3 Hold the M1 Tart and AWS endpoints through their paired lifecycle
+  - Retired: the AWS Windows machine was deleted on Dec 25, 2026 (CAI-4118) and the cloud path is gone (CAI-6029).
   - NEW. Add CAI-4311 as a Linear blocker for the verified clean reset and interrupted-attempt cleanup on CAI-4118. Own the Mac-host and Windows-member lifecycle barrier. An invalid or unavailable AWS member blocks a standalone Tart host install in this paired run. Control either readiness refusal before install, member reinstall with unchanged config and no duplicate service, and run-owned cleanup after a partial install or journey failure. Keep the Windows member job as the teardown barrier. Task 1.8 wires and qualifies real sign-ins.
 - [ ] 1.4 Provision real CLI sign-ins for the deployed journey stage
   - NEW. Provide the shared test-only probe, isolation, and restore helper for Claude Code on Tart and Codex on Windows. Reuse private sign-in storage. Prove real auth and config survive the stand-in stage, rejected or absent sign-ins report a refusal, and sign-in data stays out of artifacts. The integration tasks call it through their lifecycle barriers.
@@ -17,8 +20,10 @@ CAI-3324, CAI-4459, and CAI-3826 are tracked in Web V1 fast follows for Installe
 - [x] 1.6 Require the published workflow build for scheduled deployed checks
   - NEW. Own the shared scheduled preflight and build selection. Require the cloud route and distinct configured runners. Pin `REQUESTED_BUILD` to the workflow revision and require both published archive pairs. Use a bounded wait for publication in progress. Control missing bootstrap evidence or invalid routing before either installer starts. Record the selected SHA and route.
 - [ ] 1.7 Run installed journeys on the Cloudzy host and M1 Tart member
+  - Retired: CAI-6029 removed the cloud Windows install code. The home Windows guest follows `nightly-install-check`. CAI-3324 is canceled.
   - CAI-3324, narrowed to the first pairing. Assemble the existing public-boundary assertions for journeys 1 through 6 and 13 into the reusable installed driver. Keep Access and the host half of journey 7 on Cloudzy and hold the Tart member for its local checks. Wire the real sign-ins and control refusal before installation. Prove the candidate journey outcomes and relay route restore within the member job and host wait budgets.
 - [ ] 1.8 Run installed journeys on the M1 Tart host and AWS Windows member
+  - Retired: CAI-4459 is canceled, and the AWS Windows machine was deleted on Dec 25, 2026 (CAI-4118).
   - CAI-4459, split from CAI-3324. Wire the real sign-in checks into this pairing's barrier and control a refused sign-in before installation. Run the host checks inside the held Tart host job and member-local checks inside the held AWS job. Prove the candidate outcomes, actual AWS and Tart endpoint identities, and relay route restore within the job and host wait budgets. CAI-4459 owns this pairing's scheduled Installed product receipt.
 
 ## 2. PR and nightly timing
