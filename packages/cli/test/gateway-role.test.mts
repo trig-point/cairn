@@ -111,12 +111,17 @@ void test("an undo after a break at any single file gives the old bytes, a remov
   // An unfinished setup choice, which the change removes.
   await mkdir(`${answers}/cairn`, { recursive: true });
   await writeFile(`${answers}/cairn/setup-selection.json`, "{}\n", { mode: 0o600 });
+  const stateRoot = configSchema.parse(await json(fixture.paths.configPath)).connector!.paths.stateRoot;
+  const unfinished = join(stateRoot, "fleet-gateway-change.json");
+  await writeFile(unfinished, "{}");
   const plan = await planned(toNewGateway(fixture));
   assert.ok(plan.files.some((file) => file.after === null), "the leftover choice is planned for removal");
   assert.ok(plan.files.some((file) => file.before === null), "a file that did not exist is planned");
   const before = await bytes(plan);
   for (let written = 0; written <= plan.files.length; written += 1) {
     assert.equal((await applyGatewayRoleFiles({ ...plan, files: plan.files.slice(0, written) }, "darwin")).status, "written", `partial write of ${written} files`);
+    const moved = (await json(fleetModeRecordPath(stateRoot)) as { gatewayNodeId: string }).gatewayNodeId === NODE;
+    assert.ok(!moved || !existsSync(unfinished), `break after ${written} files: the next start would undo the move`);
     await writeFile(plan.savedPath, JSON.stringify(plan));
     await undoGatewayRoleFiles(fixture.context.environment, "darwin");
     assert.deepEqual(await bytes(plan), before, `break after ${written} files`);

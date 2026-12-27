@@ -7,7 +7,7 @@ import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
 import { errorText, type DurableWrite } from "./durable-write.ts";
 import type { LaunchAccount } from "./paid-conversations.ts";
-import { applyFleetGatewayChange, type FleetGatewayChange, type FleetGatewayPlaces } from "./fleet-gateway-change.ts";
+import { applyFleetGatewayChange, followedCaPath, type FleetGatewayChange, type FleetGatewayPlaces } from "./fleet-gateway-change.ts";
 import { keepingRecorded, knownGateways, readFleetModeRecord, type FleetModeReading, type FleetModeRecord, type FleetRoute } from "./fleet-mode-record.ts";
 import {
   gatewayCaFingerprint, inspectGatewayCaFile, validatedGatewayCa, writeGatewayCaFile,
@@ -314,8 +314,7 @@ export class FleetGatewayFollower {
       if (standing === "newer") this.#refuse(fleet, "relay-address");
       return standing === "newer";
     }
-    // The gateway machine's own file is TeamClaude's, which nothing here may write.
-    const caPath = route.mode === "client" ? route.claude?.caCertPath : undefined;
+    const caPath = followedCaPath(route);
     const claudeCa = caPath === undefined ? undefined : this.#acceptedCa(caPath, fleet);
     if (caPath !== undefined && claudeCa === undefined && (moving || standing === "newer")) {
       this.#refuse(fleet, "no-certificate");
@@ -341,11 +340,15 @@ export class FleetGatewayFollower {
       try {
         // An earlier greeting's change or an install may have written the record since this one was read.
         const now = this.#readRecord();
-        const known = knownGateways(now)?.number ?? 0;
-        if (now.kind !== "record" || now.record.mode !== "gateway" || fleet.recorded === undefined || known > fleet.recorded.number) return;
-        const wrote = await applyFleetGatewayChange(change, { recordPath, answersPath, windowsPrivacy, caPath: route?.mode === "client" ? route.claude?.caCertPath : undefined,
+        if (now.kind !== "record" || now.record.mode !== "gateway") return;
+        const standing = compareRoleNumber(knownGateways(now), { machine: fleet.gatewayNodeId, number: fleet.recorded?.number });
+        if (standing === "older" || standing === "same-number") {
+          if (this.#acknowledgedGateway === fleet) this.#refuse(fleet, standing);
+          return;
+        }
+        const wrote = await applyFleetGatewayChange(change, { recordPath, answersPath, windowsPrivacy, route,
           onDiagnostic: (line) => { this.#logOnce(line, line); } });
-        if (wrote) onDiagnostic(`model gateway: now using ${fleet.gatewayNodeId} (number ${String(fleet.recorded.number)})`);
+        if (wrote) onDiagnostic(`model gateway: now using ${fleet.gatewayNodeId} (number ${String(fleet.recorded?.number)})`);
       } catch (error) {
         if (this.#acknowledgedGateway === fleet) this.#refuse(fleet, "not-saved", errorText(error));
       }

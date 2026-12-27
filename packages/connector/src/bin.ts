@@ -441,9 +441,9 @@ export async function buildConnector(
       command: connectorConfig.corpusPublisher, environment, onDiagnostic })
     : undefined;
   const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
-  const gatewayPlaces = { recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
-  await finishFleetGatewayChange({ ...gatewayPlaces, caPath: connectorConfig.modelGateway?.claude?.caCertPath });
-  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, route: connectorConfig.modelGateway, ...gatewayPlaces });
+  const gatewayPlaces = { route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
+  await finishFleetGatewayChange(gatewayPlaces);
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces });
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});

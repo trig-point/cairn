@@ -358,7 +358,8 @@ const answersFor = (modelGatewayMachine: string) => ({ role: "member", destinati
 
 /** A member's three parts in one folder, as they stand with gateway-a under number 2. */
 async function memberParts(directory: string) {
-  const places = { recordPath: fleetModeRecordPath(directory), caPath: join(directory, "fleet-claude-ca.pem"), answersPath: join(directory, "setup-answers.json"), onDiagnostic: () => undefined };
+  const places = { recordPath: fleetModeRecordPath(directory), caPath: join(directory, "fleet-claude-ca.pem"), answersPath: join(directory, "setup-answers.json"), onDiagnostic: () => undefined,
+    route: clientRoute(join(directory, "fleet-claude-ca.pem")) };
   writeGatewayCaFile(places.caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
   await writeRecord(places.recordPath, gatewayRecord("gateway-a", 2));
   await writeRecord(places.answersPath, answersFor("gateway-a"));
@@ -456,6 +457,14 @@ void test("a stop after any write of a move is finished by the next start, and a
   });
 });
 
+void test("a change left on the gateways' machine never writes TeamClaude's own certificate", () => scratch(async (directory) => {
+  const { places } = await memberParts(directory);
+  await (await fleetGatewayChangeSteps(moveToB, places))[0]!();
+  await writeFile(places.caPath, CA_A);
+  await finishFleetGatewayChange({ ...places, route: gatewayRoute(places.caPath) });
+  assert.equal(await readFile(places.caPath, "utf8"), CA_A);
+}));
+
 void test("a record an install wrote beside an unfinished change wins, also under the same number", async () => {
   for (const number of [3, 4]) await scratch(async (directory) => {
     const { places } = await memberParts(directory);
@@ -487,9 +496,13 @@ void test("each greeting writes every part that differs from what the member acc
     await isWhole("gateway-a", 2, name);
   });
   await scratch(async (directory) => {
-    const { greet, isWhole } = await memberParts(directory);
-    await greet(numbered("gateway-b", 3, CA_B), numbered("gateway-a", 2, CA_A));
-    await isWhole("gateway-b", 3, "a second greeting read before the first one's change was saved");
+    const { places, greet, isWhole } = await memberParts(directory);
+    for (const [number, reason] of [[2, "older"], [3, "same-number"]] as const) {
+      const follower = await greet(numbered("gateway-b", 3, CA_B), numbered("gateway-a", number, CA_A));
+      await isWhole("gateway-b", 3, "a second greeting read before the first one's change was saved");
+      assert.deepEqual(follower.roles(true), [{ ...taken("gateway-b", 3), refused: { number, machine: "gateway-a", reason } }]);
+      await writeRecord(places.recordPath, gatewayRecord("gateway-a", 2));
+    }
   });
   await scratch(async (directory) => {
     const { places, isWhole } = await memberParts(directory);

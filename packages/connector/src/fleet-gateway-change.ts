@@ -16,13 +16,18 @@ export type FleetGatewayChange = Readonly<{ record: GatewayRecord; claudeCa?: st
 
 export type FleetGatewayPlaces = Readonly<{
   recordPath: string;
-  /** Where this machine's Claude route reads the gateway CA; undefined without a Claude route. */
-  caPath: string | undefined;
+  /** This machine's configured route; undefined when its install wrote none. */
+  route: Readonly<{ mode: string; claude?: Readonly<{ caCertPath: string }> | undefined }> | undefined;
   /** The answers `cairn setup` saved; undefined where nothing may write them. */
   answersPath: string | undefined;
   onDiagnostic: (message: string) => void;
   windowsPrivacy?: Pick<WindowsPrivacy, "writePrivateFile"> | undefined;
 }>;
+
+/** The gateway CA file this machine may write. The gateway machine's own file is TeamClaude's, which nothing here may write. */
+export function followedCaPath(route: FleetGatewayPlaces["route"]): string | undefined {
+  return route?.mode === "client" ? route.claude?.caCertPath : undefined;
+}
 
 type Step = () => void | Promise<void>;
 
@@ -38,7 +43,8 @@ export function fleetGatewayChangePath(recordPath: string): string {
  */
 export async function fleetGatewayChangeSteps(change: FleetGatewayChange, places: FleetGatewayPlaces): Promise<readonly Step[]> {
   const { record, claudeCa } = change;
-  const { recordPath, caPath } = places;
+  const { recordPath } = places;
+  const caPath = followedCaPath(places.route);
   const differing: Step[] = [];
   const answers = await changedAnswers(record.gatewayNodeId, places);
   if (answers !== undefined) differing.push(answers);

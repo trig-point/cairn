@@ -246,9 +246,9 @@ async function planFleetMode(planning: Planning): Promise<void> {
   if (current.kind !== "record" || current.record.mode !== "gateway") return;
   const after = `${JSON.stringify({ ...current.record, gatewayNodeId: planning.request.move.to })}\n`;
   need(readFleetModeRecord(path, () => after).kind === "record", "The new fleet mode record is not valid.");
-  await add(planning, path, after);
-  // The move's route wins over a change the connector was still following, which its next start would finish.
+  // First, so that a stop in between can't let the connector's next start finish that change over this move.
   await add(planning, fleetGatewayChangePath(path), null);
+  await add(planning, path, after);
 }
 
 /** No path is ever removed: a running Claude agent reads the CA from the path it was started with. */
