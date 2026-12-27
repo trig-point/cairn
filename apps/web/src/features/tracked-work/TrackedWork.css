@@ -98,17 +98,46 @@
   font-weight: 600;
 }
 
-.tracked-work-rail__initiative {
+/* The fleet's head row, holding the name, the state and the attention line one under another. */
+.tracked-work-rail__initiative-head {
   display: grid;
+  flex: 1;
   gap: var(--spacing-1);
-  border-left: 2px solid var(--color-border-strong);
-  padding-left: var(--spacing-2);
 }
 
-.tracked-work-rail__initiative-label {
+.tracked-work-initiative {
+  display: grid;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4);
+}
+
+.tracked-work-initiative p,
+.tracked-work-initiative__name,
+.tracked-work-initiative__title,
+.tracked-work-initiative ul {
   margin: 0;
+}
+
+.tracked-work-initiative ul {
+  padding: 0;
+  list-style: none;
+}
+
+.tracked-work-initiative__title {
   font-size: var(--step--1);
   font-weight: 600;
+}
+
+.tracked-work-initiative__link {
+  border: 0;
+  padding: var(--spacing-1) 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
 }
 
 .tracked-work-rail__project {

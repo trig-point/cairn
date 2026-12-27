@@ -523,12 +523,43 @@ void test("CAI-7358: removing an initiative keeps a selected project that stays 
     const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work" });
     await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
     await page.getByRole("button", { name: "Track", exact: true }).click();
-    await page.locator("[data-project=tare-web]").click();
-    await page.getByRole("button", { name: "Remove Tare 1.0" }).click();
-    await page.getByRole("group", { name: "Remove Tare 1.0" }).getByRole("button", { name: "Remove" }).click();
-    await page.locator("[data-project=tare-core]").waitFor({ state: "detached" });
-    assert.equal(new URLSearchParams(await urlSearch(page)).get("project"), "tare-web");
+    await page.locator("[data-project=launch-web]").click();
+    await page.getByRole("button", { name: "Remove Launch 1.0" }).click();
+    await page.getByRole("group", { name: "Remove Launch 1.0" }).getByRole("button", { name: "Remove" }).click();
+    await page.locator("[data-project=launch-core]").waitFor({ state: "detached" });
+    assert.equal(new URLSearchParams(await urlSearch(page)).get("project"), "launch-web");
     await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7359: a folded initiative stays folded after a reload, and its head opens the summary and then a project", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const track = async () => {
+      const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work" });
+      await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+      await page.getByRole("button", { name: "Track", exact: true }).click();
+      await page.locator("[data-initiative-head=launch]").waitFor();
+      return page;
+    };
+    const first = await track();
+    await first.getByRole("button", { name: "collapse Launch 1.0" }).click();
+    await first.locator("[data-project=launch-core]").waitFor({ state: "detached" });
+    const stored = await first.evaluate(() => localStorage.getItem("tracked-work.initiative-folded.launch"));
+    assert.equal(stored, "1");
+    await closeDashboardPage(first);
+
+    const again = await track();
+    await again.getByRole("button", { name: "expand Launch 1.0" }).waitFor();
+    assert.equal(await again.locator("[data-project=launch-core]").count(), 0);
+    await again.locator("[data-initiative-head=launch]").click();
+    await again.locator(".tracked-work-initiative").waitFor();
+    assert.equal(new URLSearchParams(await urlSearch(again)).get("initiative"), "launch");
+    await again.getByRole("button", { name: "expand Launch 1.0" }).click();
+    await again.locator("[data-project=launch-core]").click();
+    await again.locator(".tracked-work-initiative").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(again))], [["project", "launch-core"]]);
+    await again.evaluate(() => { localStorage.clear(); });
+    await closeDashboardPage(again);
   });
 });
 

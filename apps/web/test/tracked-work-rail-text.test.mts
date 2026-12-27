@@ -3,10 +3,12 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
-import type { BoardList } from "@cairn/contract/tracked-work-page";
+import type { BoardList, RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
+import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives } from "../src/features/tracked-work/initiativeModel.ts";
+import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
@@ -14,10 +16,11 @@ import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 let ProjectRail!: typeof ProjectRailComponent;
+let InitiativeSummary!: typeof InitiativeSummaryComponent;
 let LinearPausedLines!: typeof LinearPausedLinesComponent;
 let NumberLines!: typeof NumberLinesComponent;
 before(async () => {
-  [{ ProjectRail }, { LinearPausedLines, NumberLines }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx", "/src/features/tracked-work/NotReportingLines.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }, { LinearPausedLines: typeof LinearPausedLinesComponent; NumberLines: typeof NumberLinesComponent }];
+  [{ ProjectRail }, { LinearPausedLines, NumberLines }, { InitiativeSummary }] = await loadWebSsrModules(["/src/features/tracked-work/ProjectRail.tsx", "/src/features/tracked-work/NotReportingLines.tsx", "/src/features/tracked-work/InitiativeSummary.tsx"]) as [{ ProjectRail: typeof ProjectRailComponent }, { LinearPausedLines: typeof LinearPausedLinesComponent; NumberLines: typeof NumberLinesComponent }, { InitiativeSummary: typeof InitiativeSummaryComponent }];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 void test("CAI-5415: every read and note code has its own line, written out", () => {
@@ -172,4 +175,85 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
   const retry = createElement("button", null, "Retry");
   const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { ...notRead, action: retry } }));
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
+});
+
+type Status = RailEntry["status"];
+const running = (needYou = 0): Status => ({ word: "in-progress", blocked: 0, needYou });
+const blocked: Status = { word: "blocked", reason: "CAI-2 waits for CAI-1" };
+const missing: Status = { word: "missing", reason: "Project not found" };
+const unread: Status = { word: "not-read-yet" };
+const unstarted: Status = { word: "not-started" };
+const finished: Status = { word: "done" };
+const abandoned: Status = { word: "abandoned" };
+
+/** A board whose projects all belong to one initiative, one project per status. */
+function initiativePage(statuses: readonly Status[], change: (entry: RailEntry, index: number) => Partial<RailEntry> = () => ({})): TrackedWorkPage {
+  const sample = trackedWorkSamplePage();
+  const rail = statuses.map((status, index): RailEntry => {
+    const entry: RailEntry = { ...sample.rail[0]!, itemId: `item-${index}`, words: `Project ${index}`, project: null, status, initiative: { id: "web", name: "Web V1" }, readyWaits: undefined };
+    return { ...entry, ...change(entry, index) };
+  });
+  return { ...sample, rail, initiatives: [{ id: "web", name: "Web V1" }] };
+}
+
+void test("CAI-7359: an initiative's state is its projects' most urgent one, by one written order", () => {
+  assert.deepEqual(INITIATIVE_STATE_ORDER, ["missing", "blocked", "needs-you", "not-read-yet", "in-progress", "not-started", "done", "abandoned"]);
+  const rows: readonly [readonly Status[], string, string | null][] = [
+    [[blocked, missing, running()], "Missing", null],
+    [[running(2), blocked], "Blocked", null],
+    [[unread, running(1)], "In progress", "1 not read yet"],
+    [[running(), unread, finished], "Not read yet", null],
+    [[unstarted, running()], "In progress", null],
+    [[finished, finished, unstarted], "In progress", null],
+    [[unstarted, abandoned], "Not started", null],
+    [[finished, abandoned], "Done", null],
+    [[abandoned, abandoned], "Abandoned", null],
+  ];
+  for (const [statuses, word, detail] of rows) {
+    const { status } = initiativeReading(initiatives(initiativePage(statuses))[0]!);
+    assert.deepEqual([status?.word, status?.detail], [word, detail], statuses.map((entry) => entry.word).join(", "));
+  }
+});
+
+void test("CAI-7359: the head counts the missing, the blocked and those that need the operator", () => {
+  const lines = [[blocked, missing, running(1), running(), unread], [running()], [{ word: "not-started", needYou: 1 } as const, finished]]
+    .map((statuses) => initiativeReading(initiatives(initiativePage(statuses))[0]!).line);
+  assert.deepEqual(lines, ["3 of 5 need attention", "Nothing needs attention", "1 of 2 needs attention"]);
+});
+
+const rail = (page: TrackedWorkPage, selectedId: string | null = null) =>
+  renderToStaticMarkup(createElement(ProjectRail, { page, selectedId, onSelect: () => undefined, onRemove: () => Promise.resolve(true) }));
+
+void test("CAI-7359: an initiative over two tiers stands once, in its first project's tier, and the other project says its own", () => {
+  const sample = initiativePage([running(), running()], (_entry, index) => ({ tier: index === 0 ? "now" : "later" }));
+  const markup = rail({ ...sample, tiers: [{ tier: "now", label: "Now" }, { tier: "later", label: "Later" }] });
+  assert.equal(markup.split('data-initiative-head="web"').length, 2);
+  assert.deepEqual([...markup.matchAll(/data-tier="([a-z]+)"/gu)].map((match) => match[1]), ["now"]);
+  assert.match(markup, /data-project="item-1".*?Later · /u);
+  assert.doesNotMatch(markup.slice(markup.indexOf('data-project="item-0"'), markup.indexOf('data-project="item-1"')), /Now · /u);
+});
+
+void test("CAI-7359: an initiative with no projects or no name yet has its head after the tiers, with nothing to fold", () => {
+  const sample = trackedWorkSamplePage();
+  const markup = rail({ ...sample, initiatives: [{ id: "empty", name: "Empty one" }, { id: "new", name: null }] });
+  assert.match(markup, /data-initiative="empty".*?Empty one.*?No projects yet.*?data-initiative="new".*?Not read yet/u);
+  assert.ok(markup.indexOf('data-initiative="empty"') > markup.lastIndexOf("data-project="));
+  assert.doesNotMatch(markup, /aria-label="(?:collapse|expand) (?:Empty one|Initiative)"/u);
+});
+
+const summary = (page: TrackedWorkPage, initiativeId: string) =>
+  renderToStaticMarkup(createElement(InitiativeSummary, { page, initiativeId, onSelect: () => undefined })).replace(/<[^>]+>/gu, "|").replace(/\|+/gu, "|");
+
+void test("CAI-7359: the summary counts done projects and lists what is waiting, blocked and without an orchestrator, an unread one as not known", () => {
+  const waits = { waiting: 3, longestSince: "2026-12-01T00:00:00.000Z", cannotTell: 0, notConnected: [], judged: "yes" as const };
+  const page = initiativePage([finished, blocked, unread, running()], (entry, index) => ({
+    readyWaits: index === 2 ? undefined : { ...waits, waiting: index === 1 ? 3 : 0, longestSince: index === 1 ? waits.longestSince : null },
+    orchestrator: index === 3 ? null : { agentId: "boss", name: "boss", node: "node" },
+    namedOrchestrator: entry.namedOrchestrator,
+  }));
+  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Ready with no lane|Project 1| 3 tickets|Project 2| not known|Blocked|Project 1| CAI-2 waits for CAI-1|No orchestrator|Project 3|");
+});
+
+void test("CAI-7359: the summary of an initiative that is not tracked says so", () => {
+  assert.equal(summary(trackedWorkSamplePage(), "gone"), "|This initiative is not tracked|");
 });

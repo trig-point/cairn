@@ -17,6 +17,7 @@ import { MapView } from "../../features/tracked-work/map/MapView.tsx";
 import { answersSelection, TRACKED_WORK_LIST_KEY, useProjectLists, type Paging } from "../../features/tracked-work/pagedLists.ts";
 import type { OpenProjectTicket } from "../../features/tracked-work/OtherProjectTicket.tsx";
 import { projectNoteLines, recordText, sectionsNotSetUp } from "../../features/tracked-work/railText.ts";
+import { InitiativeSummary } from "../../features/tracked-work/InitiativeSummary.tsx";
 import { requestFromSearch, ticketLookup, validateTrackedWorkSearch, withoutKeys } from "../../features/tracked-work/search.ts";
 import { pageFromSummary, withCompleted } from "../../features/tracked-work/summaryPage.ts";
 import { listenForPageWake, trackedWorkAccess, type BoardReader, type SliceReader, type TrackedWorkAccess, type TrackedWorkFailure, type TrackedWorkReading, type TrackedWorkRegisterOutcome } from "../../features/transport/index.ts";
@@ -58,6 +59,9 @@ export interface TrackedWorkPageViewProps {
   /** Opens a ticket in the project that holds it; without it such a key is plain text. */
   readonly onOpenProjectTicket?: OpenProjectTicket | undefined;
   readonly arrival?: TicketArrival | undefined;
+  /** The initiative whose summary shows in place of a project. */
+  readonly initiativeId?: string | undefined;
+  readonly onSelectInitiative?: ((initiativeId: string) => void) | undefined;
 }
 const TOO_LARGE = "Too large to show";
 const LOADING = "Loading tracked work";
@@ -91,7 +95,7 @@ function noProjectLine(answers: boolean, shown: TrackedWorkPage["selection"]["ki
 }
 
 /** The tracked work page: a director's projects on the rail, the selected project in the center, a status per source below. */
-export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, readBoard, selection, selecting = false, fleetAgents = null, orchestrators, onOpenProjectTicket, arrival }: TrackedWorkPageViewProps): React.JSX.Element {
+export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, readBoard, selection, selecting = false, fleetAgents = null, orchestrators, onOpenProjectTicket, arrival, initiativeId, onSelectInitiative }: TrackedWorkPageViewProps): React.JSX.Element {
   // The shell drops the rail on a phone, so the list sits above the selected project.
   const phone = useLayoutRange() === "phone";
   const statusLine = status === null ? null : <p role="status" className="tracked-work__empty">{status === FAILURE_TEXT["no-linear"] ? <LinearAccessLink>{status}</LinearAccessLink> : status}</p>;
@@ -112,7 +116,8 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const tooLarge = page.selection.kind === "too-large" ? page.selection.itemId : null;
   const answers = selection === undefined || hasAnswer(page, selection);
   // Without a project in the address the host answers with the rail's first row.
-  const selectedId = answers ? detail?.itemId ?? tooLarge : selection.project ?? page.rail[0]?.itemId ?? null;
+  const answeredId = answers ? detail?.itemId ?? tooLarge : selection.project ?? page.rail[0]?.itemId ?? null;
+  const selectedId = initiativeId === undefined ? answeredId : null;
   const entry = page.rail.find((railEntry) => railEntry.itemId === selectedId);
   // A kept page may lack a ticket and names old list revisions, so both wait for the read that answers.
   const current = !selecting && status === null;
@@ -121,11 +126,13 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const projectProps = { ...ticketProps, readBoard, boardEnabled: current };
   const rail = (
     <>
-      <ProjectRail page={page} selectedId={selectedId} onSelect={onSelectProject} onRemove={onRemove} />
+      <ProjectRail page={page} selectedId={selectedId} onSelect={onSelectProject} onRemove={onRemove} selectedInitiativeId={initiativeId} onSelectInitiative={onSelectInitiative} />
       {onRegister === undefined ? null : <TrackProjectForm onRegister={onRegister} />}
     </>
   );
-  const view = entry === undefined || !answers
+  const view = initiativeId !== undefined
+    ? <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} />
+    : entry === undefined || !answers
     ? noProjectLine(answers, page.selection.kind, statusLine)
     : detail === null
       ? <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} nextSteps={boardTab(entry.itemId)} notSetUp={notSetUp} />
@@ -325,8 +332,9 @@ export function TrackedWorkRoute(): React.JSX.Element {
   const selectProject = (project: string) => {
     // The URL does not change for the project already selected, so a click after a failed read asks for it here.
     if (project === request.project) trackedWork?.select(request);
-    void navigate({ search: (previous) => ({ ...withoutKeys(previous, "ticket"), project }) });
+    void navigate({ search: (previous) => ({ ...withoutKeys(previous, "ticket", "initiative"), project }) });
   };
+  const selectInitiative = (initiative: string) => { void navigate({ search: (previous) => ({ ...withoutKeys(previous, "project", "ticket"), initiative }) }); };
   const openProjectTicket: OpenProjectTicket = (project, key) => { void navigate({ search: (previous) => ({ ...previous, project, ticket: key }) }); };
   const arrival = ticket === undefined ? undefined : { ticket, onUsed: dropTicket };
   const register = trackedWork === undefined ? undefined : async (project: string) => {
@@ -341,9 +349,12 @@ export function TrackedWorkRoute(): React.JSX.Element {
     if (deleted !== null && pathname === "/tracked-work" && live.project !== undefined && (live.project === itemId || deleted.includes(live.project))) {
       void navigate({ replace: true, search: (previous) => withoutKeys(previous, "project", "ticket") });
     }
+    if (deleted !== null && pathname === "/tracked-work" && live.initiative === itemId) {
+      void navigate({ replace: true, search: (previous) => withoutKeys(previous, "initiative") });
+    }
     return deleted !== null;
   };
   const agents = fleet.data?.agents ?? [];
   const orchestrators = trackedWork === undefined ? undefined : { names: orchestratorNames(listOrchestrators(agents), agents), onSet: trackedWork.setOrchestrator };
-  return <TrackedWorkPageView orchestrators={orchestrators} page={page} status={status} onSelectProject={selectProject} onRegister={register} onRemove={remove} readSlice={trackedWork?.readSlice} onRefresh={trackedWork?.refresh} readBoard={trackedWork?.readBoard} selection={request} selecting={reading.kind === "ready" && reading.selecting} fleetAgents={fleet.data?.agents ?? null} onOpenProjectTicket={openProjectTicket} arrival={arrival} />;
+  return <TrackedWorkPageView orchestrators={orchestrators} page={page} status={status} onSelectProject={selectProject} onRegister={register} onRemove={remove} readSlice={trackedWork?.readSlice} onRefresh={trackedWork?.refresh} readBoard={trackedWork?.readBoard} selection={request} selecting={reading.kind === "ready" && reading.selecting} fleetAgents={fleet.data?.agents ?? null} onOpenProjectTicket={openProjectTicket} arrival={arrival} initiativeId={search.initiative} onSelectInitiative={selectInitiative} />;
 }
