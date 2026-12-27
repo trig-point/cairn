@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
-import { readRecordEntries } from "@cairn/contract/host-record";
-import { programRunProgress, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
+import { readRunningMove } from "@cairn/contract/host-record";
+import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -37,10 +37,11 @@ function describe(run: ProgramRun): string[] {
   ];
 }
 
-async function showMove({ environment, print, warn }: Context): Promise<number> {
+async function showMove({ environment, print, warn, now = Date.now }: Context): Promise<number> {
   const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (reading.kind === "unreadable") {
-    warn(`Can't read ${reading.path}: ${reading.cause}. To remove it: cairn role-move end`);
+    warn(`Can't read ${reading.path}: ${reading.cause}`);
+    warn(await whyItMustStay(environment, now()) ?? "To remove it: cairn role-move end");
     return 1;
   }
   for (const line of reading.kind === "none" ? ["No move is running."] : describe(reading.run)) print(line);
@@ -49,28 +50,25 @@ async function showMove({ environment, print, warn }: Context): Promise<number> 
 
 /** Throws away what nobody goes on with. Who may run is decided by the record alone, so a move that stands there stays. */
 async function endMove({ environment, print, warn, now = Date.now }: Context): Promise<number> {
-  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
-  if (reading.kind === "none" || (reading.kind === "run" && reading.run.end !== null)) {
-    print("No move is running.");
-    return 0;
-  }
   const refusal = await whyItMustStay(environment, now());
   if (refusal !== undefined) {
     warn(refusal);
     return 1;
   }
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (reading.kind === "run") for (const line of describe(reading.run)) print(line);
-  await removeMoveYes(environment);
-  await removeHostMove(environment);
-  // Last, so that an end that broke off can be repeated.
-  await removeProgramRun(ROLE_MOVE_RUN, environment);
-  print("Ended.");
+  const yes = await removeMoveYes(environment);
+  const plan = await removeHostMove(environment);
+  // Last, so that an end that broke off still shows the move.
+  const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
+  print(yes || plan || journal ? "Ended." : "No move is running.");
   return 0;
 }
 
 async function whyItMustStay(environment: ConfigEnvironment, now: number): Promise<string | undefined> {
-  const recorded = (await readRecordEntries(environment)).find(({ outcome }) => outcome === "open" || outcome === "started");
+  const recorded = await readRunningMove(environment);
   if (recorded !== undefined) return `Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`;
-  const seenAt = (await readHostMove(environment))?.seenAt;
-  return seenAt !== undefined && Math.abs(now - Date.parse(seenAt)) < MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS ? "Can't end it: the move program is still running." : undefined;
+  const seenAt = await programRunSeenAt(ROLE_MOVE_RUN, environment);
+  if (seenAt === undefined || Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) return undefined;
+  return `Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`;
 }
