@@ -44,10 +44,15 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
   return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
 }
 
-export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
+function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
   const bypass = argv.includes("--permission-mode=bypassPermissions")
     || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
   return bypass ? "bypass" : "default";
+}
+
+/** Bypass asked for in the arguments, by its flag or as the permission mode. */
+export function claudeArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag)) || claudeArgvPermissionMode(argv) === "bypass";
 }
 
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
@@ -171,9 +176,12 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
   return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
 }
 
-/** Whether these arguments' settings, or the folder's, start Claude in bypass. */
+/** Whether these arguments, or the settings they give Claude, start it in bypass. */
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
-  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), options);
+  const flagged = claudeArgvBypass(argv);
+  // Claude takes this argument over the settings' default mode.
+  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) === "default") return "none";
+  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);
 }
 
 function claudeArgvModel(argv: readonly string[]): string | undefined {

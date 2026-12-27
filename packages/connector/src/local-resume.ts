@@ -36,6 +36,10 @@ export type LocalResume = Readonly<{
   switchId?: string;
   /** The route a saved switch was accepted on. Set in process only. */
   expectedRoute?: ManagedRoute;
+  /** A saved switch accepted on the machine's own login: it starts through no route. Set in process only. */
+  ownLogin?: true;
+  /** A saved switch to default names its mode, which settings naming bypass would otherwise override. */
+  sayDefaultMode?: true;
   /** The paid key a saved switch names, null for none; absent, the last launch's own is used. Set in process only. */
   paidKey?: string | null;
 }>;

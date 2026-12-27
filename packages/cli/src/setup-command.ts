@@ -6,6 +6,7 @@ import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
+import { readHostStanding } from "@cairn/contract/host-record";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
 import { setupMemberSteps } from "./setup-member.ts";
@@ -54,7 +55,7 @@ import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
 import { selectedGatewayKinds } from "./setup-gateway-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { withLoggedServiceCommands } from "./setup-command-runner.ts";
-import { runHostInstall } from "./install-host.ts";
+import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
@@ -466,6 +467,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
+    await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
@@ -485,6 +487,20 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+/** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */
+async function refuseStoppedHost(part: SetupPart | undefined, { answers: file, join: joining }: SetupValues, options: SetupCommandOptions): Promise<void> {
+  if (part === "check" || part === "agents" || joining !== undefined) return;
+  // Reading the answers starts PowerShell on Windows, and saved answers belong to the machine the record names.
+  const { kind } = await readHostStanding(options.environment);
+  if (kind === "no-entry" || (kind === "host" && file === undefined)) return;
+  // The run reads the answers again and prints their notices then.
+  const answers = file === undefined ? await readSavedAnswers({ ...options, print: () => undefined }, () => undefined)
+    : parseSetupAnswers(setupObject(await readAnswersFile(file, options, () => readSetupDocument(file, options.platform)), ["answers", "confirmed"]).answers);
+  if (answers?.role !== "host") return;
+  const refusal = await hostRecordRefusal(options.environment, options.platform, answers.nodeId);
+  if (refusal !== undefined) throw new SetupInputError(refusal);
 }
 
 /** Runs the handoff for --adopt-connector: the chosen answers once it holds, or an exit code. */

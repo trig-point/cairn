@@ -38,8 +38,9 @@ export function hostJoinDestination(config: HostJoinConfig): HostJoinDestination
   };
 }
 
-export function joinDetailsBody(destination: HostJoinDestination): string {
-  return JSON.stringify({ version: 1, destination });
+/** `number` is the host record's number for this machine. The page names no person. */
+export function joinDetailsBody(destination: HostJoinDestination, number?: number): string {
+  return JSON.stringify({ version: 1, ...(number === undefined ? {} : { number }), destination });
 }
 
 /** A bare DNS name, optionally written as https://name, names a host; an IP address or anything else does not. */
@@ -87,13 +88,18 @@ function servedDestination(value: unknown): value is HostJoinDestination {
     && typeof origin === "string" && origin.startsWith("https://") && joinAddress(origin.slice("https://".length)) === origin.slice("https://".length);
 }
 
+function servedNumber(value: unknown): value is number | undefined {
+  return value === undefined || (Number.isSafeInteger(value) && (value as number) > 0);
+}
+
+export type JoinDetails = Readonly<{ destination: HostJoinDestination; number: number | undefined }>;
 export type JoinDetailsFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /**
- * Fetches the join destination a host serves, or returns undefined when the value is not a host address.
+ * Fetches what a host serves about itself, or returns undefined when the value is not a host address.
  * The served uplink must be exactly the typed host's, so a reply cannot send the member's join request elsewhere.
  */
-export async function fetchJoinDestination(value: string, options: Readonly<{ fetch?: JoinDetailsFetch; signal?: AbortSignal }> = {}): Promise<HostJoinDestination | undefined> {
+export async function fetchJoinDetails(value: string, options: Readonly<{ fetch?: JoinDetailsFetch; signal?: AbortSignal }> = {}): Promise<JoinDetails | undefined> {
   const host = joinAddress(value);
   if (host === undefined) return undefined;
   const timeout = AbortSignal.timeout(JOIN_DETAILS_TIMEOUT_MS);
@@ -110,10 +116,14 @@ export async function fetchJoinDestination(value: string, options: Readonly<{ fe
   }
   let raw: unknown;
   try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); } catch { raw = undefined; }
-  if (!plainObject(raw) || Object.keys(raw).some((key) => key !== "version" && key !== "destination") || raw.version !== 1
-    || !servedDestination(raw.destination)) throw new JoinDetailsError(`${host} sent unreadable join details.`);
+  if (!plainObject(raw) || Object.keys(raw).some((key) => key !== "version" && key !== "destination" && key !== "number") || raw.version !== 1
+    || !servedNumber(raw.number) || !servedDestination(raw.destination)) throw new JoinDetailsError(`${host} sent unreadable join details.`);
   if (raw.destination.uplinkUrl !== `wss://${host}/connector`) throw new JoinDetailsError(`Join details from ${host} name another uplink address.`);
-  return raw.destination;
+  return { destination: raw.destination, number: raw.number };
+}
+
+export async function fetchJoinDestination(...request: Parameters<typeof fetchJoinDetails>): Promise<HostJoinDestination | undefined> {
+  return (await fetchJoinDetails(...request))?.destination;
 }
 
 /** The reader setup and the bootstrap pass around: a host address in, its destination (or undefined) out. */
