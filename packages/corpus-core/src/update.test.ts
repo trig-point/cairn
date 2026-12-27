@@ -821,7 +821,7 @@ describe("aidbUpdate with the approval switched off", () => {
 
 	it.each(["replace", "replace_section", "append_section"] as const)("refuses %s on an HTML page and keeps its bytes", async (mode) => {
 		const page = "<!doctype html>\n<h2>Summary</h2>\n<p>old</p>\n";
-		const path = "_global/personal/home/page.html";
+		const path = "_global/personal/fixture/page.html";
 		await seedLive(path, page);
 		const request = await edit({relativePath: path, mode, section: "Summary", expectedSha256: sha(page)});
 		await expect(aidbUpdate(request)).rejects.toMatchObject({code: "INVALID_PATH"});
