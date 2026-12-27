@@ -620,6 +620,10 @@ release still opens that store, but a read of any project that kept such history
 `Could not read tracked work` until you restore the backup. Other projects still read. Take the backup above
 before upgrading.
 
+A release that lets a tracked initiative take in projects already on the board moves the store to version 17,
+and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
+tracked or changed on the board after the backup is lost.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.

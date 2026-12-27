@@ -383,6 +383,20 @@ export async function openDashboardPage(
       // A tracked initiative lists three projects, all at the tier it was added at.
       const tareProjects = ["tare-core", "tare-web", "tare-keel"];
       let tareTracked = false;
+      // Stays on the board when the initiative is removed, as a project tracked on its own does.
+      const tareOwn = "tare-web";
+      let tareOwnLeft = false;
+      const removeInitiative = () => {
+        if (!tareTracked) return [];
+        [tareTracked, tareOwnLeft] = [false, true];
+        return tareProjects.filter((project) => project !== tareOwn);
+      };
+      const remove = (requestId: string, itemId: string) => {
+        const wasThere = itemId === "tare" ? tareTracked : tracked.delete(itemId);
+        const itemIds = itemId === "tare" ? removeInitiative() : wasThere ? [itemId] : [];
+        return { type: "tracked-work.removed", requestId, removed: wasThere, itemIds };
+      };
+      const listedInTare = () => (tareTracked ? tareProjects : tareOwnLeft ? [tareOwn] : []);
       const orchestrators = new Map<string, string>();
       const setOrchestrator = ({ requestId, itemId, name }: { requestId: string; itemId: string; name: string | null }) => {
         if (name === null) orchestrators.delete(itemId);
@@ -410,16 +424,13 @@ export async function openDashboardPage(
           return { type: "tracked-work.registered", requestId: message.requestId, itemId: "installer", created };
         }
         if (message.type === "tracked-work.remove") {
-          const { itemId } = message as unknown as { itemId: string };
-          const removed = itemId === "tare" ? tareTracked : tracked.delete(itemId);
-          if (itemId === "tare") tareTracked = false;
-          return { type: "tracked-work.removed", requestId: message.requestId, removed };
+          return remove(message.requestId, (message as unknown as { itemId: string }).itemId);
         }
         if (message.type === "tracked-work.orchestrator.set") return setOrchestrator(message as unknown as Parameters<typeof setOrchestrator>[0]);
         const request = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
         const sample = trackedWorkSamplePage(request.project);
         const single = sample.rail.filter((entry) => tracked.has(entry.itemId));
-        const grouped = tareTracked ? tareProjects.map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", initiative: { id: "tare", name: "Tare 1.0" } })) : [];
+        const grouped = listedInTare().map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", ...(tareTracked ? { initiative: { id: "tare", name: "Tare 1.0" } } : {}) }));
         const afterNow = single.findLastIndex((entry) => entry.tier === "now") + 1;
         const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)].map(withOrchestrator);
         const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";

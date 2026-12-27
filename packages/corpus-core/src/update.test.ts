@@ -1,7 +1,7 @@
 import {fileSymlinkSkip, linkDirectory} from "../../../test-support/symlink.mts";
 const fileSymlinkSuffix = fileSymlinkSkip ? ` (${fileSymlinkSkip})` : "";
 import {createHash} from "node:crypto";
-import {mkdtemp, mkdir, readFile, realpath, rm, writeFile, symlink} from "node:fs/promises";
+import {mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile, symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {afterEach, beforeEach, describe, expect, it} from "vitest";
@@ -10,7 +10,9 @@ import {WriteError} from "./errors.ts";
 import {AGENT_PROFILE_DIRECTORY} from "./inbox/agent-profile-path.ts";
 import {discardInbox, promoteInbox} from "./inbox-publisher.ts";
 import {MAX_CONTENT_BYTES} from "./sanitize.ts";
-import {aidbUpdate} from "./update.ts";
+import {getDoc} from "./read.ts";
+import {aidbUpdate, type UpdateRequest} from "./update.ts";
+import {updateSuccessText} from "./write-forwarding.ts";
 let root: string;
 const NOW = () => new Date("2026-05-25T12:00:00.000Z");
 // A path with no recognized type suffix → kind "none" → convention-passes, so
@@ -709,5 +711,152 @@ describe("aidbUpdate: logbook disposition YAML (CAI-1257)", () => {
 		await seedLive(LOGBOOK_REL, LOGBOOK_LIVE);
 		const res = await aidbUpdate({relativePath: LOGBOOK_REL, mode: "append_section", section: "Notes", content: block("[E01, E02]"), source: "mcp:x", aidbRoot: root, now: NOW});
 		expect(res.bytesWritten).toBeGreaterThan(0);
+	});
+});
+
+describe("aidbUpdate with the approval switched off", () => {
+	const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+	const OLD_SHA = sha("an earlier text");
+	const liveAbs = () => join(root, ...REL.split("/"));
+	const stagedAbs = () => join(root, "_inbox", ...REL.split("/"));
+
+	async function admission(): Promise<NonNullable<UpdateRequest["directPublish"]>> {
+		const real = await realpath(root);
+		const {dev, ino} = await stat(real);
+		return {root: real, identity: {dev, ino}};
+	}
+
+	async function edit(overrides: Partial<UpdateRequest> = {}): Promise<UpdateRequest> {
+		return {
+			relativePath: REL, mode: "replace", content: "# Apartment\n\nnew body", source: "mcp:x", aidbRoot: root, now: NOW,
+			directPublish: await admission(), ...overrides,
+		};
+	}
+
+	beforeEach(() => {
+		process.env.CAIRN_CORPUS_WRITE_LOCK_DB = join(root, "corpus-write-lock.db");
+	});
+	afterEach(() => {
+		delete process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+	});
+
+	const table = (["replace", "replace_section", "append_section"] as const).flatMap((mode) =>
+		(["current", "old", "missing"] as const).flatMap((base) =>
+			[false, true].map((waiting) => ({mode, base, waiting}))));
+
+	async function arrange({mode, base, waiting}: (typeof table)[number]) {
+		await seedLive(REL, LIVE);
+		if (waiting) await aidbUpdate({relativePath: REL, mode: "append_section", section: "Wifi", content: "queued", source: "mcp:q", aidbRoot: root, now: NOW});
+		const expected = base === "missing" ? {} : {expectedSha256: base === "current" ? sha(LIVE) : OLD_SHA};
+		const text = mode === "replace" ? {content: "# Apartment\n\nnew text"} : {content: "new text", section: "Summary"};
+		return {mode, ...text, ...expected};
+	}
+
+	it.each(table)("switched on: $mode with $base expected text, waiting copy $waiting, never touches the live file", async (row) => {
+		const request = await edit({...await arrange(row), directPublish: undefined});
+		if (row.waiting) await expect(aidbUpdate(request)).rejects.toMatchObject({code: "ALREADY_EXISTS"});
+		else expect((await aidbUpdate(request)).stagedRelativePath).toBe(`_inbox/${REL}`);
+		expect(await readFile(liveAbs(), "utf8")).toBe(LIVE);
+	});
+
+	it.each(table)("switched off: $mode with $base expected text, waiting copy $waiting, goes live only over that text", async (row) => {
+		const request = await edit(await arrange(row));
+		const copy = row.waiting ? await readFile(stagedAbs(), "utf8") : undefined;
+		const refusal = row.mode === "append_section" || row.base === "current" ? undefined
+			: row.base === "old" ? "LIVE_DOC_CONFLICT" : "EXPECTED_HASH_REQUIRED";
+		if (refusal !== undefined) {
+			await expect(aidbUpdate(request)).rejects.toMatchObject({code: refusal});
+			expect(await readFile(liveAbs(), "utf8")).toBe(LIVE);
+			return;
+		}
+		const result = await aidbUpdate(request);
+		const live = await readFile(liveAbs(), "utf8");
+		expect(live).toContain("new text");
+		if (row.mode === "append_section") expect(live).toContain("shallow");
+		expect(result).toMatchObject({stagedRelativePath: REL, promotesTo: REL, inPlace: true, baseSha256: sha(LIVE), contentSha256: sha(live)});
+		const answer = updateSuccessText(result);
+		expect(answer).toContain(`Updated live at ${REL}`);
+		expect(answer).not.toMatch(/handoff|staged/iu);
+		if (copy === undefined) return;
+		expect(answer).toContain(`A copy still waits at _inbox/${REL}`);
+		expect(await readFile(stagedAbs(), "utf8")).toBe(copy);
+		const real = await realpath(root);
+		await expect(promoteInbox(real, join(real, "_inbox", ...REL.split("/")))).rejects.toThrow(/stale/u);
+		expect(await readFile(liveAbs(), "utf8")).toBe(live);
+	});
+
+	it("refuses the second of two writers who read the same text and keeps the first one's", async () => {
+		await seedLive(REL, LIVE);
+		const {sha256} = await getDoc({relativePath: REL, corpus: {aidbRoot: root}});
+		await aidbUpdate(await edit({content: "# Apartment\n\nfirst writer", expectedSha256: sha256}));
+		await expect(aidbUpdate(await edit({content: "# Apartment\n\nsecond writer", expectedSha256: sha256})))
+			.rejects.toMatchObject({code: "LIVE_DOC_CONFLICT"});
+		expect(await readFile(liveAbs(), "utf8")).toContain("first writer");
+	});
+
+	it("leaves a text that changed after it was read, just before the replace", async () => {
+		await seedLive(REL, LIVE);
+		const outside = `${LIVE}\nwritten outside the lock`;
+		const request = await edit({mode: "append_section", section: "Wifi", beforeStage: async () => {await seedLive(REL, outside);}});
+		await expect(aidbUpdate(request)).rejects.toMatchObject({code: "LIVE_DOC_CONFLICT"});
+		expect(await readFile(liveAbs(), "utf8")).toBe(outside);
+	});
+
+	it("refuses to remove more than half of a longer document until allow_wipe says it is meant", async () => {
+		const long = `# Apartment\n\n${"a long line of text\n".repeat(200)}`;
+		await seedLive(REL, long);
+		const request = await edit({expectedSha256: sha(long)});
+		await expect(aidbUpdate(request)).rejects.toThrow(new RegExp(`from ${long.length} to \\d+ characters`, "u"));
+		expect(await readFile(liveAbs(), "utf8")).toBe(long);
+		await aidbUpdate({...request, allowWipe: true});
+		expect(await readFile(liveAbs(), "utf8")).toContain("new body");
+	});
+
+	it("counts no gate record when it measures what an update would remove", async () => {
+		const long = `---\nverification_override: ${"x".repeat(9000)}\n---\n# Apartment\n\n${"a long line of text\n".repeat(200)}`;
+		await seedLive(REL, long);
+		await expect(aidbUpdate(await edit({expectedSha256: sha(long)}))).rejects.toMatchObject({code: "WOULD_DELETE_BODY"});
+		expect(await readFile(liveAbs(), "utf8")).toBe(long);
+	});
+
+	it.each(["replace", "replace_section", "append_section"] as const)("refuses %s on an HTML page and keeps its bytes", async (mode) => {
+		const page = "<!doctype html>\n<h2>Summary</h2>\n<p>old</p>\n";
+		const path = "_global/personal/fixture/page.html";
+		await seedLive(path, page);
+		const request = await edit({relativePath: path, mode, section: "Summary", expectedSha256: sha(page)});
+		await expect(aidbUpdate(request)).rejects.toMatchObject({code: "INVALID_PATH"});
+		expect(await readFile(join(root, ...path.split("/")), "utf8")).toBe(page);
+	});
+
+	it.each(["trust: trusted", "reviewed_by: someone", "approved: true", undefined])("says a review mark is gone only when there was one: %s", async (mark) => {
+		const text = mark === undefined ? LIVE : `---\n${mark}\n---\n${LIVE}`;
+		await seedLive(REL, text);
+		const answer = updateSuccessText(await aidbUpdate(await edit({mode: "append_section", section: "Wifi"})));
+		expect(answer.includes("The document is no longer marked as reviewed.")).toBe(mark !== undefined);
+		expect(await readFile(liveAbs(), "utf8")).not.toMatch(/trust: trusted|reviewed_by|approved:/u);
+	});
+
+	it("sets the status on the live file and removes it with clear_status", async () => {
+		await seedLive(REL, LIVE);
+		const append = {mode: "append_section", section: "Wifi"} as const;
+		await aidbUpdate(await edit({...append, status: "Reference"}));
+		expect(await readFile(liveAbs(), "utf8")).toContain("status: Reference");
+		await aidbUpdate(await edit({...append, clearStatus: true}));
+		expect(await readFile(liveAbs(), "utf8")).not.toMatch(/^status:|inbox_status/mu);
+	});
+
+	it("refuses a secret in the final text even with allow_secrets", async () => {
+		await seedLive(REL, LIVE);
+		const request = await edit({mode: "append_section", section: "Wifi", content: "gh" + "p_" + "a".repeat(36), allowSecrets: true});
+		await expect(aidbUpdate(request)).rejects.toMatchObject({code: "SECRET_DETECTED",
+			message: "This document contains secret-like text, so it can't be updated directly."});
+		expect(await readFile(liveAbs(), "utf8")).toBe(LIVE);
+	});
+
+	it("gives no sha256 for a document it redacted, so a replace of it has none to name", async () => {
+		await seedLive(REL, `${LIVE}\n${"gh" + "p_" + "a".repeat(36)}`);
+		const doc = await getDoc({relativePath: REL, corpus: {aidbRoot: root}});
+		expect(doc.redactions).toBe(1);
+		expect(doc.sha256).toBeUndefined();
 	});
 });

@@ -42,7 +42,7 @@ function instant(value: string): number {
   return parsed;
 }
 
-function prNumber(recorded: unknown, label: string): number | null {
+export function prNumber(recorded: unknown, label: string): number | null {
   if (recorded !== null) {
     if (!isPrNumber(recorded)) throw new Error("Review round contains an invalid recorded PR number");
     return recorded;
@@ -198,7 +198,7 @@ export function readReportRounds(database: DatabaseSync, detailed: (at: number) 
 const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
   instant(left.recordedAt) - instant(right.recordedAt) || (left.key < right.key ? -1 : 1);
 /** A target may be stored as `<ref>@<commit>`. */
-const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
+export const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
 
 /** Gives a correction what it does not say itself: the pull request of the nearest round it replaced in its repository, and the time of the first. */
 function completeCorrection(database: DatabaseSync, times: Times, display: ReadonlyMap<string, string>): (round: ReportRound) => ReportRound {

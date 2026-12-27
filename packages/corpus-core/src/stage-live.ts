@@ -66,6 +66,8 @@ export interface PublishOptions {
 	 *  keeps the `O_EXCL`-style guard for the dated handoff file, which must NOT
 	 *  clobber a prior handoff of the same name. */
 	overwrite?: boolean;
+	/** Runs right before each attempt to replace the file; throwing leaves the live file as it is. */
+	beforeReplace?: () => Promise<void>;
 	/** Test seam for asserting publish ordering without replacing filesystem calls. */
 	onEvent?: (event: PublishEvent) => void | Promise<void>;
 	/** A test can step a specific target's backoff. Undefined uses the real wait. */
@@ -175,6 +177,7 @@ export async function publishToLive(
 				renameFile: async (source, target) => {
 					try {
 						await checkParent();
+						await opts.beforeReplace?.();
 						await assertPublisherAlive();
 						assertTimeLeft(opts.deadline, `replacing ${cleanRel}`);
 					} catch (error) {
