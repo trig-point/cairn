@@ -2639,6 +2639,7 @@ export type TranscriptPageMessage = {
       state: "kept" | "gone" | "not-kept";
     }> | undefined;
     sends?: Array<string> | undefined;
+    canceled?: boolean | undefined;
   } | {
     kind: "agent";
     itemId: string;
