@@ -5,7 +5,7 @@ import type { FreeLanes, ProjectDetail, RailEntry, SummaryDetail, TrackedWorkPag
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
 import { listOrchestrators } from "../../features/parent/state.ts";
-import { LINEAR_ACCESS_ID } from "../../features/settings/linear-access/LinearAccessSection.tsx";
+import { LINEAR_ACCESS_ID } from "@cairn/contract";
 import {
   IssuesView, NextSteps, orchestratorNames, ProjectRail, ProjectView, SourceIndicators, TaskDetailPanel, TrackProjectForm, type OrchestratorChoice, type TaskOpenRequest,
 } from "../../features/tracked-work/index.ts";

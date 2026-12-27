@@ -11,7 +11,7 @@ import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from 
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
-  githubAccessVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  githubAccessVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
 
@@ -57,6 +57,22 @@ const VAULTS = [
   { label: "Linear", open: linearConnectionsVault, request: (account: string) => `protocol=https\nhost=cairn-linear-connections.invalid\nusername=${account}\n`, file: "linear-connections/connections.dpapi", schema: linearVaultRowsSchema, rows: linearRows },
   { label: "Linear webhook", open: linearWebhooksVault, request: (account: string) => `protocol=https\nhost=cairn-linear-webhooks.invalid\nusername=${account}\n`, file: "linear-webhooks/webhooks.dpapi", schema: linearWebhookRowsSchema, rows: webhookRows },
 ] as const;
+
+void test("setup learns only whether a GitHub token and a Linear key are saved, on both platforms", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const state = freshState(), { operations } = fakeOperations(platform);
+    const github = githubAccessVault(state, operations)!, linear = linearConnectionsVault(state, operations)!;
+    for (const folder of ["github-access", "linear-connections"]) await mkdir(join(state, folder), { recursive: true });
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "missing" });
+    await github.write(JSON.stringify(githubRows));
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "saved", linear: "missing" });
+    await linear.write(JSON.stringify(linearRows));
+    const failing = { ...operations, keychain: () => Promise.reject(new Error(token)), userData: () => Promise.reject(new Error(token)) };
+    assert.deepEqual(await readSettingsKeyPresence(state, failing), { github: "unreadable", linear: "unreadable" });
+    await github.write("[]");
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "saved" });
+  }
+});
 
 void test("each vault keeps its own Keychain entry and DPAPI file, and an existing vault reads through the factory on both platforms", async () => {
   for (const { label, open, request: requestFor, file, schema, rows } of VAULTS) {

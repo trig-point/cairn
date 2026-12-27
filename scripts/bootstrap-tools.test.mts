@@ -141,6 +141,16 @@ void test("bootstrap --join with the host's address selects a member with the ho
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });
 });
 
+void test("on a new computer with only Claude, Enter through the bootstrap's questions takes Claude and no gateway", async context => {
+  const { root } = fixture(context), questions: string[] = [];
+  const resolver = (command: string) => Promise.resolve(command === "codex" ? { found: false as const, command, absent: true as const, detail: "not there" }
+    : { found: true as const, command, directory: root, executable: join(root, command), environment: {} });
+  const selection = await bootstrapSelection([], new AbortController().signal, () => {}, { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
+    question => { questions.push(question); return Promise.resolve(""); }, undefined, undefined, () => resolver);
+  assert.deepEqual([selection.role, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", ["claude"], [], null]);
+  assert.deepEqual(questions.slice(2), ["Use Claude Code here?", "Use Codex here? (not found)", "Which model gateways (claude, codex, gemini or none)?"]);
+});
+
 void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has installed", async context => {
   const { root } = fixture(context);
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };

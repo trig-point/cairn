@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const GITHUB_ACCESS_PATH = "/settings/github-access";
+/** The GitHub section's address on the Settings page. */
+export const GITHUB_ACCESS_ID = "github-access";
 export const GITHUB_ACCESS_REVISION_HEADER = "x-cairn-settings-revision";
 
 export type GitHubAccessChange = Readonly<

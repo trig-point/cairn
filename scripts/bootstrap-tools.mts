@@ -12,7 +12,8 @@ import { planPrivateDirectory } from "../packages/host-service/src/private-direc
 import { askSetupSelection, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
-import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
+import { missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
+import { bindInstallProgress } from "../packages/cli/src/install-progress.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, hostname } from "node:os";
@@ -83,17 +84,22 @@ function timedLoginShell(signal: AbortSignal, write: (line: string) => void): Lo
   };
 }
 
+function agentCliResolver(runtime: Pick<Runtime, "platform" | "run" | "signal" | "log">, environment: NodeJS.ProcessEnv): ReturnType<typeof createAgentCliResolver> {
+  const platform = runtime.platform as NodeJS.Platform;
+  return createAgentCliResolver(platform, { loginShell: timedLoginShell(runtime.signal, runtime.log), windows: async (program, args, lookupEnvironment) => {
+    // The lookup script names bare powershell.exe, which this runner would otherwise find through PATH.
+    const result = await runtime.run(program === "powershell.exe" ? systemPowerShell() : program, [...args], false, platform === "win32" ? WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS, undefined, lookupEnvironment, "stdout");
+    return { exitCode: result.code, stdout: result.output, stderr: "" };
+  } }, environment, "login", undefined, runtime.signal);
+}
+
 export async function provisionTools(runtime: Runtime): Promise<void> {
   if (runtime.platform === "win32") await refreshWindowsPath(runtime, process.env.PATH ?? "");
   const platform = runtime.platform as NodeJS.Platform;
   const environment = runtime.platform === "win32" ? { ...runtime.environment, PATH: process.env.PATH } : runtime.environment;
   requirePrerequisites(await missingPrerequisites({ ...runtime, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
     gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine },
-    resolveAgentCli: createAgentCliResolver(platform, { loginShell: timedLoginShell(runtime.signal, runtime.log), windows: async (program, args, lookupEnvironment) => {
-      // The lookup script names bare powershell.exe, which this runner would otherwise find through PATH.
-      const result = await runtime.run(program === "powershell.exe" ? systemPowerShell() : program, [...args], false, platform === "win32" ? WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS : LOCAL_TOOL_HANG_CEILING_MS, undefined, lookupEnvironment, "stdout");
-      return { exitCode: result.code, stdout: result.output, stderr: "" };
-    } }, environment, "login", undefined, runtime.signal),
+    resolveAgentCli: agentCliResolver(runtime, environment),
     runAgent: (lookup, args, timeout) => runResolvedAgentCli(lookup, args, platform,
       (program, argv, runEnvironment) => runtime.run(program, [...argv], false, timeout, undefined, runEnvironment)),
     visualCppPresent: () => runtime.environment.SystemRoot !== undefined && isAbsolute(runtime.environment.SystemRoot)
@@ -327,7 +333,8 @@ function validateBootstrapCorpus(environment: NodeJS.ProcessEnv, expected: Await
 
 export async function bootstrapSelection(argumentsList: string[], signal: AbortSignal, say: (line: string) => void,
   environment = process.env, prompt?: Parameters<typeof askSetupSelection>[0],
-  readJoin: JoinDetailsReader = readJoinDestination, entry?: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<SetupSelection> {
+  readJoin: JoinDetailsReader = readJoinDestination, entry?: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> },
+  resolverFor?: (signal: AbortSignal) => Parameters<typeof readAbsentAgents>[0]): Promise<SetupSelection> {
   const legacy = entry === undefined ? await checkOlderCorpusInstall(environment) : entry.expected;
   if (entry === undefined && legacy !== undefined) await validateBootstrapCorpus(environment, legacy);
   const value = (flag: string): string | undefined => {
@@ -347,8 +354,11 @@ export async function bootstrapSelection(argumentsList: string[], signal: AbortS
   try {
     const installed = await readInstalledGateways(environment);
     const previous = keepInstalledGateways(await readSavedSetupSelection(environment, say), installed);
-    const selection = requireLegacySelection(legacy, await askSetupSelection(prompt ?? terminal!.prompt, hostname().split(".")[0]!, terminal?.signal ?? signal,
-      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed));
+    const asking = terminal?.signal ?? signal;
+    const readAbsent = resolverFor === undefined ? undefined
+      : () => readAbsentAgents(resolverFor(asking), { progress: bindInstallProgress(), signal: asking, heartbeat: true });
+    const selection = requireLegacySelection(legacy, await askSetupSelection(prompt ?? terminal!.prompt, hostname().split(".")[0]!, asking,
+      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed, readAbsent));
     await validateBootstrapCorpus(environment, legacy);
     return selection;
   } finally { terminal?.close(); }
@@ -392,7 +402,8 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
   }
   const confirmSaved = options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG);
   const confirmed = confirmSaved ? keepInstalledGateways(await readConfirmedSelection(environment, process.platform, say), await readInstalledGateways(environment)) : undefined;
-  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry)
+  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry,
+    asking => agentCliResolver({ platform: process.platform, run, signal: asking, log }, environment))
     : requireLegacySelection(entry.expected, confirmed);
   await validateBootstrapCorpus(environment, entry.expected);
   // A choice handed to setup counts as newer than the saved answers, so a confirmed one is not handed on.

@@ -7,6 +7,8 @@ import {
   createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
   protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
 } from "@cairn/host-service";
+import { linearVaultRowsSchema } from "@cairn/contract";
+import { githubAccessVaultSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
 /** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
@@ -214,4 +216,17 @@ export async function readCredentialVault<Rows>(vault: CredentialVault, schema: 
   }
   const rows = schema.safeParse(parsed);
   return rows.success ? { kind: "rows", rows: rows.data } : corrupt;
+}
+
+type KeyPresence = "saved" | "missing" | "unreadable";
+/** Whether the host at this state folder has a GitHub token and a Linear key saved in Settings, without handing one out. */
+export async function readSettingsKeyPresence(stateDirectory: string, operations?: CredentialVaultOperations): Promise<Readonly<{ github: KeyPresence; linear: KeyPresence }>> {
+  const presence = async (vault: CredentialVault | undefined, schema: VaultRowsSchema<readonly unknown[]>): Promise<KeyPresence> => {
+    const reading = vault === undefined ? { kind: "missing" } as const : await readCredentialVault(vault, schema);
+    if (reading.kind === "missing") return "missing";
+    return reading.kind !== "rows" ? "unreadable" : reading.rows.length === 0 ? "missing" : "saved";
+  };
+  const [github, linear] = await Promise.all([presence(githubAccessVault(stateDirectory, operations), githubAccessVaultSchema),
+    presence(linearConnectionsVault(stateDirectory, operations), linearVaultRowsSchema)]);
+  return { github, linear };
 }
