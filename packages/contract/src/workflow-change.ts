@@ -1,0 +1,51 @@
+import { normalizeRepositoryKey } from "./repository-key.ts";
+
+const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
+const WORKFLOW_CHANGE_MAX_FILES = 20;
+export const WORKFLOW_CHANGE_MAX_TEXT_BYTES = 256 * 1024;
+const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;
+const WORKFLOW_CHANGE_MAX_REASON_CHARS = 500;
+const MAX_NAME_CHARS = 255;
+
+type WorkflowChangeFile = Readonly<{ path: string; change: "added" | "changed" | "deleted"; text?: string | undefined }>;
+export type WorkflowChange = Readonly<{
+  repository: string; branch: string; head: string; title: string;
+  ticket?: string | undefined; reason?: string | undefined; files: readonly WorkflowChangeFile[];
+}>;
+
+/** The refusal for one path, or undefined. */
+function workflowPathProblem(path: string): string | undefined {
+  if (path.includes("\\")) return `${path}: a path cannot hold a backslash`;
+  const parts = path.split("/");
+  if (parts.includes("..")) return `${path}: a path cannot hold ".."`;
+  if (parts.includes("") || parts.includes(".")) return `${path}: a path cannot hold an empty part`;
+  if (!path.startsWith(WORKFLOW_CHANGE_FOLDER)) return `${path}: only files under ${WORKFLOW_CHANGE_FOLDER} can be handed in`;
+  return undefined;
+}
+
+/** Why a change cannot be taken, or undefined. */
+export function workflowChangeProblem(change: WorkflowChange): string | undefined {
+  const { repository, branch, head, title, ticket, reason, files } = change;
+  if (normalizeRepositoryKey(repository) !== repository) return "The repository must be a GitHub owner/name in lower case";
+  if (branch === "" || branch.length > MAX_NAME_CHARS) return "Give the branch's full name";
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) return "The head must be a full commit id";
+  if (title === "" || title.length > WORKFLOW_CHANGE_MAX_TITLE_CHARS) return `Give a title of at most ${WORKFLOW_CHANGE_MAX_TITLE_CHARS} characters`;
+  if ((ticket?.length ?? 0) > MAX_NAME_CHARS) return "The ticket key is too long";
+  if ((reason?.length ?? 0) > WORKFLOW_CHANGE_MAX_REASON_CHARS) return `The reason can have at most ${WORKFLOW_CHANGE_MAX_REASON_CHARS} characters`;
+  if (files.length === 0) return "No workflow file differs";
+  if (files.length > WORKFLOW_CHANGE_MAX_FILES) return `At most ${WORKFLOW_CHANGE_MAX_FILES} files can be handed in at once`;
+  const seen = new Set<string>();
+  let bytes = 0;
+  for (const { path, change: kind, text } of files) {
+    const problem = workflowPathProblem(path);
+    if (problem !== undefined) return problem;
+    if (seen.has(path.toLowerCase())) return `${path}: the same path is given twice`;
+    seen.add(path.toLowerCase());
+    if ((kind === "deleted") !== (text === undefined)) return `${path}: only a file that is not deleted has text`;
+    if (text === undefined) continue;
+    // A lone surrogate is the one thing a decoded string can hold that UTF-8 cannot.
+    if (!text.isWellFormed()) return `${path}: the text is not UTF-8`;
+    bytes += new TextEncoder().encode(text).length;
+  }
+  return bytes > WORKFLOW_CHANGE_MAX_TEXT_BYTES ? `The files can hold at most ${WORKFLOW_CHANGE_MAX_TEXT_BYTES / 1024} KiB of text together` : undefined;
+}

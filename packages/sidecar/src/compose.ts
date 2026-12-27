@@ -37,6 +37,7 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -1927,6 +1928,11 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     onError: error => diagnostics(error),
   });
+  const workflowChanges = workflowChangeDisposition({
+    path: `${statePath}.workflow-changes.sqlite`,
+    hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
+    onError: error => diagnostics(error),
+  });
   readDesignatedDirector = () => asks.readDirectorDesignation();
   startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
     feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
@@ -1981,6 +1987,7 @@ async function composeStartedSidecar(
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
+      "workflow-change.request": workflowChanges,
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -2234,6 +2241,7 @@ async function composeStartedSidecar(
     });
   } catch (error: unknown) {
     inbox.close();
+    workflowChanges.close();
     rulings.close();
     askRuns.close();
     updates.close();
@@ -2323,6 +2331,7 @@ async function composeStartedSidecar(
         router.closeConnections();
         acceptingUsage = false;
         inbox.close();
+        workflowChanges.close();
         rulings.close();
         askRuns.close();
         updates.close();
