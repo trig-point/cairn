@@ -97,6 +97,7 @@ export interface UpdateRequest {
 	clearStatus?: boolean;
 	/** Present when the approval is switched off. */
 	directPublish?: DirectPublishAdmission;
+	approvalReason?: string | undefined;
 	/** sha256 of the live text the writer read; a direct replace needs it. */
 	expectedSha256?: string;
 	deadline?: WriteDeadline | undefined;

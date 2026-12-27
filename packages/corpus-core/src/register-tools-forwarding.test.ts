@@ -285,6 +285,29 @@ describe("write tools and the host's forwarder", () => {
 		await host.close();
 	});
 
+	it.each([
+		["aidb_write", {relative_path: "waits.md", content: "# Waits\n"}],
+		["aidb_propose_topic", {slug: "waits", title: "Waits"}],
+	])("%s says in its staged answer why approval was not off", async (name, args) => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		vi.stubEnv("AIDB_ROOT", realpathSync.native(aidbRoot));
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test",
+			resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+			admitDirectPublish: (refused) => { refused("rights unproven"); return Promise.resolve(undefined); }});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+
+		const result = await host.callTool({name, arguments: args});
+
+		expect(getResponseText(result)).toContain("could not confirm that approval is off: rights unproven");
+		expect(getResponseText(result)).toContain("Staged ");
+		await host.close();
+	});
+
 	it.skipIf(process.platform === "win32")("says a topic may have been written when its save is unconfirmed", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);

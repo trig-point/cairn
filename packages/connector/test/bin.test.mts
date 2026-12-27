@@ -34,7 +34,9 @@ import {
   createTrustSeeder,
   requireConnectorConfig,
   closeOperationStore,
+  canonicalApprovalOptions,
 } from "../src/bin.ts";
+import { corpusApprovalHello } from "../src/connector.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import { readAgyAcpHelp, prepareGeminiAcpFolder } from "../src/gemini-acp-folder.ts";
@@ -2676,4 +2678,14 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
   };
   assert.equal(await help("process.exit(0);"), "Usage of acp");
   await assert.rejects(help("process.exit(3);"), { code: 3 });
+});
+
+void test("the approval switch is offered and built on every host system", async () => {
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: "team.cloudflareaccess.com", audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
+  assert.ok(options.corpusApproval !== undefined && options.corpusApprovalVerifier !== undefined);
+  assert.deepEqual(corpusApprovalHello(true, options as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
 });

@@ -1425,8 +1425,9 @@ type CorpusApprovalAccessPayload = Readonly<{ accessAssertion?: string }>;
 type CorpusApprovalAccessSavePayload = Omit<CorpusApprovalSavePayload, "accessIdentity"> & CorpusApprovalAccessPayload;
 const CORPUS_APPROVAL_OUTCOMES = ["invalid-policy", "unsupported", "wrong-root", "refused", "audit-failed", "unknown"] as const;
 export type CorpusApprovalResult =
-  | Readonly<{ outcome: "state"; approvalRequired: boolean; rootId: string }>
-  | Readonly<{ outcome: (typeof CORPUS_APPROVAL_OUTCOMES)[number] }>;
+  /** `unproved` says why the stored setting could not be trusted, so documents still wait. */
+  | Readonly<{ outcome: "state"; approvalRequired: boolean; rootId: string; unproved?: string }>
+  | Readonly<{ outcome: (typeof CORPUS_APPROVAL_OUTCOMES)[number]; reason?: string }>;
 
 type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
@@ -3865,9 +3866,11 @@ function parseCorpusApprovalSave(value: unknown): CorpusApprovalAccessSavePayloa
 export function parseCorpusApprovalResult(value: unknown): CorpusApprovalResult {
   const result = asRecord(value, "Corpus approval result");
   if (result.outcome === "state") {
-    return { outcome: "state", approvalRequired: requiredBoolean(result, "approvalRequired"), rootId: requiredString(result, "rootId") };
+    return { outcome: "state", approvalRequired: requiredBoolean(result, "approvalRequired"), rootId: requiredString(result, "rootId"),
+      ...(result.unproved === undefined ? {} : { unproved: requiredString(result, "unproved") }) };
   }
-  return { outcome: requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result") };
+  return { outcome: requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result"),
+    ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
 }
 
 function parseActionRequest(record: Record<string, unknown>): ConnectorActionRequestFrame {

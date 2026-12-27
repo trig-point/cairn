@@ -3432,6 +3432,7 @@ export const corpusApprovalResultSchema = zod.object({
     "outcome": zod.literal("state"),
     "rootId": zod.string().min(1),
     "approvalRequired": zod.boolean(),
+    "unproved": zod.string().optional(),
   }).strict(), zod.object({
     "outcome": zod.literal("invalid-policy"),
   }).strict(), zod.object({
@@ -3442,6 +3443,7 @@ export const corpusApprovalResultSchema = zod.object({
     "outcome": zod.literal("wrong-root"),
   }).strict(), zod.object({
     "outcome": zod.literal("refused"),
+    "reason": zod.string().optional(),
   }).strict(), zod.object({
     "outcome": zod.literal("audit-failed"),
   }).strict(), zod.object({

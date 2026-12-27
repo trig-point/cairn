@@ -20,6 +20,10 @@ export interface CorpusApprovalPort {
 
 type ReadyPolicy = Extract<StoredPublishPolicy, { approvalRequired: boolean }>;
 type ApprovalBinding = PublishPolicyBinding & Readonly<{ configs: ReadonlyMap<string, string> }>;
+/** A policy file that is there but cannot be trusted; only turning approval on may replace it. */
+type BrokenPolicy = Readonly<{ kind: "broken"; identity: string }>;
+type Replaceable = ReadyPolicy | BrokenPolicy;
+type CurrentPolicy = StoredPublishPolicy | BrokenPolicy;
 type AuditIntent = Readonly<{
   saveId: string;
   accessIdentity: string;
@@ -39,13 +43,34 @@ function rootIdentity(binding: PublishPolicyBinding): string {
   return createHash("sha256").update(JSON.stringify([binding.root, binding.identity.dev, binding.identity.ino])).digest("hex");
 }
 
+function refusal(error: unknown): CorpusApprovalResult {
+  console.error("[cairn-connector] corpus approval binding failed:", error);
+  return { outcome: "refused", reason: error instanceof Error ? error.message : String(error) };
+}
+
 function state(binding: PublishPolicyBinding, approvalRequired: boolean): CorpusApprovalResult {
   return { outcome: "state", rootId: rootIdentity(binding), approvalRequired };
 }
 
-function unchanged(before: ReadyPolicy, after: StoredPublishPolicy): boolean {
+function unchanged(before: Replaceable, after: CurrentPolicy): boolean {
   if (before.kind === "missing") return after.kind === "missing";
+  if (before.kind === "broken") return after.kind === "broken" && before.identity === after.identity;
   return after.kind === "valid" && before.identity === after.identity && before.approvalRequired === after.approvalRequired;
+}
+
+/** "Approval required" is the safe answer, so storing it asks nothing about who can change the file. */
+async function currentPolicy(binding: PublishPolicyBinding, requested: boolean): Promise<CurrentPolicy> {
+  if (!requested) return readBoundPublishPolicy(binding);
+  const policy = await readBoundPublishPolicy({ ...binding, privacy: { ...binding.privacy, assertApprovalOff: () => Promise.resolve() } });
+  if (policy.kind === "missing" || policy.kind === "valid") return policy;
+  const file = lstatSync(join(binding.directory, PUBLISH_POLICY_FILENAME), { bigint: true, throwIfNoEntry: false });
+  return file?.isFile() ? { kind: "broken", identity: publishFileIdentity(file) } : policy;
+}
+
+/** A turn to "on" never records the old value as "off": nobody proved it. */
+function auditedOld(policy: CurrentPolicy, requested: boolean): boolean | null {
+  if (!("approvalRequired" in policy)) return null;
+  return requested && !policy.approvalRequired ? null : policy.approvalRequired;
 }
 
 function assertBindingCurrent(binding: ApprovalBinding): void {
@@ -58,7 +83,7 @@ function assertBindingCurrent(binding: ApprovalBinding): void {
   }
 }
 
-function assertPolicyTarget(binding: ApprovalBinding, before: ReadyPolicy, destination: string): void {
+function assertPolicyTarget(binding: ApprovalBinding, before: Replaceable, destination: string): void {
   assertBindingCurrent(binding);
   const target = lstatSync(destination, { bigint: true, throwIfNoEntry: false });
   if (before.kind === "missing" ? target !== undefined : target === undefined || publishFileIdentity(target) !== before.identity) {
@@ -149,13 +174,16 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       check();
       if (!payload.accessIdentity.trim()) return { outcome: "refused" };
       if (this.#unsupported()) return { outcome: "unsupported" };
-      const binding = await this.#bind().catch(() => undefined);
-      if (binding === undefined) return { outcome: "refused" };
+      const binding = await this.#bind().catch(refusal);
+      if ("outcome" in binding) return binding;
       const policy = await readBoundPublishPolicy(binding);
       check();
       assertBindingCurrent(binding);
-      if (!("approvalRequired" in policy)) console.error("[cairn-connector] corpus approval read failed:", policy);
-      return "approvalRequired" in policy ? state(binding, policy.approvalRequired) : { outcome: policy.kind };
+      if ("approvalRequired" in policy) return state(binding, policy.approvalRequired);
+      console.error("[cairn-connector] corpus approval read failed:", policy);
+      // Documents wait, and the box stays usable so that turning approval on can replace the file.
+      return { outcome: "state", rootId: rootIdentity(binding), approvalRequired: false,
+        unproved: policy.kind === "wrong-root" ? "The setting belongs to another corpus folder" : policy.reason ?? "The setting file is damaged" };
     });
   }
 
@@ -166,8 +194,8 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         return { outcome: "refused" };
       }
       if (this.#unsupported()) return { outcome: "unsupported" };
-      const binding = await this.#bind().catch(() => undefined);
-      if (binding === undefined) return { outcome: "refused" };
+      const binding = await this.#bind().catch(refusal);
+      if ("outcome" in binding) return binding;
       return this.#saveBound(binding, payload, check, onAccepted);
     });
   }
@@ -197,13 +225,13 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       }
     }
 
-    const policy = await readBoundPublishPolicy(binding);
+    const policy = await currentPolicy(binding, requested);
     const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown): CorpusApprovalResult => {
       console.error("[cairn-connector] corpus approval check failed:", error);
       return { outcome: "refused" };
     });
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
-      rootId, old: "approvalRequired" in policy ? policy.approvalRequired : null, requested };
+      rootId, old: auditedOld(policy, requested), requested };
     const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested });
     if (Buffer.byteLength(largestOutcome) > PUBLISH_FILE_BYTE_LIMIT) return { outcome: "refused" };
     const audit = this.#options.audit;
@@ -230,24 +258,24 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       ? result : { outcome: "unknown" };
   }
 
-  async #prepare(binding: PublishPolicyBinding, payload: CorpusApprovalSavePayload, before: StoredPublishPolicy): Promise<ReadyPolicy | CorpusApprovalResult> {
+  async #prepare(binding: PublishPolicyBinding, payload: CorpusApprovalSavePayload, before: CurrentPolicy): Promise<Replaceable | CorpusApprovalResult> {
     if (payload.rootId !== rootIdentity(binding)) return { outcome: "wrong-root" };
-    if (!("approvalRequired" in before)) return { outcome: before.kind };
+    if (before.kind === "invalid-policy" || before.kind === "wrong-root") return { outcome: before.kind };
     const fresh = await this.#bind();
     if (rootIdentity(fresh) !== payload.rootId || fresh.directory !== binding.directory
       || fresh.directoryIdentity.dev !== binding.directoryIdentity.dev || fresh.directoryIdentity.ino !== binding.directoryIdentity.ino
-      || !unchanged(before, await readBoundPublishPolicy(fresh))) return { outcome: "refused" };
+      || !unchanged(before, await currentPolicy(fresh, payload.approvalRequired))) return { outcome: "refused" };
     // Do not report "approval off" as saved if the next read would reject it.
     // A stored "off" was already proved by the read above.
-    if (!payload.approvalRequired && before.approvalRequired) await fresh.privacy.assertApprovalOff(fresh.directory);
+    if (!payload.approvalRequired && before.kind !== "broken" && before.approvalRequired) await fresh.privacy.assertApprovalOff(fresh.directory);
     return before;
   }
 
-  async #finish(binding: ApprovalBinding, prepared: ReadyPolicy | CorpusApprovalResult, approvalRequired: boolean,
+  async #finish(binding: ApprovalBinding, prepared: Replaceable | CorpusApprovalResult, approvalRequired: boolean,
     check: () => void): Promise<CorpusApprovalResult> {
     if ("outcome" in prepared) return prepared;
     const destination = join(binding.directory, PUBLISH_POLICY_FILENAME);
-    if (prepared.approvalRequired !== approvalRequired) return this.#commit(binding, destination, prepared, approvalRequired, check);
+    if (prepared.kind === "broken" || prepared.approvalRequired !== approvalRequired) return this.#commit(binding, destination, prepared, approvalRequired, check);
     try {
       assertPolicyTarget(binding, prepared, destination);
       return state(binding, approvalRequired);
@@ -256,7 +284,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     }
   }
 
-  async #commit(binding: ApprovalBinding, destination: string, before: ReadyPolicy, approvalRequired: boolean,
+  async #commit(binding: ApprovalBinding, destination: string, before: Replaceable, approvalRequired: boolean,
     check: () => void): Promise<CorpusApprovalResult> {
     const windows = this.#windowsWrites();
     if (windows !== undefined) return this.#commitWindows(binding, destination, before, approvalRequired, check, windows);
@@ -279,7 +307,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     return result.written ? state(binding, approvalRequired) : { outcome: issued ? "unknown" : "refused" };
   }
 
-  async #commitWindows(binding: ApprovalBinding, destination: string, before: ReadyPolicy, approvalRequired: boolean,
+  async #commitWindows(binding: ApprovalBinding, destination: string, before: Replaceable, approvalRequired: boolean,
     check: () => void, operations: WindowsPrivateWriteOperations): Promise<CorpusApprovalResult> {
     const contents = JSON.stringify({ version: 1, authoringRoot: binding.root, approvalRequired });
     const assertCurrent = () => {

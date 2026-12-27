@@ -4,6 +4,7 @@ import {lstat, open, readdir, realpath, stat} from "node:fs/promises";
 import {basename, dirname, isAbsolute, join, parse, relative, sep} from "node:path";
 import {promisify} from "node:util";
 import {withCorpusWriteLock} from "@cairn/core";
+import {redactSecrets} from "./redact.ts";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized, corpusConfigPath, shortHostnameAsync} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
@@ -166,15 +167,28 @@ export async function readBoundPublishPolicy(binding: PublishPolicyBinding): Pro
 	}
 }
 
-export async function readDirectPublishAdmission(root = resolveAidbRoot(), privacy?: PublishPrivacy): Promise<DirectPublishAdmission | undefined> {
-	if (process.platform === "win32") return undefined;
+/** `refused` hears why a stored setting did not admit; a missing one is the default and says nothing. */
+export async function readDirectPublishAdmission(root = resolveAidbRoot(), privacy?: PublishPrivacy,
+	refused: (reason: string) => void = () => undefined): Promise<DirectPublishAdmission | undefined> {
 	try {
 		const binding = await bindPublishPolicy(root, process.env, privacy);
 		const policy = await readBoundPublishPolicy(binding);
+		if (policy.kind === "wrong-root") refused("the approval setting belongs to another corpus folder");
+		if (policy.kind === "invalid-policy") refused(policy.reason ?? "the approval setting file is damaged");
 		return policy.kind === "valid" && !policy.approvalRequired ? {root: binding.root, identity: binding.identity} : undefined;
-	} catch {
+	} catch (error) {
+		// With no setting stored there is nothing to explain.
+		if (await hasStoredPolicy(process.env)) refused(error instanceof Error ? error.message : String(error));
 		return undefined;
 	}
+}
+
+async function hasStoredPolicy(env: NodeJS.ProcessEnv): Promise<boolean> {
+	return lstat(join(dirname(corpusConfigPath(env)), PUBLISH_POLICY_FILENAME)).then(() => true, () => false);
+}
+
+export function approvalWaitLine(reason: string): string {
+	return `Waiting for approval, because Cairn could not confirm that approval is off: ${redactSecrets(reason).text.replaceAll("\n", " ")}`;
 }
 
 export function withDocumentWriteLock<Result>(

@@ -2,10 +2,10 @@ import type { CorpusApprovalMessage, ServerMessage } from "@cairn/contract";
 import { createClientRequestId } from "./hello.ts";
 
 type Target = { nodeId: string; controlEpoch: string };
-type Policy = { rootId: string; approvalRequired: boolean };
+type Policy = { rootId: string; approvalRequired: boolean; unproved?: string };
 
 export type PublishApprovalReading =
-  | { kind: "unavailable" | "loading" | "failed" | "sign-in"; approvalRequired: true }
+  | { kind: "unavailable" | "loading" | "failed" | "sign-in"; approvalRequired: true; reason?: string }
   | ({ kind: "ready" | "saving" } & Policy);
 
 export const unavailablePublishApproval: PublishApprovalReading = { kind: "unavailable", approvalRequired: true };
@@ -80,7 +80,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     save(approvalRequired) {
       if (reading.kind !== "ready" || approvalRequired === reading.approvalRequired) return;
       const { rootId } = reading;
-      issue({ op: "save", rootId, approvalRequired, saveId: globalThis.crypto.randomUUID() }, { ...reading, kind: "saving" });
+      issue({ op: "save", rootId, approvalRequired, saveId: globalThis.crypto.randomUUID() }, { kind: "saving", rootId, approvalRequired: reading.approvalRequired });
     },
     refresh,
   };
@@ -102,10 +102,11 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     clearPending();
     if (!active) return true;
     const { result } = message;
-    if (result.outcome === "state") publish({ kind: "ready", rootId: result.rootId, approvalRequired: result.approvalRequired });
+    if (result.outcome === "state") publish({ kind: "ready", rootId: result.rootId, approvalRequired: result.approvalRequired,
+      ...(result.unproved === undefined ? {} : { unproved: result.unproved }) });
     else if (result.outcome === "operator-session-required") publish({ kind: "sign-in", approvalRequired: true });
     else if (op === "save" && result.outcome === "unknown") refresh();
-    else publish({ kind: "failed", approvalRequired: true });
+    else publish({ kind: "failed", approvalRequired: true, ...(result.reason === undefined ? {} : { reason: result.reason }) });
     return true;
   }
 

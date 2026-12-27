@@ -8,7 +8,7 @@ import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {loadCorpus, loadTopics} from "./corpus.ts";
 import {WriteError} from "./errors.ts";
 import {aidbWrite} from "./write.ts";
-import {PUBLISH_POLICY_FILENAME, readDirectPublishAdmission} from "./publish-policy.ts";
+import {PUBLISH_POLICY_FILENAME, readDirectPublishAdmission, type PublishPrivacy} from "./publish-policy.ts";
 import {corpusConfigPath} from "./corpus-write-guard.ts";
 let root: string;
 const policyPath = () => join(dirname(corpusConfigPath()), PUBLISH_POLICY_FILENAME);
@@ -717,7 +717,51 @@ describe("direct agent publication", () => {
 		expect((await aidbWrite({...input, relativePath: "nested/review.md"})).publicationMode).toBe("review");
 	});
 
-	it("requires approval for missing, malformed, or foreign policy and on Windows", async () => {
+	const rights = (assertApprovalOff: PublishPrivacy["assertApprovalOff"]): PublishPrivacy => ({
+		assertDirectory: () => Promise.resolve(), assertFile: () => Promise.resolve(), assertApprovalOff,
+	});
+
+	it.each(["The policy directory is not private", "The rights check did not finish in time"])(
+		"stages the write and says why when the rights check answers %s", async (reason) => {
+			await savePolicy(false);
+			let said: string | undefined;
+			const admitted = await readDirectPublishAdmission(root, rights(() => Promise.reject(new Error(reason))),
+				(cause) => { said = cause; });
+			expect(admitted).toBeUndefined();
+			const staged = await aidbWrite({relativePath: "why.md", content: "# Why\n", source: "mcp:test", aidbRoot: root, approvalReason: said});
+			expect(staged.publicationMode).toBe("review");
+			expect(staged.topicWarning).toContain(`could not confirm that approval is off: ${reason}`);
+		});
+
+	it("stages in time when the rights check never answers until its limit", async () => {
+		await savePolicy(false);
+		const limit = new AbortController();
+		let asked: () => void = () => undefined;
+		const checking = new Promise<void>((resolve) => { asked = resolve; });
+		const silent = rights(() => new Promise<void>((_resolve, reject) => {
+			limit.signal.addEventListener("abort", () => { reject(new Error("The rights check did not finish in time")); });
+			asked();
+		}));
+		let remaining = 30_000;
+		let said: string | undefined;
+		const admission = readDirectPublishAdmission(root, silent, (cause) => { said = cause; });
+		await checking;
+		remaining -= 10_000;
+		limit.abort();
+		expect(await admission).toBeUndefined();
+		const staged = await aidbWrite({relativePath: "slow.md", content: "# Slow\n", source: "mcp:test", aidbRoot: root,
+			approvalReason: said, deadline: {remainingMs: () => remaining}});
+		expect(staged.publicationMode).toBe("review");
+		expect(staged.topicWarning).toContain("did not finish in time");
+	});
+
+	it("says no reason when no approval setting is stored", async () => {
+		const said: string[] = [];
+		expect(await readDirectPublishAdmission(root, rights(() => Promise.resolve()), (cause) => said.push(cause))).toBeUndefined();
+		expect(said).toEqual([]);
+	});
+
+	it("requires approval for missing, malformed, or foreign policy", async () => {
 		expect(await readDirectPublishAdmission(root)).toBeUndefined();
 		await writeFile(policyPath(), "{");
 		expect(await readDirectPublishAdmission(root)).toBeUndefined();
