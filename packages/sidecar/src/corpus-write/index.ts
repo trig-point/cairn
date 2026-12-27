@@ -261,7 +261,7 @@ export class CorpusWriteHandler {
             `The publisher answered a ${payload.kind} write with a ${result.written.kind} result`,
           );
         }
-        if (payload.directWriteReceipts !== true && result.written.kind === "write"
+        if (payload.directWriteReceipts !== true && (result.written.kind === "write" || result.written.kind === "topic-proposal")
           && result.written.stagedRelativePath === result.written.promotesTo) {
           return relayError("delivery-unconfirmed", "This route cannot confirm a live publication receipt.");
         }

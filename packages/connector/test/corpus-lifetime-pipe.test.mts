@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPublisherSandbox, SANDBOX_PAYLOADS } from "../scripts/corpus-publisher-sandbox.mts";
 import { callPublisherTool } from "../src/corpus/mcp-stdio.ts";
-import { publisherToolCall } from "../src/corpus/publisher-reply.ts";
+import { interpretPublisherReply, publisherToolCall } from "../src/corpus/publisher-reply.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 void test("publisher lifetime pipe: descriptor 3 and its environment reach a real child", {timeout: CONNECTOR_TEST_HANG_CEILING_MS}, async () => {
@@ -38,4 +38,21 @@ void test("the built publisher honours its budget: 0 refuses with nothing writte
   const published = await call("60000");
   assert.equal(published.isError, false, published.text);
   assert.equal(existsSync(handoff), true);
+});
+
+void test("the built publisher's live topic for a slug with spaces around it reads as written", {skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS}, async (context) => {
+  const sandbox = createPublisherSandbox();
+  context.after(() => sandbox.remove());
+  const base = join(sandbox.authoringRoot, "..");
+  const home = join(base, "home");
+  mkdirSync(home);
+  writeFileSync(join(base, "corpus-publish-policy.json"), JSON.stringify({version: 1, authoringRoot: sandbox.authoringRoot, approvalRequired: false}), {mode: 0o600});
+  const environment: NodeJS.ProcessEnv = {...sandbox.environment, HOME: home, XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local", "state"), CAIRN_DISABLE_DENSE: "1", CAIRN_PUBLISHER_DIRECT_RECEIPTS: "1"};
+  delete environment.CAIRN_CORPUS_WRITE_LOCK_DB;
+  const bundle = { nodePath: process.execPath, serverPath: fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url)) };
+  const reply = await callPublisherTool(bundle, "aidb_propose_topic",
+    {slug: " macro ", title: "Macro", seed_docs: ["_global/personal/cairn/2026-09-23-seed-notes.md"], source: "mcp:test"}, new AbortController().signal, environment);
+  const result = interpretPublisherReply("topic-proposal", reply);
+  assert.equal(result.outcome, "written", JSON.stringify(result));
 });

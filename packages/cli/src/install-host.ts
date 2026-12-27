@@ -13,7 +13,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
-import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
@@ -58,9 +58,10 @@ import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
+import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
-import { NO_AGENT_CLI, recordInstalledAgentKinds } from "./installed-agent-commands.ts";
+import { NO_AGENT_CLI } from "./installed-agent-commands.ts";
 import { addGeminiPage, earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
@@ -143,7 +144,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   if (front.kind === "refused") return { status: "refused", reason: front.reason };
   const pureProblems = await installWait(context, "checking release and programs", context.clock ?? admissionClock, () => preflightHost(request, context), result => !("reason" in result));
   if ("reason" in pureProblems) return { status: "refused", reason: pureProblems.reason };
-  const selected = await selectHostGatewayKinds(request, context, paths);
+  const selected = await selectHostGatewayKinds(request, paths);
   if ("reason" in selected) return selected;
   request = selected.request;
   const savedRefusal = await savedHostValuesRefusal(request, paths, context.writeOperations);
@@ -211,12 +212,8 @@ function hostEnvironmentProblem(environment: NodeJS.ProcessEnv, servicePrefix: s
   return /^[A-Za-z0-9_.-]+\.$/u.test(servicePrefix) ? undefined : "invalid service prefix; nothing was written";
 }
 
-async function selectHostGatewayKinds(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths): Promise<{ request: HostInstallRequest } | { status: "refused"; reason: string }> {
+async function selectHostGatewayKinds(request: HostInstallRequest, paths: HostPaths): Promise<{ request: HostInstallRequest } | { status: "refused"; reason: string }> {
   if (request.modelGatewayMachine === undefined) return { request };
-  const problems: string[] = [];
-  const record = await readInstallRecord(paths.recordPath, problems);
-  if (record.agentKinds === undefined) await recordInstalledAgentKinds(record, problems, context.resolveCli);
-  if (problems.length > 0) return { status: "refused", reason: problems.join("; ") };
   try {
     const text = await readOptionalText(paths.configPath);
     let savedConfig: CairnConfig | undefined;
@@ -224,10 +221,12 @@ async function selectHostGatewayKinds(request: HostInstallRequest, context: Host
       try { savedConfig = configSchema.parse(JSON.parse(text)); }
       catch { return { status: "refused", reason: `invalid config ${paths.configPath}` }; }
     }
-    const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? record.agentKinds, request.modelGatewayKinds);
+    // A half-finished conversion saved no kinds and is refused without the flag, so don't ask for them first.
+    if (request.modelGatewayKinds === undefined && savedConfig?.modelRelay === undefined && readFleetModelGatewayMode(paths.recordPath) === "gateway") return { request };
+    const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? MODEL_BALANCER_IDS, request.modelGatewayKinds);
     // The kinds in the flag, not the recorded ones: --overwrite alone deletes nothing.
     const removeGemini = request.overwrite && request.modelGatewayKinds?.includes("gemini") === false;
-    return { request: { ...request, modelGatewayKinds: kinds, removeGemini } };
+    return { request: { ...request, modelGatewayKinds: kinds, gatewayKindsNamed: request.modelGatewayKinds !== undefined, removeGemini } };
   } catch (error) {
     return { status: "refused", reason: error instanceof Error ? error.message : "Gateway agent kinds were not selected." };
   }

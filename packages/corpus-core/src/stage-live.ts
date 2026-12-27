@@ -18,6 +18,7 @@
  * chain can't be fully pinned. Proportionate for a LOCAL single-user stdio
  * server whose real adversary is injected content, not a racing process.
  */
+import {CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS} from "@cairn/core";
 import {createHash, randomBytes} from "node:crypto";
 import {constants, type Stats} from "node:fs";
 import {lstat, link, mkdir, realpath, open, rename, unlink} from "node:fs/promises";
@@ -94,6 +95,13 @@ export function publishRetryWait(
 		const milliseconds = retryWait === undefined ? requested : retryWait(requested);
 		return waitForRename?.(targetAbs, milliseconds) ?? delay(milliseconds);
 	};
+}
+
+/** The lock wait the deadline allows after the reply's share, or undefined when the usual wait fits. A zero wait still takes a free lock. */
+export function lockWaitWithin(deadline: WriteDeadline | undefined, replyMarginMs = 100): number | undefined {
+	if (deadline === undefined) return undefined;
+	const allowed = Math.max(0, Math.floor(deadline.remainingMs() - replyMarginMs));
+	return allowed >= CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS ? undefined : allowed;
 }
 
 export function assertTimeLeft(deadline: WriteDeadline | undefined, step: string): void {
