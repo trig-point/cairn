@@ -94,6 +94,22 @@ function noProjectLine(answers: boolean, shown: TrackedWorkPage["selection"]["ki
   return <p className="tracked-work__empty">{shown === "missing" ? "Project not found" : "No projects"}</p>;
 }
 
+interface SelectedProjectInput extends Pick<TrackedWorkPageViewProps, "orchestrators" | "readSlice" | "onRefresh"> {
+  readonly page: TrackedWorkPage; readonly summary: SummaryDetail | null; readonly entry: RailEntry | undefined; readonly answers: boolean;
+  readonly statusLine: React.JSX.Element | null; readonly detail: ProjectDetail | null; readonly tooLarge: string | null;
+  readonly notSetUp: ReadonlySet<TrackedWorkSection>; readonly nextSteps: (itemId: string) => React.JSX.Element | undefined; readonly current: boolean; readonly fleetAgents: readonly FleetAgent[] | null;
+  readonly projectProps: Pick<ProjectTabsProps, "onOpenProjectTicket" | "arrival" | "readBoard" | "boardEnabled">;
+}
+
+/** The center for the selected project, or the line in its place. */
+function selectedProjectView({ page, summary, entry, answers, statusLine, detail, tooLarge, orchestrators, notSetUp, nextSteps, readSlice, onRefresh, current, fleetAgents, projectProps }: SelectedProjectInput): React.JSX.Element {
+  if (entry === undefined || !answers) return noProjectLine(answers, page.selection.kind, statusLine);
+  if (detail === null) return <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} nextSteps={nextSteps(entry.itemId)} notSetUp={notSetUp} />;
+  return summary !== null && readSlice !== undefined
+    ? <PagedProject key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={current} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...projectProps} />
+    : <ProjectTabs key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...projectProps} />;
+}
+
 /** The tracked work page: a director's projects on the rail, the selected project in the center, a status per source below. */
 export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, readBoard, selection, selecting = false, fleetAgents = null, orchestrators, onOpenProjectTicket, arrival, initiativeId, onSelectInitiative }: TrackedWorkPageViewProps): React.JSX.Element {
   // The shell drops the rail on a phone, so the list sits above the selected project.
@@ -130,15 +146,9 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
       {onRegister === undefined ? null : <TrackProjectForm onRegister={onRegister} />}
     </>
   );
-  const view = initiativeId !== undefined
-    ? <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} />
-    : entry === undefined || !answers
-    ? noProjectLine(answers, page.selection.kind, statusLine)
-    : detail === null
-      ? <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} nextSteps={boardTab(entry.itemId)} notSetUp={notSetUp} />
-      : summary !== null && readSlice !== undefined
-        ? <PagedProject key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={current} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...projectProps} />
-        : <ProjectTabs key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...projectProps} />;
+  const view = initiativeId === undefined
+    ? selectedProjectView({ page, summary, entry, answers, statusLine, detail, tooLarge, orchestrators, notSetUp, nextSteps: boardTab, readSlice, onRefresh, current, fleetAgents, projectProps })
+    : <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} />;
   return (
     <Shell
       backToAgents
