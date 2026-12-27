@@ -450,7 +450,7 @@ void test("composed gateway acknowledgments carry the whole list to every member
 void test("the composed host announces its record's number and logs a member's refusal", () =>
   withComposedGateway(async config => {
     const said: string[] = [];
-    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(line),
+    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)),
       announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } });
     try {
       const leg = await openRawLeg(composed.connectorUplink!.address().port, CLIENT, baseHello);
