@@ -220,3 +220,23 @@ void test("a refused plain text with a long technical line says Not sent, keeps 
   assert.equal(latestSendOutcomeLine(sends)?.detail, message);
   assert.deepEqual(chatSentPrompts(sends), []);
 });
+
+void test("a canceled record ends the echo of its own send only, and a later receipt still counts", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = beginPrompt("same prompt");
+  const echoes = new ChatEchoStore();
+  const scope = { nodeId: "machine-a", vendor: "claude", paneId: "pane-a" } as const;
+  echoes.pending(scope, [], sessionId);
+  store.begin({ requestId: "second", kind: "prompt", nodeId: "machine-a", sessionId, text: "same prompt" });
+  const sends = () => chatSentPrompts(store.list("machine-a", sessionId));
+  const takenBack = receipt(requestId);
+  const picture = { id: "picture-1", type: "png", sizeBytes: 1, state: "kept" } as const;
+  store.receivePage({ ...takenBack, items: takenBack.items.map((item) => ({ ...item, canceled: true, images: [picture] })) });
+  assert.equal(store.get(requestId)?.status, "canceled");
+  assert.deepEqual(store.get(requestId)?.pageImageIds, ["picture-1"]);
+  assert.deepEqual(echoes.pending(scope, sends(), sessionId).map((send) => send.sendId), ["second"]);
+  context.mock.timers.tick(PROMPT_RECEIPT_TIMEOUT_MS);
+  assert.equal(store.get(requestId)?.status, "canceled");
+  store.receivePage(receipt(requestId));
+  assert.equal(store.get(requestId)?.status, "seen");
+});

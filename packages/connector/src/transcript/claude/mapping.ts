@@ -132,7 +132,7 @@ type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: str
 
 type ParsedBody =
   | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "prompt"; text: ClippedText; sentIds: readonly SentId[]; forkable: boolean }>
+  | Readonly<{ kind: "prompt"; text: ClippedText; sentIds: readonly SentId[]; forkable: boolean; canceled?: true }>
   | Readonly<{ kind: "assistant"; messageKey: string; blocks: readonly AssistantBlock[] }>
   | Readonly<{ kind: "results"; results: readonly ToolResult[] }>
   | Readonly<{ kind: "compaction" }>
@@ -180,6 +180,7 @@ type IndexedItem = {
   text: ClippedText | null;
   sentIds: readonly SentId[];
   blocks: number;
+  canceled?: true;
   hasResult: boolean;
   abandoned: boolean;
   /** The start offset of the record that last changed the item, or created it. */
@@ -299,7 +300,9 @@ class ClaudeSessionIndex {
     if (item !== undefined) {
       item.text = body.text;
       item.sentIds = body.sentIds;
-      this.lastPromptOffset = record.startOffset;
+      if (body.canceled === true) item.canceled = true;
+      // A taken-back message never reached Claude, so the reply around it stays one.
+      else this.lastPromptOffset = record.startOffset;
     }
     return turn;
   }
@@ -834,6 +837,7 @@ function toTranscriptItem(item: IndexedItem): MaskedItem {
         clip: clipOf(item.text),
         abandoned: item.abandoned,
         ...(item.sentIds.length === 0 ? {} : { sentIds: item.sentIds }),
+        ...(item.canceled === true ? { canceled: item.canceled } : {}),
       };
   }
 }
@@ -897,9 +901,19 @@ function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: strin
       return record.subtype === "compact_boundary" ? { kind: "compaction" } : dropAs(drops, kindName("system:", record.subtype));
     case "attachment":
       return attachmentBody(record, clipBytes, drops, problems, mask);
+    case "queue-operation":
+      return queueBody(record, clipBytes, drops, problems, mask);
     default:
       return dropAs(drops, typeof type === "string" && KNOWN_RECORD_TYPES.has(type) ? type : kindName("unknown:", type));
   }
+}
+
+/** `popAll` is Claude taking messages back out of its queue unsent; only one that names its send is shown. */
+function queueBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
+  if (record.operation !== "popAll") return dropAs(drops, "queue-operation");
+  const body = promptBody(record, record.content, false, clipBytes, drops, problems, mask);
+  if (body.kind !== "prompt") return body;
+  return body.sentIds.length === 0 ? dropAs(drops, "queue-operation") : { ...body, canceled: true };
 }
 
 function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
