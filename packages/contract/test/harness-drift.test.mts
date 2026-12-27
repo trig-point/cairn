@@ -6,6 +6,7 @@ import {
   HARNESS_UNKNOWN_REASONS,
   classifyAgentConfig,
   classifyHarness,
+  HARNESS_DRIFT_FIELDS,
   type HarnessCliReading,
   type HarnessFieldDrift,
   type HarnessReading,
@@ -94,7 +95,7 @@ void test("Codex is judged by its CLI version alone", () => {
   assert.deepEqual(classifyHarness(report(), report({ codex: version("0.160.0") })).codex, { state: "behind" });
 });
 
-const COMPARED_WITH_HOST = ["cairn", "claudeCode", "codex"] as const;
+const COMPARED_WITH_HOST = HARNESS_DRIFT_FIELDS.filter((field) => field !== "agentConfig");
 
 void test("a machine with no report reads unknown on every field", () => {
   const drift = classifyHarness(report(), undefined);

@@ -37,7 +37,7 @@ export type HarnessAgentConfig = Readonly<{
 }>;
 export const AGENT_CONFIG_REASON_MAX = 200;
 /** The sync runs hourly, so a run this old means one was missed. */
-export const AGENT_CONFIG_RUN_MAX_AGE_MS = 2 * 60 * 60_000;
+const AGENT_CONFIG_RUN_MAX_AGE_MS = 2 * 60 * 60_000;
 /** `generation` is the release's commit count, null when git could not count it. */
 export type HarnessRelease = Readonly<{ version: string; build: string; generation: number | null }>;
 export type HarnessVersion = Readonly<{ version: string }>;

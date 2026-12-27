@@ -15,6 +15,8 @@ import { FleetConnector } from "../src/index.ts";
 import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit } from "../src/harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "../src/harness-routing.ts";
 import {
+  HARNESS_FILE_REFRESH_MS,
+  HARNESS_VERSION_REFRESH_MS,
   HarnessProbe,
   PANE_READING_MAX_AGE_MS,
   harnessHomes,
@@ -80,6 +82,7 @@ void test("the sync's outcome is read again on the file tick, with its reason ma
   writeFileSync(file, JSON.stringify(run));
   await probe.refresh();
   probe.start();
+  assert.deepEqual(intervals.map((interval) => interval.delayMs), [HARNESS_FILE_REFRESH_MS, HARNESS_VERSION_REFRESH_MS]);
   assert.deepEqual(probe.sample()?.agentConfig, { status: "read", value: run });
   writeFileSync(file, JSON.stringify({ ...run, commit: null, result: "failed", reason: `fetch refused\nfor ${key} ${"x ".repeat(200)}`, skipped: ["codex/AGENTS.md"] }));
   intervals[0]?.callback();
