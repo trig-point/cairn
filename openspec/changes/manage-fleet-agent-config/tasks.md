@@ -1,4 +1,4 @@
-Every gate is `none` while mutation testing is paused for Web V1. Each task is one pull request. Each build ticket needs its own Web V1 freeze approval before work starts.
+Every gate is `none` while mutation testing is paused for Web V1. Each task is one pull request. Each build ticket outside the approved projects in `scripts/lane-allowlist.json` needs its own entry with reason `operator-request` or `install-run-fix`.
 
 Production cutover requires admitted target members (CAI-4171) and live backup proof (CAI-4121). Capacity placement and review service cutovers use the interfaces owned by CAI-2492 and CAI-4172.
 

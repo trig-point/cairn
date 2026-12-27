@@ -732,7 +732,7 @@ void test("Windows hourly service copies come from the provided resolver search 
   assert.ok(reading);
   const harness = new HarnessProbe({
     moduleDirectory: target.directory, releaseBuild: "unknown", claudeHome: join(target.directory, ".claude"),
-    codexHome: join(target.directory, ".codex"), platform: "win32", readVersion: () => Promise.resolve(versionOne),
+    codexHome: join(target.directory, ".codex"), agentConfigOutcomeFile: join(target.directory, "outcome.json"), readVersion: () => Promise.resolve(versionOne),
     routeSources: () => ({ claude: { kind: "none" }, codex: { kind: "none" }, muse: { kind: "none" }, gemini: { kind: "none" } }),
     onDiagnostic: () => undefined,
   });

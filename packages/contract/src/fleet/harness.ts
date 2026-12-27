@@ -2,7 +2,8 @@
  * What a machine reports about the harnesses its agents run on (CAI-2440), and how the host judges
  * it. Versions, revisions, host:port and CLI install paths travel: the primary's executable path and
  * each alternate's path, origin and version. A cwd, CLI home, PATH, raw output, query, environment
- * value or credential never does.
+ * value or credential never does. The paths the agent-config sync left alone (`skipped`) travel. The one free text, the agent-config sync's reason, is one line of at
+ * most 200 characters with keys removed by the connector before it is sent.
  *
  * The Claude, Codex, Muse and agy readings come from the default pane in the spawn root (the hourly
  * environment probe), not from the connector service's PATH. That pane stands for the machine; the
@@ -13,10 +14,7 @@
 
 export const HARNESS_UNKNOWN_REASONS = [
   "not-installed",
-  "not-a-checkout",
-  "not-tracked",
   "not-a-release",
-  "git-missing",
   "command-failed",
   "timed-out",
   "unparsed",
@@ -28,8 +26,19 @@ export type HarnessReading<Value> =
   | Readonly<{ status: "read"; value: Value }>
   | Readonly<{ status: "unknown"; reason: HarnessUnknownReason }>;
 
-/** A git checkout's HEAD. `generation` is its commit count, null when git could not count it. */
-export type HarnessRevision = Readonly<{ commit: string; generation: number | null; dirty: boolean }>;
+/** What agent-config's last sync run recorded. A failed run can name a commit that is not installed. */
+export type HarnessAgentConfig = Readonly<{
+  result: "success" | "failed";
+  commit: string | null;
+  time: string;
+  reason: string;
+  /** Paths the run left as they were; absent means none. */
+  skipped?: string[];
+}>;
+export const AGENT_CONFIG_REASON_MAX = 200;
+/** The sync runs hourly, so a run this old means one was missed. */
+const AGENT_CONFIG_RUN_MAX_AGE_MS = 2 * 60 * 60_000;
+/** `generation` is the release's commit count, null when git could not count it. */
 export type HarnessRelease = Readonly<{ version: string; build: string; generation: number | null }>;
 export type HarnessVersion = Readonly<{ version: string }>;
 export type HarnessRoute =
@@ -54,21 +63,21 @@ export type HarnessCliReading = HarnessReading<HarnessVersion> & Readonly<{
 
 export type HarnessReport = Readonly<{
   cairn: HarnessReading<HarnessRelease>;
-  claudeConfig: HarnessReading<HarnessRevision>;
+  agentConfig: HarnessReading<HarnessAgentConfig>;
   claudeCode: HarnessCliReading;
   codex: HarnessCliReading;
   muse?: HarnessCliReading;
   agy?: HarnessCliReading;
-  codexConfig: HarnessReading<HarnessRevision>;
   routing: Readonly<{ claude: HarnessReading<HarnessRoute>; codex: HarnessReading<HarnessRoute> }>;
 }>;
 
 /** The fields the host compares. Routing is shown but not compared: machines route differently by design. */
-export const HARNESS_DRIFT_FIELDS = ["cairn", "claudeConfig", "claudeCode", "codex"] as const;
+export const HARNESS_DRIFT_FIELDS = ["cairn", "agentConfig", "claudeCode", "codex"] as const;
 type HarnessDriftField = (typeof HARNESS_DRIFT_FIELDS)[number];
-export const HARNESS_DRIFT_STATES = ["current", "behind", "ahead", "differs", "unknown"] as const;
+export const HARNESS_DRIFT_STATES = ["current", "behind", "ahead", "differs", "unknown", "failed"] as const;
 type HarnessDriftState = (typeof HARNESS_DRIFT_STATES)[number];
-type HarnessDriftReason = HarnessUnknownReason | "not-reported" | "reference-unknown" | "local-changes" | "service-sourced";
+type HarnessDriftReason = HarnessUnknownReason | "not-reported" | "reference-unknown" | "local-changes" | "service-sourced"
+  | "report-stale" | "head-unknown" | "head-older" | "sync-old";
 export type HarnessFieldDrift = Readonly<{ state: HarnessDriftState; reason?: HarnessDriftReason }>;
 export type HarnessDrift = Readonly<Record<HarnessDriftField, HarnessFieldDrift>>;
 
@@ -137,11 +146,15 @@ function readingOf<Value>(value: unknown, parseValue: (raw: Record<string, unkno
   return parsed === undefined ? UNPARSED : { status: "read", value: parsed };
 }
 
-function revisionOf(raw: Record<string, unknown>): HarnessRevision | undefined {
-  return typeof raw.commit === "string" && COMMIT_PATTERN.test(raw.commit) && isGeneration(raw.generation)
-    && typeof raw.dirty === "boolean"
-    ? { commit: raw.commit, generation: raw.generation, dirty: raw.dirty }
-    : undefined;
+/** Undefined when the value is not a sync run; only a failed run may name no commit. */
+export function parseHarnessAgentConfig(raw: Record<string, unknown>): HarnessAgentConfig | undefined {
+  const { result, commit, time, reason, skipped } = raw;
+  if (result !== "success" && result !== "failed") return undefined;
+  if (!(commit === null && result === "failed") && !(typeof commit === "string" && COMMIT_PATTERN.test(commit))) return undefined;
+  if (typeof time !== "string" || Number.isNaN(Date.parse(time))) return undefined;
+  if (typeof reason !== "string" || reason.length > AGENT_CONFIG_REASON_MAX) return undefined;
+  if (skipped !== undefined && !(Array.isArray(skipped) && skipped.every(path => typeof path === "string" && path !== ""))) return undefined;
+  return { result, commit, time, reason, ...(skipped === undefined ? {} : { skipped: skipped as string[] }) };
 }
 
 function releaseOf(raw: Record<string, unknown>): HarnessRelease | undefined {
@@ -210,12 +223,11 @@ export function parseHarnessReport(value: unknown): HarnessReport {
   if (!isObject(value) || !isObject(value.routing)) throw new Error("invalid harness report");
   return {
     cairn: readingOf(value.cairn, releaseOf),
-    claudeConfig: readingOf(value.claudeConfig, revisionOf),
+    agentConfig: readingOf(value.agentConfig, parseHarnessAgentConfig),
     claudeCode: parseHarnessCliReading(value.claudeCode, "claude"),
     codex: parseHarnessCliReading(value.codex, "codex"),
     ...(value.muse === undefined ? {} : { muse: parseHarnessCliReading(value.muse, "muse") }),
     ...(value.agy === undefined ? {} : { agy: parseHarnessCliReading(value.agy, "agy") }),
-    codexConfig: readingOf(value.codexConfig, revisionOf),
     routing: { claude: readingOf(value.routing.claude, routeOf), codex: readingOf(value.routing.codex, routeOf) },
   };
 }
@@ -237,14 +249,8 @@ function compareVersions(reference: string, reported: string): HarnessFieldDrift
   return { state: "differs" };
 }
 
-function compareCommits(
-  reference: Readonly<{ commit: string; generation: number | null; dirty: boolean }>,
-  reported: Readonly<{ commit: string; generation: number | null; dirty: boolean }>,
-): HarnessFieldDrift {
-  // Local changes mark only the machine that has them; a dirty host must not flag every clean machine.
-  if (reference.commit === reported.commit) {
-    return reported.dirty ? { state: "differs", reason: "local-changes" } : { state: "current" };
-  }
+function compareReleases(reference: HarnessRelease, reported: HarnessRelease): HarnessFieldDrift {
+  if (reference.build === reported.build) return { state: "current" };
   if (reference.generation === null || reported.generation === null || reference.generation === reported.generation) {
     return { state: "differs" };
   }
@@ -270,28 +276,40 @@ function compareCli(reference: HarnessCliReading | undefined, reported: HarnessC
     ? { ...drift, reason: "service-sourced" } : drift;
 }
 
-const SEVERITY: Readonly<Record<HarnessDriftState, number>> = { behind: 5, differs: 4, ahead: 3, unknown: 2, current: 0 };
-
-function worse(left: HarnessFieldDrift, right: HarnessFieldDrift): HarnessFieldDrift {
-  // Unknown config and local changes must not hide a real version difference.
-  const severityOf = (entry: HarnessFieldDrift) => entry.reason === "local-changes" ? 1 : SEVERITY[entry.state];
-  return severityOf(right) > severityOf(left) ? right : left;
-}
-
 /**
  * Judges a machine's report against the host's. Pure: the answer depends on the pair alone. A side
  * that is missing or unreadable is unknown, never current.
  */
-export function classifyHarness(reference: HarnessReport | undefined, reported: HarnessReport | undefined): HarnessDrift {
-  const releaseRevision = (release: HarnessRelease) => ({ commit: release.build, generation: release.generation, dirty: false });
+export function classifyHarness(reference: HarnessReport | undefined, reported: HarnessReport | undefined): Omit<HarnessDrift, "agentConfig"> {
   return {
-    cairn: compareReadings(reference?.cairn, reported?.cairn, (referenceValue, reportedValue) =>
-      compareCommits(releaseRevision(referenceValue), releaseRevision(reportedValue))),
-    claudeConfig: compareReadings(reference?.claudeConfig, reported?.claudeConfig, compareCommits),
+    cairn: compareReadings(reference?.cairn, reported?.cairn, compareReleases),
     claudeCode: compareCli(reference?.claudeCode, reported?.claudeCode),
-    codex: worse(
-      compareCli(reference?.codex, reported?.codex),
-      compareReadings(reference?.codexConfig, reported?.codexConfig, compareCommits),
-    ),
+    codex: compareCli(reference?.codex, reported?.codex),
   };
+}
+
+/** The newest commit of agent-config's master, and when the request for it started. */
+export type AgentConfigHead = Readonly<{ commit: string; requestedAt: number }>;
+
+/** Judges a machine's installed agent-config against master, without the host's report. The first match wins. */
+export function classifyAgentConfig(input: Readonly<{
+  report: HarnessReport | undefined;
+  fresh: boolean;
+  head: AgentConfigHead | undefined;
+  now: number;
+}>): HarnessFieldDrift {
+  const { report, fresh, head, now } = input;
+  if (report === undefined) return { state: "unknown", reason: "not-reported" };
+  if (!fresh) return { state: "unknown", reason: "report-stale" };
+  const reading = report.agentConfig;
+  if (reading.status === "unknown") return { state: "unknown", reason: reading.reason };
+  const run = reading.value;
+  if (run.result === "failed") return { state: "failed" };
+  if (head === undefined) return { state: "unknown", reason: "head-unknown" };
+  // A head asked for before the run may be older than what the run installed.
+  if (run.commit !== head.commit) {
+    return head.requestedAt < Date.parse(run.time) ? { state: "unknown", reason: "head-older" } : { state: "behind" };
+  }
+  if ((run.skipped?.length ?? 0) > 0) return { state: "differs", reason: "local-changes" };
+  return now - Date.parse(run.time) > AGENT_CONFIG_RUN_MAX_AGE_MS ? { state: "unknown", reason: "sync-old" } : { state: "current" };
 }
