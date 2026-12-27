@@ -10,6 +10,7 @@ import { Input } from "../../../shared/ui/input.tsx";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
 import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
+import { listLine } from "./listLine.ts";
 
 export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   // These two have their own lines, see UsageRows.
@@ -292,7 +293,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     <>
       {told}
       {panel(undefined)}
-      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{read?.status === "unavailable" && read.reason === "moving" ? reason : `Live list unavailable: ${reason}`}</p>}
+      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{listLine(read, reason)}</p>}
       <UsageRows kind="Codex" unread={unread} reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />
     </>
   );

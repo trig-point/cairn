@@ -93,7 +93,7 @@ function heldDispatch({ dispatch, pause }: GatewayKeyCoordinatorOptions): Gatewa
     // Storing writes a machine's own key file, not a gateway.
     if (action === "gateway.key.store") return await dispatch(nodeId, action, payload);
     const held = await pause.gate.begin(action === "gateway.key.issue" ? "key-issue" : "key-pass", pause.actionMilliseconds);
-    if (held === undefined) return { kind: "failed", reason: MOVING, unsent: true };
+    if (held === undefined) return { kind: "failed", reason: await pause.gate.moving() ? MOVING : "host-record-unreadable", unsent: true };
     let neverLeft: true | undefined;
     try {
       held.left();

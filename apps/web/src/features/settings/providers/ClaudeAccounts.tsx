@@ -5,6 +5,7 @@ import { AccountRow } from "../../usage/index.tsx";
 import { AccountActions, labels, reasonText, shown, UsageRows, type Open, type Shown } from "./CodexAccounts.tsx";
 import { GeminiKeys as KeyAdd } from "./GeminiKeys.tsx";
 import { PastedSignIn, usePastedSignIn, type Flow, type Words } from "./pastedSignIn.tsx";
+import { listLine } from "./listLine.ts";
 
 const queryKey = ["settings", "provider-accounts", "claude"];
 
@@ -67,7 +68,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
       {flow === undefined ? null : <PastedSignIn flow={flow} words={words} pending={pending} onClose={row.close}
         onCode={(code) => sendCode(flow, code)} />}
-      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{read?.status === "unavailable" && read.reason === "moving" ? reason : `Live list unavailable: ${reason}`}</p>}
+      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{listLine(read, reason)}</p>}
       {available !== undefined ? (
         <>
         {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (

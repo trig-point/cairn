@@ -9,6 +9,7 @@ import {
   type GatewayKeyDispatchResult,
   type GatewayKeyTimer,
 } from "../src/gateway-keys/coordinator.ts";
+import { composeGatewayKeys } from "../src/gateway-keys/compose.ts";
 import { dispatchGatewayKeyAction } from "../src/gateway-keys/dispatch.ts";
 import { GatewayPause } from "../src/gateway-pause.ts";
 
@@ -720,4 +721,52 @@ void test("an error in a pass or in an issue is reported and the coordinator goe
   await turns();
   assert.deepEqual(broken.diagnostics.slice(1), ["gateway key for alpha not delivered (Error: made up too); the next pass retries"]);
   broken.keys.stop();
+});
+
+void test("an unreadable record keeps a real failure and its notice, and a failed list its own reason", options, async () => {
+  for (const unreadFromTheStart of [true, false]) {
+    let answer: boolean | "unread" = unreadFromTheStart ? "unread" : false;
+    const pause = new GatewayPause({ paused: () => Promise.resolve(answer) });
+    const fleet = new ScriptedFleet();
+    const timer = new SteppedTimer();
+    const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", balancers: LEGACY, admittedNodeIds: () => ["gateway", "alpha"],
+      dispatch: async (nodeId, action, payload) => {
+        answer = "unread";
+        fleet.listFailure = { kind: "failed", reason: "busy", refused: true };
+        return await fleet.dispatch(nodeId, action, payload);
+      },
+      isReady: () => true, timer, onDiagnostic: () => undefined, pause: { gate: pause, actionMilliseconds: 50_000 } });
+    for (let pass = 0; pass < 4; pass += 1) {
+      if (!unreadFromTheStart) answer = false;
+      if (pass === 0) keys.requestPass();
+      else timer.fireNext();
+      await turns();
+    }
+    const reason = unreadFromTheStart ? "no-answer" : "refused";
+    assert.deepEqual(keys.failures(), LEGACY.map((balancer) => failed(balancer, reason)), reason);
+    const list = { status: "unavailable", reason: "read-failed" };
+    assert.deepEqual(await pause.explain(list), list);
+    keys.stop();
+  }
+});
+
+void test("the composed key coordinator sends nothing to the gateway machine while the gateways move", options, async () => {
+  for (const moving of [false, true]) {
+    const sent: unknown[] = [];
+    const reconciled = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
+    const keys = composeGatewayKeys({ gatewayNodeId: "gateway", balancers: LEGACY, uplinkConfigured: true, fleetStateReadable: true,
+      authority: () => ({ controlReadiness: () => ({ acknowledgedFence: 0 }),
+        dispatch: (...args: unknown[]) => { sent.push(args[2]); reconciled.resolve(); return { kind: "refused", reason: "offline" }; } }) as never,
+      uplink: () => ({ actionCapabilitiesFor: () => ["gateway.keys.reconcile"] as never }),
+      registry: { snapshot: { generation: 1, admitted: [{ nodeId: "gateway" }] }, admittedGenerations: () => new Map([["gateway", 1]]) } as never,
+      onDiagnostic: () => undefined,
+      pause: new GatewayPause({ paused: () => { paused.resolve(); return Promise.resolve(moving); } }) })!;
+    try {
+      keys.requestPass();
+      await (moving ? paused.promise : reconciled.promise);
+      await turns();
+      assert.deepEqual(sent, moving ? [] : ["gateway.keys.reconcile"]);
+    } finally { keys.stop(); }
+  }
 });

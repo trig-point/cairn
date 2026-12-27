@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
+import { resolveConfigFilePath, resolveFleetStatePath, withSystemHome, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
@@ -51,7 +51,7 @@ export type HostStanding =
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
 export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string; reportedPath: string }> {
-  const folder = dirname(resolveFleetStatePath(undefined, environment));
+  const folder = dirname(resolveFleetStatePath(undefined, withSystemHome(environment)));
   return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
 }
 

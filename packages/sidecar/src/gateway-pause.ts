@@ -27,13 +27,14 @@ export class GatewayPause {
     this.#startedAt = now();
   }
 
+  /** Only a move that was read: an unreadable record refuses writes but explains no failure. */
   public async moving(): Promise<boolean> {
-    return await this.#paused() !== false;
+    return await this.#paused() === true;
   }
 
   /** A list the stopped gateways can't give says why, so nobody goes looking for a fault. */
   public async explain<Result extends Readonly<{ status: string }>>(result: Result | undefined): Promise<Result | Readonly<{ status: "unavailable"; reason: "moving" }> | undefined> {
-    if (result?.status !== "unavailable" || !await this.#paused()) return result;
+    if (result?.status !== "unavailable" || !await this.moving()) return result;
     return { status: "unavailable", reason: "moving" };
   }
 
