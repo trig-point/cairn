@@ -76,6 +76,7 @@ export const RECORD_FIELDS: Readonly<Record<string, Disposition>> = {
   admissions: { kind: "removed", note: "each admitted machine's credential and attempt folder" },
   modelGateway: { kind: "removed", note: "each created container and volume, and their images" },
   tunnelStrayEvidence: { kind: "removed", note: "stray tunnel processes are ended" },
+  movedGateways: { kind: "removed", note: "what a moved gateway recorded, by the same rule as modelGateway" },
 };
 
 /** Each kind of resource the install record's `modelGateway.resources` can name. */

@@ -1,5 +1,5 @@
 import {execFile} from "node:child_process";
-import {constants} from "node:fs";
+import {constants, type BigIntStats} from "node:fs";
 import {lstat, open, readdir, realpath, stat} from "node:fs/promises";
 import {basename, dirname, isAbsolute, join, parse, relative, sep} from "node:path";
 import {promisify} from "node:util";
@@ -39,14 +39,22 @@ async function policyPathIsPrivate(directory: string, owner: number, corpus: Dir
 		&& listings.every((line) => modeLine.test(line) || denyAclLine.test(line));
 }
 
+/** Is the policy folder and file private, and is it the file that was opened. Every method throws unless that is proven. */
+export type PublishPrivacy = Readonly<{
+	assertDirectory(directory: string, corpus: DirectPublishAdmission["identity"]): Promise<void>;
+	assertFile(path: string, info: BigIntStats, corpus: DirectPublishAdmission["identity"]): Promise<void>;
+	/** Runs before "approval off" is accepted or stored; `file` is omitted if none exists yet. */
+	assertApprovalOff(directory: string, file?: Readonly<{path: string; info: BigIntStats}>): Promise<void>;
+}>;
+
 export type PublishPolicyBinding = DirectPublishAdmission & Readonly<{
 	directory: string;
 	directoryIdentity: DirectPublishAdmission["identity"];
-	owner: number;
+	privacy: PublishPrivacy;
 }>;
 
 type FileIdentity = Readonly<{dev: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint}>;
-type PrivateFile = Readonly<{text: string; identity: string}>;
+type PrivateFile = Readonly<{text: string; identity: string; info: BigIntStats}>;
 
 export function publishFileIdentity(info: FileIdentity): string {
 	return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(":");
@@ -54,9 +62,11 @@ export function publishFileIdentity(info: FileIdentity): string {
 export type StoredPublishPolicy =
 	| Readonly<{kind: "missing"; approvalRequired: true}>
 	| Readonly<{kind: "valid"; approvalRequired: boolean; identity: string}>
-	| Readonly<{kind: "invalid-policy" | "wrong-root"}>;
+	| Readonly<{kind: "invalid-policy"; reason?: string}>
+	| Readonly<{kind: "wrong-root"}>;
 
-export async function bindPublishPolicy(root: string, env: NodeJS.ProcessEnv = process.env): Promise<PublishPolicyBinding> {
+export async function bindPublishPolicy(root: string, env: NodeJS.ProcessEnv = process.env,
+	privacy: PublishPrivacy = posixPublishPrivacy): Promise<PublishPolicyBinding> {
 	const authorizedRoot = await assertWriteAuthorized(root, env, await shortHostnameAsync());
 	const identity = await stat(authorizedRoot);
 	const directory = await realpath(dirname(corpusConfigPath(env)));
@@ -65,11 +75,9 @@ export async function bindPublishPolicy(root: string, env: NodeJS.ProcessEnv = p
 	if (fromRoot === "" || (!isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(".." + sep))) {
 		throw new Error("The policy directory must be outside the corpus");
 	}
-	const owner = process.getuid?.();
 	const directoryIdentity = await lstat(directory);
-	if (owner === undefined || directoryIdentity.uid !== owner || (directoryIdentity.mode & 0o022) !== 0
-		|| !await policyPathIsPrivate(directory, owner, identity)) throw new Error("The policy directory is unsafe");
-	return {root: authorizedRoot, identity, directory, directoryIdentity, owner};
+	await privacy.assertDirectory(directory, identity);
+	return {root: authorizedRoot, identity, directory, directoryIdentity, privacy};
 }
 
 async function hasInterruptedInstallLink(path: string, identity: FileIdentity): Promise<boolean> {
@@ -82,6 +90,30 @@ async function hasInterruptedInstallLink(path: string, identity: FileIdentity): 
 	}
 	return false;
 }
+
+function posixOwner(): number {
+	const owner = process.getuid?.();
+	if (owner === undefined) throw new Error("The policy directory is unsafe");
+	return owner;
+}
+
+const posixPublishPrivacy: PublishPrivacy = {
+	async assertDirectory(directory, corpus) {
+		const owner = posixOwner();
+		const access = await lstat(directory);
+		if (access.uid !== owner || (access.mode & 0o022) !== 0
+			|| !await policyPathIsPrivate(directory, owner, corpus)) throw new Error("The policy directory is unsafe");
+	},
+	async assertFile(path, info, corpus) {
+		const owner = posixOwner();
+		if (info.uid !== BigInt(owner) || (info.mode & 0o022n) !== 0n) throw new Error("The policy file is unsafe");
+		if (info.nlink !== 1n && (info.nlink !== 2n || !await hasInterruptedInstallLink(path, info))) {
+			throw new Error("The policy file has an unexpected hard link");
+		}
+		if (!await policyPathIsPrivate(dirname(path), owner, corpus, path)) throw new Error("The policy file has unsafe permissions");
+	},
+	async assertApprovalOff() {},
+};
 
 export async function readPrivatePublishFile(binding: PublishPolicyBinding, path: string): Promise<PrivateFile | undefined> {
 	if (dirname(path) !== binding.directory) throw new Error("The policy file left its directory");
@@ -98,20 +130,16 @@ export async function readPrivatePublishFile(binding: PublishPolicyBinding, path
 	const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
 		const info = await handle.stat({bigint: true});
-		if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino
-			|| info.size > PUBLISH_FILE_BYTE_LIMIT || info.uid !== BigInt(binding.owner) || (info.mode & 0o022n) !== 0n) {
+		if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino || info.size > PUBLISH_FILE_BYTE_LIMIT) {
 			throw new Error("The policy file is unsafe");
 		}
-		if (info.nlink !== 1n && (info.nlink !== 2n || !await hasInterruptedInstallLink(path, info))) {
-			throw new Error("The policy file has an unexpected hard link");
-		}
-		if (!await policyPathIsPrivate(binding.directory, binding.owner, binding.identity, path)) throw new Error("The policy file has unsafe permissions");
+		await binding.privacy.assertFile(path, info, binding.identity);
 		const checked = await lstat(path, {bigint: true});
 		if (checked.dev !== info.dev || checked.ino !== info.ino) throw new Error("The policy file changed");
 		const buffer = Buffer.alloc(PUBLISH_FILE_BYTE_LIMIT + 1);
 		const {bytesRead} = await handle.read(buffer, 0, buffer.length, 0);
 		if (BigInt(bytesRead) !== info.size) throw new Error("The policy file changed");
-		return {text: buffer.toString("utf8", 0, bytesRead), identity: publishFileIdentity(info)};
+		return {text: buffer.toString("utf8", 0, bytesRead), identity: publishFileIdentity(info), info};
 	} finally {
 		await handle.close();
 	}
@@ -119,7 +147,8 @@ export async function readPrivatePublishFile(binding: PublishPolicyBinding, path
 
 export async function readBoundPublishPolicy(binding: PublishPolicyBinding): Promise<StoredPublishPolicy> {
 	try {
-		const file = await readPrivatePublishFile(binding, join(binding.directory, PUBLISH_POLICY_FILENAME));
+		const path = join(binding.directory, PUBLISH_POLICY_FILENAME);
+		const file = await readPrivatePublishFile(binding, path);
 		if (file === undefined) return {kind: "missing", approvalRequired: true};
 		const policy: unknown = JSON.parse(file.text);
 		if (typeof policy !== "object" || policy === null || Array.isArray(policy)) return {kind: "invalid-policy"};
@@ -127,16 +156,20 @@ export async function readBoundPublishPolicy(binding: PublishPolicyBinding): Pro
 		if (Object.keys(policy).length !== 3 || version !== 1 || typeof approvalRequired !== "boolean"
 			|| typeof authoringRoot !== "string") return {kind: "invalid-policy"};
 		if (authoringRoot !== binding.root) return {kind: "wrong-root"};
+		if (!approvalRequired) {
+			await binding.privacy.assertApprovalOff(binding.directory, {path, info: file.info});
+			if (publishFileIdentity(await lstat(path, {bigint: true})) !== file.identity) throw new Error("The policy file changed");
+		}
 		return {kind: "valid", approvalRequired, identity: file.identity};
-	} catch {
-		return {kind: "invalid-policy"};
+	} catch (error) {
+		return {kind: "invalid-policy", reason: error instanceof Error ? error.message : String(error)};
 	}
 }
 
-export async function readDirectPublishAdmission(root = resolveAidbRoot()): Promise<DirectPublishAdmission | undefined> {
+export async function readDirectPublishAdmission(root = resolveAidbRoot(), privacy?: PublishPrivacy): Promise<DirectPublishAdmission | undefined> {
 	if (process.platform === "win32") return undefined;
 	try {
-		const binding = await bindPublishPolicy(root);
+		const binding = await bindPublishPolicy(root, process.env, privacy);
 		const policy = await readBoundPublishPolicy(binding);
 		return policy.kind === "valid" && !policy.approvalRequired ? {root: binding.root, identity: binding.identity} : undefined;
 	} catch {
