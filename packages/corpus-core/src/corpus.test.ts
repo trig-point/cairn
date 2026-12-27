@@ -119,6 +119,45 @@ describe("corpus change cache", () => {
 		clock = CORPUS_CHECK_INTERVAL_MS + 1;
 		expect((await readCached()).bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
 	});
+	it("keeps the parsed corpus on a forced read over unchanged files", async () => {
+		const first = await readCached();
+		vi.mocked(readFile).mockClear();
+		const forced = await loadCorpus({aidbRoot: root, forceFresh: true, now: () => clock});
+		expect(forced.bodies).toBe(first.bodies);
+		expect(forced.docs).toBe(first.docs);
+		expect(readFile).not.toHaveBeenCalled();
+	});
+	it("shows an external edit on a forced read inside the check interval", async () => {
+		await readCached();
+		await writeFixture("cached.md", "# External edit\n");
+		const forced = await loadCorpus({aidbRoot: root, forceFresh: true, now: () => clock});
+		expect(forced.bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
+	});
+	it("compares again for a forced read that arrives during an older comparison", async () => {
+		await readCached();
+		let compared!: () => void;
+		let resume!: () => void;
+		const reached = new Promise<void>((resolve) => { compared = resolve; });
+		const released = new Promise<void>((resolve) => { resume = resolve; });
+		vi.mocked(lstat).mockImplementation((async (path: string, options: never) => {
+			const info = await nativeFs.lstat(path, options);
+			if (path === join(root, "cached.md")) {
+				compared();
+				await released;
+			}
+			return info;
+		}) as never);
+		try {
+			clock = CORPUS_CHECK_INTERVAL_MS;
+			const older = readCached();
+			await reached;
+			await writeFixture("cached.md", "# External edit\n");
+			const forced = loadCorpus({aidbRoot: root, forceFresh: true, now: () => clock});
+			resume();
+			await older;
+			expect((await forced).bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
+		} finally { vi.mocked(lstat).mockImplementation(nativeFs.lstat); }
+	});
 	it("retries and retains a forced parse when a file changes during its build", async () => {
 		vi.mocked(readFile).mockImplementationOnce(async () => {
 			await writeFixture("cached.md", "# Changed during parse\n");

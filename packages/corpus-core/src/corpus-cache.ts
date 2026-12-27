@@ -56,10 +56,13 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 		this.revision++;
 	}
 
+	/** `forceFresh` compares the files now; the value is built again only when they differ. */
 	read(now: number, forceFresh: boolean): Promise<Value> {
-		if (forceFresh) this.invalidate();
-		if (this.pending) return this.pending;
-		if (this.value && !this.changed && now - this.checkedAt < CORPUS_CHECK_INTERVAL_MS) return Promise.resolve(this.value);
+		if (this.pending) {
+			// A comparison that began before this call may have passed the changed file already.
+			return forceFresh ? Promise.allSettled([this.pending]).then(() => this.read(now, true)) : this.pending;
+		}
+		if (!forceFresh && this.value && !this.changed && now - this.checkedAt < CORPUS_CHECK_INTERVAL_MS) return Promise.resolve(this.value);
 		this.pending = this.refresh(now).finally(() => { this.pending = undefined; });
 		return this.pending;
 	}

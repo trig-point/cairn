@@ -2,7 +2,7 @@ import {describe, expect, it, vi} from "vitest";
 import {CORPUS_CORE_TEST_HANG_CEILING_MS} from "../vitest.config.ts";
 
 // Keep native startup mocked and leave warmup unresolved to test the degraded path.
-const {queryEmbed, warmupStarted} = vi.hoisted(() => {
+const {embed, queryEmbed, warmupStarted} = vi.hoisted(() => {
 	let resolveWarmupStarted: () => void = () => undefined;
 	const warmupStarted = new Promise<void>((resolve) => {
 		resolveWarmupStarted = resolve;
@@ -11,11 +11,12 @@ const {queryEmbed, warmupStarted} = vi.hoisted(() => {
 		resolveWarmupStarted();
 		return new Promise<never>(() => undefined);
 	});
-	return {queryEmbed, warmupStarted};
+	const embed = vi.fn((): unknown => new Promise<never>(() => undefined));
+	return {embed, queryEmbed, warmupStarted};
 });
 
 vi.mock("fastembed", () => ({
-	FlagEmbedding: {init: () => ({queryEmbed, embed: () => new Promise<never>(() => undefined)})},
+	FlagEmbedding: {init: () => ({queryEmbed, embed})},
 	EmbeddingModel: {CUSTOM: "custom"},
 }));
 vi.mock("./model-source.ts", async (importOriginal) => ({
@@ -78,4 +79,17 @@ describe("the reason dense search is off (CAI-2457)", () => {
 		expect(denseUnavailableReason()).toEqual({code: "embedder-not-loaded", detail: `the search model is not loaded (${expected})`});
 	});
 
+});
+
+describe("how many passages the model takes at once", () => {
+	it("hands the model four passages at a time", async () => {
+		vi.resetModules();
+		queryEmbed.mockImplementationOnce(() => Promise.resolve([1]) as never);
+		embed.mockImplementationOnce(async function* () { yield [[1, 0]]; });
+		process.env.CAIRN_DISABLE_DENSE = "0";
+		const fresh = await import("./embed.ts");
+
+		expect(await fresh.embedPassages(["a passage"])).toHaveLength(1);
+		expect(embed).toHaveBeenCalledWith(["a passage"], 4);
+	});
 });

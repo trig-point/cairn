@@ -94,7 +94,7 @@ export function isCorpusLoadFailure(failure: CorpusCoverageFailure, root: string
 export interface CorpusOptions {
 	aidbRoot?: string;
 	rootIdentity?: HtmlRootIdentity;
-	/** Bypass the cache and re-walk now. */
+	/** Compare the files now instead of waiting out the check interval. */
 	forceFresh?: boolean;
 	/** Injected clock (tests). */
 	now?: () => number;
