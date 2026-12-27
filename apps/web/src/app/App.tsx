@@ -210,7 +210,10 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    sessionCommandsAvailable,
+    sendSessionCommand,
     sendPrompt,
+    clearInputLine,
     attachmentsNegotiated,
     sendAnswer,
     spawnAgent,
@@ -288,7 +291,10 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         sendTerminalReply={sendTerminalReply}
         takeoverAvailable={takeoverAvailable}
         effortKeysAvailable={effortKeysAvailable}
+        sessionCommandsAvailable={sessionCommandsAvailable}
+        sendSessionCommand={sendSessionCommand}
         sendPrompt={sendPrompt}
+        clearInputLine={clearInputLine}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
         spawnAgent={spawnAgent}
@@ -357,7 +363,10 @@ function AppContent({
   sendTerminalReply,
   takeoverAvailable,
   effortKeysAvailable,
+  sessionCommandsAvailable,
+  sendSessionCommand,
   sendPrompt,
+  clearInputLine,
   attachmentsNegotiated,
   sendAnswer,
   spawnAgent,
@@ -423,7 +432,10 @@ function AppContent({
   sendTerminalReply?: SendTransportContextValue["sendTerminalReply"];
   takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
   effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
+  sessionCommandsAvailable?: SendTransportContextValue["sessionCommandsAvailable"];
+  sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
+  clearInputLine?: SendTransportContextValue["clearInputLine"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];
@@ -528,9 +540,13 @@ function AppContent({
     ...(sendTerminalReply === undefined ? {} : { sendTerminalReply }),
     ...(takeoverAvailable === undefined ? {} : { takeoverAvailable }),
     ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
+    ...(sessionCommandsAvailable === undefined ? {} : { sessionCommandsAvailable }),
+    ...(sendSessionCommand === undefined ? {} : { sendSessionCommand }),
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
+    ...(clearInputLine === undefined ? {} : { clearInputLine }),
   }), [
+    clearInputLine,
     activeKeyboardStore,
     activeSendStore,
     attachmentsNegotiated,
@@ -540,6 +556,8 @@ function AppContent({
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    sessionCommandsAvailable,
+    sendSessionCommand,
   ]);
   const answerTransport = useMemo<AnswerTransportContextValue>(() => ({
     store: activeAnswerStore,

@@ -86,8 +86,12 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
+import { AgentCompactControl } from "./AgentCompactControl.tsx";
+import { agentIsIdle, type CompactActions } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { InputLineNotice } from "./InputLineNotice.tsx";
+import type { ClearLineReply } from "../../send/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -230,6 +234,7 @@ interface PromptInputProps {
   outcomeShown: boolean;
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
+  onClearLine?: AgentSurfaceProps["onClearLine"];
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
@@ -470,6 +475,8 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
+  /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
+  onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
@@ -477,6 +484,8 @@ interface AgentSurfaceBaseProps {
   onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
+  /** Absent where the agent takes no session command. */
+  onCompact?: CompactActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -967,6 +976,7 @@ function PromptInput({
   machineTakesNoImages,
   occupant,
   sendStore,
+  onClearLine,
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -1139,6 +1149,8 @@ function PromptInput({
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
+      {images.inputLine === undefined ? null : <InputLineNotice className="order-first basis-full"
+        inputLine={images.inputLine} onClear={onClearLine} onChange={images.setInputLine} />}
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
@@ -1409,6 +1421,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
+    onCompact,
     onBack,
     backCount,
   } = props;
@@ -1490,6 +1503,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       stopIsVisible={stopIsVisible}
       onStop={onStop}
       sendStore={props.sendStore}
+      onClearLine={props.onClearLine}
       phone={phone}
     />
   ) : promptSlot ?? null;
@@ -1536,14 +1550,31 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             backCount={backCount}
             chat={terminal.chat ?? null}
             classes={classes}
-            effortControls={hasEffortControls ? (
-              <AgentEffortControls
-                key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
-                disabled={!canChangeEffort}
-                send={onSendEffortKey}
+            effortControls={<>
+              {hasEffortControls ? (
+                <AgentEffortControls
+                  key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+                  disabled={!canChangeEffort}
+                  send={onSendEffortKey}
+                  noticeTarget={noticeTarget}
+                />
+              ) : null}
+              <HeaderCompact
+                agent={agent}
+                actions={onCompact}
+                asking={question !== null}
+                // The message box's own reading: sending takes control, so nobody need hold the agent first.
+                canSend={question === null && !promptComposerState({
+                  feed: effectiveFeedState,
+                  leaseOwner,
+                  currentUser,
+                  leaseState,
+                  unavailableReason: controlsUnavailableReason ?? promptUnavailableReason,
+                  takeoverAvailable,
+                }).inputDisabled}
                 noticeTarget={noticeTarget}
               />
-            ) : null}
+            </>}
             identity={identity}
             notices={phone ? null : notices}
             onBack={phone ? onBack : undefined}
@@ -1625,6 +1656,28 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   frameSlot: "row-start-4 grid min-h-0 pt-2",
   composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
+
+/** Beside effort, for an idle Claude agent the message box could send to. */
+function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
+  agent: AgentSurfaceProps["agent"];
+  actions: CompactActions | undefined;
+  canSend: boolean;
+  asking: boolean;
+  noticeTarget: HTMLElement | null;
+}): React.JSX.Element | null {
+  if (agent.agentKind !== "claude") return null;
+  const idle = agentIsIdle(agent);
+  return (
+    <AgentCompactControl
+      key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+      actions={actions}
+      disabled={!canSend || !idle}
+      idle={idle}
+      asking={asking || agent.questionId !== null}
+      noticeTarget={noticeTarget}
+    />
+  );
+}
 
 function SurfaceHeadSlots({
   backCount,
