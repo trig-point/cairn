@@ -26,10 +26,10 @@ import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachi
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease, uninstallEntry } from "../support/install-previous-release.mts";
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
-import { resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { GITHUB_API_ORIGIN, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { bootstrapKeys, publicKeys, RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
 import { teardown } from "../support/install-macos-host-guest.mts";
@@ -748,27 +748,32 @@ void test("pre-build host entry points load in both modes without workspace pack
 });
 
 const releaseCommit = (index: number) => index.toString(16).repeat(40);
-const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIGEST = "d".repeat(64);
+const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIGEST = "d".repeat(64), API = `${GITHUB_API_ORIGIN}/repos/trig-point/cairn`;
 type Listed = { tag: string; commit: string; draft?: boolean; prerelease?: boolean; digest?: string; state?: string };
 
-/** GitHub's answers for a release list; `apart` names the commits that the candidate does not contain. */
-function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", list = "", checksum = DIGEST, served = DIGEST, status = 200 } = {}) {
-  const archive = (commit: string) => `cairn-${commit}.tar.gz`;
-  const request = (_program: string, args: string[]) => {
-    const call = args.join(" ");
-    if (call.endsWith("--slurp repos/trig-point/cairn/releases?per_page=100")) return list ? Promise.reject(new Error(list)) : Promise.resolve(JSON.stringify([listed.map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
-      tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] }))]));
-    const compared = /compare\/([0-9a-f]{40})\.\.\.c{40}$/u.exec(call)?.[1];
-    if (compared) return Promise.resolve(apart.includes(compared) ? `${compare}\n` : "ahead\n");
-    const release = listed.find(({ tag, commit }) => call === `release download ${tag} --repo trig-point/cairn --pattern ${archive(commit)}.sha256 --output -`);
-    if (release) return Promise.resolve(`${checksum}  ${archive(release.commit)}\n`);
-    return Promise.reject(new Error(`Unexpected request: ${call}`));
+/** GitHub's public pages for a release list; `apart` names the commits the candidate does not contain, `refused` answers for one address. */
+function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", checksum = DIGEST, served = DIGEST, status = 200, refused = undefined as readonly [part: string, status: number, headers?: Record<string, string>, body?: string] | undefined, broken = undefined as Error | undefined } = {}) {
+  const read: string[] = [], archive = (commit: string) => `cairn-${commit}.tar.gz`;
+  const answer = (url: string): Response => {
+    if (refused && url.includes(refused[0])) return new Response(refused[3] ?? "{}", { status: refused[1], ...refused[2] && { headers: refused[2] } });
+    const page = Number(url.startsWith(`${API}/releases?per_page=100&page=`) && url.split("&page=")[1]);
+    if (page) return Response.json(listed.slice((page - 1) * 100, page * 100).map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
+      tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] })));
+    const release = listed.find(({ tag, commit }) => url === `${RELEASE_DOWNLOADS}/${tag}/${archive(commit)}.sha256`);
+    if (release) return new Response(`${checksum}  ${archive(release.commit)}\n`);
+    const compared = listed.find(({ commit }) => url === `${API}/compare/${commit}...${CANDIDATE}?per_page=1`);
+    if (compared) return Response.json({ status: apart.includes(compared.commit) ? compare : "ahead" });
+    const installed = listed.find(({ commit }) => url === `${DOWNLOADS}/build-${commit}/${archive(commit)}.sha256`);
+    if (installed) return new Response(`${served}  ${archive(installed.commit)}\n`, { status });
+    throw new Error(`Unexpected request: ${url}`);
   };
-  const fetchFile: typeof fetch = (url) => {
-    const name = /^https:\/\/localhost\/downloads\/build-[0-9a-f]{40}\/(cairn-[0-9a-f]{40}\.tar\.gz)\.sha256$/u.exec(url as string)?.[1];
-    return Promise.resolve(new Response(`${served}  ${name}\n`, { status }));
+  const fetchFile: typeof fetch = (url, options) => {
+    assert.equal(options?.headers, undefined, "read without a sign-in");
+    read.push(url as string);
+    return broken ? Promise.reject(broken) : Promise.resolve(answer(url as string));
   };
-  return { select: () => selectPreviousRelease({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile), choose: () => choosePreviousInstall({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile) };
+  const candidate = { build: CANDIDATE, downloads: DOWNLOADS };
+  return { read, select: () => selectPreviousRelease(candidate, fetchFile), choose: () => choosePreviousInstall(candidate, fetchFile) };
 }
 
 void test("the previous release is the highest public version below the candidate that the candidate contains", async () => {
@@ -785,12 +790,32 @@ void test("the previous release is the highest public version below the candidat
   for (const listed of [[], [builds]]) await assert.rejects(releaseSource(listed).select(), { message: none });
   await assert.rejects(releaseSource([own("v0.1.0"), low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is above the candidate's version; v0.1.0 is the candidate` });
   await assert.rejects(releaseSource([low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is not in the candidate's history` });
+  const list = `${API}/releases?per_page=100&page=1`, limited = `too many requests to ${new URL(API).host} from this address`;
   for (const [name, listed, answers, message] of [
-    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: ; v0.26.11 is the candidate"],
+    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "odd" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: odd; v0.26.11 is the candidate"],
     ["a branch in place of the commit", [{ ...middle, commit: "main" }], {}, "cannot verify v0.26.2: it names no commit"],
-    ["an unreadable list", [middle], { list: "gh api failed" }, "cannot read the public releases: gh api failed"],
+    ["an unreadable list", [middle], { refused: ["/releases?", 500] }, `cannot read the public releases: ${list} answered HTTP 500`],
+    ["an answer that is no list", [middle], { refused: ["/releases?", 200] }, `cannot read the public releases: ${list} is not a list of releases`],
+    ["an empty answer", [middle], { refused: ["/releases?", 200, {}, ""] }, `cannot read the public releases: ${list} did not answer with JSON`],
+    ["no connection", [middle], { broken: new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo"), { code: "ENOTFOUND" }) }) }, `cannot read the public releases: cannot read ${list}: fetch failed (ENOTFOUND)`],
+    ["a timeout", [middle], { broken: new DOMException("The operation was aborted due to timeout", "TimeoutError") }, `cannot read the public releases: cannot read ${list}: The operation was aborted due to timeout`],
+    ["a plain refusal", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57" }] }, `cannot read the public releases: ${list} answered HTTP 403`],
+    ["the second limit with a wait", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57", "x-ratelimit-reset": "1798405604", "retry-after": "60" }] }, `cannot read the public releases: ${limited}, free again in 60 s`],
+    ["the second limit named only in the body", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57", "x-ratelimit-reset": "1798405604" }, '{"message":"You have exceeded a secondary rate limit."}'] }, `cannot read the public releases: ${limited}`],
+    ["too many requests for the list", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798405604" }] }, `cannot read the public releases: ${limited}, free again at 2026-12-27T21:06:44.000Z`],
+    ["too many requests for a compare", [own("v0.26.11"), high, middle], { refused: ["/compare/", 429] }, `cannot verify v0.26.10: ${limited}; v0.26.11 is the candidate`],
   ] as const) await assert.rejects(releaseSource(listed, answers).select(), { message: `previous-release: ${message}` }, name);
   await assert.rejects(releaseSource([own("v0.26.11"), middle], { status: 404 }).select(), /cannot verify v0\.26\.2: .*HTTP 404; v0\.26\.11 is the candidate$/u);
+});
+
+void test("the previous release is read from GitHub's public pages without gh, and every page of its list", async () => {
+  const newest = { tag: "v0.26.3", commit: releaseCommit(3) }, older = { tag: "v0.26.2", commit: releaseCommit(2) };
+  for (const [entries, pages] of [[2, 1], [99, 1], [101, 2]] as const) {
+    const source = releaseSource([...Array.from({ length: entries - 1 }, () => older), newest]);
+    assert.equal((await source.select()).tag, "v0.26.3");
+    assert.deepEqual(source.read.filter(url => url.startsWith(API)).map(url => url.slice(API.length + 1)),
+      [...Array.from({ length: pages }, (_, index) => `releases?per_page=100&page=${index + 1}`), `compare/${newest.commit}...${CANDIDATE}?per_page=1`]);
+  }
 });
 
 void test("a previous release whose files don't name one digest stops the run, also with an older one behind it", async () => {

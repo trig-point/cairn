@@ -467,7 +467,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
   await launchPhase(folder, "start");
-  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild(), checked) : undefined;
+  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild()) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
     platform: "macos", run: id.run, attempt: id.attempt, image: config.image, instance: randomUUID(), build: publishedBuild().build,
   });

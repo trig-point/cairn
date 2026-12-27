@@ -1,7 +1,7 @@
 // The build archive's names, checksum line and public keys, shared by the publisher and the bootstrap.
 // The bootstrap runs from a source ZIP with no node_modules, so this file imports only Node built-ins and config-values.ts.
 import { createHash } from "node:crypto";
-import { BUILDS_TAG, GITHUB_WEB_ORIGIN, archiveName, bootstrapName } from "../packages/contract/src/config-values.ts";
+import { BUILDS_TAG, GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN, archiveName, bootstrapName } from "../packages/contract/src/config-values.ts";
 
 export { BUILDS_TAG, archiveName, bootstrapName };
 
@@ -10,6 +10,8 @@ export const TAG_PREFIX = "build-";
 export const NIGHTLY_TAG_PREFIX = "nightly-";
 /** The repository every build comes from. */
 export const REPOSITORY = "trig-point/cairn";
+/** The repository's address in GitHub's API. */
+export const REPOSITORY_API = `${GITHUB_API_ORIGIN}/repos/${REPOSITORY}`;
 /** The private repository Install runs are dispatched in and read from. */
 export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
 /** The base under which public GitHub Releases serve each release's files, as `<tag>/<file>`. */
