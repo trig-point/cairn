@@ -7060,6 +7060,60 @@ void test("resuming a lane without saved hiddenSkills ignores current machine se
   const codexUnreadable = await runResume({ id: "codex-unreadable", kind: "codex", sessionId: codexSession, unreadable: true });
   assert.equal(codexUnreadable.args.some((arg) => arg.includes("skills.config")), false);
   assert.ok(codexUnreadable.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("fixture")));
+
+  const transientSession = "55555555-5555-4555-8555-555555555555";
+  const transientId = "98989898-9898-4898-8898-989898989898";
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: transientId, herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: transientSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const baseTransient = fileIdentities(identitiesPath);
+  const runTransientResume = async (id: string, failHiddenRead: boolean) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: transientSession } } } });
+    const diagnostics: string[] = [];
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    const world = actionWorld(client, {
+      diagnostics, platform: "darwin", laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: {
+        ...baseTransient,
+        read: () => failHiddenRead && (new Error().stack ?? "").includes("readResumedHiddenSkills")
+          ? Promise.resolve({ kind: "unreadable", reason: "transient" })
+          : baseTransient.read(),
+      },
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) =>
+        launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings),
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: "claude", args: [], workingDirectory: root,
+      resumeSessionId: transientSession, agentRole: null, cairnAgentId: transientId,
+    }, id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { settings, diagnostics };
+  };
+  const firstTransient = await runTransientResume("transient-1", true);
+  assert.equal(firstTransient.settings?.skillOverrides, undefined);
+  assert.ok(firstTransient.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("transient")));
+  const afterHealthy = await runTransientResume("transient-2", false);
+  assert.deepEqual(afterHealthy.settings?.skillOverrides, { "alpha-skill": "off" });
 });
 
 void test("pinned Claude resume for a lane includes skillOverrides in its verified settings", {

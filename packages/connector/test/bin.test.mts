@@ -2729,7 +2729,7 @@ function hiddenSkillsDaemonReply(
     const probeOutput = /(?:>\s*|WriteAllText\()'([^']+)'/u.exec(text)?.[1];
     if (probeOutput !== undefined) {
       writeFileSync(probeOutput, ["file", codexFixture.executable, codexFixture.cwd, codexFixture.cwd, "",
-        codexFixture.cwd, "", "0", `codex-cli ${MANAGED_CODEX_VERSION}\n`, ""].join("\0"));
+        codexFixture.cwd, "", "0", `codex-cli ${MANAGED_CODEX_VERSION}`, ""].join("\0"));
     }
     return { id: request.id, result: { type: "ok" } };
   }

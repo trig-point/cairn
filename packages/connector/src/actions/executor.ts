@@ -4943,12 +4943,13 @@ export class ActionExecutor {
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
     this.noteMachineLogin(entry, github);
-    const hiddenSkills = await this.resolveHiddenSkills(entry, request.payload, resume, github);
+    const hiddenSkillPlan = await this.resolveHiddenSkills(entry, request.payload, resume, github);
+    const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
-        ...held, flags: [...request.payload.args, ...launchFlags.flags, ...corpusMcpFlags.flags], hiddenSkills,
+        ...held, flags: [...request.payload.args, ...launchFlags.flags, ...corpusMcpFlags.flags], ...hiddenSkillPlan,
       });
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
@@ -4971,7 +4972,7 @@ export class ActionExecutor {
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
-        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned, hiddenSkills);
+        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
     } catch (error: unknown) {
@@ -5538,25 +5539,25 @@ export class ActionExecutor {
     payload: Readonly<{ kind: string; name: string; parentAgentId?: string | null | undefined }>,
     resume: ResumeTarget | undefined,
     github: GitHubLaneDecision,
-  ): Promise<readonly string[] | undefined> {
-    if (payload.kind !== "claude" && payload.kind !== "codex") return undefined;
+  ): Promise<Readonly<{ hiddenSkills?: readonly string[]; preserveSavedHiddenSkills?: true }>> {
+    if (payload.kind !== "claude" && payload.kind !== "codex") return {};
     if (resume !== undefined) return await this.readResumedHiddenSkills(resume, payload.name);
-    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") return undefined;
-    if (payload.parentAgentId === null) return undefined;
+    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") return {};
+    if (payload.parentAgentId === null) return {};
     const hidden = resolveLaneHiddenSkills(this.laneHiddenSkills, "lane", payload.kind, githubRepoForLaunch(github));
-    return hidden.length === 0 ? undefined : hidden;
+    return hidden.length === 0 ? {} : { hiddenSkills: hidden };
   }
 
-  private async readResumedHiddenSkills(resume: ResumeTarget, name: string): Promise<readonly string[] | undefined> {
-    if (this.identities === undefined) return undefined;
+  private async readResumedHiddenSkills(resume: ResumeTarget, name: string): Promise<Readonly<{ hiddenSkills?: readonly string[]; preserveSavedHiddenSkills?: true }>> {
+    if (this.identities === undefined) return {};
     const stored = await this.identities.read();
     if (stored.kind !== "ok") {
       this.onDiagnostic(`Hidden skills unavailable for ${name} (${stored.reason}). Keeping all skills.`);
-      return undefined;
+      return { preserveSavedHiddenSkills: true };
     }
     const [record, ...others] = sessionRecords(stored.records, resume);
-    if (record === undefined || others.length > 0) return undefined;
-    return record.hiddenSkills !== undefined && record.hiddenSkills.length > 0 ? record.hiddenSkills : undefined;
+    if (record === undefined || others.length > 0) return {};
+    return record.hiddenSkills !== undefined && record.hiddenSkills.length > 0 ? { hiddenSkills: record.hiddenSkills } : {};
   }
 
   private noteClaudeColonSkills(kind: string, hiddenSkills: readonly string[] | undefined): void {
@@ -5680,7 +5681,8 @@ export class ActionExecutor {
   private async startPinnedClaude(
     entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     github: GitHubLaneDecision, held: { sessionId: string; terminalId: string; cwd: string; permissionMode: AgentPermissionMode;
-      identity: AgentProfileIdentity; flags: readonly string[]; hiddenSkills: readonly string[] | undefined },
+      identity: AgentProfileIdentity; flags: readonly string[]; hiddenSkills?: readonly string[] | undefined;
+      preserveSavedHiddenSkills?: true | undefined },
   ): Promise<AgentStartActionResult> {
     const { paneId, name } = request.payload;
     const restoring = this.localResumes.has(request.requestId);
@@ -5695,7 +5697,7 @@ export class ActionExecutor {
     let identity: LaunchIdentity | undefined;
     let finishGit: FinishGitHubWorktree | undefined;
     try {
-      identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github, undefined, held.hiddenSkills);
+      identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github, undefined, held);
       const cairnAgentId = verifiedCairnAgentId(request.payload, identity);
       const repo = githubRepoForLaunch(github);
       const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo), ...resumedLaunchReply(request.payload) };
@@ -5906,12 +5908,13 @@ export class ActionExecutor {
     resume: ResumeTarget | undefined,
     github: GitHubLaneDecision,
     pinned?: CheckedCodexLaunch,
-    hiddenSkills?: readonly string[],
+    hiddenSkillPlan: Readonly<{ hiddenSkills?: readonly string[] | undefined; preserveSavedHiddenSkills?: true | undefined }> = {},
   ): Promise<AgentStartActionResult> {
     const request = entry.request;
     if (request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
+    const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     const local = this.localResumes.get(request.requestId)?.target;
     const restoring = local !== undefined;
     const profile = pinned?.launch;
@@ -5928,7 +5931,7 @@ export class ActionExecutor {
     const identity = resume === undefined
       // The identity store takes no empty repository: one would make the whole store unreadable.
       ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
-      : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest, hiddenSkills);
+      : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest, hiddenSkillPlan);
     launch.recorded = identity.recordedId !== undefined;
     let trustSeeded: AgentStartActionResult["trustSeeded"];
     let start: { result: Readonly<Record<string, unknown>>; unmarked: boolean };
@@ -7303,13 +7306,15 @@ export class ActionExecutor {
   }
 
   private async prepareResumeIdentity(entry: PendingAction, resume: ResumeTarget, github: GitHubLaneDecision,
-    expectedDigest?: string, hiddenSkills?: readonly string[]): Promise<LaunchIdentity> {
+    expectedDigest?: string,
+    hiddenSkillPlan: Readonly<{ hiddenSkills?: readonly string[] | undefined; preserveSavedHiddenSkills?: true | undefined }> = {}): Promise<LaunchIdentity> {
     const request = entry.request;
     if (request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     const paneId = request.payload.paneId;
     const local = this.localResumes.get(request.requestId);
+    const { hiddenSkills, preserveSavedHiddenSkills } = hiddenSkillPlan;
     return await prepareResumeIdentity({
       cairnAgentId: request.payload.cairnAgentId,
       kind: resume.kind,
@@ -7324,6 +7329,7 @@ export class ActionExecutor {
       resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
+      ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),

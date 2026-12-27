@@ -354,6 +354,7 @@ export type ResumeIdentityRequest = Readonly<{
   /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
   hiddenSkills?: readonly string[];
+  preserveSavedHiddenSkills?: true;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -396,6 +397,14 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
     ...(settings?.paidKey === undefined ? {} : { paidKey: settings.paidKey }),
     permissionMode: bypass ? "bypass" : "default",
   };
+}
+
+function savedResumeHiddenSkills(
+  request: ResumeIdentityRequest,
+  held: AgentIdentityRecord | undefined,
+): readonly string[] | undefined {
+  if (request.hiddenSkills !== undefined) return request.hiddenSkills;
+  return request.preserveSavedHiddenSkills === true && held?.hiddenSkills?.length ? held.hiddenSkills : undefined;
 }
 
 /**
@@ -459,6 +468,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   const launchTerminalId = await resumeTerminal(request);
   // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
   const resumeSettings = request.resumeSettings;
+  const savedHiddenSkills = savedResumeHiddenSkills(request, held);
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
@@ -470,7 +480,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
     ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
-    ...(request.hiddenSkills === undefined ? {} : { hiddenSkills: request.hiddenSkills }),
+    ...(savedHiddenSkills === undefined ? {} : { hiddenSkills: savedHiddenSkills }),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {
