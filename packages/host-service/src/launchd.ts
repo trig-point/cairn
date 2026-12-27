@@ -336,8 +336,10 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const fields = serviceBlockFields((await printJob(label, teardownDeadline())).stdout);
     const username = typeof fields === "string" ? undefined : fields.get("username")?.[0];
     if (username === daemon.username()) return undefined;
-    await changeLaunchctl(["bootout", `${domain()}/${label}`]);
-    return `launchd would run ${label} as ${username ?? "root"}, so it was unloaded`;
+    const stopped = await changeLaunchctl(["bootout", `${domain()}/${label}`]);
+    const account = username ?? "root";
+    if (await isLoaded(label)) return `launchd runs ${label} as ${account} and did not unload it (${stopped.stderr.trim() || `exit ${String(stopped.exitCode)}`}). Run sudo launchctl bootout ${domain()}/${label}`;
+    return `launchd would run ${label} as ${account}, so it was unloaded`;
   }
 
   async function confirmRestoredProcess(label: string): Promise<boolean> {

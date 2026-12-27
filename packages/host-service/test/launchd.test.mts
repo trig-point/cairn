@@ -442,6 +442,20 @@ void test("a daemon launchd would run as another account is unloaded", { skip: p
   assert.equal(jobs.size, 0);
 });
 
+void test("a daemon that runs as another account and stays loaded is named with the command that unloads it", { skip: process.platform === "win32" }, async context => {
+  const { bootOptions, job, jobs } = await bootServices(context);
+  const options = bootOptions(true);
+  const manager = createLaunchdServiceManager({ ...options, async runTool(program, args, signal, input) {
+    if (args.includes("bootout")) return { exitCode: 5, stdout: "", stderr: "Boot-out failed: 5: Input/output error" };
+    const result = await options.runTool(program, args, signal, input);
+    return { ...result, stdout: result.stdout.replace("\tusername = operator\n", "") };
+  } });
+  const result = await manager.register(job("cairn.connector"));
+  assert.ok(result.outcome === "failed", JSON.stringify(result));
+  assert.match(result.message, /runs cairn\.connector as root and did not unload it \(Boot-out failed: 5: Input\/output error\)\. Run sudo launchctl bootout system\/cairn\.connector/u);
+  assert.equal(jobs.size, 1);
+});
+
 void test("an update never ends a process of another account", { skip: process.platform === "win32" }, async context => {
   const { bootOptions, connector, prior, jobs, path } = await installedConnector(context, true);
   const before = jobs.get("system/cairn.connector")!.pid;
