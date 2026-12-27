@@ -4,7 +4,9 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Readable } from "node:stream";
-import { SETUP_PROBE_DIRECTORY, type AgentFeedStatusMessage } from "@cairn/contract";
+import { setTimeout as delay } from "node:timers/promises";
+import { SETUP_PROBE_DIRECTORY, USAGE_REQUEST_DEADLINE_MS, type AgentFeedStatusMessage } from "@cairn/contract";
+import type { GeminiUsage } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { readProtectedText } from "./admission-files.ts";
@@ -15,7 +17,8 @@ import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupFinalAgent, type SetupPlaneRepo
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
 import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
-import { openPlaneConnection, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
+import { openPlaneConnection, readPlaneUsage, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
+import { GATEWAY_LOGIN_COMMAND, GEMINI_ACCOUNT_POLL_MILLISECONDS } from "./model-gateway-record.ts";
 
 type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini: boolean };
 
@@ -23,6 +26,7 @@ type Runtime = {
   loadEndpoint?: typeof loadSetupHostEndpoint;
   openPlane?: typeof openPlaneConnection;
   checkAgent?: typeof checkPlaneAgent;
+  readGeminiUsage?: (environment: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<GeminiUsage | undefined>;
   progress?: (progress: SetupPlaneProgress) => void;
   pause?: (signal: AbortSignal) => Promise<void>;
   only?: string;
@@ -69,27 +73,63 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
 
 const GEMINI_NOT_SET_UP = "Gemini is not set up on the gateway.";
 
+const ADD_GEMINI_ACCOUNT = `On the gateway machine, run: ${GATEWAY_LOGIN_COMMAND} gemini`;
+const GEMINI_NO_ACCOUNT = `The Gemini gateway has no account or key, so Gemini was not checked. ${ADD_GEMINI_ACCOUNT}`;
+const GEMINI_ACCOUNT_UNREAD = "Could not tell whether the Gemini gateway has an account or key. Gemini is checked anyway.";
+/** The host answers from a cache and says "reading" until its first read of the gateway lands. */
+const GEMINI_READ_ATTEMPTS = 15;
+
+type GeminiGateway = "not-served" | "no-account" | "account" | "unread";
+
+function accountIn(usage: GeminiUsage | undefined): GeminiGateway | "reading" {
+  if (usage === undefined || usage.status === "not-installed") return "unread";
+  if (usage.status === "unavailable") return usage.reason === "reading" ? "reading" : "unread";
+  const halves = [usage.accounts, usage.keys];
+  if (halves.some(half => half.status === "read" && half.rows.length > 0)) return "account";
+  if (halves.every(half => half.status === "read" && !half.stale)) return "no-account";
+  return halves.some(half => half.status === "read" ? half.stale : half.reason === "reading") ? "reading" : "unread";
+}
+
+async function readGeminiGateway(environment: NodeJS.ProcessEnv, signal: AbortSignal, runtime: Runtime): Promise<GeminiGateway> {
+  const read = runtime.readGeminiUsage ?? (async (from, until) => (await readPlaneUsage(from, until)).gemini);
+  const pause = runtime.pause ?? (until => delay(GEMINI_ACCOUNT_POLL_MILLISECONDS, undefined, { signal: until }));
+  for (let attempt = 1; attempt <= GEMINI_READ_ATTEMPTS; attempt += 1) {
+    let found: GeminiGateway | "reading";
+    try {
+      found = accountIn(await read(environment, AbortSignal.any([signal, AbortSignal.timeout(USAGE_REQUEST_DEADLINE_MS)])));
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return "unread";
+    }
+    if (found !== "reading") return found;
+    await pause(signal);
+  }
+  return "unread";
+}
+
 type InstalledInventory =
-  | { kinds: SetupFinalAgent[]; geminiNotSetUp: boolean }
+  | { kinds: SetupFinalAgent[]; notice: string | undefined }
   | { kind: SetupFinalAgent | "unknown"; reason: string };
 
-function installedKinds(status: AgentFeedStatusMessage, gatewayServesGemini: boolean): InstalledInventory {
+function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway): InstalledInventory {
   if (status.agentCliPresence === undefined) return { kind: "unknown", reason: "Installed agent presence is unreported." };
   const kinds: SetupFinalAgent[] = [];
   for (const kind of ["claude", "codex"] as const) {
     if (status.agentCliPresence[kind] === "present") kinds.push(kind);
   }
-  let geminiNotSetUp = false;
+  let notice: string | undefined;
   if (status.agentCliPresence.gemini === "present") {
-    if (gatewayServesGemini) kinds.push("gemini");
-    else geminiNotSetUp = true;
+    if (gemini === "account" || gemini === "unread") kinds.push("gemini");
+    if (gemini === "not-served") notice = GEMINI_NOT_SET_UP;
+    if (gemini === "no-account") notice = GEMINI_NO_ACCOUNT;
+    if (gemini === "unread") notice = GEMINI_ACCOUNT_UNREAD;
   }
   if (kinds.length === 0) {
-    return geminiNotSetUp
-      ? { kind: "gemini", reason: "Gemini is not set up on the gateway, and no other agent is installed." }
-      : { kind: "unknown", reason: "No installed agent kinds are reported." };
+    if (notice === undefined) return { kind: "unknown", reason: "No installed agent kinds are reported." };
+    const reason = "Gemini is not set up on the gateway, and no other agent is installed.";
+    return { kind: "gemini", reason: gemini === "no-account" ? `${reason} ${ADD_GEMINI_ACCOUNT}` : reason };
   }
-  return { kinds, geminiNotSetUp };
+  return { kinds, notice };
 }
 
 function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonNullable<SetupPlaneReport["failure"]> {
@@ -127,12 +167,15 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
     const open = runtime.openPlane ?? openPlaneConnection;
     const statuses = await readFleetSnapshot(endpoint, open, expected[0]!, signal);
+    let gemini: GeminiGateway | undefined = endpoint.gatewayServesGemini ? undefined : "not-served";
     for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
       machine = nodeId;
       if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
-      const inventory = installedKinds(status, endpoint.gatewayServesGemini);
+      // Read once, and only when a machine has Gemini to check.
+      if (status.agentCliPresence?.gemini === "present") gemini ??= await readGeminiGateway(environment, signal, runtime);
+      const inventory = installedKinds(status, gemini ?? "not-served");
       if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
-      if (inventory.geminiNotSetUp) report.notices = [GEMINI_NOT_SET_UP];
+      if (inventory.notice !== undefined) report.notices = [...new Set([...report.notices ?? [], inventory.notice])];
       report.machines.push({ nodeId, kinds: inventory.kinds });
     }
     for (const target of report.machines) {

@@ -114,7 +114,7 @@ and the gateway member repeats `--model-gateway`.
 | `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
-| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or on a first install all three. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
+| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or all three on a first install and when an installed host adds its first gateway. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
@@ -186,8 +186,8 @@ A host install takes three optional port flags. Leave them out to keep the ports
 
 Ports must be from 1024 to 65535, and no two can be the same. In a gateway fleet they also can't be
 a port the model gateway can hold on this machine, whichever kinds you chose: on the gateway machine,
-the balancer ports 3456 (Claude), 2455 and 1455 (Codex). On a client host, the client ports default
-to 13456 and 12455. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
+the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and 8317 (Gemini). On a client host, the client
+ports default to 13456, 12455 and 18317. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
 Members take none of the flags in the table.
 
 The install writes each port into the host config and the tunnel ingress. A rerun without a flag

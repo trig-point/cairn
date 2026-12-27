@@ -36,7 +36,7 @@ export type HostFleetGateway =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; gatewayNodeId: string; relayHostname: string }>;
 
-export type HostFleetGatewayRequest = Readonly<{ modelGatewayMachine?: string; relayHostname?: string; overwrite: boolean }>;
+export type HostFleetGatewayRequest = Readonly<{ modelGatewayMachine?: string; relayHostname?: string; overwrite: boolean; gatewayKindsNamed?: boolean }>;
 
 /**
  * The fleet choice for this host run. Without the gateway flags a rerun keeps what was recorded.
@@ -68,10 +68,10 @@ export function planHostFleetGateway(request: HostFleetGatewayRequest, existing:
   return asked;
 }
 
-/** A recorded gateway whose relay never reached the config: only the full flags with --overwrite finish it. */
+/** A recorded gateway whose relay never reached the config, so no saved kinds: only the full flags with --overwrite finish it. */
 function completeConversion(request: HostFleetGatewayRequest, problems: string[]): HostFleetGateway | undefined {
-  if (request.modelGatewayMachine === undefined || request.relayHostname === undefined || !request.overwrite) {
-    problems.push("model-gateway-config-missing: the recorded gateway fleet has no relay in the config; rerun with --model-gateway-machine, --relay-hostname and --overwrite");
+  if (request.modelGatewayMachine === undefined || request.relayHostname === undefined || !request.overwrite || request.gatewayKindsNamed !== true) {
+    problems.push("model-gateway-config-missing: the recorded gateway fleet has no relay in the config; rerun with --model-gateway-machine, --relay-hostname, --model-gateway-kinds and --overwrite");
     return undefined;
   }
   return { mode: "gateway", gatewayNodeId: request.modelGatewayMachine, relayHostname: request.relayHostname };

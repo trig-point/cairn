@@ -76,7 +76,7 @@ the ledger below.
 | Member admission approved in the host's browser | LIVE | `apps/web/src/app/components/JoinDialog.tsx`, `packages/cli/src/admission-*.ts`, `packages/sidecar/src/connector-uplink/` |
 | OS-supervised plane (sidecar, which also serves the web, tunnel, connector, optional notify and relay) | LIVE | `packages/host-service/src/plane-services.ts`, `service.ts` and its launchd, Windows task and systemd modules |
 | Claude Code and Codex model gateway through the host relay | LIVE, optional | `packages/model-relay`, `packages/cli/src/model-gateway-*.ts` |
-| Gemini gateway for Gemini agents and small apps | LIVE, optional, opt-in | `packages/cli/src/cliproxy-*.ts`; named in `--model-gateway-kinds` (`packages/cli/src/gateway-kind-selection.ts`) |
+| Gemini gateway for Gemini agents and small apps | LIVE, optional, on in a new setup | `packages/cli/src/cliproxy-*.ts`; named in `--model-gateway-kinds` (`packages/cli/src/gateway-kind-selection.ts`) |
 | Backup | LIVE | `packages/cli/src/backup/` |
 | Webhook notifications | LIVE, optional | `packages/notify`, run as a host service by `packages/cli/src/host-install-services.ts` (`notificationHostService`) and `packages/host-service/src/plane-services.ts` |
 | Nightly-only tests run on a PR that touches them | LIVE | `scripts/ci-package-selection.mts` (`nightly_touched`) |

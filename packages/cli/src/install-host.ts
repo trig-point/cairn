@@ -223,7 +223,7 @@ async function selectHostGatewayKinds(request: HostInstallRequest, paths: HostPa
     const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? MODEL_BALANCER_IDS, request.modelGatewayKinds);
     // The kinds in the flag, not the recorded ones: --overwrite alone deletes nothing.
     const removeGemini = request.overwrite && request.modelGatewayKinds?.includes("gemini") === false;
-    return { request: { ...request, modelGatewayKinds: kinds, removeGemini } };
+    return { request: { ...request, modelGatewayKinds: kinds, gatewayKindsNamed: request.modelGatewayKinds !== undefined, removeGemini } };
   } catch (error) {
     return { status: "refused", reason: error instanceof Error ? error.message : "Gateway agent kinds were not selected." };
   }
