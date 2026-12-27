@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ReviewHistoryError } from "./history-path.ts";
 import { verifyRevisionFiveDdl } from "./revision-five-ddl.ts";
+import { REVIEW_HISTORY_REVISION } from "./schema.ts";
 
 // The retained schema has both freshly created and migrated tables. Keep the accepted variants tied to their DDL.
 const definitions = new Map<string, string[]>([
@@ -29,7 +30,7 @@ const definitions = new Map<string, string[]>([
 ]);
 
 export function verifyJudgeSchema(database: DatabaseSync): void {
-  if (database.prepare("SELECT value FROM main.store_meta WHERE key = 'schema_revision'").get()?.value === "5") {
+  if (database.prepare("SELECT value FROM main.store_meta WHERE key = 'schema_revision'").get()?.value === REVIEW_HISTORY_REVISION) {
     verifyRevisionFiveDdl(database);
     return;
   }
