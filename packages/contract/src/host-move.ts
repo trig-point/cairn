@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ConfigEnvironment } from "./config.ts";
@@ -41,6 +42,9 @@ export const saveMoveYes = (yes: MoveYes, environment: ConfigEnvironment = proce
   save(HOST_MOVE_YES_FILE_NAME, moveYesSchema, yes, environment);
 export const readMoveYes = (environment: ConfigEnvironment = process.env): Promise<MoveYes | undefined> =>
   readHostFile(pathOf(HOST_MOVE_YES_FILE_NAME, environment), moveYesSchema);
+
+export const removeHostMove = (environment: ConfigEnvironment = process.env): Promise<void> => rm(pathOf(HOST_MOVE_FILE_NAME, environment), { force: true });
+export const removeMoveYes = (environment: ConfigEnvironment = process.env): Promise<void> => rm(pathOf(HOST_MOVE_YES_FILE_NAME, environment), { force: true });
 
 /** What a yes is bound to. Busy and unsaved files change every few seconds on a full fleet, so with them no yes would ever count. */
 export function movePlanDigest(plan: MovePlan): string {

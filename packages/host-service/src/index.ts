@@ -23,7 +23,7 @@ export type {
   VerifiedAntigravityPaths,
 } from "./service.ts";
 export { roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
-export { waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
+export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";
 export { AGY_ACP_FOLDER_NAME, AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, agyAcpFolder, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";

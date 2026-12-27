@@ -1,17 +1,18 @@
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
+import type { MovePlan } from "@cairn/contract/host-move-view";
+import type { MoveEntry } from "./move-record.ts";
 import type { ProgramStep } from "./program-run.ts";
 
-/** A plan and a yes hold this long, by the host's clock. */
-const VALID_MILLISECONDS = 10 * 60_000;
 /** A new plan is made this long before the shown one is over, so there is always one on the screen that counts. */
 const RENEW_BEFORE_MILLISECONDS = 60_000;
-const CHECK_EVERY_MILLISECONDS = 10_000;
 const LOOK_EVERY_MILLISECONDS = 1_000;
 
 export type ShownPlan<Plan> = Readonly<{
   plan: Plan;
   /** When the plan was last checked and still held. A yes counts only while this is recent. */
   seenAt: string;
-  lastRefusal?: string;
+  lastRefusal?: string | undefined;
 }>;
 
 /** Where the plan and the yes are kept, and how a plan is made. The kind of move decides what stands in a plan. */
@@ -42,7 +43,7 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   let isGiven = false;
   const at = () => new Date(clock.now()).toISOString();
   /** A time ahead of this clock counts as over too: the clock was set back, so its age is unknown. */
-  const isOver = (time: string, limit = VALID_MILLISECONDS) => { const age = clock.now() - Date.parse(time); return !(age >= 0 && age <= limit); };
+  const isOver = (time: string, limit = MOVE_PLAN_VALID_MILLISECONDS) => { const age = clock.now() - Date.parse(time); return !(age >= 0 && age <= limit); };
 
   /** The one place that asks whether the role may move: for a plan, while waiting, and once more after the yes. */
   async function check(): Promise<Plan> {
@@ -53,7 +54,7 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
 
   /** The plan to show after a check: the shown one while it holds, else the new one. */
   function afterCheck(shown: ShownPlan<Plan>, current: Plan): ShownPlan<Plan> {
-    const kept = isOver(shown.plan.madeAt, VALID_MILLISECONDS - RENEW_BEFORE_MILLISECONDS) ? undefined : port.keep(shown.plan, current);
+    const kept = isOver(shown.plan.madeAt, MOVE_PLAN_VALID_MILLISECONDS - RENEW_BEFORE_MILLISECONDS) ? undefined : port.keep(shown.plan, current);
     return kept === undefined ? { plan: current, seenAt: at() } : { ...shown, plan: kept, seenAt: at() };
   }
 
@@ -86,7 +87,7 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
           shown = refused;
           await port.saveShown(shown);
           await port.removeYes();
-        } else if (checkedAt === undefined || clock.now() - checkedAt >= CHECK_EVERY_MILLISECONDS) {
+        } else if (checkedAt === undefined || clock.now() - checkedAt >= MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS) {
           checkedAt = clock.now();
           try {
             shown = afterCheck(shown, await check());
@@ -101,4 +102,31 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
       await port.removeShown();
     },
   };
+}
+
+/** The plan and the yes in the host's files, where the web app shows the one and saves the other. */
+export function hostYesPort({ refusal, draft, environment }: Readonly<{ environment: ConfigEnvironment }> & Pick<YesPort<MovePlan, MoveYes>, "refusal" | "draft">): YesPort<MovePlan, MoveYes> {
+  return {
+    refusal,
+    draft,
+    keep(shown, current) {
+      const { madeAt, copyCheckedAt, away: { measuredAt } } = shown;
+      const kept = { ...current, madeAt, copyCheckedAt, away: { ...current.away, measuredAt } };
+      return movePlanDigest(kept) === movePlanDigest(shown) ? kept : undefined;
+    },
+    digest: movePlanDigest,
+    readShown: () => readHostMove(environment),
+    saveShown: (shown) => writeHostMove(shown, environment),
+    readYes: () => readMoveYes(environment),
+    removeYes: () => removeMoveYes(environment),
+    removeShown: () => removeHostMove(environment),
+  };
+}
+
+/** The entry of the move that was agreed to. Both files stay until the move is over, so it is the same after a break. */
+export async function agreedEntry(number: number, environment: ConfigEnvironment): Promise<MoveEntry> {
+  const [shown, yes] = await Promise.all([readHostMove(environment), readMoveYes(environment)]);
+  if (shown === undefined || yes?.digest !== movePlanDigest(shown.plan)) throw new Error("There is no yes for this plan.");
+  const { role, from, to } = shown.plan;
+  return { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
 }

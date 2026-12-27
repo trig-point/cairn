@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { movePlanDigest, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
+import type { MovePlan } from "@cairn/contract/host-move-view";
 import type { ProgramStep } from "../src/program-run.ts";
-import { waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
+import { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
 
 type Plan = Readonly<{ madeAt: string; copyCheckedAt: string; to: string; busy: number }>;
 type Yes = Readonly<{ digest: string; at: string }>;
@@ -105,4 +110,55 @@ void test("a plan that can't be checked is not seen again, and a role that may n
   refused.state.refusal = "A member knows a newer host.";
   await assert.rejects(refused.step.run(), { message: "A member knows a newer host." });
   assert.equal(refused.state.shown, undefined);
+});
+
+const REAL_PLAN: Omit<MovePlan, "madeAt" | "copyCheckedAt"> = {
+  role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The model gateways"],
+  away: { minutes: 5, measuredAt: iso(START) }, modelCalls: "stop", leftovers: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false,
+  agents: [{ name: "lane", machine: "old", kind: "lane", ends: true, busy: false, unsavedFiles: 0 }],
+};
+
+/** The step on the host's real files; `each` runs at every look and gets the changes the next plan shows. */
+async function realHost(context: TestContext, each: (seconds: number, change: { plan: Partial<MovePlan> }, environment: { HOME: string }) => Promise<void>) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-yes-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const change: { plan: Partial<MovePlan> } = { plan: {} };
+  let now = START;
+  const port = hostYesPort({ environment, refusal: () => Promise.resolve(undefined),
+    draft: (madeAt) => Promise.resolve({ ...REAL_PLAN, away: { minutes: 5, measuredAt: madeAt }, ...change.plan, madeAt, copyCheckedAt: madeAt }) });
+  const step = waitForYesStep(port, () => undefined, { now: () => now, wait: async (milliseconds) => {
+    now += milliseconds;
+    assert.ok(now < START + 60 * MINUTE, "waited an hour");
+    await each((now - START) / 1_000, change, environment);
+  } });
+  const sayYes = async () => { await saveMoveYes({ digest: movePlanDigest((await readHostMove(environment))!.plan), by: "operator", how: "button", at: iso(now) }, environment); };
+  return { step, environment, sayYes };
+}
+
+void test("on the host's files, busy agents and new measuring times keep the plan, anything else makes a new one, and the entry comes from the plan and its yes", async (context) => {
+  const digests: string[] = [];
+  const { step, environment, sayYes } = await realHost(context, async (seconds, change, files) => {
+    const { plan } = (await readHostMove(files))!;
+    if (seconds === 5) change.plan = { agents: [{ ...REAL_PLAN.agents[0]!, busy: true, unsavedFiles: 4 }] };
+    if (seconds === 15) change.plan = { ...change.plan, leftovers: ["An old copy"] };
+    if ([5, 15, 25].includes(seconds)) digests.push(movePlanDigest(plan));
+    if (seconds === 15) assert.deepEqual([plan.agents[0]?.busy, plan.madeAt, plan.away.measuredAt], [true, iso(START), iso(START)]);
+    if (seconds === 25) { assert.equal(plan.madeAt, iso(START + 20_000)); await sayYes(); }
+  });
+  await assert.rejects(agreedEntry(7, environment), { message: "There is no yes for this plan." });
+  await step.run();
+  assert.equal(digests[0], digests[1]);
+  assert.notEqual(digests[1], digests[2]);
+  assert.deepEqual(await agreedEntry(7, environment), { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: iso(START + 25_000), by: "operator", how: "button" });
+  await step.undo();
+  assert.deepEqual([await readHostMove(environment), await readMoveYes(environment)], [undefined, undefined]);
+  await step.undo();
+});
+
+void test("on the host's files, a yes for a plan that is no longer shown makes no entry", async (context) => {
+  const { step, environment, sayYes } = await realHost(context, async (seconds) => { if (seconds === 5) await sayYes(); });
+  await step.run();
+  await saveMoveYes({ digest: "0".repeat(64), by: "operator", how: "button", at: iso(START) }, environment);
+  await assert.rejects(agreedEntry(7, environment), { message: "There is no yes for this plan." });
 });
