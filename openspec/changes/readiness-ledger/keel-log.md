@@ -11,3 +11,9 @@
 - 2026-12-27 | 1.4 | removed | operator | He wants no record of each finding's repair in the review store; one receipt for the commit is enough.
 - 2026-12-27 | 1.5 | dependency | operator | It needed 1.4, which is gone, and his answer, which came: one model reads a repair.
 - 2026-12-27 | 4.1 | dependency | operator | It needed 1.4, which is gone, and his answer about repairs, which came.
+- 2026-12-27 | 8.6 | added | operator | He allowed reviews by one company only if Cairn tells the person plainly that this is a reduced setup.
+- 2026-12-27 | 4.6 | added | split | Lifting a stop on the board is a right with its own record, so it left 4.3.
+- 2026-12-27 | 4.7 | added | split | The board's own step to merge follows another rule today; replacing it left 4.3.
+- 2026-12-27 | 4.3 | dependency | operator | It shows the notice of 8.6.
+- 2026-12-27 | 5.4 | dependency | split | It needed all of 4.3, which is now 4.3, 4.6 and 4.7.
+- 2026-12-27 | 6.2 | dependency | split | It needs the button of 4.6, which was part of 4.3.
