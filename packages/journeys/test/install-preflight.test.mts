@@ -136,9 +136,9 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
     };
     const installedCodex = join(home, "codex.cmd");
     childProcess.execFile = (program, args, _options, callback) => {
-      if (/powershell\.exe$/iu.test(program)) {
-        const found = existsSync(installedCodex) ? "C:\\guest\\npm\\codex.cmd" : null;
-        queueMicrotask(() => callback(null, "cairn-task-result:" + JSON.stringify({ status: "resolved", path: "C:\\guest\\npm", source: found }), ""));
+      if (program.toLowerCase().endsWith("powershell.exe")) {
+        const found = existsSync(installedCodex) ? "C:\\\\guest\\\\npm\\\\codex.cmd" : null;
+        queueMicrotask(() => callback(null, "cairn-task-result:" + JSON.stringify({ status: "resolved", path: "C:\\\\guest\\\\npm", source: found }), ""));
         return new EventEmitter();
       }
       if (program !== "cmd.exe" || args.join(" ") !== "/d /c claude auth status --json") throw new Error("Unexpected fixture command");
