@@ -1177,6 +1177,8 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "terminal.close" },
       requestId: requestIdField,
       id: terminalIdField,
+      // The operator's answer to the refusal of a close that would end a going update.
+      stopUpdate: { kind: "literal", value: true, optional: true },
     },
   },
   "terminal.list.subscribe": {

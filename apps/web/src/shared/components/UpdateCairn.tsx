@@ -89,16 +89,18 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
   const going = outcome === "unfinished" || outcome === "waiting";
+  const goingRunId = going ? run?.id : undefined;
+  // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
   useEffect(() => {
-    if (going && run !== undefined && seen !== run.id) see(run.nodeId, run.id);
-  }, [going, run, see, seen]);
+    if (goingRunId !== undefined && machine.machine !== undefined) see(machine.machine, goingRunId);
+  }, [goingRunId, machine.machine, see]);
   // A refused machine sends no report, so its waiting run gives way to the command.
   const updating = machine.updateBlocked === "updating" || outcome === "unfinished"
     || (outcome === "waiting" && machine.unavailable !== "version-mismatch");
   if (updating) {
     return (
       <span className="inline-flex flex-wrap items-center gap-2">
-        <span role="status">Updating</span>
+        <span role="status">{view?.problem ?? "Updating"}</span>
         {outcome === "unfinished" && run?.terminalId !== undefined && run.state !== "opening" ? <UpdateTerminalLink terminalId={run.terminalId} /> : null}
       </span>
     );

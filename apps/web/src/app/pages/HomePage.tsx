@@ -177,7 +177,7 @@ export function HomePage(): React.JSX.Element {
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}
-          notices={notices}
+          notices={<>{notices}<MachineUpdateLines feeds={snapshot.feeds} /></>}
           empty={<CenterEmpty feeds={snapshot.feeds} />}
           renderNewLane={(orchestrator) => (
             <Link

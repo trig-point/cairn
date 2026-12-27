@@ -107,7 +107,7 @@ void test("each state of an update reads in a few words, and an unusable folder 
   ];
   for (const [name, run, line, reason] of lines) assert.deepEqual([updateLine(run), updateReason(run, true)], [line, reason], name);
   assert.equal(updateReason(ran("not-started", { note: "Folder is invalid" }), false), undefined, "no command to copy");
-  assert.equal(updateReason(ran("exited", { exitCode: 7, reportedBuild: WANTED }), true), "Machine is on the new build", "installed by hand");
+  assert.equal(updateLine(ran("exited", { exitCode: 7, reportedBuild: WANTED })), "Updated", "installed by hand");
 });
 
 void test("the host's command and block decide an offer, and a going update takes it away", () => {
@@ -147,10 +147,30 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
 
 const SEEN_KEY = "cairn.machine-updates-seen";
 
-/** `saved` is what an earlier load of the same browser left in storage. */
-async function withFleet(body: (page: Page) => Promise<void>, saved?: string, snapshot = fleet()): Promise<void> {
-  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/settings", asks: 0, snapshot,
-    ...(saved === undefined ? {} : { prepare: async (context) => { await context.addInitScript(([key, value]) => localStorage.setItem(key!, value!), [SEEN_KEY, saved]); } }) });
+type Load = Readonly<{ saved?: string; readOnly?: true; snapshot?: FleetSnapshot; route?: string; width?: number }>;
+/** `saved` is what an earlier load of the same browser left in storage; `readOnly` storage counts and refuses writes. */
+/** The same fleet with nothing behind, so only the update itself keeps a machine's line. */
+function notBehind(): FleetSnapshot {
+  const snapshot = fleet();
+  const current = { state: "current" } as const;
+  return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.harness === undefined ? feed
+    : { ...feed, harness: { ...feed.harness, drift: { ...feed.harness.drift, cairn: current } } }) };
+}
+
+async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
+  const page = await openDashboardPage(browser, { width, height: 800 }, { route, asks: 0, snapshot,
+    ...(saved === undefined ? {} : { prepare: async (context) => {
+      await context.addInitScript(([key, value, refuses]) => {
+        localStorage.setItem(key!, value!);
+        if (refuses === undefined) return;
+        const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
+        Storage.prototype.setItem = function (name: string, text: string): void {
+          if (name !== key) return write.call(this, name, text);
+          document.documentElement.dataset.refusedWrites = String(Number(document.documentElement.dataset.refusedWrites ?? 0) + 1);
+          throw new Error("Storage is full");
+        };
+      }, [SEEN_KEY, saved, readOnly === true ? "yes" : undefined]);
+    } }) });
   try {
     await body(page);
   } finally {
@@ -233,5 +253,54 @@ void test("Updated survives a reload in the browser that saw the update going", 
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED }));
     await line(page).getByText("Updated").waitFor();
     assert.equal(await line(page).getByRole("button").count(), 0);
-  }, saved, reloaded);
+  }, { saved, snapshot: reloaded });
 });
+
+/** How many update lines the home page lists at this width, once the first one reads Updating. */
+async function homeLines(width: number): Promise<number> {
+  let lines = 0;
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    const list = page.getByRole("list", { name: "Machine updates" });
+    await list.getByText("Updating").waitFor();
+    lines = await list.getByRole("listitem").count();
+  }, { route: "/", width });
+  return lines;
+}
+
+void test("the home page shows each update's line on a desktop and on a phone", async () => {
+  assert.deepEqual([await homeLines(1280), await homeLines(390)], [1, 1]);
+});
+
+void test("a machine that is not behind keeps its line while it updates, and a list that cannot be read says so there", () =>
+  withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await page.evaluate(() => window.storyAsks!.reconnectUpdates());
+    const { requestId } = (await sentFrames(page, "machine.update.subscribe")).at(-1)!;
+    await receive(page, { type: "error", requestId, code: "internal", message: "Machine updates unavailable" });
+    await line(page).getByText("Machine updates unavailable").waitFor();
+    assert.equal(await line(page).getByText("Updating").count(), 0);
+  }, { snapshot: notBehind() }));
+
+void test("a host that stops saying updating gives the Update button back", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    await push(page, { updateBlocked: "updating" });
+    await line(page).getByText("Updating").waitFor();
+    await push(page, {});
+    await line(page).getByRole("button", { name: "Update", exact: true }).waitFor();
+    assert.equal(await line(page).getByText("Updating").count(), 0);
+  }));
+
+void test("two updates at once in a browser that cannot save settle their marks", () =>
+  withFleet(async (page) => {
+    // One after the other: marks written in the same render cannot chase each other.
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, ran("running"), ran("running", { id: SECOND, nodeId: OTHER }));
+    await page.locator('footer[aria-label="Machine feeds"] .fleet-rail__foot-line').filter({ hasText: OTHER }).getByText("Updating").waitFor();
+    const writes = Number(await page.evaluate(() => document.documentElement.dataset.refusedWrites));
+    // Each place that shows a line marks its run once. Marks that undo each other never stop.
+    assert.ok(writes >= 2 && writes < 10, `refused writes: ${String(writes)}`);
+  }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true }));

@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -2397,7 +2397,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
   let exitCode: number | undefined;
-  const dial = async (release: string, generation: number) => {
+  const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
@@ -2417,7 +2417,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
       member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
     });
     member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
-      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true }));
+      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
     member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     return member;
   };
@@ -2438,7 +2438,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await click(failedRun);
   await waitFor(() => status()?.updateBlocked === "updating", "the machine reads as updating");
   operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "early-close", id: run()!.terminalId }));
-  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early-close" && message.message === "Update is running"),
+  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early-close" && message.message === UPDATE_RUNNING_CLOSE),
     "a close refused while the update goes");
   const typed = sent.filter((request) => request.action === "terminal.run").map(({ payload }) => payload);
   assert.deepEqual(typed.map(({ folder, command }) => ({ folder, command })), [{ folder: "/machine-root", command: updateCommand }]);
@@ -2456,7 +2456,11 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   assert.equal(machineUpdateOutcome(run()!), "waiting");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
   old.terminate();
-  await dial(build, 9);
+  const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+  // What the hello says about the password has to reach the page's status.
+  updated.terminate();
+  await dial(oldBuild, 8, { os: "darwin", updateNeedsPassword: true });
+  await waitFor(() => status()?.updateBlocked === "mac-password", "a Mac that needs its password reads as such");
 });

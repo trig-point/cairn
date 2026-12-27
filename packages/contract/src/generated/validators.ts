@@ -90,6 +90,7 @@ export const terminalCloseSchema = zod.object({
   "type": zod.literal("terminal.close"),
   "requestId": zod.string().min(1),
   "id": zod.string().regex(new RegExp("^[A-Za-z0-9-]{1,64}$", "u")),
+  "stopUpdate": zod.literal(true).optional(),
 }).strip();
 export const terminalListSubscribeSchema = zod.object({
   "type": zod.literal("terminal.list.subscribe"),

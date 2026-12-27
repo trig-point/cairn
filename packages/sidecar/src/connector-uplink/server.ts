@@ -313,6 +313,9 @@ type MachineConnection = Readonly<{
   send(frame: SidecarToConnectorFrame): void;
 }>;
 
+const passwordNeed = ({ updateNeedsPassword }: Readonly<{ updateNeedsPassword?: true }>): Readonly<{ updateNeedsPassword?: true }> =>
+  updateNeedsPassword === true ? { updateNeedsPassword } : {};
+
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
@@ -1620,7 +1623,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, ...passwordNeed(frame) };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -2264,7 +2267,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build });
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, ...passwordNeed(connector) });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });

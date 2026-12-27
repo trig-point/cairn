@@ -15,8 +15,6 @@ export function updateLine(run: MachineUpdateRun): string {
 
 /** The host's reason for a run that failed. A machine with no folder for terminals can still be updated by hand. */
 export function updateReason(run: MachineUpdateRun, hasCommand: boolean): string | undefined {
-  // As after an install by hand.
-  if (machineUpdateOutcome(run) === "failed" && run.reportedBuild === run.wantedBuild) return "Machine is on the new build";
   if (run.note !== "Folder is invalid") return run.note;
   return hasCommand ? "Copy the command and run it on that machine" : undefined;
 }

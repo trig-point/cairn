@@ -270,11 +270,13 @@ The page offers an update only for a machine whose status has `updateCommand`, a
 machine's run is going or `updateBlocked` is `updating`. A connected machine that can run a command in a terminal and has no
 `updateBlocked` gets the click, and any other the same command to copy; `mac-password` also shows that reason. How a run
 stands is shown on the machine's own lines, not in a page-wide row: `Updating` with a link to its terminal, `Updated` in a
-browser that saw it going, or why it failed. Its terminal is an ordinary listed terminal named `Cairn update`, and the host
-refuses `terminal.close` for it while the run is going. A run that ended without an exit code says so and offers the update again. Every page,
-except a phone's full-screen ones, shows each going or failed run, whatever the machine now reports.
-A page never hides a going run. It hides any other for good once the operator dismissed it in that
-browser, but shows a run again that was dismissed while it waited for a report and then failed.
+browser that saw it going, or why it failed. A run whose machine reports the wanted build counts as updated. When the list
+cannot be read, its error stands where `Updating` did. The home page shows the same lines at every width.
+
+The update's terminal is an ordinary listed terminal named `Cairn update`. While its run is going the host refuses
+`terminal.close` for it with `Update is running. Stop it?`, and the page then offers `Stop update`, which sends the close with
+`stopUpdate: true`. That close ends the run at once, also when the machine cannot be reached; the host keeps trying to close
+the terminal. A close without the field stays refused. A run that ended without an exit code says so and offers the update again.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and

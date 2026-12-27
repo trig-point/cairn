@@ -1966,6 +1966,7 @@ export type ConnectorHelloFrame = Readonly<{
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
   directWriteReceipts?: true;
   bulkMoveHold?: string | null;
+  updateNeedsPassword?: true;
   type: "connector.hello";
   machineName?: string;
   machineNameIsDefault?: true;

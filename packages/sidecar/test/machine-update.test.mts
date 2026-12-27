@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { serverMessageSchema } from "@cairn/contract";
+import { serverMessageSchema, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { createMachineUpdates } from "../src/machine-update.ts";
@@ -65,7 +65,8 @@ function world(context: TestContext) {
     connect();
     const terminal = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, inputDeadlineMs: () => 20,
       fenceTimer: () => () => undefined, nowMs: () => 0, monotonicNow: () => 0,
-      closeRefusal: (id) => updates.isGoing(id) ? { code: "validation-failed", message: "Update is running" } : undefined,
+      closeRefusal: (id) => updates.isGoing(id) ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
+      stopUpdate: (id) => updates.stop(id),
       resolveFolder: (_node, path) => Promise.resolve(path === "." ? { absolutePath: "/machine-root" } : { reason: "invalid" }) });
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Set<() => void>();
@@ -225,14 +226,13 @@ void test("CAI-7075: after a lost reply the start marker lets the operator answe
   assert.deepEqual([(await sidecar.state())!.state, (await sidecar.type()).type], ["running", "terminal.keys.accepted"]);
 });
 
-void test("CAI-7075: a failure that comes after the new build reported stays, and a click that saw it starts again", async (context) => {
+void test("CAI-7075: a failure stays until the machine reports the new build, and a click that saw it starts again", async (context) => {
   const state = await clicked(context);
   const { sidecar, runId } = state;
-  sidecar.updates.reported(NODE, "new");
   state.ends(4);
   await sidecar.tick();
   const run = (await sidecar.state())!;
-  assert.deepEqual([run.state, run.exitCode, run.reportedBuild, sidecar.updates.lastUpdateFailed(NODE)], ["exited", 4, "new", true]);
+  assert.deepEqual([run.state, run.exitCode, sidecar.updates.lastUpdateFailed(NODE)], ["exited", 4, true]);
   assert.deepEqual((await sidecar.output()).result, { kind: "output", nodeId: NODE, runId, output: "SECRET-OUTPUT" });
   assert.equal((await sidecar.click(randomUUID())).result!.run!.id, runId, "a click that did not see the end");
   state.opens(refused("busy"));
@@ -243,13 +243,15 @@ void test("CAI-7075: a failure that comes after the new build reported stays, an
   const again = (await sidecar.state())!;
   assert.deepEqual([again.id, again.state, again.note, again.reportedBuild], [second, "not-started", "The shell was busy", undefined]);
   assert.equal(sidecar.updates.lastUpdateFailed(NODE), true);
+  sidecar.updates.reported(NODE, "new");
+  assert.equal(sidecar.updates.lastUpdateFailed(NODE), false, "installed all the same");
 });
 
 void test("CAI-7312: no close ends a going update, and the machine stays held until its report", async (context) => {
   const state = await clicked(context);
   const { sidecar, runId } = state;
   const { terminalId } = (await sidecar.state())!;
-  assert.equal((await sidecar.call({ type: "terminal.close", id: terminalId })).message, "Update is running");
+  assert.equal((await sidecar.call({ type: "terminal.close", id: terminalId })).message, UPDATE_RUNNING_CLOSE);
   assert.deepEqual([state.count("terminal.close"), sidecar.updates.updateBlocked(NODE)], [0, "updating"]);
   state.ends(0);
   await sidecar.tick();
@@ -258,6 +260,27 @@ void test("CAI-7312: no close ends a going update, and the machine stays held un
   assert.equal(state.count("terminal.open"), 1);
   sidecar.updates.reported(NODE, "new");
   assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
+});
+
+void test("CAI-7312: the operator can always stop a stuck update, and only with the word to stop it", async (context) => {
+  for (const [name, line, then] of [["Ctrl-C ended the whole line", sentLine, "stays"], ["the send got no answer", lost, "stays"],
+    ["the host restarted", lost, "restarts"], ["the machine is away", sentLine, "leaves"]] as const) {
+    const state = await clicked(context, line);
+    let { sidecar } = state;
+    if (then === "restarts") {
+      sidecar.stop();
+      sidecar = state.start();
+      sidecar.updates.resume();
+    }
+    const { terminalId } = (await sidecar.state())!;
+    assert.equal((await sidecar.call({ type: "terminal.close", id: terminalId })).message, UPDATE_RUNNING_CLOSE, name);
+    if (then === "leaves") sidecar.away();
+    state.answer("terminal.close", ok({ alreadyGone: false }));
+    state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+    const reply = await sidecar.call({ type: "terminal.close", id: terminalId, stopUpdate: true });
+    assert.equal(reply.type, then === "leaves" ? "error" : "terminal.closed", name);
+    assert.deepEqual([(await sidecar.state())!.state, sidecar.updates.updateBlocked(NODE)], ["ended", undefined], name);
+  }
 });
 
 void test("CAI-7312: a Mac with system services has no Update, and a click sent anyway is refused", async (context) => {

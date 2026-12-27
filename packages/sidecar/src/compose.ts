@@ -67,7 +67,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -1789,7 +1789,8 @@ async function composeStartedSidecar(
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
     // The runner's own close does not pass here.
     closeRefusal: id => machineUpdates.current?.isGoing(id) === true
-      ? { code: "validation-failed", message: "Update is running" } : undefined,
+      ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
+    stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;

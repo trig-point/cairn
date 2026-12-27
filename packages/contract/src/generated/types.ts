@@ -92,6 +92,7 @@ export type TerminalCloseMessage = {
   type: "terminal.close";
   requestId: string;
   id: string;
+  stopUpdate?: true | undefined;
 };
 
 export type TerminalListSubscribeMessage = {

@@ -295,6 +295,11 @@ export function createCommandRuns<Run extends CommandRun>(options: CommandRunOpt
       return state === "opening" || state === "sending";
     },
     mayClose: (terminalId: string): boolean => runOf(terminalId)?.close === "due",
+    /** The operator's own end of a run: it is over at once, and the close is tried until the terminal is gone. */
+    stop(terminalId: string): void {
+      const run = runOf(terminalId);
+      if (run !== undefined && !runEnded(run) && change(run, { state: "ended", close: "due" }) !== undefined) later(terminalId, WATCH_MS);
+    },
     /** Picks up what a stopped sidecar left. Nothing here types. */
     resume(): void {
       // The sidecar starts even when its ask database cannot be opened.
