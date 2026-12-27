@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -7,6 +7,7 @@ import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } 
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
+import { machineRoleSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
@@ -14,10 +15,9 @@ export const HOST_FAULT_FILE_NAME = "host-fault.json";
 const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
 const machineSchema = z.string().min(1);
-const numberSchema = z.int().positive();
 const entrySchema = z.strictObject({
-  role: z.enum(["host", "gateways"]),
-  number: numberSchema,
+  role: machineRoleSchema,
+  number: recordNumberSchema,
   machine: machineSchema,
   previousMachine: machineSchema.nullable(),
   at: z.iso.datetime(),
@@ -31,7 +31,7 @@ const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(en
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
     return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
   }), "each role's numbers rise, and only its last entry may be open");
-const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: numberSchema, at: z.iso.datetime() });
+const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: recordNumberSchema, at: z.iso.datetime() });
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;
 type HostRecord = z.infer<typeof recordSchema>;
@@ -57,6 +57,14 @@ export class UnreadableHostFile extends Error {
     super(`Can't read ${path}: ${reason}`, { cause });
     this.path = path;
     this.reason = reason;
+  }
+}
+
+/** Whether the file was there. */
+export async function removeHostFile(path: string): Promise<boolean> {
+  try { await rm(path); return true; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
   }
 }
 
@@ -113,6 +121,15 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
   }
 }
 
+export type AnnouncedRole = RoleNumber & Readonly<{ machine: string }>;
+
+/** The machine to announce for a role: the newest yes whose move started. Undefined when the record names none. */
+export async function readAnnouncedRole(role: RoleNumber["role"], environment: ConfigEnvironment = process.env): Promise<AnnouncedRole | undefined> {
+  const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
+  const newest = record?.entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"));
+  return newest === undefined ? undefined : { role, number: newest.number, machine: newest.machine };
+}
+
 /** Why this machine may not act as host, in one sentence. */
 export function hostStandingProblem(standing: Exclude<HostStanding, { kind: "host" }>): string {
   switch (standing.kind) {
@@ -154,6 +171,13 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
 }
 
+const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+
+/** The move of either role that is open or started on this machine. A damaged record throws. */
+export async function readRunningMove(environment: ConfigEnvironment = process.env): Promise<HostRecordEntry | undefined> {
+  return runningMove((await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? []);
+}
+
 export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>
   & Readonly<{ previousMachine: string; how: "button" | "terminal" }>;
 
@@ -167,7 +191,7 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
   const record = await readHostFile(recordPath, recordSchema);
   const entries = record?.entries ?? [];
   const last = entries.findLast(({ role }) => role === move.role)?.number ?? 0;
-  const running = entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+  const running = runningMove(entries);
   const recorded = move.number === undefined ? running : entries.find(({ role, number }) => role === move.role && number === move.number);
   if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) {
     // The earlier write may have ended "unconfirmed".

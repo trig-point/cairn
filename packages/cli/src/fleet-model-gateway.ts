@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DEFAULT_MODEL_BALANCER_IDS, type ModelBalancerId, type CairnConfigInput } from "@cairn/contract/config";
 import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, DEFAULT_GATEWAY_CLIENT_PORTS, DEFAULT_MODEL_RELAY_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
-import { fleetGatewayCaPath, validatedGatewayCa, type FleetModelGatewayMode } from "@cairn/sidecar/registry-install";
+import { compareRoleNumber, type RoleNumber } from "@cairn/contract/fleet";
+import { fleetGatewayCaPath, knownGateways, validatedGatewayCa, type FleetModeReading, type FleetModeRecord, type FleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import type { GatewayClientPorts } from "./install-shared-types.ts";
 import type { FleetModelGateway } from "./admission-probe.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
@@ -35,7 +36,7 @@ export type HostFleetGateway =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; gatewayNodeId: string; relayHostname: string }>;
 
-export type HostFleetGatewayRequest = Readonly<{ modelGatewayMachine?: string; relayHostname?: string; overwrite: boolean }>;
+export type HostFleetGatewayRequest = Readonly<{ modelGatewayMachine?: string; relayHostname?: string; overwrite: boolean; gatewayKindsNamed?: boolean }>;
 
 /**
  * The fleet choice for this host run. Without the gateway flags a rerun keeps what was recorded.
@@ -67,10 +68,10 @@ export function planHostFleetGateway(request: HostFleetGatewayRequest, existing:
   return asked;
 }
 
-/** A recorded gateway whose relay never reached the config: only the full flags with --overwrite finish it. */
+/** A recorded gateway whose relay never reached the config, so no saved kinds: only the full flags with --overwrite finish it. */
 function completeConversion(request: HostFleetGatewayRequest, problems: string[]): HostFleetGateway | undefined {
-  if (request.modelGatewayMachine === undefined || request.relayHostname === undefined || !request.overwrite) {
-    problems.push("model-gateway-config-missing: the recorded gateway fleet has no relay in the config; rerun with --model-gateway-machine, --relay-hostname and --overwrite");
+  if (request.modelGatewayMachine === undefined || request.relayHostname === undefined || !request.overwrite || request.gatewayKindsNamed !== true) {
+    problems.push("model-gateway-config-missing: the recorded gateway fleet has no relay in the config; rerun `cairn install --role host` with --model-gateway-machine, --relay-hostname, --model-gateway-kinds and --overwrite");
     return undefined;
   }
   return { mode: "gateway", gatewayNodeId: request.modelGatewayMachine, relayHostname: request.relayHostname };
@@ -132,8 +133,31 @@ export type MemberGatewayDecision =
   /** The host predates the choice; the member keeps today's configuration. */
   | Readonly<{ kind: "keep" }>
   | Readonly<{ kind: "own-logins" }>
-  | Readonly<{ kind: "gateway-machine"; relayUrl: string; balancers: readonly ModelBalancerId[] }>
-  | Readonly<{ kind: "client"; relayUrl: string; gatewayNodeId: string; balancers: readonly ModelBalancerId[]; claudeCa?: string }>;
+  | Readonly<{ kind: "gateway-machine"; relayUrl: string; balancers: readonly ModelBalancerId[]; recorded?: RoleNumber }>
+  | Readonly<{ kind: "client"; relayUrl: string; gatewayNodeId: string; balancers: readonly ModelBalancerId[]; claudeCa?: string; recorded?: RoleNumber }>;
+
+/** Why a member must not take this host's choice: the member already took a newer yes, or the same one for another machine. */
+export function staleGatewayProblem(fleet: FleetModelGateway | undefined, record: FleetModeReading): string | undefined {
+  if (fleet?.mode !== "gateway") return undefined;
+  const known = knownGateways(record);
+  const standing = compareRoleNumber(known, { machine: fleet.gatewayNodeId, number: fleet.recorded?.number });
+  if (standing === "older") return `The host's gateway record is older than this machine's (${String(fleet.recorded?.number ?? "no number")}, not ${String(known?.number)}).`;
+  return standing === "same-number" ? `The host names ${fleet.gatewayNodeId} under number ${String(known?.number)}, this machine ${String(known?.machine)}.` : undefined;
+}
+
+/** The decision for a member that keeps `record`: a stale host refuses before anything else is checked. */
+export function decideRecordedGateway(record: FleetModeReading, fleet: FleetModelGateway | undefined, runsBalancers: boolean, nodeId: string): MemberGatewayDecision {
+  const stale = staleGatewayProblem(fleet, record);
+  return stale === undefined ? decideMemberGateway(fleet, runsBalancers, nodeId) : refuse(stale);
+}
+
+/** What the member's fleet mode record says once a decision is applied. */
+export function fleetModeFor(gateway: Extract<MemberGatewayDecision, { kind: "own-logins" | "gateway-machine" | "client" }>, nodeId: string): FleetModeRecord {
+  if (gateway.kind === "own-logins") return { mode: "own-logins" };
+  const gatewayNodeId = gateway.kind === "client" ? gateway.gatewayNodeId : nodeId;
+  return { mode: "gateway", gatewayNodeId, relayUrl: gateway.relayUrl,
+    ...(gateway.recorded === undefined ? {} : { recorded: [{ ...gateway.recorded, machine: gatewayNodeId }] }) };
+}
 
 export function decideMemberGateway(fleet: FleetModelGateway | undefined, runsBalancers: boolean, nodeId: string): MemberGatewayDecision {
   if (fleet === undefined) return runsBalancers ? refuse("The host has not recorded a model gateway choice; rerun without --model-gateway.") : { kind: "keep" };
@@ -141,16 +165,17 @@ export function decideMemberGateway(fleet: FleetModelGateway | undefined, runsBa
   if (fleet.balancersUnavailable) return refuse("Gateway agent kinds are unreadable; rerun the gateway install.");
   const balancers = fleet.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
   if (balancers.length === 0) return refuse(NO_SUPPORTED_BALANCERS);
+  const recorded = fleet.recorded === undefined ? {} : { recorded: fleet.recorded };
   if (fleet.gatewayNodeId === nodeId) {
     if (!runsBalancers) return refuse("This machine is the fleet's gateway machine; rerun with --model-gateway.");
-    return { kind: "gateway-machine", relayUrl: fleet.relayUrl, balancers };
+    return { kind: "gateway-machine", relayUrl: fleet.relayUrl, balancers, ...recorded };
   }
   if (runsBalancers) return refuse(`The fleet's gateway machine is ${fleet.gatewayNodeId}; rerun without --model-gateway.`);
-  if (!balancers.includes("claude")) return { kind: "client", relayUrl: fleet.relayUrl, gatewayNodeId: fleet.gatewayNodeId, balancers };
+  if (!balancers.includes("claude")) return { kind: "client", relayUrl: fleet.relayUrl, gatewayNodeId: fleet.gatewayNodeId, balancers, ...recorded };
   if (fleet.claudeCa === undefined) return refuse(`${fleet.gatewayNodeId} has not reported its gateway certificate yet; rerun once it is connected.`);
   const reading = validatedGatewayCa(fleet.claudeCa);
   if (reading.kind === "refused") return refuse("The host sent an invalid gateway certificate.");
-  return { kind: "client", relayUrl: fleet.relayUrl, gatewayNodeId: fleet.gatewayNodeId, claudeCa: reading.bundle, balancers };
+  return { kind: "client", relayUrl: fleet.relayUrl, gatewayNodeId: fleet.gatewayNodeId, claudeCa: reading.bundle, balancers, ...recorded };
 }
 
 function refuse(reason: string): MemberGatewayDecision {

@@ -24,7 +24,7 @@ A member that runs the gateway asks for no account either. Its setup starts the 
 
 Without a browser for Settings, run `cairn model-gateway login` in a terminal on the gateway machine, host or member. It asks as described below. Docker must be running on the gateway machine, and the machine must stay awake.
 
-`cairn install` asks for no sign-in, on a host or a gateway member. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. Run that command in a terminal on the gateway machine. A gateway that already has accounts keeps them.
+`cairn install` asks for no sign-in, on a host or a gateway member. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. With Gemini beside other kinds, it also prints `Add a Gemini key with: cairn model-gateway login gemini`. Run that command in a terminal on the gateway machine. A gateway that already has accounts keeps them.
 
 - For Claude, TeamClaude starts first and runs without an account. If you decline its sign-in, the command still goes on to Codex. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
@@ -114,11 +114,11 @@ and the gateway member repeats `--model-gateway`.
 | `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
-| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or on a first install the kinds installed on the host. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
+| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or all three on a first install and when an installed host adds its first gateway. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
-| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. |
+| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. Later updates need no password. If one says `Run sudo -v in this terminal, then run the update again.`, do that once. If herdr was installed by an older version, its own next restart with `--restart-herdr` needs `sudo -v` once too. |
 | `--register-claude-corpus` | host | Register the corpus MCP server in Claude Code on an Apple Silicon Mac host. With this flag, use `--claude-executable <absolute path>` if Claude is outside PATH. |
 | `--allow-bypass` or `--no-allow-bypass` | both | Whether agents on this machine may start in bypass. See [Bypass](#bypass). |
 | `--session <name>` | both | Use a different herdr session. Windows accepts only `default`. |
@@ -186,8 +186,8 @@ A host install takes three optional port flags. Leave them out to keep the ports
 
 Ports must be from 1024 to 65535, and no two can be the same. In a gateway fleet they also can't be
 a port the model gateway can hold on this machine, whichever kinds you chose: on the gateway machine,
-the balancer ports 3456 (Claude), 2455 and 1455 (Codex). On a client host, the client ports default
-to 13456 and 12455. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
+the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and, with Gemini, 8317. On a client host, the client
+ports default to 13456, 12455 and 18317. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
 Members take none of the flags in the table.
 
 The install writes each port into the host config and the tunnel ingress. A rerun without a flag
@@ -241,8 +241,9 @@ Once the gateway machine is connected, rerun the same member install.
 Each member keeps its route in `fleet-mode.json` in its connector's state directory, and the
 connector reads that file before every spawn. On a member's first install, spawns wait until
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
-keeps refusing spawns until a rerun writes the route. Only an install changes that file; nothing
-the host says while the fleet is running does.
+keeps refusing spawns until a rerun writes the route. After that, a member changes the file by
+itself in one case: the host announces that the gateways have moved to another machine. The member
+then switches to that machine without a rerun.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
@@ -271,7 +272,7 @@ reached, so spawn one agent of each kind to check.
 Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
-keeps the route it began on. No default includes Gemini.
+keeps the route it began on. A new setup includes Gemini unless you leave it out. A rerun or an upgrade never adds it.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a

@@ -88,15 +88,18 @@
 - 2026-12-26 | 4.62 | added | operator | Moving the gateways to another machine needs a stop that stays stopped and can be undone.
 - 2026-12-26 | 4.63 | added | split | The checks and images of a gateway move are a pull request of their own.
 - 2026-12-26 | 4.64 | added | split | The role change of the gateway move (CAI-7285) is one pull request of its own.
-- 2026-12-27 | 4.65 | added | split | Packing the gateways' data is a pull request of its own.
-- 2026-12-27 | 4.66 | added | split | A gateway machine without the operator's record must serve nobody.
-- 2026-12-27 | 4.67 | added | split | Nothing may write to the gateways while they move.
-- 2026-12-27 | 4.68 | added | split | The program of the move is a pull request of its own.
-- 2026-12-27 | 4.69 | added | split | The command, its MCP tool and its docs page follow the program.
-- 2026-12-27 | 4.70 | added | missed | The move is rehearsed on test machines first.
-- 2026-12-27 | 4.71 | added | operator | A question about running the gateways in a small Linux VM.
-- 2026-12-27 | 4.72 | added | missed | The parent ticket of the move had no row.
+- 2026-12-26 | 4.65 | added | operator | He wants Gemini treated like Claude and Codex and on by default; the setup default follows from that.
+- 2026-12-27 | 4.66 | added | split | Packing the gateways' data is a pull request of its own.
+- 2026-12-27 | 4.67 | added | split | A gateway machine without the operator's record must serve nobody.
+- 2026-12-27 | 4.68 | added | split | Nothing may write to the gateways while they move.
+- 2026-12-27 | 4.69 | added | split | The program of the move is a pull request of its own.
+- 2026-12-27 | 4.70 | added | split | The command, its MCP tool and its docs page follow the program.
+- 2026-12-27 | 4.71 | added | missed | The move is rehearsed on test machines first.
+- 2026-12-27 | 4.72 | added | operator | A question about running the gateways in a small Linux VM.
+- 2026-12-27 | 4.73 | added | missed | The parent ticket of the move had no row.
+- 2026-12-27 | 4.74 | added | split | Holding back new agents during a move is a pull request of its own.
+- 2026-12-27 | 4.75 | added | split | The list of busy and stopped agents is a pull request of its own.
+- 2026-12-27 | 4.76 | added | split | Refusing gateway commands during a move is a pull request of its own.
 - 2026-12-27 | 5.6 | added | operator | He wants Muse to run through the gateway.
 - 2026-12-27 | 5.7 | added | split | The gateway has to pass Muse's paths.
 - 2026-12-27 | 5.8 | added | split | A Muse lane has to use the gateway.
-- 2026-12-27 | 4.73 | added | split | Holding back new agents during a move is a pull request of its own.

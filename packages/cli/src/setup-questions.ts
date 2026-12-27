@@ -83,7 +83,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
       ...savedClientPorts(saved, nodeId, destination.modelGatewayMachine),
       ...(scheduledReviewRepository === undefined ? {} : { scheduledReviewRepository }) });
   }
-  const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds ?? saved?.gatewayKinds ?? ["claude", "codex"];
+  const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds!;
   const zones = await cloudflare?.zones(signal);
   if (zones !== undefined) {
     print("Cairn's addresses go under your domain.");

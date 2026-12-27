@@ -304,27 +304,35 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Functions the move program calls on each machine, with no command of their own. Each machine checks its planned files before it writes, keeps the old bytes, and restarts its sidecar, relay and connector through their supervisors.
 
-- [ ] 4.65 Everything a gateway needs is packed from one list and unpacked complete on the new machine (CAI-7298)
+- [x] 4.65 A new setup includes the Gemini gateway with Claude and Codex (CAI-7190)
+
+  Enter at the gateway question of a new setup or a first install takes all three. A rerun or an update adds nothing, and a saved config that names no kinds still means Claude and Codex.
+
+- [ ] 4.66 Everything a gateway needs is packed from one list and unpacked complete on the new machine (CAI-7298)
 
   Functions the move program calls. Packing only reads stopped gateways into one stream; unpacking makes fresh volumes and private files, checks every one, and removes what it made after any failure.
 
-- [ ] 4.66 A gateway machine without the operator's record serves nobody, and the operator gets an alert (CAI-7299)
+- [ ] 4.67 A gateway machine without the operator's record serves nobody, and the operator gets an alert (CAI-7299)
 
-- [ ] 4.67 While the gateways move, nothing writes to them (CAI-7300)
+- [ ] 4.68 While the gateways move, nothing writes to them (CAI-7300)
 
-- [ ] 4.68 The move program carries the gateways across, and at most one machine can ever start them (CAI-7301)
+- [ ] 4.69 The move program carries the gateways across, and at most one machine can ever start them (CAI-7301)
 
-- [ ] 4.69 One command moves the model gateways to another machine, with an MCP tool and a docs page (CAI-7302)
+- [ ] 4.70 One command moves the model gateways to another machine, with an MCP tool and a docs page (CAI-7302)
 
-- [ ] 4.70 OPS (no PR): rehearse the gateways' move there and back on test machines, before the operator's own move (CAI-7303)
+- [ ] 4.71 OPS (no PR): rehearse the gateways' move there and back on test machines, before the operator's own move (CAI-7303)
 
-- [ ] 4.71 SPIKE (no PR): the three gateways in a small Linux VM under Hyper-V on the UM870 (CAI-7275)
+- [ ] 4.72 SPIKE (no PR): the three gateways in a small Linux VM under Hyper-V on the UM870 (CAI-7275)
 
-- [ ] 4.72 Move the model gateways to another fleet machine, on their own, without reinstalling the members (CAI-7285)
+- [ ] 4.73 Move the model gateways to another fleet machine, on their own, without reinstalling the members (CAI-7285)
 
-  The parent of the tasks from 4.62 to 4.70, with no work of its own.
+  The parent of the other tasks of the gateway move, with no work of its own.
 
-- [ ] 4.73 While the gateways move, no new agent starts on them, and the busy and stopped ones are listed (CAI-7407)
+- [ ] 4.74 While the gateways move, no new agent starts on them (CAI-7407)
+
+- [ ] 4.75 The host lists the agents that are busy before a gateway move, and those it stopped (CAI-7412)
+
+- [ ] 4.76 While the gateways move, the gateway commands on the old and the new machine refuse before their first change (CAI-7417)
 
 ## 5. Muse lanes
 
@@ -756,15 +764,18 @@ Their numbers are not used again.
     { "task": "4.62", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.64", "ticket": "CAI-7297", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.65", "ticket": "CAI-7298", "noPr": null, "dependsOn": ["4.62", "4.63"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.66", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287), the host alert (CAI-7289) and members that follow a move (CAI-7304).", "complexity": "judgment", "gate": "none" },
-    { "task": "4.67", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287).", "complexity": "judgment", "gate": "none" },
-    { "task": "4.68", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.65", "4.66", "4.67", "4.73"], "waitsFor": "CAI-7304, CAI-7305, CAI-7306, CAI-7307, CAI-7385 and CAI-7386.", "complexity": "judgment", "gate": "none" },
-    { "task": "4.69", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.70", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["4.69"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.71", "ticket": "CAI-7275", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.72", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.65", "4.66", "4.67", "4.68", "4.69", "4.70", "4.73"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.73", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.67"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.65", "ticket": "CAI-7190", "noPr": null, "dependsOn": ["4.61"], "complexity": "standard", "gate": "none" },
+    { "task": "4.66", "ticket": "CAI-7298", "noPr": null, "dependsOn": ["4.62", "4.63"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.67", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287), the host alert (CAI-7289) and members that follow a move (CAI-7304).", "complexity": "judgment", "gate": "none" },
+    { "task": "4.68", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287).", "complexity": "judgment", "gate": "none" },
+    { "task": "4.69", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.74", "4.75", "4.76"], "waitsFor": "CAI-7304, CAI-7305, CAI-7306, CAI-7307, CAI-7385 and CAI-7386.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.70", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["4.69"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.71", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["4.70"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.72", "ticket": "CAI-7275", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.73", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.69", "4.70", "4.71", "4.74", "4.75", "4.76"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.74", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
+    { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

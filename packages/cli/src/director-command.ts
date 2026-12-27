@@ -17,6 +17,8 @@ export const DIRECTOR_USAGE = [
   "  cairn director escalate <id>",
   "  cairn director status --body-file <json>",
   "  cairn director status --read",
+  "  cairn director role set|clear <agent> [--machine <node>]",
+  "  cairn director crew add|remove <name>",
   "  Run it in the session's own Herdr pane; a Claude background or moved session is refused.",
   "  Retry an unconfirmed post with its --id.",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
@@ -91,15 +93,19 @@ async function parseOperation(args: readonly string[]): Promise<Operation> {
   throw new DirectorError("invalid", "See cairn director --help");
 }
 
+function hostRefused(error: unknown): boolean {
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  return (cause !== undefined && "status" in cause && [401, 403].includes(cause.status))
+    || (error instanceof Error && error.message.startsWith("plane refused the hello"));
+}
+
 async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, signal: AbortSignal): Promise<Exclude<Result, { kind: "error" }>> {
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 4 * 1024 * 1024).catch(() => {
     signal.throwIfAborted();
     throw new DirectorError("not-configured", "Could not load the Cairn connection");
   });
   const connection = await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
-    const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-    if ((cause && "status" in cause && [401, 403].includes(cause.status))
-        || (error instanceof Error && error.message.startsWith("plane refused the hello"))) {
+    if (hostRefused(error)) {
       throw new DirectorError("refused", "The host refused the connection");
     }
     throw error;
@@ -151,11 +157,36 @@ async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo)
   }
 }
 
+async function runPlaneVerb(verb: "role" | "crew", args: readonly string[], io: DirectorIo): Promise<number> {
+  const [{ runDirectorRoleCommand, RoleConnectError }, { runDirectorCrewCommand }, { connectLanePlane, LANE_PLANE_SOURCES }] = await Promise.all([
+    import("./director-role-command.ts"), import("./director-crew-command.ts"), import("./lane-set-parent.ts")]);
+  const notConfigured = (cause: unknown): never => { throw new RoleConnectError(EXIT["not-configured"], "Could not load the Cairn connection", { cause }); };
+  const sources = { ...LANE_PLANE_SOURCES,
+    readNodeId: (environment: NodeJS.ProcessEnv) => LANE_PLANE_SOURCES.readNodeId(environment).catch(notConfigured),
+    loadEndpoint: (environment: NodeJS.ProcessEnv, signal: AbortSignal) => LANE_PLANE_SOURCES.loadEndpoint(environment, signal).catch(notConfigured),
+    open: (...args: Parameters<typeof LANE_PLANE_SOURCES.open>) => LANE_PLANE_SOURCES.open(...args).catch((error: unknown) => {
+      if (!hostRefused(error)) throw error;
+      throw new RoleConnectError(EXIT.refused, "The host refused the connection", { cause: error });
+    }) };
+  const started = process.hrtime.bigint();
+  const written: Promise<void>[] = [];
+  const exitCode = await (verb === "role" ? runDirectorRoleCommand : runDirectorCrewCommand)(args, {
+    environment: io.environment, warn: io.warn, checkPane: io.checkPane, print: line => { written.push(io.print(`${line}\n`)); },
+    progress: { write: text => { process.stderr.write(text); }, isTerminal: process.stderr.isTTY === true },
+    connect: (signal, report) => connectLanePlane(io.environment, signal, report, sources),
+  });
+  // The process exits on return, so a line still on its way to stdout would be lost.
+  await Promise.all(written);
+  await emitCommandRun("director", started, exitCode, io.environment);
+  return exitCode;
+}
+
 export async function runDirectorCommand(args: readonly string[], io: DirectorIo): Promise<number> {
   if (args.length === 1 && args[0] === "--help") {
     await io.print(`${DIRECTOR_USAGE}\n`);
     return 0;
   }
+  if (args[0] === "role" || args[0] === "crew") return await runPlaneVerb(args[0], args.slice(1), io);
   const started = process.hrtime.bigint();
   let exitCode = 0;
   let id: string | undefined;

@@ -28,8 +28,12 @@ const GO_VALIDITY_MS = 10 * 60_000;
 const CLOCK_SKEW_MS = 30_000;
 /** Inside the task's 15 minute limit, which itself sits inside the watchdog's window. */
 const RUN_DEADLINE_MS = 14 * 60_000;
+// Match bootstrap-checkout's FIRST_ANSWER_CEILING_MS without importing it.
+export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
 export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
+/** From the first stopped task to the end of the canary: about twice the slowest steps measured in real updates. */
+export const SWITCH_MS = 300_000;
 const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
 const CANARY_KIND = "claude";
@@ -358,10 +362,11 @@ const UNCHECKED_ROLLBACK = "unavailable: the rollback installer does not take --
 /**
  * Whether the runner can check and reinstall the rollback release itself, including the track's flags and pinned Node.
  */
-export function selfRollbackProblem(go: Go, rollbackDir: string, help: { code: number | null; stdout: string }): string | undefined {
-  if (help.code === 0 && !installCheckListed(help)) return UNCHECKED_ROLLBACK;
+export function selfRollbackProblem(go: Go, rollbackDir: string, { reply: help, problem }: Answer): string | undefined {
+  if (problem !== undefined) return `unavailable: ${problem}`;
+  if (!installCheckListed(help)) return UNCHECKED_ROLLBACK;
   const missing = trackPlan(go).installFlags.filter((flag) => !help.stdout.includes(flag));
-  if (help.code !== 0 || missing.length > 0) return `unavailable: the rollback installer ${help.code === 0 ? `does not take ${missing.join(" ")}` : `--help exited ${String(help.code)}`}`;
+  if (missing.length > 0) return `unavailable: the rollback installer does not take ${missing.join(" ")}`;
   let pinned: string;
   try { pinned = `v${readFileSync(join(rollbackDir, ".nvmrc"), "utf8").trim()}`; } catch { return "unavailable: the rollback release has no .nvmrc"; }
   return pinned === process.version ? undefined : `unavailable: the rollback release wants Node ${pinned}, the runner has ${process.version}`;
@@ -577,10 +582,35 @@ function runChild(file: string, args: string[], timeoutMs: number, options: Chil
   });
 }
 
+export type Answer = { reply: ChildResult; problem: string | undefined };
+
+/** Why an unpacked release gave no usable answer. */
+export function answerProblem(name: string, { code, timedOut, stderr }: ChildResult, windowSeconds: number): string | undefined {
+  if (timedOut) return `${name}: no answer within the ${String(windowSeconds)} s for all first answers`;
+  if (code === 0) return undefined;
+  const reason = childReason(stderr ?? "");
+  return `${name}: exited ${String(code)}${reason && `: ${reason}`}`;
+}
+
+/** The start of what a child reports. With an encoded command, PowerShell writes its errors as CLIXML. */
+export function childReason(stderr: string): string {
+  const clixml = stderr.startsWith("#< CLIXML");
+  const text = clixml ? [...stderr.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map(([, part]) => part!).join("")
+    .replace(/_x([0-9A-F]{4})_/gu, (_escape, digits: string) => String.fromCharCode(Number.parseInt(digits, 16)))
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&")
+    // Node prints the source line before the error itself.
+    : /^\w*Error\b.*$/mu.exec(stderr)?.[0] ?? stderr;
+  // PowerShell's place in the script follows in the system's language, and its next lines start with a plus.
+  return (clixml ? text.split(/^[^\r\n]*:\d+[^\r\n]*:\d+\s*$|^\+ /mu)[0]! : text).replace(/\s+/gu, " ").trim().slice(0, 300);
+}
+
 async function powershell(script: string, env: Record<string, string>, timeoutMs: number): Promise<Record<string, unknown>> {
   const encoded = Buffer.from(`$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${script}`, "utf16le").toString("base64");
   const result = await runChild(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], timeoutMs, { env: { ...process.env, ...env } });
-  if (result.code !== 0 || result.timedOut) throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}`);
+  if (result.code !== 0 || result.timedOut) {
+    const reason = childReason(result.stderr ?? "");
+    throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}${reason && `: ${reason}`}`);
+  }
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
@@ -971,16 +1001,27 @@ export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr
     if (readFileSync(join(releaseDir, "SOURCE_SHA.txt"), "utf8").trim() !== go.target.sha) throw new Refused("unpacked release is not the target sha");
     if (`v${readFileSync(join(releaseDir, ".nvmrc"), "utf8").trim()}` !== process.version) throw new Refused("target .nvmrc does not match the runner's Node");
     const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
-    const version = await io.runChild(process.execPath, [bin, "--version"], left(30_000), { cwd: releaseDir });
-    if (version.code !== 0 || version.stdout.trim() !== `cairn ${go.target.sha}`) throw new Refused("staged bin.js does not report the target sha");
+    // One window for every first answer, so a slow release leaves time for the update itself.
+    const answerWindow = left(FIRST_ANSWER_CEILING_MS), answersBy = performance.now() + answerWindow, answers: { asked: string; seconds: number; code: number | null; timedOut: boolean }[] = [];
+    receipt.firstAnswers = answers;
+    const ask = async (name: string, file: string, flag: string, cwd: string): Promise<Answer> => {
+      const began = performance.now();
+      const reply = await io.runChild(process.execPath, [file, flag], Math.max(answersBy - began, 1), { cwd });
+      answers.push({ asked: name, seconds: Math.round((performance.now() - began) / 100) / 10, code: reply.code, timedOut: reply.timedOut });
+      return { reply, problem: answerProblem(name, reply, Math.round(answerWindow / 1000)) };
+    };
+    const { reply: version, problem: unanswered } = await ask("target --version", bin, "--version", releaseDir);
+    if (unanswered !== undefined) throw new Refused(unanswered);
+    const reported = version.stdout.trim();
+    if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const rollbackBin = join(rollbackDir, "packages", "cli", "dist", "bin.js");
-    const [help, rollbackHelp] = await Promise.all(([[bin, releaseDir], [rollbackBin, rollbackDir]] as const)
-      .map(([file, cwd]) => io.runChild(process.execPath, [file, "--help"], left(30_000), { cwd })));
-    const problem = consentProblem(help!) ?? storeCommandProblem(help!);
+    const [{ reply: help, problem: helpless }, rollbackHelp] = await Promise.all([
+      ask("target --help", bin, "--help", releaseDir), ask("rollback --help", rollbackBin, "--help", rollbackDir)]);
+    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp) ?? "available";
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
     if (problem !== undefined) throw new Refused(problem);
-    if (!installCheckListed(help!)) throw new Refused("target installer does not take --check");
-    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp!) ?? "available";
-    await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp!, io.runChild);
+    if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
+    await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp, io.runChild);
     return staging === undefined ? { releaseDir, bin } : { releaseDir, bin, staging };
   } catch (error) {
     // This run created the release folder (or the staging folder) and everything in it.
@@ -1008,15 +1049,15 @@ async function checkHostInstall({ paths, left }: Run, cwd: string, argv: string[
 }
 
 async function checkReleaseInstalls(run: Run, managedHerdr: string,
-  target: { bin: string; cwd: string }, rollback: { bin: string; cwd: string }, rollbackHelp: ChildResult, runChild: RunChild): Promise<void> {
+  target: { bin: string; cwd: string }, rollback: { bin: string; cwd: string }, { reply: rollbackHelp, problem: rollbackUnanswered }: Answer, runChild: RunChild): Promise<void> {
   const { go, step, receipt } = run;
   step("check-target-install");
   const forward = await checkHostInstall(run, target.cwd, hostInstallArguments(target.bin, managedHerdr, trackPlan(go).installFlags), runChild);
   const targetProblem = "error" in forward ? forward.error : forward.plan === "replace" ? forward.line : undefined;
   step("check-rollback-install");
-  const legacy = rollbackHelp.code === 0 && !rollbackHelp.timedOut && !installCheckListed(rollbackHelp);
+  const legacy = rollbackUnanswered === undefined && !installCheckListed(rollbackHelp);
   const reverse = legacy ? { error: UNCHECKED_ROLLBACK }
-    : rollbackHelp.code !== 0 || rollbackHelp.timedOut ? { error: "rollback installer help could not be read" }
+    : rollbackUnanswered !== undefined ? { error: rollbackUnanswered }
       : await checkHostInstall(run, rollback.cwd, hostInstallArguments(rollback.bin, managedHerdr, []), runChild);
   // A forward install can change the rollback plan, so the preserving check runs again at rollback entry.
   const rollbackProblem = legacy && go.mode === "dry" ? undefined : "error" in reverse ? reverse.error : undefined;
@@ -1191,6 +1232,8 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
     } catch (error) { return message(error); }
   };
   const folder = join(paths.owned, `${digest}.stores`);
+  // The fingerprint may take its whole time. Outside the try, because no task has stopped yet.
+  requireTimeToSwitch({ left, receipt });
   try {
     step("stop-tasks");
     await stopCairnTasks(io, cairnTasks(go), left(90_000));
@@ -1303,6 +1346,14 @@ const sameTerminals = (before: PaneTerminal[], after: PaneTerminal[]): boolean =
 async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"], includePanes?: boolean): Promise<HerdrRead> {
   if (read === undefined) return { error: "Herdr snapshot reader is unavailable" };
   try { return await read(left, includePanes); } catch (error) { return { error: message(error) }; }
+}
+
+/** After this the tasks stop, and a run that is out of time could neither finish nor go back. */
+function requireTimeToSwitch({ left, receipt }: Pick<Run, "left" | "receipt">): void {
+  const remaining = left(RUN_DEADLINE_MS), needed = SWITCH_MS + CANARY_ROLLBACK_RESERVE_MS;
+  const seconds = Math.floor(remaining / 1000);
+  receipt.secondsLeftToSwitch = seconds;
+  if (remaining < needed) throw new Refused(`not enough time left to switch: ${String(seconds)} s of ${String(needed / 1000)} s`);
 }
 
 async function lastReadBeforeLine({ go, step, receipt }: Run, checked: Checked): Promise<HerdrSnapshot> {
@@ -1634,6 +1685,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       await checked.waitForJudge();
     }
     before = await lastReadBeforeLine(run, checked);
+    requireTimeToSwitch(run);
     step("crossing");
     crossed = true;
     const saving = checked;
@@ -1663,10 +1715,20 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
   } catch (error) { return finishFailure(error); }
 }
 
-const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
+// SetAccessControl, because without admin rights Set-Acl fails on a folder that is protected already.
+const PRIVATE_FOLDER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $acl=New-Object Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true,$false)
 foreach($sid in @($user.User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')))){ $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))) }
-Set-Acl -LiteralPath $env:CAIRN_RUNNER_PRIVATE -AclObject $acl
+[IO.Directory]::SetAccessControl($env:CAIRN_RUNNER_PRIVATE,$acl)
+function Rights($read){ @("protected=$($read.AreAccessRulesProtected)")+@($read.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.PropagationFlags)" } | Sort-Object) }
+$set=Rights ([IO.Directory]::GetAccessControl($env:CAIRN_RUNNER_PRIVATE))
+if(($set -join ';') -ne ((Rights $acl) -join ';')){ throw "private folder is not owner-only: $($set -join '; ')" }
+[pscustomobject]@{rights=$set} | ConvertTo-Json -Compress`;
+
+/** Leaves the folder to the current user and SYSTEM alone, however often it is asked. */
+export const makePrivate = (folder: string): Promise<Record<string, unknown>> => powershell(PRIVATE_FOLDER_SCRIPT, { CAIRN_RUNNER_PRIVATE: folder }, 60_000);
+
+const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $action=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'"') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
 $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
 $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -1681,7 +1743,8 @@ async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
   mkdirSync(paths.owned, { recursive: true });
   copyFileSync(fileURLToPath(import.meta.url), paths.runner);
-  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_PRIVATE: paths.owned, CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME }, 60_000);
+  await makePrivate(paths.owned);
+  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME }, 60_000);
   console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
