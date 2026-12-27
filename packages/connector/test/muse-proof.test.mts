@@ -30,10 +30,10 @@ async function registry(context: test.TestContext) {
   return { options: { dataHome, timeoutMs }, save, hold };
 }
 
-const museBin = (pid: number) => ({ pid, argv: ["/Users/me/.local/bin/muse-bin-1.5.5-R11585.1", "resume", FIRST] });
+const museBin = (pid: number) => ({ pid, argv: ["/opt/muse/bin/muse-bin-1.5.5-R11585.1", "resume", FIRST] });
 /** The launcher leads the group, so the leader is not the Muse. */
 const pane = { shell_pid: 1, foreground_process_group_id: 2,
-  foreground_processes: [{ pid: 2, argv: ["bash", "/Users/me/.local/bin/muse"] }, museBin(process.pid)] };
+  foreground_processes: [{ pid: 2, argv: ["bash", "/opt/muse/bin/muse"] }, museBin(process.pid)] };
 
 void test("the conversation is the registry file the pane's muse-bin holds, under a launcher that leads the group", posix, async (context) => {
   const muse = await registry(context);
