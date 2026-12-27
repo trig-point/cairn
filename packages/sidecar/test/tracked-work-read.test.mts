@@ -731,7 +731,7 @@ void test("CAI-5522: removing a project clears its item and reads, a refresh in 
   assert.ok(inFlight.kind === "begun");
 
   assert.equal(code(remove(first.itemId, automation)), "unauthorized", "only an operator removes");
-  assert.deepEqual(remove(first.itemId), { type: "tracked-work.removed", requestId: "r1", removed: true });
+  assert.deepEqual(remove(first.itemId), { type: "tracked-work.removed", requestId: "r1", removed: true, itemIds: [first.itemId] });
   assert.equal(store.commitRefresh(inFlight.ticket, { outcome: "failed", failure: "late", readAt: at(3) }).kind, "removed");
   assert.deepEqual(railOf(read()), []);
   assert.equal(store.readObservation(projectRef, { role: "membership" }).outcome, "unread");
@@ -1009,17 +1009,23 @@ void test("CAI-5732: an initiative registers once on its workspace's connection 
   assert.equal(elsewhere.type === "error" && elsewhere.fieldPath, "registration.workspace");
 
   const initiativeId = initiative?.initiativeId ?? assert.fail("not stored");
-  assert.equal(store.syncInitiative(initiativeId, { name: "Tare 1.0", projectIds: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] }).kind, "synced");
+  const shown = () => {
+    const reply = read();
+    const decoded = reply.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(reply.page) : assert.fail("no page");
+    return decoded.ok ? decoded.value : assert.fail("page unreadable");
+  };
+  assert.deepEqual(shown().initiatives, [{ id: initiativeId, name: null, addedBy: { kind: "operator" } }], "an initiative with no project is listed");
+  assert.equal(store.syncInitiative(initiativeId, { name: "Launch 1.0", projects: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"].map((slugId) => ({ slugId, id: slugId, finished: false })) }).kind, "synced");
   const page = read();
   const rail = page.type === "tracked-work.page.snapshot" ? decodeTrackedWorkPage(page.page) : assert.fail("no page");
-  assert.deepEqual(rail.ok && rail.value.rail.map((entry) => entry.initiative), [{ id: initiativeId, name: "Tare 1.0" }, { id: initiativeId, name: "Tare 1.0" }]);
+  assert.deepEqual(rail.ok && rail.value.rail.map((entry) => entry.initiative), [{ id: initiativeId, name: "Launch 1.0" }, { id: initiativeId, name: "Launch 1.0" }]);
 
   // A bare slug repeats through the route's shortcut; pasting the project keeps it when the initiative goes.
   const kept = register(JSON.stringify({ projectRef: { externalId: "aaaaaaaaaaaa" }, words: "Tare core", tier: "now", doneCheck: { kind: "merged-prs" } }));
   const keptId = kept.type === "tracked-work.registered" && !kept.created ? kept.itemId : assert.fail(JSON.stringify(kept));
   const owned = store.listItems().filter((item) => item.itemId !== keptId).map((item) => item.itemId);
-  assert.deepEqual(remove(initiativeId), { type: "tracked-work.removed", requestId: "r1", removed: true });
-  assert.deepEqual([cancelled, store.listItems().map((item) => item.itemId)], [owned, [keptId]]);
+  assert.deepEqual(remove(initiativeId), { type: "tracked-work.removed", requestId: "r1", removed: true, itemIds: owned });
+  assert.deepEqual([cancelled, store.listItems().map((item) => item.itemId), shown().initiatives], [owned, [keptId], undefined]);
 });
 
 void test("CAI-5714: an open ask reads Needs you on its ticket in every project, over a working lane, only for the operator, and drops once answered", (t) => {
@@ -1474,7 +1480,7 @@ void test("the director's add takes only a full project address of a connected w
   const { direct, store, refreshed, path, close } = harness(context, { busyTimeoutMs: 0, connections: new Set(["linear", "work"]), workspaces: new Map([["linear", "home"], ["work", "acme"]]), checkDirector: () => namedDirector });
   const refused = (operation: DirectorOperation) => { const result = direct(operation); return result.kind === "error" ? result.code : result.kind; };
   const add = (url: string) => refused({ action: "add", url });
-  for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", `${LINEAR_WEB_ORIGIN}/acme/initiative/launch-8a3f2c1b9d0e`, projectUrl("acme").replace("linear", "example"), ""]) assert.equal(add(url), "invalid-project-address", url);
+  for (const url of ["8a3f2c1b9d0e", "board-8a3f2c1b9d0e", projectUrl("acme").replace("linear", "example"), ""]) assert.equal(add(url), "invalid-project-address", url);
   assert.equal(add(projectUrl("elsewhere")), "workspace-not-connected");
   assert.equal(refused({ action: "set-orchestrator", itemId: "gone", name: "build-orch" }), "project-not-found");
   const writer = new DatabaseSync(path);
@@ -1493,12 +1499,47 @@ void test("the director's add takes only a full project address of a connected w
   assert.equal(add(projectUrl("home")), "unavailable");
 });
 
+void test("CAI-7358: the director adds an initiative by its address, it is recorded as theirs, and a repeat starts no read", (context) => {
+  const { direct, store, refreshedInitiatives } = harness(context, { workspaces: new Map([["linear", "acme"]]), checkDirector: () => namedDirector });
+  const url = `${LINEAR_WEB_ORIGIN}/acme/initiative/launch-8a3f2c1b9d0e/overview`;
+  const added = direct({ action: "add", url });
+  const [initiative] = store.listInitiatives();
+  assert.deepEqual([added, initiative?.ref, initiative?.addedBy, refreshedInitiatives], [{ kind: "initiative-added", initiativeId: initiative?.initiativeId }, { connectionId: "linear", externalId: "8a3f2c1b9d0e" }, directorActor, [initiative?.initiativeId]]);
+  assert.deepEqual([direct({ action: "add", url }), refreshedInitiatives.length, store.listItems()], [{ kind: "initiative-already-tracked", initiativeId: initiative?.initiativeId }, 1, []]);
+  assert.deepEqual(direct({ action: "add", url: url.replace("/acme/", "/elsewhere/") }), { kind: "error", code: "workspace-not-connected" });
+});
+
+void test("CAI-7358: a repeated registration with an unreadable keel source is refused before the project is marked as tracked on its own", (context) => {
+  const { register, store } = harness(context);
+  const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
+  assert.equal(initiative.kind, "registered");
+  store.syncInitiative(initiative.initiativeId, { name: "Launch", projects: [{ slugId: "8a3f2c1b9d0e", id: "8a3f2c1b9d0e", finished: false }] });
+  const reply = register(registration({ projectRef: { externalId: "8a3f2c1b9d0e" }, keelSource: { repository: 7 } }));
+  assert.equal(reply.type === "error" && reply.fieldPath?.startsWith("registration.keelSource"), true, JSON.stringify(reply));
+  const removal = store.remove(initiative.initiativeId);
+  assert.equal(removal.kind === "removed" && removal.itemIds.length, 1, "still only the initiative's, so it goes with it");
+});
+
+void test("CAI-7358: two rows of one connection that are one project answer a repeat with one of them", (context) => {
+  const { register, store } = harness(context);
+  const uuid = "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70";
+  const bySlug = store.register({ projectRef: { connectionId: "linear", externalId: "8a3f2c1b9d0e" }, words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: uuid }, words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  assert.ok(bySlug.kind === "registered");
+  const begun = store.beginRefresh({ connectionId: "linear", externalId: "8a3f2c1b9d0e" }, { role: "project" }, at(0), bySlug.itemId);
+  assert.ok(begun.kind === "begun");
+  store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { name: "Ship", url: "https://localhost/project/ship" }, readAt: at(1), sourceChangedAt: at(1) }, { canonicalProjectId: uuid });
+  assert.equal(store.listItems().length, 2);
+  const reply = register(registration({ projectRef: { externalId: uuid } }));
+  assert.equal(reply.type === "tracked-work.registered" && !reply.created, true, JSON.stringify(reply));
+});
+
 void test("the director's repeated add writes nothing, so the project keeps its initiative, its plan and who added it", (context) => {
   for (const workspaces of [new Map([["linear", "home"]]), new Map<string, string>()]) {
     const { direct, register, store, refreshed } = harness(context, { workspaces, checkDirector: () => namedDirector });
     const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
     assert.equal(initiative.kind, "registered");
-    assert.equal(store.syncInitiative(initiative.initiativeId, { name: "Launch", projectIds: ["8a3f2c1b9d0e"] }).kind, "synced");
+    assert.equal(store.syncInitiative(initiative.initiativeId, { name: "Launch", projects: [{ slugId: "8a3f2c1b9d0e", id: "8a3f2c1b9d0e", finished: false }] }).kind, "synced");
     const itemId = store.listItems()[0]!.itemId;
     assert.equal(store.updateInputs(itemId, 1, { keelSource: source }).kind, "updated");
     const before = store.item(itemId);

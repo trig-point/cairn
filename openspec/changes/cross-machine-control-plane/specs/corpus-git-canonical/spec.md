@@ -19,11 +19,15 @@ Every corpus consumer (the MCP server's corpus root, the backup pipeline's sourc
 - **THEN** the MCP server serves that document's new content from its repointed corpus root
 
 ### Requirement: Governed writes survive the move
-Corpus writes SHALL continue to flow through the convention-enforced MCP write path after the move. New agent documents require staging unless the canonical root policy permits direct publication and the return path supports its receipt. The direct path validates the published bytes and performs an atomic, create-only write. Updates, handoffs, and topic proposals keep their respective routes.
+Corpus writes SHALL continue to flow through the convention-enforced MCP write path after the move. New agent documents require staging unless the canonical root policy permits direct publication and the return path supports its receipt. The direct path validates the published bytes and writes atomically: a create never replaces a file. Under the same policy an update of a live document SHALL be published directly, under the document lock, and SHALL replace only the text it was based on, compared again before each replace attempt. `replace` and `replace_section` SHALL name that text by the `sha256` `aidb_get` reports (none for a redacted document); `append_section` works on the text read under the lock. A direct update that removes more than half of a longer document SHALL be refused unless `allow_wipe` is set. A copy already waiting in the inbox stays there, is named in the reply, and is refused at promotion as out of date. Whether a write is live is stated by the host's reply. Handoffs and topic proposals keep their respective routes.
 
 #### Scenario: Write path unchanged
 - **WHEN** a document is created through the MCP write path after the move
 - **THEN** it passes convention validation and lands in staging by default. A policy-authorized create is searchable without promotion and reports live publication.
+
+#### Scenario: Two writers read the same text
+- **WHEN** the policy permits direct publication and a second `replace` names the `sha256` of a text that a first update has since replaced
+- **THEN** it is refused with the reason, and the first writer's text stays live
 
 ### Requirement: Fleet-wide agent access through the Cairn MCP
 Agents on every fleet machine SHALL reach the corpus through the Cairn MCP (R1 as amended by operator ruling, 2026-09-01: "the cairn mcp, specifically anything regarding the corpus, is part of v1"). The access mechanism (per-machine replica, central proxy through the sidecar, or synced clone) MUST be settled by a recorded topology decision before any access implementation lane opens, and the chosen mechanism MUST NOT introduce any write path outside the convention-enforced MCP write path and its approval policy.

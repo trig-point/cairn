@@ -75,6 +75,7 @@ export const typedCorpusDocumentSchema = z.strictObject({
     source: z.union([attributedValue, missingSource]),
   }),
   redactions: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 }).refine((document) => new TextEncoder().encode(JSON.stringify(document)).byteLength <= typedCorpusDocumentMaxBytes);
 
 export type TypedCorpusDocument = z.infer<typeof typedCorpusDocumentSchema>;
