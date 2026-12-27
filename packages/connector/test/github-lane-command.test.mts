@@ -314,9 +314,16 @@ void test("gh takes its repository from the command's own target, the address be
     ["pr", ["view", "12", "-c", "-R", "a/one"], ["a/one"]],
     ["issue", ["close", "5", "--duplicate-of", address("x/y/issues/1")], []],
     ["repo", ["clone", "--upstream-remote-name", "parent", "a/one"], ["a/one"]],
-    ["issue", ["develop", "5", "--branch-repo", "a/one"], ["a/one"]],
+    ["issue", ["develop", "5", "--branch-repo", "a/one"], []],
+    ["issue", ["develop", "5", "--branch-repo", "x/y", "-R", "a/one"], ["a/one"]],
+    ["pr", ["close", "42", "-cReview/approved"], []],
+    ["pr", ["merge", "3", "-dR", "a/one"], ["a/one"]],
+    ["pr", ["-R", "a/one", "view", "-c", address("a/two/pull/1")], ["a/two", "a/one"]],
+    ["run", ["ls", "-a", "-R", "a/one"], ["a/one"]],
+    ["workflow", ["run", "ci.yml", "--json", "-R", "a/one"], ["a/one"]],
+    ["api", ["-iX", "POST", "repos/a/one/pulls"], ["a/one"]],
     ["pr", ["create", "--body", "-R x/y"], []],
-    ["pr", ["view", "--", address("x/y/pull/1"), "-R", "x/y"], []],
+    ["pr", ["view", "--", address("a/one/pull/1"), "-R", "x/y"], ["a/one"]],
     ["run", ["view", address("a/one/actions/runs/1")], []],
     ["repo", ["view", "a/one"], ["a/one"]],
     ["repo", ["clone", address("a/one"), "folder"], ["a/one"]],
@@ -327,7 +334,7 @@ void test("gh takes its repository from the command's own target, the address be
     ["api", ["user", "-f", "path=repos/x/y"], []],
   ];
   for (const [command, parameters, expected] of cases) {
-    assert.deepEqual(commandRepositories(command, parameters), expected, [command, ...parameters].join(" "));
+    assert.deepEqual(commandRepositories(command, parameters).targets, expected, [command, ...parameters].join(" "));
   }
 });
 
@@ -547,6 +554,8 @@ async function requireUnrecordedRepository({ launcher, checkout, environment, gi
   assert.deepEqual({
     nothing: await gh(outside, ["pr", "view"]),
     flag: await gh(outside, ["pr", "view", "-R", "named/repo"]),
+    branchRepository: await gh(checkout, ["issue", "develop", "5", "--branch-repo", "first/fork"], `http://127.0.0.1:${51927}/cairn-github/first/repo.git`),
+    otherBranchOwner: await gh(checkout, ["issue", "develop", "5", "--branch-repo", "other/fork"]),
     relayCheckout: await gh(checkout, ["pr", "view"], `http://127.0.0.1:${51927}/cairn-github/first/repo.git`),
     hostedCheckout: await gh(checkout, ["pr", "view"], hosted),
     sshCheckout: await gh(checkout, ["pr", "view"], `git@${GITHUB_HOST}:third/repo.git`),
@@ -556,13 +565,16 @@ async function requireUnrecordedRepository({ launcher, checkout, environment, gi
   }, {
     nothing: ["No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
       + "or add -R <owner>/<name> where the command takes it."],
-    flag: ["named/repo", "named"],
+    // gh gets no repository for a target that it reads from the command itself.
+    flag: ["null", "named"],
+    branchRepository: ["first/repo", "first"],
+    otherBranchOwner: ["This command names two GitHub owners. Name one."],
     relayCheckout: ["first/repo", "first"],
     hostedCheckout: ["third/repo", "third"],
     sshCheckout: ["Use an HTTPS GitHub or GitHub relay origin."],
     twoOwners: ["This command names two GitHub owners. Name one."],
     noToken: ["No GitHub token for tokenless. Add it in Settings. To read a public repository, set CAIRN_GITHUB_REPO to one of your own.", "tokenless"],
-    authStatus: ["Cairn reads a GitHub token for each repository owner. Check access with: gh repo view <owner>/<name>"],
+    authStatus: ["Check GitHub access with: gh repo view <owner>/<name>"],
   });
   await writeFile(launches, launched);
 }

@@ -29,7 +29,7 @@ const TOKEN_READ_LIMIT_MS = 10_000;
 const NOT_HTTPS_ORIGIN = "Use an HTTPS GitHub or GitHub relay origin.";
 const NO_REPOSITORY = "No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
   + "or add -R <owner>/<name> where the command takes it.";
-const AUTH_STATUS = "Cairn reads a GitHub token for each repository owner. Check access with: gh repo view <owner>/<name>";
+const AUTH_STATUS = "Check GitHub access with: gh repo view <owner>/<name>";
 const PUBLIC_REPOSITORY_HINT = " To read a public repository, set CAIRN_GITHUB_REPO to one of your own.";
 type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; every(callback: () => void, milliseconds: number): () => void }>;
 const tokenReadClock: TokenReadClock = { signal: milliseconds => AbortSignal.timeout(milliseconds), now: () => performance.now(),
@@ -106,19 +106,27 @@ async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal
   throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
 }
 
-/** For a lane without a repository: the one the command names, or the folder gh runs in. */
+/**
+ * For a lane without a repository: the one the command names, or the folder gh runs in. gh finds the first by itself,
+ * and passing it on would let a misread command act on another repository.
+ */
 async function unrecordedRepository(command: string, parameters: readonly string[], options: CommandOptions,
-  environment: NodeJS.ProcessEnv, clock: TokenReadClock): Promise<string> {
-  const named = commandRepositories(command, parameters);
-  if (new Set(named.map(name => githubRepositoryOwner(name)!.toLowerCase())).size > 1) {
-    throw new LaneCommandError("This command names two GitHub owners. Name one.");
-  }
-  if (named[0] !== undefined) return named[0];
+  environment: NodeJS.ProcessEnv, clock: TokenReadClock): Promise<Readonly<{ repo: string; named: boolean }>> {
+  const { targets, branch } = commandRepositories(command, parameters);
+  requireOneOwner([...targets, ...branch]);
+  if (targets[0] !== undefined) return { repo: targets[0], named: true };
   const git = options.windows?.git ?? await findRelayGit(options.stateRoot, environment);
   if (git === undefined) throw new LaneCommandError("Git unavailable.");
   const checkout = await readCheckoutRepository(git, join(options.stateRoot, "lane-bin"), clock.signal(TOKEN_READ_LIMIT_MS), environment);
   if (checkout === undefined) throw new LaneCommandError(NO_REPOSITORY);
-  return checkout;
+  requireOneOwner([checkout, ...branch]);
+  return { repo: checkout, named: false };
+}
+
+function requireOneOwner(repositories: readonly string[]): void {
+  if (new Set(repositories.map(name => githubRepositoryOwner(name)?.toLowerCase())).size > 1) {
+    throw new LaneCommandError("This command names two GitHub owners. Name one.");
+  }
 }
 
 async function prepareChildCommands(bin: string, options: CommandOptions): Promise<NodeJS.ProcessEnv> {
@@ -153,7 +161,8 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
     if (recorded !== undefined && githubRepositoryOwner(recorded) === undefined) {
       throw new LaneCommandError(`${NOT_HTTPS_ORIGIN} CAIRN_GITHUB_REPO is ${JSON.stringify(recorded)}.`);
     }
-    const repo = recorded ?? await unrecordedRepository(command, parameters, options, environment, clock);
+    const { repo, named } = recorded === undefined ? await unrecordedRepository(command, parameters, options, environment, clock)
+      : { repo: recorded, named: false };
     const owner = githubRepositoryOwner(repo);
     if (owner === undefined) throw new LaneCommandError(NOT_HTTPS_ORIGIN);
     const home = await mkdtemp(join(tmpdir(), "cairn-gh-"));
@@ -169,7 +178,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
         LANG: environment.LANG, LC_ALL: environment.LC_ALL, LC_CTYPE: environment.LC_CTYPE, LC_MESSAGES: environment.LC_MESSAGES,
         TERM: environment.TERM, COLORTERM: environment.COLORTERM, NO_COLOR: environment.NO_COLOR,
-        GH_HOST: GITHUB_HOST, GH_REPO: repo, GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", PAGER: "cat",
+        GH_HOST: GITHUB_HOST, GH_REPO: named ? undefined : repo, GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", PAGER: "cat",
         GH_BROWSER: disabled, GH_EDITOR: disabled, GIT_EDITOR: disabled,
       }, stdio: ["inherit", "pipe", "pipe"], windowsHide: true });
       const secrets = [token, ...[token, ":" + token, "x-access-token:" + token].flatMap(value => {

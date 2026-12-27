@@ -177,7 +177,7 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
   const laneBin = windows ? dirname(directory) : directory;
   const env = gitProbeEnvironment(environment);
   const program = await findNativeGit(laneBin, environment);
-  if (program === undefined) throw new Error("Git unavailable");
+  if (program === undefined) throw new GitHubWorktreeRefusal(GITHUB_LANE_GIT_NOT_FOUND);
   const git = (args: readonly string[], activeSignal?: AbortSignal) =>
     execute(program, args, { cwd, env: { ...env, LC_ALL: "C" }, signal: activeSignal, windowsHide: true });
   const top = await git(["rev-parse", "--show-toplevel"], signal)
