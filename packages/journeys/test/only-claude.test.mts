@@ -26,7 +26,7 @@ void test("a guest loses every Codex that setup would find, and its folder", asy
   environment(context, { CAIRN_MACOS_GUEST: "1", ...windowsGuest });
   for (const [platform, places, prefixes] of [
     ["darwin", ["/guest/.local/bin", "/opt/homebrew/bin"], ["/guest/.local", "/opt/homebrew"]],
-    ["win32", ["C:\\Users\\guest\\npm"], ["C:\\Users\\guest\\npm"]],
+    ["win32", ["D:\\tools\\npm"], ["D:\\tools\\npm"]],
   ] as const) {
     const home = await temporaryHome(context), left: string[] = [...places], commands: string[][] = [];
     await removeCodex(home, (program, args) => { commands.push([program, ...args]); left.shift(); return Promise.resolve(); },
