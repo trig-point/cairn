@@ -119,8 +119,8 @@ function cairnAgentIdStatusField(cairnAgentIdStatus: AgentStateMessage["cairnAge
   return cairnAgentIdStatus === undefined ? {} : { cairnAgentIdStatus };
 }
 
-function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"]): Pick<AgentRow, "agentSwitch"> {
-  return agentSwitch === undefined ? {} : { agentSwitch };
+function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"], away: boolean | undefined): Pick<AgentRow, "agentSwitch" | "away"> {
+  return agentSwitch === undefined ? {} : { agentSwitch, ...(away === true ? { away } : {}) };
 }
 
 function bypassMarkField(permissionMode: AgentStateMessage["permissionMode"]): Pick<AgentRow, "permissionMode"> {
@@ -218,7 +218,7 @@ export function mapAgentStateMessage(
     ...cairnAgentIdStatusField(message.cairnAgentIdStatus),
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
-    ...agentSwitchField(message.agentSwitch),
+    ...agentSwitchField(message.agentSwitch, message.away),
     ...geminiRouteField(message.geminiRoute),
     ...paidFields(message),
     ...backgroundField(message.background),
@@ -358,7 +358,9 @@ function lastVacatedSlot(
   const slottedDepartures = snapshot.departures.filter(
     (departure) => departure.machine === machine
       && departure.agentId === agentId
-      && departure.boardIndex !== undefined,
+      && departure.boardIndex !== undefined
+      // Without a successor link, a switched row's slot is nobody else's.
+      && (departure.switched !== true || departure.replacedBy !== undefined),
   );
   return slottedDepartures[slottedDepartures.length - 1]?.boardIndex;
 }
@@ -409,6 +411,7 @@ function buryAgent(
     paneId: message.paneId,
     ...(departingAgent?.agentKind === undefined ? {} : { agentKind: departingAgent.agentKind }),
     ...(message.replacedBy === undefined ? {} : { replacedBy: successorOf(message.replacedBy) }),
+    ...switchedField(message.switched),
     ...(departingAgentIndex === -1 ? {} : { boardIndex: departingAgentIndex }),
   };
   const remainingAgents = snapshot.agents.filter(
@@ -429,6 +432,10 @@ function buryAgent(
     departures: [...snapshot.departures, departure],
     transport: snapshot.transport,
   };
+}
+
+function switchedField(switched: boolean | undefined): Pick<DepartedAgent, "switched"> {
+  return switched === true ? { switched } : {};
 }
 
 function successorOf(replacedBy: NonNullable<AgentGoneMessage["replacedBy"]>): SuccessorLaunch {

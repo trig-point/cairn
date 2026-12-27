@@ -118,7 +118,7 @@ function successorTarget(
   if (successor.sessionId === null) {
     return { kind: "changing", departure: routeDeparture };
   }
-  if (!usableSessionId(successor.sessionId) || successor.sessionId === predecessor.sessionId) {
+  if (!usableSessionId(successor.sessionId) || (successor.sessionId === predecessor.sessionId && predecessor.switched !== true)) {
     return { kind: "departed", departure: predecessor };
   }
   return { kind: "agent", agent: { ...successor, sessionId: successor.sessionId }, followed: true };
@@ -184,7 +184,7 @@ function usableLink(departure: DepartedAgent): boolean {
     && link.occurrenceId.trim().length > 0
     && link.occurrenceId !== departure.occurrenceId
     && (link.sessionId === undefined
-      || (usableSessionId(link.sessionId) && link.sessionId !== departure.sessionId));
+      || (usableSessionId(link.sessionId) && (link.sessionId !== departure.sessionId || departure.switched === true)));
 }
 
 function usableSessionId(sessionId: string): boolean {

@@ -2941,6 +2941,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "agent.state" },
       agentSwitch: agentSwitchField,
+      // The agent is away for its open switch: nothing reaches it until it is back.
+      away: { kind: "boolean", optional: true },
       slashCommands: { ...slashCommandListField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       agentId: requiredIdentifier,
@@ -3127,6 +3129,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       reason: { kind: "enum", values: ["pane-closed", "snapshot-absent"] },
       replacedBy: replacedByField,
+      // A permission switch took this launch's row: a return may carry the same session, and no other agent gets its place.
+      switched: { kind: "boolean", optional: true },
     },
     refinements: [
       // A closed pane has no successor in it, and a launch that never reached a session has no

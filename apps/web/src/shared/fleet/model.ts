@@ -194,6 +194,8 @@ export interface AgentRow {
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
   /** A permission switch saved on the agent's machine: open, or closed with its reason. */
   agentSwitch?: RowSwitch | undefined;
+  /** The agent is away for that switch: its row is kept, and nothing reaches it. */
+  away?: true;
   /** A Gemini lane on the gateway, which offers no permission switch. */
   geminiRoute?: AgentStateMessage["geminiRoute"];
   /** The name of the paid key the agent bills; absent for a subscription. */
@@ -245,6 +247,8 @@ export interface DepartedAgent {
   // The board slot the departing row vacated, so a replacement occurrence on the same
   // terminal reclaims it instead of reappearing at the bottom. Absent when no row was held.
   boardIndex?: number;
+  /** A permission switch took the row: a return keeps the session, and no other agent gets the slot. */
+  switched?: true;
 }
 
 /** An agent row the session route can address, which a starting row cannot. */

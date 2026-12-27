@@ -110,7 +110,7 @@ export class LaneAutoClose {
     this.lanes.clear();
   }
 
-  private listed({ nodeId, turns, complete }: AuthoritativeList): void {
+  private listed({ nodeId, turns, complete, away = new Set() }: AuthoritativeList): void {
     for (const { lane: row, status, completed, recovered } of turns) {
       if (row.role !== "lane") continue;
       const lane = this.forLane(nodeId, row.occurrenceId);
@@ -122,7 +122,7 @@ export class LaneAutoClose {
       if (lane.unconfirmed !== undefined) this.tellStaysOpen(lane, lane.unconfirmed, "report-unconfirmed");
     }
     if (!complete) return;
-    const listed = new Set(turns.map(({ lane }) => laneKey(nodeId, lane.occurrenceId)));
+    const listed = new Set([...turns.map(({ lane }) => lane.occurrenceId), ...away].map((occurrenceId) => laneKey(nodeId, occurrenceId)));
     for (const [key, lane] of this.lanes) {
       if (lane.nodeId !== nodeId || listed.has(key) || closeWasSent(lane.candidate)) continue;
       this.clear(lane, "cancel", "lane-departed");

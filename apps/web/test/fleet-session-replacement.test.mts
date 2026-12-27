@@ -97,6 +97,12 @@ void test("repeated replacements are followed along the chain to its live end", 
   assert.equal(targetSummary(fleet([], [LINKED, endedMiddle])), "departed o-new");
 });
 
+void test("a switched departure is followed to its successor under the same session", () => {
+  const switched = departure("s-old", "o-old", { switched: true, replacedBy: { occurrenceId: "o-new", sessionId: "s-old" } });
+  const back = row("s-old", "o-new", { replaces: { occurrenceId: "o-old", sessionId: "s-old" } });
+  assert.equal(targetSummary(fleet([back], [switched])), "followed o-new");
+});
+
 void test("a departure with no link is departed", () => {
   assert.equal(targetSummary(fleet([row("s-new", "o-new")], [departure("s-old", "o-old")])), "departed o-old");
 });

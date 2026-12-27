@@ -1606,15 +1606,16 @@ void test("a renamed one-shot lane still closes", async (context) => {
 });
 
 /** The auto-close alone, so that what it tells the parent is known the moment a report is handed to it. */
-function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number) {
+function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number, away?: ReadonlySet<string>) {
   const diagnostics: string[] = [];
   const notices: unknown[] = [];
   let queued: ((report: unknown) => void) | undefined;
+  let listed: ((list: unknown) => void) | undefined;
   const lane = { nodeId: LANE_NODE_ID, occurrenceId: "lane", agentId: "lane", sessionId: "lane", name: "worker", role: "lane",
     parentRef: { kind: "name", node: LANE_NODE_ID, value: "boss" } };
   const parent = { nodeId: LANE_NODE_ID, occurrenceId: "boss", agentId: "boss", sessionId: "boss", name: "boss", role: "orchestrator" };
   const autoClose = new LaneAutoClose({
-    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: () => () => undefined,
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: (listener: (list: unknown) => void) => { listed = listener; return () => undefined; },
       subscribe: () => () => undefined },
     reports: { onReportAttempts: (listeners: { queued: (report: unknown) => void }) => { queued = listeners.queued; return () => undefined; },
       submitNotice: (_target: unknown, text: string) => { notices.push(text); } },
@@ -1622,6 +1623,7 @@ function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: numb
     diagnostics: (line: string) => { diagnostics.push(line); },
   } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
   for (let report = 0; report < reports; report += 1) {
+    if (report > 0 && away !== undefined) listed!({ nodeId: LANE_NODE_ID, turns: [], complete: true, away });
     queued!({ attemptId: `attempt-${report}`, sendId: "00000001", completionHeadline: "done", sender: lane,
       target: { nodeId: LANE_NODE_ID, sessionId: "boss", occurrenceId: "boss" } });
   }
@@ -1639,6 +1641,10 @@ void test("a second report of a lane that stays open tells the parent nothing mo
   const { diagnostics, notices } = reportedToAutoClose("not-reopenable", 2);
   assert.equal(diagnostics.filter(line => line.includes('"reason":"not-reopenable"')).length, 2);
   assert.deepEqual(notices, ["Automated notice: one-shot lane worker stays open: it could not be reopened."]);
+});
+
+void test("the automatic close keeps a lane whose agent is away for its switch", () => {
+  assert.equal(reportedToAutoClose("not-reopenable", 2, new Set(["lane"])).notices.length, 1);
 });
 
 void test("a report lost while the lane works is told once the turn has ended", async (context) => {

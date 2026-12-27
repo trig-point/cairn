@@ -2453,6 +2453,7 @@ export const agentStateSchema = zod.object({
     "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
     "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
   }).strip().optional(),
+  "away": zod.boolean().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
     "description": zod.string().regex(new RegExp("^[^\\r\\n]{0,240}$", "u")),
@@ -2617,6 +2618,7 @@ export const agentGoneSchema = zod.object({
     "occurrenceId": zod.string().min(1),
     "sessionId": zod.string().min(1).optional(),
   }).strip().optional(),
+  "switched": zod.boolean().optional(),
 }).strip().superRefine((message, context) => {
   if (message["reason"] === "pane-closed" && (message["replacedBy"] !== null && message["replacedBy"] !== undefined)) {
     context.addIssue({

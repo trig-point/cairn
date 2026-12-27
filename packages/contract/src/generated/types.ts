@@ -2377,6 +2377,7 @@ export type AgentStateMessage = {
     reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
   } | undefined;
+  away?: boolean | undefined;
   slashCommands?: Array<{
     name: string;
     description: string;
@@ -2462,6 +2463,7 @@ export type AgentGoneMessage = {
     occurrenceId: string;
     sessionId?: string | undefined;
   } | undefined;
+  switched?: boolean | undefined;
 };
 
 export type PaneAttachedMessage = {

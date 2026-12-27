@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
 import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
-import type { AgentStartActionResult, InventoryPosition, ManagedRoute, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
@@ -43,8 +43,8 @@ type Observation = Readonly<{
   agents: readonly AgentStateMessage[];
   panes: ReadonlySet<string>;
   deferred: ReadonlySet<string> | undefined;
-  /** Terminals an open permission switch names, and when the list was applied. */
-  switching?: ReadonlySet<string>;
+  /** The open permission switches as last said, and when the list was applied. */
+  switches?: readonly OpenSwitch[] | undefined;
   observedAt?: string;
   sessionWorkspaces?: ReadonlyMap<string, string>;
   foregrounds?: ReadonlyMap<string, ManagedStartForeground & { terminalId: string; workspaceId: string }>;
@@ -88,8 +88,8 @@ type Row = {
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
   liveAt?: string;
-  /** A permission switch was open for this lane's terminal in the last list. */
-  switchOpen?: true;
+  /** The open permission switch that holds the lane, and the conversation it may go on with. */
+  switch?: Readonly<{ id: string; sessionId: string }>;
 };
 
 /** A start that is neither confirmed nor ended. An unconfirmed one has no reason yet while its answer may still come. */
@@ -886,12 +886,12 @@ export class LaneReservations {
     this.#observations.set(nodeId, observation);
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       let row = this.#rows.get(requestId)!;
-      const { binding, phase, start } = row;
+      const { binding, phase } = row;
       if (binding === undefined || phase === "held") continue;
-      const matches = observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position))
-        || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
+      const held = row.switch;
+      row = this.followSwitch(row, observation);
+      const matches = laneAgents(row, observation, row.switch?.sessionId ?? held?.sessionId);
       const live = matches.length === 1 ? matches[0] : undefined;
-      row = this.followSwitch(row, observation, matches.length === 0);
       const relisted = live === undefined ? this.relistedSessionless(row, observation) : undefined;
       if (relisted !== undefined) {
         this.store(relisted);
@@ -899,8 +899,8 @@ export class LaneReservations {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
-      } else if (this.departed(row, observation)) {
-        this.store({ ...row, phase: "done" });
+      } else {
+        this.settleUnlisted(row, observation, held);
       }
     }
     this.reopenResumedRows(nodeId, observation);
@@ -910,25 +910,46 @@ export class LaneReservations {
     }
   }
 
-  /** Saves whether a switch is open for the lane's terminal, and closes a lane its switch ended without. */
-  private followSwitch(row: Row, { switching: open, observedAt }: Observation, unmatched: boolean): Row {
-    const switching = row.phase === "live" && row.binding !== undefined && open?.has(row.binding.terminalId) === true;
-    if (switching === (row.switchOpen === true)) return row;
-    const next: Row = { ...row };
-    if (switching) next.switchOpen = true;
-    else {
-      delete next.switchOpen;
-      // The switch closed without its agent: it left, whether or not a list ever showed it go.
-      if (row.phase === "live" && unmatched) next.endedAt ??= observedAt ?? new Date().toISOString();
+  /** A lane its switch held ends with its pane: the name and the place are free, also with no row to depart. */
+  public paneClosed(nodeId: string, paneId: string, endedAt: string): void {
+    if (this.#closed || this.#writeFailed) return;
+    for (const requestId of this.#charged.get(nodeId) ?? []) {
+      const row = this.#rows.get(requestId)!;
+      if (row.switch === undefined || row.binding?.paneId !== paneId) continue;
+      const next: Row = { ...row, phase: "done", endedAt: row.endedAt ?? endedAt };
+      delete next.switch;
+      this.store(next);
     }
+  }
+
+  /** Saves which switch holds the lane; a machine that cannot tell changes nothing. */
+  private followSwitch(row: Row, { switches }: Observation): Row {
+    const { binding } = row;
+    if (row.phase !== "live" || binding === undefined || switches === undefined) return row;
+    const session = row.switch?.sessionId ?? rowSessionOf(row);
+    const open = switches.find((saved) => saved.terminal_id === binding.terminalId && saved.session_id.toLowerCase() === session);
+    if (open?.id === row.switch?.id) return row;
+    const next: Row = { ...row };
+    if (open === undefined) delete next.switch;
+    else next.switch = { id: open.id, sessionId: open.session_id.toLowerCase() };
     this.store(next);
     return next;
   }
 
-  private departed(row: Row, { agents, panes, deferred, position, switching }: Observation): boolean {
+  /** Ends a lane whose agent no list carries, when its switch ended or the list proves it left. */
+  private settleUnlisted(row: Row, observation: Observation, held: Row["switch"]): void {
+    if (held !== undefined && row.switch === undefined) {
+      // The switch ended without its conversation: the agent left, whether or not a list showed it go.
+      this.store({ ...row, phase: "done", endedAt: row.endedAt ?? observation.observedAt ?? new Date().toISOString() });
+    } else if (this.departed(row, observation)) {
+      this.store({ ...row, phase: "done" });
+    }
+  }
+
+  private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
     const { binding } = row;
     return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
-      && deferred?.has(binding.terminalId) !== true && switching?.has(binding.terminalId) !== true
+      && deferred?.has(binding.terminalId) !== true && row.switch === undefined
       // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
       && provesManagedDeparture(agents, binding.paneId,
         row.onboarding === undefined ? row.live?.sessionId ?? row.start?.resumeSessionId : undefined,
@@ -1206,7 +1227,8 @@ export class LaneReservations {
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
   private observedUncredited(row: Row): boolean {
     const observation = this.#observations.get(row.request.nodeId);
-    return observation !== undefined && row.binding !== undefined && observation.deferred?.has(row.binding.terminalId) !== true
+    return observation !== undefined && row.binding !== undefined && row.switch === undefined
+      && observation.deferred?.has(row.binding.terminalId) !== true
       && !this.credits(row.request.nodeId).has(row.id);
   }
 
@@ -1631,6 +1653,14 @@ function matchCloseScore(
   const bindingMatch = (row.binding?.paneId === departure.paneId && row.binding.terminalId === departure.agentId)
     || (row.reply?.paneId === departure.paneId && row.reply.agentId === departure.agentId);
   return 1 + (row.phase === "live" ? 8 : 0) + (occurrenceMatch ? 4 : 0) + (bindingMatch ? 2 : 0);
+}
+
+/** The listed agents that are this lane's; a switch allows only the conversation it was saved for. */
+function laneAgents(row: Row, observation: Observation, conversation: string | undefined): AgentStateMessage[] {
+  const { phase, start } = row;
+  return observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position)
+      && (conversation === undefined || agent.sessionId?.toLowerCase() === conversation))
+    || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
 }
 
 function matchesLive(agent: AgentStateMessage, row: Row, position: InventoryPosition): boolean {

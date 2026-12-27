@@ -1045,13 +1045,15 @@ async function openCloseRig(context: test.TestContext, initialNow: string, seedR
     } finally { verify.close(); }
   };
   /** The feed is lost and the store really closed and opened again, as across a host restart. */
+  let restarts = 1;
   const restart = () => {
     lifecycle?.closed("host restarted");
     pool.close();
     pool = LaneReservations.open(path, policy, () => reading(pool, 0));
     consumer.useLaneReservations(pool);
     lifecycle?.open(2);
-    lifecycle?.inventorySession("feed-2");
+    // A new feed session each time: the store compares positions only within one.
+    lifecycle?.inventorySession(`feed-${restarts += 1}`);
   };
   return { restart, path, get pool() { return pool; }, consumer, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
 }
@@ -1848,14 +1850,15 @@ void test("a complete list carries the ids of the open permission switches", asy
   const rig = await openCloseRig(context, "2026-12-26T13:00:00.000Z");
   const named: string[][] = [];
   rig.consumer.onAuthoritativeList((list) => named.push([...list.openSwitches ?? []]));
-  rig.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }] });
-  rig.emit({ event: "agent.list", agents: [] });
+  rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
+  rig.emit({ event: "agent.list", agents: [], open_switches: [] });
   assert.deepEqual(named, [["switch"], []]);
 });
 
 const switchedLane = { terminal_id: binding.terminalId, pane_id: binding.paneId, workspace_id: binding.workspaceId, agent: "codex", name: "lane",
   agent_status: "idle", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "session" } } as const;
-const openSwitches = [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }];
+const openSwitches = [{ id: "switch", state: "waiting", permissionMode: "bypass", pane_id: binding.paneId, terminal_id: binding.terminalId,
+  session_id: "session" }] as const;
 
 for (const [name, seenAway] of [["after the agent was listed away", true], ["before any list showed the agent away", false]] as const) {
   void test(`a switch that closes unseen without its agent gives the lane a closing time, with the host lost ${name}`, async (context) => {
@@ -1867,7 +1870,7 @@ for (const [name, seenAway] of [["after the agent was listed away", true], ["bef
     rig.setNow("2026-12-27T13:05:00.000Z");
     rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
     assert.equal(rig.readFields("req-switch").endedAt, undefined);
-    rig.emit({ event: "agent.list", agents: [] });
+    rig.emit({ event: "agent.list", agents: [], open_switches: [] });
     assert.equal(rig.readFields("req-switch").endedAt, "2026-12-27T13:05:00.000Z");
   });
 }
@@ -1877,7 +1880,7 @@ void test("a lane whose agent comes back from its switch stays open", async (con
   rig.startLane("req-switch", "/work/project");
   rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: openSwitches });
   rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
-  rig.emit({ event: "agent.list", agents: [switchedLane] });
+  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: [] });
   assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined]);
   assert.deepEqual([...rig.pool.credits(nodeId).values()], rig.consumer.getRoster().map(({ message }) => message.occurrenceId));
 });
@@ -1890,6 +1893,61 @@ void test("another session in a switching pane does not take the lane, which clo
   rig.emit({ event: "agent.list", agents: [other], open_switches: openSwitches });
   assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined]);
   rig.setNow("2026-12-27T13:05:00.000Z");
-  rig.emit({ event: "agent.list", agents: [other] });
+  rig.emit({ event: "agent.list", agents: [other], open_switches: [] });
   assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["done", "2026-12-27T13:05:00.000Z"]);
+});
+
+void test("a switch that closes on another conversation under the lane's identity ends the lane", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  const bound = { ...switchedLane, cairn_agent_id: "identity", cairn_agent_id_status: "bound" as const };
+  rig.emit({ event: "agent.list", agents: [bound], open_switches: openSwitches });
+  rig.emit({ event: "agent.list", agents: [{ ...bound, agent_session: { ...bound.agent_session, value: "another" } }], open_switches: [] });
+  assert.equal(rig.readFields("req-switch").phase, "done");
+});
+
+void test("a lane whose pane closes during its switch ends for good, also after the host forgot its row", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: openSwitches });
+  rig.restart();
+  rig.emit({ event: "pane.closed", data: { pane_id: binding.paneId, workspace_id: binding.workspaceId } });
+  assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["done", "2026-12-27T13:00:00.000Z"]);
+});
+
+void test("a lane switched twice is held by the second switch too", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  for (const id of ["first", "second"]) {
+    const open = openSwitches.map((saved) => ({ ...saved, id }));
+    rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: open });
+    // With the host restarted there is no kept row: only the saved switch holds the lane.
+    rig.restart();
+    rig.emit({ event: "agent.list", agents: [], open_switches: open });
+    assert.equal(rig.readFields("req-switch").phase, "live", id);
+    rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: [] });
+    assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined], id);
+  }
+});
+
+void test("a return in the list that closes the switch records no close while it is published", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: openSwitches });
+  rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
+  const atGone: unknown[] = [];
+  // The successor is published after the departure is recorded and before the lane store reads the list.
+  rig.consumer.subscribe(({ message }) => { if (message.type === "agent.state") atGone.push(rig.readFields("req-switch").endedAt); });
+  atGone.length = 0;
+  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: [] });
+  assert.deepEqual(atGone, [undefined]);
+});
+
+void test("a lane held by a switch is not offered as a stuck start after the host forgot its row", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-27T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  rig.emit({ event: "agent.list", agents: [switchedLane], open_switches: openSwitches });
+  rig.restart();
+  rig.emit({ event: "agent.list", agents: [], open_switches: openSwitches });
+  assert.deepEqual(rig.pool.listStuckStarts(nodeId), []);
 });

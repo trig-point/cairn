@@ -199,6 +199,15 @@ void test("carries the feed's saved permission switch to the agent row", () => {
   assert.deepEqual(mapAgentStateMessage({ ...agentState("machine-a", "lane"), agentSwitch }, "live").agentSwitch, agentSwitch);
 });
 
+void test("another agent does not take the board slot a switch took from a row", () => {
+  let snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("machine-a", "feed-available"), firstObservedAt);
+  for (const agentId of ["first", "second"]) snapshot = reduceFleetMessage(snapshot, agentState("machine-a", agentId), firstObservedAt);
+  snapshot = reduceFleetMessage(snapshot, { type: "agent.gone", nodeId: "machine-a", agentId: "first", sessionId: "session-first",
+    paneId: "pane-first", occurrenceId: "occurrence-1", reason: "snapshot-absent", switched: true }, secondObservedAt);
+  snapshot = reduceFleetMessage(snapshot, { ...agentState("machine-a", "first"), occurrenceId: "occurrence-2", sessionId: "stranger" }, secondObservedAt);
+  assert.deepEqual(snapshot.agents.map(({ id }) => id), ["second", "first"]);
+});
+
 void test("keeps native pane dimensions on the selected agent row", () => {
   const mappedAgent = mapAgentStateMessage({
     ...agentState("machine-a", "native-pane"),
