@@ -13,7 +13,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
-import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
@@ -124,11 +124,8 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
   const resolver = preliminary.resolveCli ?? (preliminary.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const paths = resolveHostInstallPaths(preliminary.environment, request.nodeId);
   const writeOperations = hostWriteOperations(preliminary);
-  // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
-  const unsafeFolders: string[] = [];
-  if (preliminary.platform !== "win32") await checkSecretDirectories(paths, unsafeFolders);
-  const recordRefusal = unsafeFolders.length > 0 ? undefined : await readHostRefusal(preliminary.environment, request.nodeId);
-  if (recordRefusal !== undefined) return { status: "refused", reason: `${recordRefusal}; nothing was written` };
+  const recordRefusal = await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId);
+  if (recordRefusal !== undefined) return { status: "refused", reason: recordRefusal };
   const existing = await inspectExistingConfigFile(paths.configPath, writeOperations).catch(catchHostConfigFailure);
   if (existing.status === "refused") return existing;
   if (existing.status === "present" && existing.namesRetiredAgentCredentials) return { status: "refused", reason: `config ${paths.configPath} names ${RETIRED_AGENT_CREDENTIALS_KEY}` };
@@ -387,6 +384,15 @@ function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, 
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
+/** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
+export async function hostRecordRefusal(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> {
+  // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
+  const unsafeFolders: string[] = [];
+  if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);
+  const refusal = unsafeFolders.length > 0 ? undefined : await readHostRefusal(environment, nodeId);
+  return refusal === undefined ? undefined : `${refusal}; nothing was written`;
+}
+
 function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {
   return context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
 }
@@ -626,7 +632,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }, nextStep => { step = nextStep; });
     step = "host record write";
-    await recordFirstHost(request.nodeId, context.environment, context.writeOperations);
+    await saveFirstHost(request.nodeId, context);
     await finishWindowsHostPublication(paths, configPlan, currentTunnel, context, record, saveRestartMarks, nextStep => { step = nextStep; });
     linked.setReleaseRoot(configPlan.releaseRoot);
     configPlan.movedLines.forEach(context.print ?? (() => undefined));
@@ -746,11 +752,21 @@ async function recordHostFolders(site: ReturnType<typeof receiptSite>, folders: 
 }
 
 function hostInstallFailureCause(error: unknown): string {
-  return error instanceof HostServiceFailure || error instanceof ConfigPublicationError || error instanceof FleetModePublicationError || error instanceof TunnelStrayRefusal || error instanceof ServiceReplacementBlocked
+  return error instanceof HostServiceFailure || error instanceof ConfigPublicationError || error instanceof FleetModePublicationError || error instanceof HostRecordFailure || error instanceof TunnelStrayRefusal || error instanceof ServiceReplacementBlocked
     ? `: ${error.message}` : "; details redacted";
 }
 
 class FleetModePublicationError extends Error {}
+class HostRecordFailure extends Error {}
+
+/** The record holds no secret, so its failure is reported in full: this step decides whether the host starts. */
+async function saveFirstHost(nodeId: string, context: HostInstallContext): Promise<void> {
+  try { await recordFirstHost(nodeId, context.environment, context.writeOperations); }
+  catch (error) {
+    if (error instanceof ConfigPublicationError) throw error;
+    throw new HostRecordFailure(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
 
 function requireHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelGateway"]): void {
   const problem = saveHostFleetMode(config, mode);

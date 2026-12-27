@@ -577,6 +577,19 @@ void test("an update of a host without a record writes entry 1 before the new si
   assert.equal(await readFile(recordPath, "utf8"), record);
 }));
 
+void test("an install that cannot save the first host entry says why and leaves the sidecar alone", () => sandbox(async fixture => {
+  await installed(fixture);
+  await unlink(resolveHostRecordPaths(fixture.context.environment).recordPath);
+  const booted: string[] = [];
+  fixture.launchctl.control.afterBootstrap = name => { booted.push(name); return Promise.resolve(); };
+  const outcome = await runInstall({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) }, { ...fixture.context, writeOperations: {
+    ...nodeConfigWriteOperations,
+    writeNewFile: (path, text) => path.includes("host-record.json") ? Promise.reject(new Error("no space left on device")) : nodeConfigWriteOperations.writeNewFile(path, text),
+  } });
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^host install failed during host record write: no space left on device; rerun/u);
+  assert.deepEqual(booted, []);
+}));
+
 void test("an install refuses before writing when the record or a fault names another machine", () => sandbox(async fixture => {
   await installed(fixture);
   await writeHostFault("other-node", 1, fixture.context.environment);

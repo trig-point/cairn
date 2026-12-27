@@ -50,9 +50,12 @@ export function resolveHostRecordPaths(environment: ConfigEnvironment = process.
 
 class UnreadableHostFile extends Error {
   public readonly path: string;
+  public readonly reason: string;
   public constructor(path: string, cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`Can't read ${path}: ${reason}`, { cause });
     this.path = path;
+    this.reason = reason;
   }
 }
 
@@ -94,18 +97,18 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
     const fault = await readHostFile(faultPath, faultSchema);
     if (fault === undefined && entries.length === 0) return { kind: "no-entry" };
     const deciding = entries.findLast(({ outcome }) => outcome !== "went-back");
-    const own = deciding?.machine === (nodeId ?? await configuredNodeId(environment));
-    // Only a newer yes for this machine ends a fault.
-    if (fault !== undefined && !(own && deciding.outcome !== "open" && deciding.number > fault.number)) {
-      return { kind: "fault", machine: fault.machine, number: fault.number, path: faultPath };
-    }
+    const stopped = fault === undefined ? undefined : { kind: "fault", machine: fault.machine, number: fault.number, path: faultPath } as const;
+    // Only a newer yes for this machine ends a fault. The config is read last, so a damaged one can't hide the fault.
+    if (stopped !== undefined && (deciding === undefined || deciding.outcome === "open" || deciding.number <= stopped.number)) return stopped;
     if (deciding === undefined) return { kind: "went-back" };
     const { machine, number } = deciding;
     if (deciding.outcome === "open") return { kind: "moving", machine, number };
+    const own = machine === (nodeId ?? await configuredNodeId(environment));
+    if (!own && stopped !== undefined) return stopped;
     return own ? { kind: "host", number } : { kind: "other-machine", machine, number };
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
-    return { kind: "unreadable", path: error.path, cause: error.message };
+    return { kind: "unreadable", path: error.path, cause: error.reason };
   }
 }
 

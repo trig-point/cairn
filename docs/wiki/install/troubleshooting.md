@@ -279,7 +279,8 @@ Each machine records the host you chose in `host-record.json` in Cairn's state f
 only if that entry names it.
 
 If the sidecar log says `Stopped: <machine> answers as host`, your public address reached another machine
-whose record is at least as new as this one's. This machine now writes nothing, and a restart doesn't clear that.
+whose record is at least as new as this one's. This machine no longer runs as host or writes to the corpus, and
+a restart doesn't clear that.
 
 First find out which machine should be host. Look at both machines' records, and check in Cloudflare which
 machine's tunnel your connector address uses. This is your decision, so make the change yourself.
@@ -289,7 +290,8 @@ machine's tunnel your connector address uses. This is your decision, so make the
 - **This machine is right.**
   1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
   2. On this machine, add an entry at the end of `entries` in `host-record.json`. Use a `number` one higher
-     than the number in `host-fault.json`, your own names and the current UTC time:
+     than the number in `host-fault.json` and the current UTC time. `machine` and `previousMachine` are node IDs:
+     each machine's is `daemon.nodeId` in its Cairn config.
 
      ```json
      { "role": "host", "number": 5, "machine": "this-machine", "previousMachine": "other-machine",

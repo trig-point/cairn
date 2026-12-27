@@ -105,4 +105,9 @@ void test("without a given name the Cairn config names this machine, and the sto
   const sentence = hostStandingProblem(await writeHostFault("other", 3, environment));
   assert.equal(await readHostRefusal(environment), sentence);
   for (const part of ["other", "number 3", faultPath, "troubleshooting.md#this-machine-stopped-as-host"]) assert.ok(sentence.includes(part), part);
+  await writeFile(configPath, "damaged");
+  for (const entries of [[], [entry(3, "this")]]) {
+    await save(recordPath, { version: 1, entries });
+    assert.equal(await readHostRefusal(environment), sentence, "a damaged config does not hide the fault");
+  }
 });
