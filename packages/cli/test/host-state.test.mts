@@ -681,8 +681,8 @@ cases.push(suite.test("what a start writes by itself does not block the way back
   assert.equal(readFileSync(paths.fleetStatePath, "utf8"), registry(["host-a"], 9, "a typed name"), "a machine's typed name stays");
 }));
 
-/** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
 type Asked = (who: "lane" | "operator", operation: AskOperation) => Promise<void>;
+/** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
 async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act?: (ask: Asked) => Promise<void>): Promise<void> {
   const machines = [["host-a", "a"], ["member", "b"]].map(([nodeId, letter]) => ({ nodeId: nodeId!, secret: letter!.repeat(43), credentialPath: join(root, `${nodeId!}.json`) }));
   for (const { credentialPath, ...credential } of machines) writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });

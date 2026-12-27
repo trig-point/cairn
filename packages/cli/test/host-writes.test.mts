@@ -85,6 +85,7 @@ void test("what a person or an agent entered after the save stops the restore, i
     ["a project added", "tracked-work", "", item("own", null, 1), "tracked_items."],
     ["a project of an initiative tracked on its own", "tracked-work", item("listed", "initiative", 0), "UPDATE tracked_items SET on_own = 1", "tracked_items."],
     ["a project tracked on its own that its initiative then drops", "tracked-work", item("listed", "initiative", 0) + listedOnBoard("listed") + listedOnBoard("other"), "UPDATE tracked_items SET initiative_id = NULL, on_own = 1", "tracked_items."],
+    ["a project on the board's list removed after its initiative dropped it", "tracked-work", item("listed", "initiative", 0) + listedOnBoard("listed"), "DELETE FROM tracked_items", "tracked_items."],
     ["a project of an initiative edited", "tracked-work", item("listed", "initiative", 0), "UPDATE tracked_items SET words = 'other', version = 2", "tracked_items."],
     ["an orchestrator named", "tracked-work", item("listed", "initiative", 0), "UPDATE tracked_items SET orchestrator_name = 'one'", "tracked_items."],
   ];
@@ -111,6 +112,8 @@ void test("what the host writes by itself does not stop the restore", () => {
     ["projects an initiative lists and drops", "tracked-work", item("dropped", "initiative", 0) + item("edited", "initiative", 0, 2),
       `DELETE FROM tracked_items WHERE item_id = 'dropped'; UPDATE tracked_items SET initiative_id = NULL, on_own = 1; ${item("listed", "initiative", 0)}`],
     ["a project on the board's list that its initiative drops", "tracked-work", item("listed", "initiative", 0) + listedOnBoard("listed"), "UPDATE tracked_items SET initiative_id = NULL, on_own = 1"],
+    ["projects with an orchestrator or a plan that their initiative drops", "tracked-work", `${item("led", "initiative", 0)} UPDATE tracked_items SET orchestrator_name = 'one'; ${item("planned", "initiative", 0)} UPDATE tracked_items SET keel_source = '{}' WHERE item_id = 'planned';`,
+      "UPDATE tracked_items SET initiative_id = NULL, on_own = 1"],
     ["what was written to Linear", "tracked-work", "", `INSERT INTO mirrors (item_id, version, step, desired, body, client_id, status_confirmed, update_confirmed, outcome, attempts) VALUES ('item', 1, 0, '{}', 'body', 'client', 0, 0, 'pending', 0)`],
   ];
   for (const [label, name, before, change] of cases) assert.equal(difference(name, before, change), "", label);
