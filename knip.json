@@ -94,6 +94,7 @@
         "src/install-config.ts",
         "src/install-receipt.ts",
         "src/host-record.ts",
+        "src/program-run.ts",
         "src/notification-event.ts",
         "src/operator-ruling.ts",
         "src/review-panel.ts",
