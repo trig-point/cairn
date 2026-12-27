@@ -56,5 +56,33 @@
     },
     "v2": "661707da630b72d3",
     "rejectedV1": "1e1f490f1f4bd7c0"
+  },
+  {
+    "card": {
+      "id": "both",
+      "kind": "standing",
+      "rule": "Keep the deploy gate",
+      "raw": {
+        "words": "Yeah it still holds",
+        "option": "Keep it (Recommended)",
+        "at": "2026-12-12T10:00:00-05:00",
+        "session": "session-2"
+      }
+    },
+    "v2": "7029c14376e9ac33",
+    "rejectedV1": "c943e903802e718c"
+  },
+  {
+    "card": {
+      "id": "option-only",
+      "kind": "standing",
+      "rule": "Keep the deploy gate",
+      "raw": {
+        "option": "Keep it (Recommended)",
+        "at": "2026-12-12T10:00:00-05:00",
+        "session": "session-2"
+      }
+    },
+    "v2": "8aafad6e03d73b29"
   }
 ]
