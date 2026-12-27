@@ -24,7 +24,7 @@ import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_P
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
-import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
+import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
@@ -766,6 +766,8 @@ const directorInboxEntry: FieldDefinition = {
     body: directorInboxReportBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
+    readAt: { ...utcMillisecondTimestampField, optional: true },
+    wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
   },
 };
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
