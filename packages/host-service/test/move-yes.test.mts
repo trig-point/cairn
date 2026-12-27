@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ProgramStep } from "../src/program-run.ts";
+import { waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
+
+type Plan = Readonly<{ madeAt: string; copyCheckedAt: string; to: string; busy: number }>;
+type Yes = Readonly<{ digest: string; at: string }>;
+const START = Date.parse("2027-01-15T18:30:00.000Z");
+const MINUTE = 60_000;
+const iso = (time: number) => new Date(time).toISOString();
+const digest = ({ madeAt, copyCheckedAt, to }: Plan) => JSON.stringify([madeAt, copyCheckedAt, to]);
+
+type State = { now: number; to: string; busy: number; refusal: string | undefined; shown: ShownPlan<Plan> | undefined; yes: Yes | undefined; saved: ShownPlan<Plan>[]; lines: string[] };
+type Host = Readonly<{ state: State; sayYes: () => void; step: ProgramStep }>;
+
+/** One host with its files; time passes only in the step's own waits. `each` runs at every look and may act as the operator. */
+function host(each: (made: Host, seconds: number) => void, before: Partial<{ shown: ShownPlan<Plan>; yes: Yes }> = {}) {
+  const state: State = { now: START, to: "new", busy: 0, refusal: undefined, shown: before.shown, yes: before.yes, saved: [], lines: [] };
+  const port: YesPort<Plan, Yes> = {
+    refusal: () => Promise.resolve(state.refusal),
+    draft: (madeAt) => Promise.resolve({ madeAt, copyCheckedAt: madeAt, to: state.to, busy: state.busy }),
+    keep: (shown, current) => shown.to === current.to ? { ...shown, busy: current.busy } : undefined,
+    digest,
+    readShown: () => Promise.resolve(state.shown),
+    saveShown: (shown) => { state.shown = shown; state.saved.push(shown); return Promise.resolve(); },
+    readYes: () => Promise.resolve(state.yes),
+    removeYes: () => { state.yes = undefined; return Promise.resolve(); },
+    removeShown: () => { state.shown = undefined; return Promise.resolve(); },
+  };
+  const made: Host = { state, sayYes: () => { state.yes = { digest: digest(state.shown!.plan), at: iso(state.now) }; },
+    step: waitForYesStep(port, (line) => state.lines.push(line), { now: () => state.now, wait: (milliseconds) => {
+      state.now += milliseconds;
+      assert.ok(state.now < START + 60 * MINUTE, "waited an hour");
+      each(made, (state.now - START) / 1_000);
+      return Promise.resolve();
+    } }) };
+  return made;
+}
+
+void test("a fresh yes for the shown plan ends the waiting and stays, with the plan, until the undo removes both", async () => {
+  const { step, state } = host(({ sayYes }, seconds) => { if (seconds === 5) sayYes(); });
+  assert.equal(await step.isDone(), false);
+  await step.run();
+  assert.equal(await step.isDone(), true);
+  assert.equal(state.now, START + 5_000);
+  assert.ok(state.yes !== undefined && state.shown !== undefined);
+  await step.undo();
+  assert.deepEqual([state.yes, state.shown], [undefined, undefined]);
+});
+
+void test("a check every 10 seconds renews only seenAt and what a yes isn't bound to, and a new plan comes with a change or before the 10 minutes are over", async () => {
+  const { step, state } = host(({ state: now, sayYes }, seconds) => {
+    if (seconds === 15) now.busy = 3;
+    if (seconds === 9 * 60 + 25) now.to = "other";
+    if (seconds === 10 * 60) sayYes();
+  });
+  await step.run();
+  const plans = [...new Map(state.saved.map((shown) => [digest(shown.plan), shown.plan])).values()];
+  assert.deepEqual(plans.map(({ madeAt, copyCheckedAt, to }) => [madeAt, copyCheckedAt, to]), [
+    [iso(START), iso(START), "new"],
+    [iso(START + 550_000), iso(START + 550_000), "new"],
+    [iso(START + 570_000), iso(START + 570_000), "other"],
+  ]);
+  const seen = state.saved.map(({ seenAt }) => Date.parse(seenAt) - START);
+  assert.deepEqual(seen.slice(0, 5), [0, 0, 10_000, 20_000, 30_000]);
+  assert.equal(state.saved.find(({ seenAt }) => seenAt === iso(START + 20_000))?.plan.busy, 3);
+});
+
+void test("a yes that is too old, from the future, for another plan, or refused by the last check is removed, and a new plan says why", async () => {
+  const plan: Plan = { madeAt: iso(START - 5 * MINUTE), copyCheckedAt: iso(START - 5 * MINUTE), to: "new", busy: 0 };
+  const shown = { plan, seenAt: iso(START - 5 * MINUTE) };
+  const old = { ...plan, madeAt: iso(START - 11 * MINUTE) };
+  const rows: ReadonlyArray<Readonly<{ name: string; yes: Yes; shown?: ShownPlan<Plan>; refusal?: string; to?: string; reason: string; seen?: string }>> = [
+    { name: "saved right before a crash, found 11 minutes later", shown: { plan: old, seenAt: old.madeAt }, yes: { digest: digest(old), at: old.madeAt }, reason: "The yes is more than 10 minutes old." },
+    { name: "from the future", yes: { digest: digest(plan), at: iso(START + MINUTE) }, reason: "The yes is more than 10 minutes old." },
+    { name: "for another plan", yes: { digest: "other", at: iso(START) }, reason: "The plan changed." },
+    { name: "the plan changed after it", yes: { digest: digest(plan), at: iso(START) }, to: "other", reason: "The plan changed." },
+    { name: "the role may not move", yes: { digest: digest(plan), at: iso(START) }, refusal: "A member knows a newer host.", reason: "A member knows a newer host.", seen: shown.seenAt },
+  ];
+  for (const row of rows) {
+    let after: ShownPlan<Plan> | undefined;
+    const { step, state } = host(({ state: now, sayYes }) => {
+      if (after === undefined) { after = now.shown; assert.equal(now.yes, undefined, row.name); now.refusal = undefined; }
+      else sayYes();
+    }, { shown: row.shown ?? shown, yes: row.yes });
+    state.refusal = row.refusal;
+    if (row.to !== undefined) state.to = row.to;
+    await step.run();
+    assert.equal(after?.lastRefusal, row.reason, row.name);
+    assert.equal(after.plan.madeAt, iso(START), row.name);
+    assert.equal(after.seenAt, row.seen ?? iso(START), row.name);
+    assert.deepEqual(state.lines, [`yes refused: ${row.reason}`], row.name);
+  }
+});
+
+void test("a plan that can't be checked is not seen again, and a role that may not move gets no first plan", async () => {
+  const waiting = host(({ state: now, sayYes }, seconds) => {
+    if (seconds === 5) now.refusal = "The new machine is not connected.";
+    if (seconds === 35) { assert.equal(now.shown?.seenAt, iso(START)); now.refusal = undefined; }
+    if (seconds === 45) { assert.equal(now.shown?.seenAt, iso(START + 40_000)); sayYes(); }
+  });
+  await waiting.step.run();
+  assert.deepEqual(waiting.state.lines, Array.from({ length: 3 }, () => "plan not checked: The new machine is not connected."));
+  const refused = host(() => assert.fail("waited"));
+  refused.state.refusal = "A member knows a newer host.";
+  await assert.rejects(refused.step.run(), { message: "A member knows a newer host." });
+  assert.equal(refused.state.shown, undefined);
+});
