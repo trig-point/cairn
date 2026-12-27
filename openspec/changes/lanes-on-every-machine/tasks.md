@@ -572,7 +572,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
 - [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 - [ ] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
-- [ ] 12.99 CAI-7509 A managed start takes a ticket of any team a connected Linear workspace has, and the host refuses a team that none has
+- [ ] 12.99 CAI-7509 A managed start takes a ticket of any team a connected Linear workspace has, the host refuses a team that none has, and a computer without start checks of its own runs none
 
 ## Keel
 
