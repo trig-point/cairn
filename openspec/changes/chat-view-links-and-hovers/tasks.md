@@ -105,8 +105,8 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 - [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
   The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
-- [ ] 5.15 Send no message while the agent's own input holds a half-typed line (CAI-6724)
-  Both go out as one message today, and the chat says "Sent". It happens after an early Stop, which puts the message back into the input. Tests: the message is refused by name and the line stays; an empty input sends as today.
+- [x] 5.15 A message is not typed behind text in a Claude agent's input line, and one button clears that text (CAI-6724) (merged: #1080)
+  The line stays unless the operator presses Clear line. When the screen is unclear, the message is typed as before. Tests: text in the input line is not typed behind; the button clears that text; an empty input sends as before.
 - [x] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733) (merged: #470)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 - [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
@@ -133,6 +133,18 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   Reproduced on Dec 24, 2026, after the operator reported a broken reader: while the host is back but its connector is not, the page shows one line in place of the document, live or waiting, and the text returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
 - [x] 5.28 On a phone, an open document uses the full width, instead of half the screen beside the document list (CAI-6995) (merged: #842)
   Measured at 390 pixels while 5.27 was reproduced: the list beside the document takes 180 pixels on every screen and leaves the document 116. Uses the width rule the fleet pages already follow. Tests: the list is hidden at phone width and shown above it; the chosen list width is unchanged after a visit at phone width.
+- [x] 5.29 Take photo: after OK in the phone's camera, the photo doesn't reach the agent (CAI-7262) (merged: #1095)
+  A photo taken on the phone always lands in the message box.
+- [x] 5.30 A message canceled with Escape in the terminal goes out later with the next message (CAI-7273) (merged: #1108)
+  A message that Claude took back out of its queue is shown as canceled.
+- [ ] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274)
+  Follows 5.30.
+- [ ] 5.32 A waiting message can be canceled in the chat of a Gemini agent too (CAI-7396)
+  Follows 5.31.
+- [x] 5.33 A refused message always comes back into the message box, text and images, and never becomes the answer to a new question (CAI-7093) (merged: #1070)
+  A message that was refused is held and given back.
+- [x] 5.34 Cairn reads the text in a Claude agent's input line for certain, and can clear exactly that text on the operator's press (CAI-7160) (merged: #1067)
+  What 5.15 reads the input line with.
 
 ## Keel
 
@@ -174,7 +186,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "waitsFor": "The operator says he wants to open Markdown files from the chat again.", "complexity": "judgment", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
-    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": ["5.34"], "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
     { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" },
@@ -187,7 +199,13 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.26", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.27", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.28", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "5.28", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.33", "ticket": "CAI-7093", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.34", "ticket": "CAI-7160", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.29", "ticket": "CAI-7262", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.30", "ticket": "CAI-7273", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.31", "ticket": "CAI-7274", "noPr": null, "dependsOn": ["5.30"], "complexity": "standard", "gate": "none" },
+    { "task": "5.32", "ticket": "CAI-7396", "noPr": null, "dependsOn": ["5.31"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

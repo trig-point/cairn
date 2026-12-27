@@ -39,6 +39,7 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
+import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -1136,6 +1137,7 @@ async function composeStartedSidecar(
   const { readSpawnProfile } = profile;
   const laneRoute: { serve?: (lane: UplinkLane) => void } = {};
   const roleFaultAlerts: { current?: RoleFaultAlerts | undefined } = {};
+  const gatewayRefusalAlerts: { current?: GatewayRefusalAlerts } = {};
   let shuttingDown = false;
   const uplink = configuredUplink === undefined || !fleetStateReadable
     ? undefined
@@ -1185,6 +1187,7 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          gatewayRefusalAlerts.current?.hear(nodeId, reports);
           if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
@@ -1395,6 +1398,7 @@ async function composeStartedSidecar(
       sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
       roleFaultAlerts.current?.keepAdmitted();
+      gatewayRefusalAlerts.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {
@@ -1887,8 +1891,12 @@ async function composeStartedSidecar(
       knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
-  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince },
-    { asks, admission: currentReviewAdmission, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
+  const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
+  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+    const fleet = fleetModelGateway.modelGatewayFor();
+    return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
+  } });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
