@@ -76,8 +76,12 @@ function stepOf<TAction extends UplinkActionName>(settlement: Settled<TAction>):
 }
 
 // An end is the operator's own act, so it goes out only while they are still there.
-function switchGrant(action: RestartWriteAction, caller: RestartCaller) {
-  return action === "agent.switch" ? { operatorGrant: () => caller.operatorCurrent?.() !== false } : {};
+function switchGrant(action: RestartWriteAction, caller: RestartCaller, expectedLeg: object | undefined) {
+  return {
+    ...(action === "agent.switch" ? { operatorGrant: () => caller.operatorCurrent?.() !== false } : {}),
+    // A saved switch writes only over the connection its run began on.
+    ...(expectedLeg === undefined ? {} : { expectedLeg }),
+  };
 }
 
 /** What a write's answer carries back to the switch. */
@@ -286,8 +290,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
           ...(onSent === undefined ? {} : { onSent }),
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
-          ...switchGrant(action, caller),
-          ...(expectedLeg === undefined ? {} : { expectedLeg }),
+          ...switchGrant(action, caller, expectedLeg),
         }),
       onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
       onWaitRejected: () => undefined,
