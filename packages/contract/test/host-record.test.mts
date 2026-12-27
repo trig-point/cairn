@@ -276,6 +276,6 @@ void test("gateway writes are paused while a gateways move is open or started, o
   const { environment, recordPath, save } = await machine(context);
   await save(recordPath, "{");
   const reported: Error[] = [];
-  assert.equal(await readGatewayWritesPaused(environment, (error) => reported.push(error)), true);
+  assert.equal(await readGatewayWritesPaused(environment, (error) => reported.push(error)), "unread");
   assert.equal(reported.length, 1);
 });

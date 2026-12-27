@@ -38,7 +38,6 @@ export function createProviderEndpointsDispatch({ relay, authority, uplink, paus
     if (outcome.kind === "refused") return unavailable("unreachable");
     held?.left();
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "ok" && settlement.result.status !== "unconfirmed") held?.answered();
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };

@@ -602,13 +602,13 @@ void test("no pass and no key while the gateways move, and a lost key issue hold
   const pause = new GatewayPause({ paused: () => Promise.resolve(moving), now: () => clock.now });
   clock.now = 100_000;
   const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", dispatch: fleet.dispatch, admittedNodeIds: () => ["gateway", "alpha"],
-    isReady: () => true, timer, onDiagnostic: () => undefined, pause, actionMilliseconds: 50_000 });
+    isReady: () => true, timer, onDiagnostic: () => undefined, pause: { gate: pause, actionMilliseconds: 50_000 } });
   fleet.issueReply = { kind: "failed", reason: "unknown after deadline" };
   keys.helloReceived("alpha", missing);
   await turns();
   assert.equal(fleet.actions("gateway.key.issue").length, 1);
   moving = true;
-  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["key-issue"] });
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["key-pass", "key-issue"] });
   const before = fleet.sent.length;
   timer.fireNext();
   await turns();
@@ -631,7 +631,7 @@ void test("each send of a recovery has its own hold: a move between two refuses 
     const pause = new GatewayPause({ paused: () => Promise.resolve(moving), now: () => clock.now });
     clock.now = 100_000;
     const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", dispatch: fleet.dispatch, admittedNodeIds: () => ["gateway", "alpha"],
-      isReady: () => true, timer: new SteppedTimer(), onDiagnostic: () => undefined, pause, actionMilliseconds: 50_000 });
+      isReady: () => true, timer: new SteppedTimer(), onDiagnostic: () => undefined, pause: { gate: pause, actionMilliseconds: 50_000 } });
     const codex = { available: true as const, keys: [{ nodeId: "alpha", fingerprint: fingerprintOf(OLD), accepted: true }] };
     fleet.listing = { codex, gemini: { available: true, keys: [] } };
     fleet.issueFor = (payload) => {
@@ -653,4 +653,71 @@ void test("each send of a recovery has its own hold: a move between two refuses 
     assert.equal((await pause.state()).state, "reached", second);
     keys.stop();
   }
+});
+
+/** A coordinator behind a pause on a stepped clock, past the wait a start of the host adds. */
+function paused(dispatch: (fleet: ScriptedFleet) => GatewayKeyDispatch = (fleet) => fleet.dispatch, admitted = () => ["gateway", "alpha"]) {
+  const state = { moving: false, now: 0 };
+  const fleet = new ScriptedFleet();
+  const timer = new SteppedTimer();
+  const diagnostics: string[] = [];
+  const pause = new GatewayPause({ paused: () => Promise.resolve(state.moving), now: () => state.now });
+  state.now = 100_000;
+  const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", balancers: LEGACY, dispatch: dispatch(fleet), admittedNodeIds: admitted,
+    isReady: () => true, timer, onDiagnostic: (message) => diagnostics.push(message), pause: { gate: pause, actionMilliseconds: 50_000 } });
+  return { state, fleet, timer, diagnostics, pause, keys };
+}
+
+void test("an ok answer keeps the hold until its time is over, for a delete the gateway has not confirmed too", options, async () => {
+  const { state, fleet, pause, keys } = paused();
+  fleet.listing = { ...listing(), codex: { ...EMPTY, cleanup: [{ nodeId: "beta", fingerprint: fingerprintOf(OLD), storeAbsent: true, reason: "delete-unconfirmed" }] } } as never;
+  keys.requestPass();
+  await turns();
+  state.moving = true;
+  state.now += 50_999;
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["key-pass"] });
+  state.now += 1;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+  keys.stop();
+});
+
+void test("a key send that never left this host holds nothing", options, async () => {
+  const { state, pause, keys } = paused(() => () => Promise.resolve({ kind: "failed", reason: "unsupported", unsent: true }));
+  keys.requestPass();
+  await turns();
+  state.moving = true;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+  keys.stop();
+});
+
+void test("a pass the gateway machine refuses during a move is skipped, not counted as a failure", options, async () => {
+  for (const moveOpens of [true, false]) {
+    const crossing = paused((fleet) => async (nodeId, action, payload) => {
+      crossing.state.moving = moveOpens;
+      fleet.listFailure = { kind: "failed", reason: "busy", refused: true };
+      return await fleet.dispatch(nodeId, action, payload);
+    });
+    for (let pass = 0; pass < 4; pass += 1) {
+      crossing.state.moving = false;
+      if (pass === 0) crossing.keys.requestPass();
+      else crossing.timer.fireNext();
+      await turns();
+    }
+    assert.deepEqual(crossing.keys.failures(), moveOpens ? undefined : LEGACY.map((balancer) => failed(balancer, "refused")), String(moveOpens));
+    crossing.keys.stop();
+  }
+});
+
+void test("an error in a pass or in an issue is reported and the coordinator goes on", options, async () => {
+  let registryFails = true;
+  const broken = paused(undefined, () => { if (registryFails) throw new Error("made up"); return ["gateway", "alpha"]; });
+  broken.keys.requestPass();
+  await turns();
+  assert.deepEqual(broken.diagnostics, ["gateway key pass failed (Error: made up); the next pass retries"]);
+  registryFails = false;
+  broken.fleet.issueFor = () => Promise.reject(new Error("made up too"));
+  broken.keys.helloReceived("alpha", missing);
+  await turns();
+  assert.deepEqual(broken.diagnostics.slice(1), ["gateway key for alpha not delivered (Error: made up too); the next pass retries"]);
+  broken.keys.stop();
 });

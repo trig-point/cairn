@@ -2,15 +2,17 @@ import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, DEFAULT_UPLINK_MAXIMU
 import type { RouterDispositionTable } from "./router/router.ts";
 
 /**
- * One send to the gateway machine. After `left` it may run there until its deadline, so only `answered`, a clear ok,
- * lets `end` drop it sooner. A send that never left just ends.
+ * One send to the gateway machine. No answer ends its hold, an "ok" can hide a write that still runs: a move waits up to
+ * about a minute, and the gateways' stop before the copy ends whatever outlives that. `end(true)`: it never left.
  */
-export type GatewayWrite = Readonly<{ left(): void; answered(): void; end(): void }>;
+export type GatewayWrite = Readonly<{ left(): void; end(neverLeft?: true): void }>;
+/** "unread": the host record can't be read, so it can't be said that no move is running. */
+export type GatewaysPaused = boolean | "unread";
 export type GatewayPauseState = Readonly<{ state: "none" | "waiting" | "reached"; waitingOn: string[] }>;
 
 /** The host's side of the pause: refuses a new write while the gateways move, and says when the sent ones have ended. */
 export class GatewayPause {
-  readonly #paused: () => Promise<boolean>;
+  readonly #paused: () => Promise<GatewaysPaused>;
   readonly #now: () => number;
   /** The machine counts an action's time from its arrival, so the way there comes on top. */
   readonly #transit: number;
@@ -18,11 +20,15 @@ export class GatewayPause {
   readonly #held = new Set<{ name: string; until: number }>();
 
   public constructor({ paused, now = () => performance.now(), transitMilliseconds = DEFAULT_UPLINK_MAXIMUM_TRANSIT_ALLOWANCE_MS }:
-    Readonly<{ paused: () => Promise<boolean>; now?: () => number; transitMilliseconds?: number }>) {
+    Readonly<{ paused: () => Promise<GatewaysPaused>; now?: () => number; transitMilliseconds?: number }>) {
     this.#paused = paused;
     this.#now = now;
     this.#transit = transitMilliseconds;
     this.#startedAt = now();
+  }
+
+  public async moving(): Promise<boolean> {
+    return await this.#paused() !== false;
   }
 
   /** A list the stopped gateways can't give says why, so nobody goes looking for a fault. */
@@ -37,15 +43,13 @@ export class GatewayPause {
     // No deadline until it leaves.
     const held = { name, until: Infinity };
     this.#held.add(held);
-    let paused = true;
+    let paused: GatewaysPaused = true;
     try { paused = await this.#paused(); }
     finally { if (paused) this.#held.delete(held); }
     if (paused) return undefined;
-    let open = false;
     return {
-      left: () => { open = true; held.until = this.#now() + actionMilliseconds + this.#transit; },
-      answered: () => { open = false; },
-      end: () => { if (!open) this.#held.delete(held); },
+      left: () => { held.until = this.#now() + actionMilliseconds + this.#transit; },
+      end: (neverLeft) => { if (neverLeft || held.until === Infinity) this.#held.delete(held); },
     };
   }
 
@@ -55,9 +59,11 @@ export class GatewayPause {
   }
 
   public async state(): Promise<GatewayPauseState> {
-    if (!await this.#paused()) return { state: "none", waitingOn: [] };
+    const paused = await this.#paused();
+    if (paused === false) return { state: "none", waitingOn: [] };
     this.#dropEnded();
     const waiting = new Set([...this.#held].map(({ name }) => name));
+    if (paused === "unread") waiting.add("unread");
     // A write sent before this sidecar started is in no memory here; only its deadline ends the doubt.
     if (this.#now() - this.#startedAt < DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS + this.#transit) waiting.add("restart");
     return { state: waiting.size === 0 ? "reached" : "waiting", waitingOn: [...waiting] };

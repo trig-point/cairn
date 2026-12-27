@@ -39,8 +39,7 @@ export function composeGatewayKeys(options: GatewayKeyComposition): GatewayKeyCo
       now: () => performance.now(),
     },
     onDiagnostic: options.onDiagnostic,
-    pause: options.pause,
-    actionMilliseconds: GATEWAY_ACTION_DEADLINE_MILLISECONDS,
+    pause: { gate: options.pause, actionMilliseconds: GATEWAY_ACTION_DEADLINE_MILLISECONDS },
     ...(options.onPass === undefined ? {} : { onPass: options.onPass }),
   });
 }

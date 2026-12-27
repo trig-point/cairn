@@ -77,9 +77,7 @@ export type GatewayKeyCoordinatorOptions = Readonly<{
   onDiagnostic(message: string): void;
   onPass?(pass: GatewayCleanupPass): Promise<void>;
   /** Nothing is sent to the gateway machine while the gateways move. */
-  pause?: GatewayPause | undefined;
-  /** The longest one key action may run; needed with `pause`. */
-  actionMilliseconds?: number;
+  pause?: Readonly<{ gate: GatewayPause; actionMilliseconds: number }> | undefined;
 }>;
 
 const PASS_INTERVAL_MILLISECONDS = 60_000;
@@ -89,19 +87,22 @@ const LASTING_FAILURE_MILLISECONDS = 2 * PASS_INTERVAL_MILLISECONDS;
 
 const MOVING = "gateways-moving";
 
-function heldDispatch({ dispatch, pause, actionMilliseconds = 0 }: GatewayKeyCoordinatorOptions): GatewayKeyDispatch {
+function heldDispatch({ dispatch, pause }: GatewayKeyCoordinatorOptions): GatewayKeyDispatch {
   if (pause === undefined) return dispatch;
   return async (nodeId, action, payload) => {
     // Storing writes a machine's own key file, not a gateway.
     if (action === "gateway.key.store") return await dispatch(nodeId, action, payload);
-    const held = await pause.begin(action === "gateway.key.issue" ? "key-issue" : "key-pass", actionMilliseconds);
+    const held = await pause.gate.begin(action === "gateway.key.issue" ? "key-issue" : "key-pass", pause.actionMilliseconds);
     if (held === undefined) return { kind: "failed", reason: MOVING, unsent: true };
+    let neverLeft: true | undefined;
     try {
       held.left();
       const sent = await dispatch(nodeId, action, payload);
-      if (sent.kind === "ok" || sent.unsent) held.answered();
-      return sent;
-    } finally { held.end(); }
+      if (sent.kind !== "failed") return sent;
+      neverLeft = sent.unsent;
+      // The gateway machine's own record refuses with "busy" a send that crossed the start of a move.
+      return sent.reason === "busy" && await pause.gate.moving() ? { ...sent, reason: MOVING } : sent;
+    } finally { held.end(neverLeft); }
   };
 }
 

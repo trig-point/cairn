@@ -126,13 +126,13 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
  * is, so the new one pauses too. A record that can't be read pauses writes: a move may be open behind it.
  */
 export async function readGatewayWritesPaused(environment: ConfigEnvironment = process.env,
-  onUnreadable: (error: Error) => void = () => undefined): Promise<boolean> {
+  onUnreadable: (error: Error) => void = () => undefined): Promise<boolean | "unread"> {
   try {
     return (await readRunningMove(environment))?.role === "gateways";
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     onUnreadable(error);
-    return true;
+    return "unread";
   }
 }
 

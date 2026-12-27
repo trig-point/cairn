@@ -8,10 +8,10 @@ import { PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH } from "@cairn/contract
 import { createProviderAccountsDispatch, createProviderAccountsHandler } from "../src/provider-accounts.ts";
 import { createProviderEndpointsDispatch, createProviderEndpointsHandler } from "../src/provider-endpoints.ts";
 
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readGatewayWritesPaused, recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { readGatewayWritesPaused, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { GatewayPause, gatewayPauseDisposition } from "../src/gateway-pause.ts";
 
 const origin = "https://localhost:8443";
@@ -398,7 +398,6 @@ void test("the pause is reached only once a lost write's deadline has passed, an
   assert.deepEqual(await pause.state(), { state: "none", waitingOn: [] });
   clock.now = 100_000;
   await keys({ balancer: "codex", op: "remove", name: "work" }, () => true);
-  // A refusal can be the machine's own time running out while the write still runs.
   settlement = { outcome: "refused", reason: "budget-expired" };
   await createProviderAccountsDispatch({ pause, usage: undefined, onAccountsAdded: () => undefined,
     relay: { gatewayNodeId: "gateway-node", balancers: ["claude"] } as never,
@@ -423,7 +422,7 @@ void test("the pause is reached only once a lost write's deadline has passed, an
   assert.deepEqual(await restarted.state(), { state: "reached", waitingOn: [] });
 });
 
-void test("a write that began before the move is waited for until it ends", async (context) => {
+void test("an ok does not end a hold: a write sent before the move is waited for until its time is over", async (context) => {
   const answer = Promise.withResolvers<object>();
   const sentOn = Promise.withResolvers<void>();
   const { clock, pause, move } = await movingHost(context);
@@ -438,6 +437,8 @@ void test("a write that began before the move is waited for until it ends", asyn
   assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["accounts"] });
   answer.resolve({ settlement: { outcome: "ok", result: { status: "done" } } });
   await write;
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["accounts"] });
+  clock.now += 46_000;
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
 });
 
@@ -471,4 +472,25 @@ void test("a pause that can't be worked out answers waiting on \"unread\", never
   await handler.handle({ type: "gateway.pause.request", requestId: "ask" }, { send: (frame: unknown) => sent.push(frame) } as never);
   assert.deepEqual(sent, [{ type: "gateway.pause.result", requestId: "ask", state: "waiting", waitingOn: ["unread"] }]);
   assert.equal(reported[0]?.cause, failure);
+});
+
+void test("a panel write the host refuses to send holds nothing", async (context) => {
+  const { clock, pause, move } = await movingHost(context);
+  clock.now = 100_000;
+  await createProviderAccountsDispatch({ pause, usage: undefined, onAccountsAdded: () => undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["claude"] } as never,
+    authority: () => ({ dispatch: () => ({ kind: "refused", reason: "unreachable" }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+  })({ balancer: "claude", op: "remove", handle: "a".repeat(43) }, () => true);
+  await move("new");
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+});
+
+void test("a damaged host record never reads as reached, and writes stay refused", async (context) => {
+  const { environment, clock, pause, keys, sent } = await movingHost(context);
+  await writeFile(resolveHostRecordPaths(environment).recordPath, "{ damaged", { mode: 0o600 });
+  clock.now = 100_000;
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["unread"] });
+  assert.deepEqual(await keys({ balancer: "codex", op: "remove", name: "work" }, () => true), { status: "unavailable", reason: "moving" });
+  assert.deepEqual(sent, []);
 });

@@ -480,7 +480,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The gateway key actions; each is offered only where this machine serves it. */
   gatewayKeys?: GatewayKeyActions;
   /** This machine's own record: true while the gateways move, when it refuses to change them however late the request. */
-  gatewaysMoving?: () => Promise<boolean>;
+  gatewaysMoving?: () => Promise<boolean | "unread">;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1772,7 +1772,7 @@ export class ActionExecutor {
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await store.list(signal);
-    if (await this.gatewaysMoving?.() === true) return { status: "unavailable", reason: "moving" };
+    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
@@ -1787,7 +1787,7 @@ export class ActionExecutor {
     if (port === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal);
-    if (await this.gatewaysMoving?.() === true) return { status: "unavailable", reason: "moving" };
+    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
@@ -1800,7 +1800,7 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     if (request.op === "list") return await endpoints.list(signal);
-    if (await this.gatewaysMoving?.() === true) return { status: "unavailable", reason: "moving" };
+    if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     return await endpoints.write(request, signal);
   }
 
@@ -1815,7 +1815,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys");
     }
     // Storing writes this machine's own key file, not a gateway.
-    if (request.action !== "gateway.key.store" && await this.gatewaysMoving?.() === true) {
+    if (request.action !== "gateway.key.store" && await this.gatewaysMoving?.()) {
       throw new ActionRefusalError("busy", "Gateways are moving");
     }
     switch (request.action) {
