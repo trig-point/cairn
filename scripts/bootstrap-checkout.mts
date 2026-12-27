@@ -360,6 +360,9 @@ function writeAtomic(path: string, content: string, mode = 0o600): void {
   finally { rmSync(stage, { force: true }); }
 }
 
+/** Antivirus scans can delay the first run of a freshly unpacked build. */
+export const FIRST_ANSWER_CEILING_MS = 300_000;
+
 async function verifyBuild(runtime: CheckoutRuntime, checkout: string, head: string, mode: "bootstrap" | "launcher-only" = "bootstrap"): Promise<BuildRecord> {
   const recordPath = join(runtime.tools, "checkout.json");
   const previous = readRecord(recordPath);
@@ -371,8 +374,7 @@ async function verifyBuild(runtime: CheckoutRuntime, checkout: string, head: str
   const binaryPath = join(checkout, CLI_BINARY);
   if (![lockPath, modulesPath, binaryPath, join(checkout, CONNECTOR_BINARY)].every(pathExists)) throw new Error(mode === "launcher-only"
     ? `Release build is not verified: ${checkout}` : "Checkout build is not verified; run the bootstrap.");
-  // Antivirus scans can delay the first run of a freshly unpacked build.
-  const help = await runtime.run(runtime.node, [binaryPath, "--help"], false, 300_000, checkout);
+  const help = await runtime.run(runtime.node, [binaryPath, "--help"], false, FIRST_ANSWER_CEILING_MS, checkout);
   if (help.code !== 0 || !help.output.includes("cairn ")) {
     if (previous === undefined || previous.checkout === checkout) rmSync(recordPath, { force: true });
     throw new Error(mode === "launcher-only" ? `Release build is not runnable: ${checkout}` : "Cannot run the built Cairn CLI; rerun the bootstrap.");

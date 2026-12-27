@@ -28,6 +28,8 @@ const GO_VALIDITY_MS = 10 * 60_000;
 const CLOCK_SKEW_MS = 30_000;
 /** Inside the task's 15 minute limit, which itself sits inside the watchdog's window. */
 const RUN_DEADLINE_MS = 14 * 60_000;
+// Match bootstrap-checkout's FIRST_ANSWER_CEILING_MS without importing it.
+export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
 export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
 const CANARY_HERDR_READ_MS = 5_000;
@@ -577,17 +579,33 @@ function runChild(file: string, args: string[], timeoutMs: number, options: Chil
   });
 }
 
+/** Why an unpacked release gave no usable answer. */
+export function answerProblem(name: string, { code, timedOut, stderr }: ChildResult, seconds: number): string | undefined {
+  if (timedOut) return `${name}: no answer within ${String(seconds)} s`;
+  if (code === 0) return undefined;
+  const reason = childReason(stderr ?? "");
+  return `${name}: exited ${String(code)}${reason && `: ${reason}`}`;
+}
+
 /** The start of what a child reports. With an encoded command, PowerShell writes its errors as CLIXML. */
 export function childReason(stderr: string): string {
-  const parts = [...stderr.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map(([, text]) => text!);
-  const text = (parts.length > 0 ? parts.join("").replaceAll("_x000D__x000A_", "\n") : stderr).replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&");
-  return text.split(/^At (?:line|.+):\d+/mu)[0]!.replace(/\s+/gu, " ").trim().slice(0, 300);
+  const clixml = stderr.startsWith("#< CLIXML");
+  const text = clixml ? [...stderr.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map(([, part]) => part!).join("")
+    .replace(/_x([0-9A-F]{4})_/gu, (_escape, digits: string) => String.fromCharCode(Number.parseInt(digits, 16)))
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&")
+    // Node prints the source line before the error itself.
+    : /^\w*Error\b.*$/mu.exec(stderr)?.[0] ?? stderr;
+  // The place in the script follows in the system's language, and its next lines start with a plus.
+  return text.split(/^[^\r\n]*:\d+[^\r\n]*:\d+\s*$|^\+ /mu)[0]!.replace(/\s+/gu, " ").trim().slice(0, 300);
 }
 
 async function powershell(script: string, env: Record<string, string>, timeoutMs: number): Promise<Record<string, unknown>> {
   const encoded = Buffer.from(`$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${script}`, "utf16le").toString("base64");
   const result = await runChild(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], timeoutMs, { env: { ...process.env, ...env } });
-  if (result.code !== 0 || result.timedOut) throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}: ${childReason(result.stderr ?? "")}`);
+  if (result.code !== 0 || result.timedOut) {
+    const reason = childReason(result.stderr ?? "");
+    throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}${reason && `: ${reason}`}`);
+  }
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
@@ -978,16 +996,27 @@ export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr
     if (readFileSync(join(releaseDir, "SOURCE_SHA.txt"), "utf8").trim() !== go.target.sha) throw new Refused("unpacked release is not the target sha");
     if (`v${readFileSync(join(releaseDir, ".nvmrc"), "utf8").trim()}` !== process.version) throw new Refused("target .nvmrc does not match the runner's Node");
     const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
-    const version = await io.runChild(process.execPath, [bin, "--version"], left(30_000), { cwd: releaseDir });
-    if (version.code !== 0 || version.stdout.trim() !== `cairn ${go.target.sha}`) throw new Refused("staged bin.js does not report the target sha");
+    // One window for every first answer, so a slow release leaves time for the update itself.
+    const answersBy = performance.now() + left(FIRST_ANSWER_CEILING_MS), answers: { asked: string; seconds: number; code: number | null; timedOut: boolean }[] = [];
+    receipt.firstAnswers = answers;
+    const ask = async (name: string, file: string, flag: string, cwd: string): Promise<{ reply: ChildResult; problem: string | undefined }> => {
+      const began = performance.now(), ceiling = Math.max(answersBy - began, 1);
+      const reply = await io.runChild(process.execPath, [file, flag], ceiling, { cwd });
+      answers.push({ asked: name, seconds: Math.round((performance.now() - began) / 100) / 10, code: reply.code, timedOut: reply.timedOut });
+      return { reply, problem: answerProblem(name, reply, Math.round(ceiling / 1000)) };
+    };
+    const { reply: version, problem: unanswered } = await ask("target --version", bin, "--version", releaseDir);
+    if (unanswered !== undefined) throw new Refused(unanswered);
+    const reported = version.stdout.trim();
+    if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const rollbackBin = join(rollbackDir, "packages", "cli", "dist", "bin.js");
-    const [help, rollbackHelp] = await Promise.all(([[bin, releaseDir], [rollbackBin, rollbackDir]] as const)
-      .map(([file, cwd]) => io.runChild(process.execPath, [file, "--help"], left(30_000), { cwd })));
-    const problem = consentProblem(help!) ?? storeCommandProblem(help!);
+    const [{ reply: help, problem: helpless }, { reply: rollbackHelp }] = await Promise.all([
+      ask("target --help", bin, "--help", releaseDir), ask("rollback --help", rollbackBin, "--help", rollbackDir)]);
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
     if (problem !== undefined) throw new Refused(problem);
-    if (!installCheckListed(help!)) throw new Refused("target installer does not take --check");
-    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp!) ?? "available";
-    await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp!, io.runChild);
+    if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
+    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp) ?? "available";
+    await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp, io.runChild);
     return staging === undefined ? { releaseDir, bin } : { releaseDir, bin, staging };
   } catch (error) {
     // This run created the release folder (or the staging folder) and everything in it.

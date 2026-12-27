@@ -13,6 +13,7 @@ import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
+import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { decide } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
@@ -1674,6 +1675,49 @@ void test("the launcher's arguments are read only from one line exactly as the p
   assert.throws(() => herdrFromLauncher(`${base}$programArguments = @('a')\r\n$programArguments = @('b')`), /no readable \$programArguments/u, "a repeated line");
 });
 
+void test("the update program waits for a first answer as long as the installer does", () => {
+  assert.equal(runner.FIRST_ANSWER_CEILING_MS, FIRST_ANSWER_CEILING_MS);
+});
+
+void test("a release that gives no usable first answer is refused with what happened, and the receipt keeps the times", async (context) => {
+  const good = { code: 0, stdout: `cairn ${target}\n`, timedOut: false };
+  const killed = { code: 1, stdout: "", timedOut: true }, crashed = { code: 1, stdout: "", timedOut: false, stderr: "file.js:1\n\nError: Cannot find module 'x'\n" };
+  for (const [name, version, help, refused, asked] of [
+    ["no version in time", killed, good, /^target --version: no answer within 300 s$/u, ["target --version"]],
+    ["a crash", crashed, good, /^target --version: exited 1: Error: Cannot find module 'x'$/u, ["target --version"]],
+    ["another commit", { ...good, stdout: `cairn ${rollback}\n` }, good, new RegExp(`^target --version: reports cairn ${rollback}, not the target sha$`, "u"), ["target --version"]],
+    ["no text", { ...good, stdout: "" }, good, /^target --version: reports nothing, not the target sha$/u, ["target --version"]],
+    ["no help in time", good, killed, /^target --help: no answer within 2\d\d s$/u, ["target --version", "target --help", "rollback --help"]],
+  ] as const) {
+    const root = scratch(context), owned = join(root, "private");
+    mkdirSync(owned);
+    const ceilings: number[] = [];
+    context.mock.method(performance, "now", () => ceilings.length * 40_000);
+    const runChild: RunChild = (_file, args, ceiling) => {
+      if (args[0] === "-tf") return Promise.resolve({ code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false });
+      if (args[0] === "-tvf") return Promise.resolve({ code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false });
+      if (args[0] === "-xf") {
+        const release = join(args[3]!, `cairn-${target}`);
+        mkdirSync(release);
+        writeFileSync(join(release, "SOURCE_SHA.txt"), target);
+        writeFileSync(join(release, ".nvmrc"), process.version.slice(1));
+        return Promise.resolve({ code: 0, stdout: "", timedOut: false });
+      }
+      ceilings.push(ceiling);
+      return Promise.resolve(args[1] === "--version" ? version : help);
+    };
+    const go = parseGo(encode({ ...goFields(), mode: "run" }), issued), receipt: Record<string, unknown> = {};
+    const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt, left: (ceiling: number) => ceiling, step: () => {} };
+    await assert.rejects(unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir: join(root, "rollback-release"), managedHerdr: "herdr" }, { runChild }, join(root, "releases")),
+      (error: unknown) => error instanceof Refused && refused.test(error.message), name);
+    const answers = receipt.firstAnswers as { asked: string }[];
+    assert.deepEqual(answers.map((answer) => answer.asked), asked, name);
+    assert.deepEqual(answers[0], { asked: "target --version", seconds: 40, code: version.code, timedOut: version.timedOut }, name);
+    // The help answers get what the version left of the one window.
+    assert.ok(ceilings.slice(1).every((ceiling) => ceiling <= 260_000), name);
+  }
+});
+
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
   const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
   for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
@@ -1706,7 +1750,9 @@ void test("unpack refuses a target without the consent flag or the store backup 
     if (refused !== undefined) await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
     else {
       assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
-      assert.deepEqual(run.receipt, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: { plan: "skip" } } },
+      const { firstAnswers, ...recorded } = run.receipt;
+      assert.deepEqual((firstAnswers as { asked: string }[]).map((answer) => answer.asked), ["target --version", "target --help", "rollback --help"]);
+      assert.deepEqual(recorded, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: { plan: "skip" } } },
         "the self-rollback status and both checks are recorded before the switch");
       assert.equal(calls.filter((args) => args[1] === "--help")[1]?.[0], join(root, "rollback-release", "packages", "cli", "dist", "bin.js"));
     }
@@ -1733,7 +1779,10 @@ void test("a failed PowerShell read says PowerShell's own reason", () => {
   // As Windows PowerShell 5.1 writes it for an encoded command.
   const stderr = '#< CLIXML\r\n<Objs><S S="Error">Get-ScheduledTask : No matching objects found for _x000D__x000A_</S><S S="Error">&apos;not-there&apos;._x000D__x000A_</S><S S="Error">At line:2 char:1_x000D__x000A_</S></Objs>';
   assert.equal(runner.childReason(stderr), "Get-ScheduledTask : No matching objects found for 'not-there'.");
+  assert.equal(runner.childReason(stderr.replace("At line:2 char:1", "In Zeile:2 Zeichen:1").replace("not-there", "caf_x00E9_")), "Get-ScheduledTask : No matching objects found for 'caf\u00e9'.");
+  assert.equal(runner.childReason('#< CLIXML\r\n<Objs><Obj S="progress"></Obj></Objs>'), "");
   assert.equal(runner.childReason("plain\r\n"), "plain");
+  assert.equal(runner.childReason("node:internal/modules/run_main:107\n    throw err;\n    ^\n\nError: Cannot find module 'x'\n    at a (b:1:2)\n"), "Error: Cannot find module 'x'");
 });
 
 void test("on Windows, a folder is made private again and again, for its owner and SYSTEM alone", { skip: process.platform === "win32" ? false : "the rights are Windows rights" }, async (context) => {
@@ -1742,7 +1791,7 @@ void test("on Windows, a folder is made private again and again, for its owner a
   assert.equal(rights.length, 3);
   assert.equal(rights[0], "protected=True");
   assert.ok(rights.includes("S-1-5-18 Allow FullControl ContainerInherit, ObjectInherit None"));
-  assert.ok(rights.slice(1).every((rule) => /^S-1-5-(?:18|21-[\d-]+) Allow FullControl ContainerInherit, ObjectInherit None$/u.test(rule)), rights.join("; "));
+  assert.ok(rights.slice(1).every((rule) => /^S-1-(?:5-18|5-21-[\d-]+|12-1-[\d-]+) Allow FullControl ContainerInherit, ObjectInherit None$/u.test(rule)), rights.join("; "));
   assert.deepEqual((await runner.makePrivate(folder)).rights, rights);
   await assert.rejects(runner.makePrivate(join(folder, "missing")), /PowerShell read exited 1: Exception calling "SetAccessControl"/u);
 });
