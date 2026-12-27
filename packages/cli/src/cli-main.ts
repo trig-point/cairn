@@ -18,6 +18,7 @@ import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herd
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
 import { runAdmit, type AdmitOutcome } from "./admit.ts";
 import { CORPUS_USAGE, runCorpusCommand, createCorpusWriteOperations } from "./corpus-init.ts";
+import { CORPUS_RESTORE_USAGE, runCorpusRestoreCommand } from "./corpus-restore-command.ts";
 import { UNINSTALL_USAGE, runUninstallCommand } from "./uninstall.ts";
 import { runAgentMcp } from "./uninstall-mcp.ts";
 import { createLoggedDockerAdapter, createLoggedMacToolRunner, createLoggedSetupBrowser, withLoggedServiceCommands } from "./setup-command-runner.ts";
@@ -82,6 +83,7 @@ const USAGE = [
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
+  CORPUS_RESTORE_USAGE,
   KNOWLEDGE_USAGE,
   UNINSTALL_USAGE,
   BACKUP_USAGE,
@@ -268,6 +270,16 @@ function terminalAsk(): { ask?: (question: string) => Promise<boolean> } {
 // The short hostname is the fresh-install default; reruns select the saved identity.
 function defaultNodeId(): string {
   return hostname().split(".")[0] ?? hostname();
+}
+
+function runCorpus(argumentList: readonly string[], signal: AbortSignal): Promise<number> {
+  const [command, ...rest] = argumentList;
+  const context = {
+    progress: bindInstallProgress(), signal, environment: process.env, platform: process.platform,
+    writeOperations: createCorpusWriteOperations(process.platform),
+    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line: string) => { process.stdout.write(`${line}\n`); },
+  };
+  return command === "restore" ? runCorpusRestoreCommand(rest, context) : runCorpusCommand(argumentList, context);
 }
 
 // `backup` is dispatched before install parsing, so install's arguments and refusals are unchanged.
@@ -461,12 +473,7 @@ async function runCli(): Promise<number> {
     github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
     progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
-  if (argumentList[0] === "corpus") return runCorpusCommand(argumentList.slice(1), {
-    progress: bindInstallProgress(), signal: commandContext.signal,
-    environment: process.env, platform: process.platform,
-    writeOperations: createCorpusWriteOperations(process.platform),
-    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => { process.stdout.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "corpus") return runCorpus(argumentList.slice(1), commandContext.signal);
   if (argumentList[0] === "backup") return runBackup(argumentList.slice(1));
   if (argumentList[0] === "knowledge") return runKnowledgeCommand(argumentList.slice(1), {
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },

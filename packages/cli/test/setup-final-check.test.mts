@@ -1,7 +1,8 @@
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { linkDirectory } from "../../../test-support/symlink.mts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -338,6 +339,48 @@ await test("a configured spawn root that is missing is one warning and is not ma
   await machine.install();
   assert.deepEqual(machine.warned, [`Setup check folder left as it is: connector.paths.spawnRoot is not a folder: ${machine.root!}`]);
   await assert.rejects(stat(machine.root!), { code: "ENOENT" });
+});
+
+await test("a start folder behind a link gets its check folder at the real path, and the receipt names that path", TEST, async context => {
+  const machine = await installedMachine(context, home => join(home, "link"));
+  const real = join(machine.home, "agents");
+  await mkdir(real, { mode: 0o700 });
+  await linkDirectory(real, machine.root!);
+  await machine.install();
+  await machine.install();
+  const folder = join(real, ".cairn", "setup-check");
+  assert.ok((await stat(folder)).isDirectory(), machine.warned.join("\n"));
+  assert.deepEqual(machine.warned, []);
+  // This fixture has no LOCALAPPDATA, so on Windows it has no receipt.
+  if (process.platform === "win32") return;
+  const receipt = await readFile(receiptPath(machine.machine.environment, process.platform)!, "utf8");
+  assert.deepEqual(receipt.trim().split("\n").map(line => (JSON.parse(line) as { path?: string }).path).filter(path => path?.endsWith("setup-check")), [folder]);
+});
+
+await test("setup names the check folder it cannot make", { ...TEST, skip: process.platform === "win32" }, async context => {
+  const machine = await installedMachine(context, home => join(home, "agents"));
+  await mkdir(machine.root!);
+  await chmod(machine.root!, 0o777);
+  await machine.install();
+  const folder = join(machine.root!, ".cairn", "setup-check");
+  assert.deepEqual(machine.warned, [`Setup check folder not made: Cannot use ${folder}: unsafe protected directory`]);
+  await mkdir(folder, { recursive: true });
+  const given = { ...machine.machine, answers: {} as SetupAnswers };
+  assert.deepEqual(await setupProbeDirectoryStep().check(given, new AbortController().signal), { state: "unknown", reason: `Cannot use ${folder}: unsafe protected directory` });
+});
+
+await test("setup says that it has no permission for the check folder", { ...TEST, skip: process.platform === "win32" || process.getuid?.() === 0 }, async context => {
+  const machine = await installedMachine(context, home => join(home, "agents"));
+  await mkdir(machine.root!);
+  await chmod(machine.root!, 0o500);
+  await machine.install();
+  assert.deepEqual(machine.warned, [`Setup check folder not made: Cannot use ${join(machine.root!, ".cairn", "setup-check")}: no permission`]);
+});
+
+await test("setup refuses a start folder that is not an absolute path", TEST, async context => {
+  const machine = await installedMachine(context, () => ".");
+  await machine.install();
+  assert.deepEqual(machine.warned, ["Setup check folder left as it is: connector.paths.spawnRoot is not an absolute path: ."]);
 });
 
 await test("an unreadable config leaves setup's folder step on the home folder", TEST, async context => {

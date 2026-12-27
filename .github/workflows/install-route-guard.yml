@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/build-archive.yml
+      - .github/workflows/build-proof.yml
       - .github/workflows/install-hosted.yml
       - .github/workflows/install-route-guard.yml
       - .github/actionlint.yaml

@@ -19,6 +19,7 @@ import { admissionRetained, readRevokeEvidence, unavailableRevokeEvidence, type 
 import { browserFailureEvidence, confirmedInstallCommit, herdrCapture, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "./install-run-files.mts";
 import { HANG_CEILING_MS, installStartMarker } from "./processes.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
+import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
 import { isSafeAccessCode } from "./install-helper-diagnostic.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
 import { approveMember, hostJoinAddress, memberHandoffKey } from "./install-member.mts";
@@ -43,7 +44,7 @@ type State = { run: string; runner: string; account: string; planted: Planted; k
   archives: Awaited<ReturnType<typeof saveBalancerSignIns>>; saved: boolean; started: boolean; inputs: Inputs;
   outcomes: Record<string, string>; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
   uninstallLog?: string; uninstallCode?: number; uninstallStoppedMs?: number; bootstrapSource?: string; previous?: PreviousInstall;
-  installedTasks?: string[]; adoptionAdmission?: AdmissionIdentity;
+  installedTasks?: string[]; paired?: boolean; adoptionAdmission?: AdmissionIdentity;
   windowRoots?: WindowRoot[]; windowCounts?: Record<string, { count: number; unattributed: number }> } & RunEvidence;
 export const WINDOWS_INSTALL_CEILING_MS = 3_600_000;
 // The slowest passing cloud product uninstall took 576 s (CAI-4510).
@@ -324,6 +325,7 @@ async function install(state: State, record?: WindowsStageWriter): Promise<void>
   state.bootstrapSource = bootstrapSource;
   const deadline = process.env.CAIRN_PAIRED_INSTALL === "true" ? pairReadinessDeadline() : undefined;
   if (deadline !== undefined) {
+    state.paired = true;
     if (await waitForPairStep(PAIR_JOBS.member, PAIR_STEPS.memberHeld, deadline) !== "ready") throw new Error("Mac member did not confirm the paired release");
     requirePairDeadline(deadline);
   }
@@ -502,6 +504,16 @@ async function reinstall(state: State): Promise<void> {
   if (!before.equals(await readFile(path))) throw new Error("Windows reinstall changed the config");
   const after = await timed("reinstall scheduled tasks after", () => windowsScheduledTasks(command));
   if (after.join() !== tasks.join()) throw new Error(`Windows reinstall changed scheduled tasks: ${tasks.join(", ")} became ${after.join(", ")}`);
+}
+
+/** The paired route of the Install check only reinstalls. */
+async function reinstallAndRestoreCorpus(state: State): Promise<void> {
+  await reinstall(state);
+  const report = async (line: string) => { console.log(line); await appendFile(required("GITHUB_STEP_SUMMARY"), `${line}\n`); };
+  if (state.paired === true) { await report("corpus restore skipped: paired"); return; }
+  await timed("reinstall corpus restore", () => proveCorpusRestore({ drivers: harnessRoot, configPath: join(home, ".config", "cairn", "config.json"), environment: { ...process.env, HOME: home },
+    restore: folder => runInstalledCairn(quote(windowsInstalledLauncher(required("LOCALAPPDATA"))), `corpus restore ${quote(folder)}`, RESTORE_CEILING_MS),
+    setup: () => reinstall(state), report }));
 }
 
 async function publishMemberJoin(state: State): Promise<void> {
@@ -751,7 +763,7 @@ async function run(stage: string, state: State): Promise<void> {
     ]);
     if (errors.length > 0) throw new AggregateError(errors, "Windows restore or repository cleanup failed");
   }
-  else if (stage === "reinstall") await withStandIn(stage, state, () => reinstall(state), true);
+  else if (stage === "reinstall") await withStandIn(stage, state, () => reinstallAndRestoreCorpus(state), true);
   else if (MACHINE_CHECK_STAGES.includes(stage)) {
     try {
       await withStandIn(stage, state, async () => {

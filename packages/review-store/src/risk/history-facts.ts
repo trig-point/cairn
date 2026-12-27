@@ -72,11 +72,18 @@ function touchingRounds(history: HistoryRead, change: Change, changed: ReadonlyS
   const own = change.repository.trim().toLowerCase();
   const byKey = new Map(rounds.map((round) => [round.key, round]));
   const replaced = new Set(rounds.filter((round) => names.has(round.repo)).map((round) => round.replaces));
-  return rounds.flatMap((round) => {
+  const counted = rounds.flatMap((round) => {
     const name = names.get(round.repo);
-    if (name === undefined || round.files === undefined || replaced.has(round.key) ||
-        commitOf(round.target) === change.headSha || round.label.startsWith("backfill:")) return [];
-    const paths: unknown = JSON.parse(round.files);
+    return name === undefined || round.files === undefined || replaced.has(round.key) ||
+      commitOf(round.target) === change.headSha || round.label.startsWith("backfill:") ? [] : [{ round, name, files: round.files }];
+  });
+  // Stops at the first one found, so only a few payloads are read.
+  const recentRound = counted.some(({ round, name }) => {
+    const { pr, recordedAt } = numbered(history, round, names, byKey);
+    return pr !== null && change.at - recordedAt <= 60 * DAY && !(name === own && pr === change.pr);
+  });
+  const touching = counted.flatMap(({ round, name, files }) => {
+    const paths: unknown = JSON.parse(files);
     if (!isStringArray(paths)) throw new Error("Review round contains invalid changed files");
     if (!paths.some((path) => changed.has(path))) return [];
     const { pr, recordedAt } = numbered(history, round, names, byKey);
@@ -85,12 +92,13 @@ function touchingRounds(history: HistoryRead, change: Change, changed: ReadonlyS
     // A number belongs to the name it was recorded under.
     return [{ key: round.key, pullRequest: `${name}#${pr}`, age, paths }];
   });
+  return { recentRound, touching };
 }
 
 export function historyFacts(history: HistoryRead, change: Change, files: readonly ChangedFile[]) {
   const names = files.map((file) => [file.filename, file.previousFilename]
     .filter((path): path is string => path !== undefined && isProductionPath(path)));
-  const touching = touchingRounds(history, change, new Set(names.flat()));
+  const { recentRound, touching } = touchingRounds(history, change, new Set(names.flat()));
   const hot = new Set(touching
     .filter((round) => history.readRows("review_finding", [round.key])
       .some((finding) => finding.assessment === "accepted" && finding.severity === "high"))
@@ -98,5 +106,6 @@ export function historyFacts(history: HistoryRead, change: Change, files: readon
   return {
     prs30: new Set(touching.filter((round) => round.age <= 30 * DAY).map((round) => round.pullRequest)).size,
     hot60: names.filter((paths) => paths.some((path) => hot.has(path))).length,
+    recentRound,
   };
 }

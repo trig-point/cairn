@@ -38,6 +38,7 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
+import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -101,6 +102,9 @@ import {
   stampLaneTickets,
   stampGeminiRoute,
 } from "@cairn/connector";
+import { GatewayPause } from "./gateway-pause.ts";
+import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
+import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -1023,7 +1027,11 @@ async function composeStartedSidecar(
   // One reading behind both the refused start and Fleet Health.
   const hasNoAccount = (provider: "claude" | "codex") => providerUsage.hasNoAccount(provider, config.modelRelay?.gatewayNodeId);
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
+  const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
+    (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
+    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs });
   const providerAccountsDispatch = createProviderAccountsDispatch({
+    pause: gatewayPause,
     relay: config.modelRelay,
     usage: config.sidecar.providerUsage?.codex,
     authority: () => machineAuthority,
@@ -1103,6 +1111,7 @@ async function composeStartedSidecar(
   const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
+    pause: gatewayPause,
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
     gatewayNodeId: config.modelRelay?.gatewayNodeId,
     balancers: config.modelRelay?.balancers,
@@ -1134,6 +1143,7 @@ async function composeStartedSidecar(
   const { readSpawnProfile } = profile;
   const laneRoute: { serve?: (lane: UplinkLane) => void } = {};
   const roleFaultAlerts: { current?: RoleFaultAlerts | undefined } = {};
+  const gatewayRefusalAlerts: { current?: GatewayRefusalAlerts } = {};
   let shuttingDown = false;
   const uplink = configuredUplink === undefined || !fleetStateReadable
     ? undefined
@@ -1181,6 +1191,7 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          gatewayRefusalAlerts.current?.hear(nodeId, reports);
           if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
@@ -1389,6 +1400,7 @@ async function composeStartedSidecar(
       sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
       roleFaultAlerts.current?.keepAdmitted();
+      gatewayRefusalAlerts.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {
@@ -1881,8 +1893,12 @@ async function composeStartedSidecar(
       knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
-  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince },
-    { asks, admission: currentReviewAdmission, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
+  const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
+  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+    const fleet = fleetModelGateway.modelGatewayFor();
+    return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
+  } });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -1954,8 +1970,8 @@ async function composeStartedSidecar(
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
   // One for Settings and the director's tool.
-  const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
-  const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
@@ -1987,6 +2003,7 @@ async function composeStartedSidecar(
         readAsks: asks.readStartupAskWords,
         onError: error => diagnostics(error),
       }),
+      "gateway.pause.request": gatewayPauseDisposition({ pause: gatewayPause, onError: error => diagnostics(error) }),
       "director.gateway.request": directorGatewayDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         dispatch: providerEndpoints,

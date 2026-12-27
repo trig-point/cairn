@@ -588,12 +588,15 @@ function deliverWarning(message: string, onWarning: (message: string) => void): 
 
 // Windows does not set HOME, and a child process with a filtered environment (an MCP server under
 // codex) may not inherit one, so the config home falls back to the OS home directory.
-function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
+export function withSystemHome(environment: ConfigEnvironment): ConfigEnvironment {
   const configuredHome = environment.HOME;
-  const homeDirectory = configuredHome === undefined || configuredHome.length === 0 ? homedir() : configuredHome;
+  return configuredHome === undefined || configuredHome.length === 0 ? { ...environment, HOME: homedir() } : environment;
+}
+
+function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
   return join(
     resolveHomeDirectory(
-      { HOME: homeDirectory },
+      withSystemHome(environment),
       "Cannot resolve the Cairn config file. Set XDG_CONFIG_HOME or HOME first.",
     ),
     ".config",

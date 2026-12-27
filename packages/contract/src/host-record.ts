@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
+import { resolveConfigFilePath, resolveFleetStatePath, withSystemHome, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
@@ -52,7 +52,7 @@ export type HostStanding =
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
 export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string; reportedPath: string }> {
-  const folder = dirname(resolveFleetStatePath(undefined, environment));
+  const folder = dirname(resolveFleetStatePath(undefined, withSystemHome(environment)));
   return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
 }
 
@@ -125,6 +125,21 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path: error.path, cause: error.reason };
+  }
+}
+
+/**
+ * Whether a move of the gateways is open here, worked out from the record each time. It doesn't ask who the old machine
+ * is, so the new one pauses too. A record that can't be read pauses writes: a move may be open behind it.
+ */
+export async function readGatewayWritesPaused(environment: ConfigEnvironment = process.env,
+  onUnreadable: (error: Error) => void = () => undefined): Promise<boolean | "unread"> {
+  try {
+    return (await readRunningMove(environment))?.role === "gateways";
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    onUnreadable(error);
+    return "unread";
   }
 }
 

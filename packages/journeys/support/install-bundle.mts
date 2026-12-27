@@ -4,6 +4,7 @@ import { cpSync, lstatSync, readdirSync, realpathSync, rmSync, writeFileSync } f
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
+import { writeCorpusBackup } from "./install-corpus-restore.mts";
 
 type Build = (this: void, options: Record<string, unknown>) => Promise<unknown>;
 const DRIVERS = ["install-preflight", "install-windows", "install-windows-member", "install-windows-evidence-export", "install-macos-host-guest", "install-macos", "install-macos-member", "install-guests", "stand-in-model", "gateway-installed-host", "gateway-platform", "gateway-installed", "stand-in"];
@@ -23,6 +24,8 @@ export async function bundleInstallDrivers(out: string, progress: (step: string)
     entryPoints: Object.fromEntries([...DRIVERS.map(name => [name, join(journeys, "support", `${name}.mts`)]), ["check-setup-prerequisites", join(harnessRoot, "scripts", "check-setup-prerequisites.mts")]]) });
   // Playwright's runner finds its config and the installed-spawn spec by these names, so they keep them.
   cpSync(join(harnessRoot, "ci/install-screens-public.pem"), join(out, "install-screens-public.pem"));
+  progress("making the corpus that the reinstall stage restores");
+  writeCorpusBackup(out);
   progress("bundling the installed-spawn config and spec");
   for (const file of ["playwright.config.ts", "test/installed-spawn.test.mts"]) await build({ ...common, entryPoints: [join(journeys, file)], outfile: join(out, "packages", "journeys", file) });
   writeFileSync(join(out, "packages", "journeys", "package.json"), '{ "type": "module" }\n');
