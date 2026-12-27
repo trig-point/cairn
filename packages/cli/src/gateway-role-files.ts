@@ -224,7 +224,9 @@ function keepMoved(record: InstallRecord, dockerHost: string | undefined, resour
 
 function takeGateway(planning: Planning, record: InstallRecord): void {
   const gateway = planning.request.newGateway!;
-  const earlier = record.movedGateways?.find((moved) => moved.dockerHost === gateway.dockerHost)?.resources ?? [];
+  const kept = record.movedGateways?.find((moved) => moved.dockerHost === gateway.dockerHost)?.resources ?? [];
+  // A client's leftover entry has no recorded Docker address left, so it takes the arriving one.
+  const earlier = mergedResources(kept, record.modelGateway?.resources ?? []);
   const codex = gateway.resources.find((resource) => resource.kind === "container" && resource.name === "codex-lb");
   const containerId = codex?.kind === "container" ? codex.containerId : undefined;
   record.modelGateway = {

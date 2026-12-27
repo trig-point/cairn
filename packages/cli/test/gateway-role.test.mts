@@ -285,6 +285,35 @@ void test("what a new gateway does not take stays on the list, under its own Doc
   assert.deepEqual((await kept(fixture))?.map((moved) => [moved.dockerHost, moved.resources.length]), [[newGateway.dockerHost, 6], [elsewhere, 4]]);
 }));
 
+/** As an install on this machine would record it. */
+async function record(fixture: Fixture, resources: NewGatewayMachine["resources"]) {
+  const saved = await json(fixture.paths.recordPath) as InstallRecord;
+  const signedIn = resources.some((resource) => resource.name === "codex-lb");
+  saved.modelGateway = { resources, publicCaPath: join(dirname(fixture.paths.recordPath), "model-gateway", "teamclaude-ca.pem"),
+    ...(signedIn ? { codexOnboarding: { confirmed: true, containerId: fakeContainerId("codex-lb") } } : {}) };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
+}
+
+void test("an owner's codex-lb made after Cairn's left stays, through another move and the uninstall", skip, () => clientMember(async (fixture) => {
+  const teamclaude = ownCodex(true).slice(0, 2);
+  await arrive(fixture, ownCodex(true));
+  await leave(fixture);
+  await arrive(fixture, teamclaude);
+  await record(fixture, [...teamclaude, ...ownCodex(false).slice(2)]);
+  await leave(fixture);
+  const containers = new Map([["teamclaude", CLAUDE_IMAGE], ["codex-lb", CODEX_IMAGE]]);
+  const volumes = new Set(["teamclaude-data", "codex-lb-data"]);
+  await removeRecorded(fixture, containers, volumes);
+  assert.deepEqual([[...containers.keys()], [...volumes]], [["codex-lb"], ["codex-lb-data"]]);
+}));
+
+void test("a gateway entry a client still records is kept when the gateway arrives", skip, () => clientMember(async (fixture) => {
+  const gemini = [container("cliproxyapi", CODEX_IMAGE, "cliproxyapi-data"), volume("cliproxyapi-data")];
+  await record(fixture, gemini);
+  await arrive(fixture, ownCodex(true));
+  assert.deepEqual(await kept(fixture), [{ resources: gemini, dockerHost: newGateway.dockerHost }]);
+}));
+
 void test("the same plan applied again after a partial write finishes it", skip, () => clientMember(async (fixture) => {
   const plan = await planned(toNewGateway(fixture));
   const stateRoot = configSchema.parse(await json(fixture.paths.configPath)).connector!.paths.stateRoot;

@@ -22,7 +22,7 @@ import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
 import { keptDeployKeyLines, offMachineNotices } from "./uninstall-off-machine.ts";
-import { createModelGatewayDockerAdapter, teamClaudeCaPath } from "./model-gateway-install.ts";
+import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { codexLoginDockers, discoverGateway, GATEWAY_KEY_NOTICE, heldCodexLogins, recordedGateway, type KeptGateway } from "./uninstall-gateway.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
@@ -249,8 +249,11 @@ function recordedGateways({ record, config, paths }: ArtifactInputs, context: Un
   if (record.member?.retainedAdmission !== undefined) return { gateway: undefined, keptGateways: [] };
   const block = config?.connector?.modelGateway;
   const presentHost = block?.mode === "gateway" ? block.dockerHost : undefined;
-  return recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, (host) => host === presentHost ? context.docker
-    : context.gatewayDocker?.(host) ?? createModelGatewayDockerAdapter(context.platform, undefined, undefined, undefined, undefined, () => host));
+  return recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, (host) => {
+    if (host === presentHost) return context.docker;
+    if (context.gatewayDocker === undefined) throw new Error("No Docker adapter for a moved gateway.");
+    return context.gatewayDocker(host);
+  });
 }
 
 /** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */

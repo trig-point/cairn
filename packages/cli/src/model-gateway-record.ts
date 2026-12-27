@@ -87,9 +87,9 @@ const sameResource = (one: ModelGatewayResourceRecord, other: ModelGatewayResour
 export const resourcesBeyond = (entries: readonly ModelGatewayResourceRecord[], taken: readonly ModelGatewayResourceRecord[]) =>
   entries.filter((entry) => !taken.some((other) => sameResource(entry, other)));
 
-/** Two records of one Docker: the later entries, each keeping who created it from the earlier record, and the rest of that. */
+/** Two records of one Docker: the later entries and the rest of the earlier. An entry either calls not Cairn's stays so. */
 export function mergedResources(earlier: readonly ModelGatewayResourceRecord[], later: readonly ModelGatewayResourceRecord[]): ModelGatewayResourceRecord[] {
-  return [...resourcesBeyond(earlier, later), ...carryingCreated(later, earlier)];
+  return [...resourcesBeyond(earlier, later), ...later.map((entry) => earlier.some((other) => sameResource(entry, other) && !other.created) ? { ...entry, created: false } : entry)];
 }
 
 export function carryingCreated(entries: readonly ModelGatewayResourceRecord[], earlier: readonly ModelGatewayResourceRecord[]): ModelGatewayResourceRecord[] {

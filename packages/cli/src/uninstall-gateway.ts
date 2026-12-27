@@ -36,8 +36,12 @@ export function codexLoginDockers({ gateway, keptGateways }: RecordedGateways, p
 /** Without its saved logins nobody can sign in to codex-lb's data again, so the file stays as long as that volume may. */
 export async function heldCodexLogins(cairnState: string, adapters: readonly ModelGatewayDockerAdapter[]): Promise<KeptPath[]> {
   const path = codexLoginPaths(cairnState).saved;
-  if (await entryAt(path) === undefined || (await Promise.all(adapters.map((adapter) => volumeGone(adapter, CODEX_LB_VOLUME)))).every(Boolean)) return [];
-  return [{ path, reason: `it holds the password for Docker volume ${CODEX_LB_VOLUME}`, volume: CODEX_LB_VOLUME }];
+  if (await entryAt(path) === undefined) return [];
+  const gone = await Promise.all(adapters.map((adapter) => volumeGone(adapter, CODEX_LB_VOLUME)));
+  const holder = adapters.find((_adapter, index) => !gone[index]);
+  if (holder === undefined) return [];
+  const address = ownAddress(holder);
+  return [{ path, reason: `it holds the password for Docker volume ${CODEX_LB_VOLUME}${address === undefined ? "" : ` on ${address}`}`, volume: CODEX_LB_VOLUME }];
 }
 
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
@@ -289,16 +293,24 @@ async function removeMoveContainers(adapter: ModelGatewayDockerAdapter, move: Ga
   return moved;
 }
 
+/** The Docker address of its own that an adapter is aimed at; none for a local Docker. */
+export const ownAddress = (adapter: ModelGatewayDockerAdapter): string | undefined => /^docker --host (\S+)$/u.exec(adapter.commandPrefix ?? "")?.[1];
+
 export async function removeGateway(gateway: ModelGatewayInstallRecord | undefined, adapter: ModelGatewayDockerAdapter,
-  print: (line: string) => void, problems: string[], reported: Set<string> = new Set()): Promise<void> {
-  if (gateway === undefined || !gateway.resources.some((resource) => resource.created)) return;
+  print: (line: string) => void, problems: string[], reported: Set<string> = new Set(), recordPath = "the install record"): Promise<void> {
+  if (gateway === undefined) return;
+  const address = ownAddress(adapter);
+  if (address === undefined && !gateway.resources.some((resource) => resource.created)) return;
   let probe: DockerCommandResult | undefined;
   try { probe = await adapter.run(["info", "--format", "{{.ServerVersion}}"]); }
   catch { probe = undefined; }
   if (probe === undefined || probe.exitCode !== 0 || probe.stdout.trim() === "") {
-    reportUnavailableDocker(gateway, probe, adapter, print, problems, reported);
+    // Without the record a later run would ask the local Docker, miss these volumes and drop codex-lb's saved login.
+    if (address === undefined) reportUnavailableDocker(gateway, probe, adapter, print, problems, reported);
+    else problems.push(`Docker at ${address} did not answer. Make it reachable and run the uninstall again. If it is gone for good, remove "modelGateway", or the "movedGateways" entry with this address, from ${recordPath}.`);
     return;
   }
+  if (!gateway.resources.some((resource) => resource.created)) return;
   const before = problems.length;
   const endpoints = await recordedEndpointLine(gateway, await goingVolumes(gateway, adapter), adapter);
   if (endpoints !== undefined) print(endpoints);
