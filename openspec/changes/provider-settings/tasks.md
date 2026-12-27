@@ -314,6 +314,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
 
+- [ ] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
+
+  Functions for the move program, with no new command. They read the old machine, refuse by name and change nothing where the move cannot succeed, bring the same images to the new machine while the old gateways run, and plan each new container stopped.
+
 ## 6. Antigravity lanes
 
 - [x] 6.1 Register Antigravity paths in the service adapters (CAI-4768, Cairn PR #2580)
@@ -718,6 +722,7 @@ Their numbers are not used again.
     { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.62", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

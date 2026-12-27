@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { loadConfig, resolveFleetStatePath } from "@cairn/contract/config";
+import { readHostRefusal } from "@cairn/contract/host-record";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -27,6 +28,8 @@ export async function runTrackedWorkCommand(args: readonly string[], context: Tr
       return exitCode = await backupStores(await fleetStatePathFor(context), folder, context);
     }
     if (folder !== undefined && subcommand === "restore" && (args.length === 2 || (args.length === 3 && flag === "--if-unchanged"))) {
+      const refusal = await readHostRefusal(context.environment);
+      if (refusal !== undefined) throw new Error(refusal);
       return exitCode = await restoreStores(await fleetStatePathFor(context), folder, context, undefined, { ifUnchanged: flag !== undefined });
     }
     const items = await runTrackedWorkItems(args, context);

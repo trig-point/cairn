@@ -9,6 +9,8 @@ export type UpdatedFrom = Readonly<{ updatedFrom?: string; updatedFromOutcome?: 
 export type BuildProof = UpdatedFrom & Readonly<{
   schemaVersion: typeof BUILD_PROOF_VERSION;
   commit: string;
+  /** How many commits main has up to this build: the higher number is the newer build. */
+  commitCount: number;
   archiveSha256: string;
   bootstrapSha256: string;
   runs: Readonly<{ ci: ProofRun; install: ProofRun; startAndUpdate: ProofRun }>;
@@ -54,10 +56,10 @@ function parseRun(value: unknown): ProofRun | undefined {
 /** The proof, or undefined when a field is missing or malformed. Fields this version does not know are dropped. */
 export function parseBuildProof(value: unknown): BuildProof | undefined {
   if (!record(value) || value.schemaVersion !== BUILD_PROOF_VERSION || !record(value.runs)) return undefined;
-  const { commit, archiveSha256, bootstrapSha256, provenAt } = value;
+  const { commit, commitCount, archiveSha256, bootstrapSha256, provenAt } = value;
   const [ci, install, startAndUpdate] = [parseRun(value.runs.ci), parseRun(value.runs.install), parseRun(value.runs.startAndUpdate)];
   const needs = parseBuildNeeds(value.needs);
-  if (!matches(commit, COMMIT) || !matches(archiveSha256, DIGEST) || !matches(bootstrapSha256, DIGEST) || !ci || !install || !startAndUpdate
+  if (!matches(commit, COMMIT) || !positive(commitCount) || !matches(archiveSha256, DIGEST) || !matches(bootstrapSha256, DIGEST) || !ci || !install || !startAndUpdate
     || !matches(provenAt, TIME) || Number.isNaN(Date.parse(provenAt)) || !needs) return undefined;
-  return { schemaVersion: BUILD_PROOF_VERSION, commit, archiveSha256, bootstrapSha256, runs: { ci, install, startAndUpdate }, ...parseUpdatedFrom(value), provenAt, needs };
+  return { schemaVersion: BUILD_PROOF_VERSION, commit, commitCount, archiveSha256, bootstrapSha256, runs: { ci, install, startAndUpdate }, ...parseUpdatedFrom(value), provenAt, needs };
 }
