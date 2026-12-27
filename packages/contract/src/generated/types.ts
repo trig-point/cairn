@@ -1224,6 +1224,7 @@ export type TrackedWorkDirectorResultMessage = {
     kind: "machines";
     machines: Array<{
       name: string;
+      nodeId?: string | undefined;
       connected: boolean;
       build?: string | undefined;
       update?: string | undefined;

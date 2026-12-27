@@ -1859,7 +1859,7 @@ export const wireMessageTable = {
           } } } },
           "board-setting": { setting: boardSettingField },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
-            name: nonEmptyStringField, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
+            name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
             update: { ...nonEmptyStringField, optional: true },
           } } } },
           error: {

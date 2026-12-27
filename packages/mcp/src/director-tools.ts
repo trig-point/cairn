@@ -20,7 +20,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -48,6 +48,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
+	"machines-unavailable": "The host could not read its machines.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
 	"command-unconfirmed": "Not confirmed; do not send it again.",
 	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
@@ -152,9 +153,17 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = operation.action === "board-setting" || operation.action === "directed-crews" ? "no-answer" : "unconfirmed";
-	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), reply => answer(reply, lost), lost, change, options);
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const answerWith = operation.action === "machines" ? machinesAnswer : (reply: ServerMessage) => answer(reply, lost);
+	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answerWith, lost, change, options);
 };
+
+// "unavailable" is worded for Tracked work, which this read does not touch.
+function machinesAnswer(reply: ServerMessage) {
+	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
+	const {result} = reply;
+	return result.kind === "error" && result.code === "unavailable" ? failure("machines-unavailable") : answer(reply, "no-answer");
+}
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
 
@@ -577,8 +586,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("machines_read", {
 		roles: ROLES,
 		title: "Read the fleet's machines",
-		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, and update, the line the web app shows about updating it. ${FOR_WHOM} ` +
-			"No update field means the app shows none.",
+		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, and update, how the machine's last update from the web app and its offer stand. ${FOR_WHOM} ` +
+			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
+			"nodeId is given where two machines share a name.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {

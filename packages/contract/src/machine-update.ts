@@ -42,7 +42,7 @@ export type MachineUpdateStatus = Readonly<{
   [Key in "updateCommand" | "updateBlocked" | "unavailable" | "hostUpdate"]?: AgentFeedStatusMessage[Key] | undefined;
 }>;
 
-export type MachineUpdateStanding =
+type MachineUpdateStanding =
   | Readonly<{ kind: "host"; text: string }>
   | Readonly<{ kind: "updating" }>
   | Readonly<{ kind: "updated" }>
@@ -70,7 +70,7 @@ export function machineUpdateStanding(machine: MachineUpdateStatus, run: Machine
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
   // A refused machine sends no report, so its waiting run gives way to the command.
   if (machine.updateBlocked === "updating" || outcome === "unfinished"
-    || (outcome === "waiting" && !machine.unavailable?.includes("version-mismatch"))) return { kind: "updating" };
+    || (outcome === "waiting" && machine.unavailable !== "version-mismatch")) return { kind: "updating" };
   const offered = updateOffered(machine, run);
   const failure = run !== undefined && outcome === "failed" && !isFailureOver(run, machine) ? run : undefined;
   if (outcome === "updated" && !offered) return { kind: "updated" };

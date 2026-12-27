@@ -1173,6 +1173,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
     "kind": zod.literal("machines"),
     "machines": zod.array(zod.object({
       "name": zod.string().min(1),
+      "nodeId": zod.string().min(1).optional(),
       "connected": zod.boolean(),
       "build": zod.string().min(1).optional(),
       "update": zod.string().min(1).optional(),

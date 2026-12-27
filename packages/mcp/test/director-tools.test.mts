@@ -176,6 +176,18 @@ void test("a lost reply says that a change may have been made only after a chang
 	assert.equal(sidecar.connections.length, 0);
 });
 
+void test("a machines or paid-key read that fails says nothing about a change", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port);
+	for (const name of ["machines_read", "paid_agents_read"]) {
+		assert.deepEqual(await call({name, arguments: {}}), {text: "[no-answer] The host did not answer the request.", isError: true}, name);
+	}
+	const unread = await host(context, () => result({kind: "error", code: "unavailable"}));
+	assert.deepEqual(await (await machine(context, unread.port)).call({name: "machines_read", arguments: {}}),
+		{text: "[machines-unavailable] The host could not read its machines.", isError: true});
+});
+
 void test("a call that cannot start says why and never connects", async context => {
 	const sidecar = await host(context, () => result({kind: "added", itemId: "item-1", linear: "not-read-yet"}));
 	for (const environment of [{}, {HERDR_PANE_ID: " "}]) {
