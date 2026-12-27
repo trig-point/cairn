@@ -38,6 +38,7 @@ import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, typ
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
+import type { DirectorMachine } from "./director-machines.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
 type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" | "unmatched" }>;
@@ -307,7 +308,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -622,6 +623,10 @@ export function createTrackedWorkDispositions(
       if (operation.action === "paid-agents") {
         const agents = options.paidAgents?.();
         return agents === undefined ? refuseDirector("unavailable") : { kind: "paid-agents", agents };
+      }
+      if (operation.action === "machines") {
+        const machines = options.machines?.();
+        return machines === undefined ? refuseDirector("unavailable") : { kind: "machines", machines };
       }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");
