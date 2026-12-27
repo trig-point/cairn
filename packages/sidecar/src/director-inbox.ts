@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES,
+  DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, validateDirectorReport,
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport,
 } from "@cairn/contract";
@@ -31,6 +31,14 @@ type Options = {
   onError(error: unknown): void;
   now?: () => Date;
 };
+
+export type DirectorInboxEntry = Entry;
+/** What the wake reads and writes of the inbox. A closed inbox has nothing waiting. */
+export type DirectorInboxWaiting = Readonly<{
+  onChange(listener: (change: "changed" | "read") => void): () => void;
+  openEntries(director: AgentRoleRef): readonly Entry[];
+  setWakeProblem(ids: readonly string[], problem: string | undefined): void;
+}>;
 
 const maxOpen = 128;
 const maxUnread = 256;
@@ -115,17 +123,44 @@ function directorKeys(db: DatabaseSync, director: AgentRoleRef, alternate: Agent
   return [key, ...aliases];
 }
 
-function readUnread(db: DatabaseSync, directorKeys: DirectorKeys): Result {
-  const rows = db.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 ORDER BY sequence LIMIT ?`)
+// Never-read first, then the open ones read longest ago, so a page that is full still comes round.
+function readUnread(db: DatabaseSync, directorKeys: DirectorKeys, readAt: string, onError: (error: unknown) => void): Result {
+  const rows = db.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 ORDER BY
+    CASE WHEN json_extract(record, '$.readAt') IS NULL THEN 0 WHEN open THEN 1 ELSE 2 END,
+    CASE WHEN open THEN json_extract(record, '$.readAt') END, sequence LIMIT ?`)
     .all(JSON.stringify(directorKeys), DIRECTOR_INBOX_MAX_UNREAD_ENTRIES + 1);
   const entries: Entry[] = [];
+  const stored: Entry[] = [];
   for (const row of rows) {
     if (entries.length === DIRECTOR_INBOX_MAX_UNREAD_ENTRIES) break;
     const entry = entrySchema.parse(JSON.parse(String(row.record)));
-    if (jsonBytes([...entries, entry]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) break;
-    entries.push(entry);
+    const stamped = { ...entry, readAt };
+    if (jsonBytes([...entries, stamped]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) break;
+    entries.push(stamped);
+    stored.push(entry);
   }
-  return { kind: "unread", entries, hasMore: entries.length < rows.length };
+  const hasMore = entries.length < rows.length;
+  try {
+    inTransaction(db, () => {
+      const stamp = db.prepare("UPDATE entries SET record = json_remove(json_set(record, '$.readAt', ?), '$.wakeProblem') WHERE id = ?");
+      for (const entry of entries) stamp.run(readAt, entry.id);
+    });
+  } catch (error) {
+    onError(error);
+    return { kind: "unread", entries: stored, hasMore };
+  }
+  return { kind: "unread", entries, hasMore };
+}
+
+function inTransaction<Value>(database: DatabaseSync, write: () => Value): Value {
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const result = write();
+    database.exec("COMMIT");
+    return result;
+  } finally {
+    if (database.isTransaction) database.exec("ROLLBACK");
+  }
 }
 
 function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }>,
@@ -144,7 +179,9 @@ function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
   const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked.entry, acknowledgedAt: null, askId: null };
   const askKey = randomUUID();
-  if (jsonBytes([{ ...entry, askId: askKey }]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) return refuse("invalid", "Entry exceeds unread limit");
+  // Room for what a read and a wake add later, so a saved entry always fits a page.
+  const fullest = { ...entry, askId: askKey, readAt: entry.postedAt, wakeProblem: "x".repeat(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) };
+  if (jsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) return refuse("invalid", "Entry exceeds unread limit");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, JSON.stringify(entry));
   return entryResult(entry);
@@ -183,11 +220,12 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-export function directorInboxDisposition(options: Options): Handler & { close(): void } {
+export function directorInboxDisposition(options: Options): Handler & DirectorInboxWaiting & { close(): void } {
   let db: DatabaseSync | undefined;
   let closed = !options.hosted;
   const now = options.now ?? (() => new Date());
   const store = () => db ??= openInbox(options.path);
+  const listeners = new Set<(change: "changed" | "read") => void>();
 
   /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
@@ -206,17 +244,6 @@ export function directorInboxDisposition(options: Options): Handler & { close():
   const keysOf = (database: DatabaseSync, director: AgentRoleRef) => directorKeys(database, director,
     options.identities.alternateRef(director, options.feed.getRoster({ completedOnly: true })), error => { options.onError(error); });
 
-  function inTransaction(database: DatabaseSync, write: () => Result): Result {
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = write();
-      database.exec("COMMIT");
-      return result;
-    } finally {
-      if (database.isTransaction) database.exec("ROLLBACK");
-    }
-  }
-
   function dispatch(operation: Operation, context: RouterHandlerContext, node: string, owner: string, paneId: string): Result {
     if (operation.action === "post" || operation.action === "status-put") {
       const poster = checkPoster(node, paneId);
@@ -234,7 +261,7 @@ export function directorInboxDisposition(options: Options): Handler & { close():
     if ("refused" in director) return directorRefusals[director.refused];
     const database = store();
     const keys = keysOf(database, director.ref);
-    if (operation.action === "read") return readUnread(database, keys);
+    if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
     if (operation.action === "status-read") {
       const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
       return { kind: "status", snapshots: rows.map(row => snapshotSchema.parse(JSON.parse(String(row.record)))) };
@@ -255,6 +282,31 @@ export function directorInboxDisposition(options: Options): Handler & { close():
         result = refuse("unavailable", "Director inbox unavailable");
       }
       context.send({ type: "director.inbox.result", requestId, result });
+      if (result.kind === "unread") for (const listener of listeners) listener("read");
+      else if (result.kind === "entry") for (const listener of listeners) listener("changed");
+    },
+    onChange(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    openEntries(director) {
+      if (closed) return [];
+      const database = store();
+      return database.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 AND open = 1 ORDER BY sequence`)
+        .all(JSON.stringify(keysOf(database, director))).map(row => entrySchema.parse(JSON.parse(String(row.record))));
+    },
+    setWakeProblem(ids, problem) {
+      if (closed || ids.length === 0) return;
+      const database = store();
+      const write = problem === undefined
+        ? database.prepare("UPDATE entries SET record = json_remove(record, '$.wakeProblem') WHERE id = ? AND json_extract(record, '$.wakeProblem') IS NOT NULL")
+        : database.prepare("UPDATE entries SET record = json_set(record, '$.wakeProblem', ?1) WHERE id = ?2 AND json_extract(record, '$.wakeProblem') IS NOT ?1");
+      inTransaction(database, () => {
+        for (const id of ids) {
+          if (problem === undefined) write.run(id);
+          else write.run(problem.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS), id);
+        }
+      });
     },
     close() { closed = true; db?.close(); db = undefined; },
   };

@@ -268,6 +268,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     };
   } | {
     kind: "unread";
@@ -287,6 +289,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     }>;
     hasMore: boolean;
   } | {
@@ -2031,12 +2035,14 @@ export type AgentFeedStatusMessage = {
         status: "unknown";
         reason: string;
       });
-      claudeConfig: ({
+      agentConfig: ({
         status: "read";
         value: {
-          commit: string;
-          generation: number | null;
-          dirty: boolean;
+          result: "success" | "failed";
+          commit: string | null;
+          time: string;
+          reason: string;
+          skipped?: Array<string> | undefined;
         };
       } | {
         status: "unknown";
@@ -2222,17 +2228,6 @@ export type AgentFeedStatusMessage = {
           total: number;
         } | undefined;
       }) | undefined;
-      codexConfig: ({
-        status: "read";
-        value: {
-          commit: string;
-          generation: number | null;
-          dirty: boolean;
-        };
-      } | {
-        status: "unknown";
-        reason: string;
-      });
       routing: {
         claude: ({
           status: "read";
@@ -2265,19 +2260,19 @@ export type AgentFeedStatusMessage = {
     freshness: "current" | "stale";
     drift: {
       cairn: {
-        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        state: "current" | "behind" | "ahead" | "differs" | "unknown" | "failed";
         reason?: string | undefined;
       };
-      claudeConfig: {
-        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+      agentConfig: {
+        state: "current" | "behind" | "ahead" | "differs" | "unknown" | "failed";
         reason?: string | undefined;
       };
       claudeCode: {
-        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        state: "current" | "behind" | "ahead" | "differs" | "unknown" | "failed";
         reason?: string | undefined;
       };
       codex: {
-        state: "current" | "behind" | "ahead" | "differs" | "unknown";
+        state: "current" | "behind" | "ahead" | "differs" | "unknown" | "failed";
         reason?: string | undefined;
       };
     };

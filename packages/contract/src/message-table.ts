@@ -24,7 +24,7 @@ import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_P
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
-import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
+import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
@@ -500,10 +500,13 @@ function harnessReadingField(value: FieldTable) {
     variants: { read: { value: { kind: "object", fields: value } }, unknown: { reason: nonEmptyStringField } },
   } as const;
 }
-const harnessRevisionFields = {
-  commit: { kind: "string", pattern: "^[0-9a-f]{40}$" },
-  generation: { kind: "integer", min: 0, nullable: true },
-  dirty: { kind: "boolean" },
+const harnessGenerationField = { kind: "integer", min: 0, nullable: true } as const;
+const harnessAgentConfigFields = {
+  result: { kind: "enum", values: ["success", "failed"] },
+  commit: { kind: "string", pattern: "^[0-9a-f]{40}$", nullable: true },
+  time: nonEmptyStringField,
+  reason: { kind: "string", maxLength: 200 },
+  skipped: { kind: "array", optional: true, items: nonEmptyStringField },
 } as const;
 const harnessVersionFields = { version: nonEmptyStringField } as const;
 // A CLI reading carries its source, primary path and the other copies found beside the reading.
@@ -552,7 +555,7 @@ const harnessRouteReadingField = {
 const harnessDriftEntryField = {
   kind: "object",
   fields: {
-    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown"] },
+    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown", "failed"] },
     reason: { ...nonEmptyStringField, optional: true },
   },
 } as const;
@@ -564,13 +567,12 @@ const harnessField = {
       kind: "object",
       nullable: true,
       fields: {
-        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessRevisionFields.generation }),
-        claudeConfig: harnessReadingField(harnessRevisionFields),
+        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessGenerationField }),
+        agentConfig: harnessReadingField(harnessAgentConfigFields),
         claudeCode: harnessCliReadingField,
         codex: harnessCliReadingField,
         muse: { ...harnessCliReadingField, optional: true },
         agy: { ...harnessCliReadingField, optional: true },
-        codexConfig: harnessReadingField(harnessRevisionFields),
         routing: { kind: "object", fields: { claude: harnessRouteReadingField, codex: harnessRouteReadingField } },
       },
     },
@@ -579,7 +581,7 @@ const harnessField = {
       kind: "object",
       fields: {
         cairn: harnessDriftEntryField,
-        claudeConfig: harnessDriftEntryField,
+        agentConfig: harnessDriftEntryField,
         claudeCode: harnessDriftEntryField,
         codex: harnessDriftEntryField,
       },
@@ -764,6 +766,8 @@ const directorInboxEntry: FieldDefinition = {
     body: directorInboxReportBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
+    readAt: { ...utcMillisecondTimestampField, optional: true },
+    wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
   },
 };
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.

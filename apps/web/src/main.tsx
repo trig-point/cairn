@@ -1,3 +1,5 @@
+import "@cairn/contract/browser-validation";
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 

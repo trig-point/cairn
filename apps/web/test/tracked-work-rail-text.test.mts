@@ -3,8 +3,10 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
+import type { BoardList } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
+import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
@@ -115,4 +117,59 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
   assert.deepEqual(lines({ ...none, waiting: 1, longestSince: "2026-12-22T12:00:00.000Z", judged: "readiness-not-confirmed" }),
     ["1 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if other tickets wait: plan or tickets not up to date"]);
   assert.deepEqual([lines({ ...none, judged: "yes" }), lines({ ...none, judged: "no-plan" }), lines(undefined)], [[], [], []]);
+});
+
+void test("CAI-6971: the closed stops line is written out for every mix of stops, reading and gap", () => {
+  const muse: BoardList["projects"][number] = { itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 100, entries: [], leftOut: 0 };
+  const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, projects: [muse], stops: [] };
+  const waits = [{ group: "waits", types: [{ type: "waits-for-task", count: 99 }] }];
+  const broken = [{ group: "broken", types: [{ type: "lane-blocked", count: 4 }] }];
+  const both = [...waits, ...broken];
+  const skipped = { skipped: ["gone"] };
+  const over = { projects: [muse, { itemId: "late", name: "Late", named: false, overLimit: true }] } satisfies Partial<BoardList>;
+  const damaged = { damaged: ["CAI-9"] };
+  const rows: readonly (readonly [BoardList["stops"], boolean, Partial<BoardList>, string])[] = [
+    [waits, false, {}, "99 waits (100% recorded)"],
+    [waits, false, skipped, "99 waits (100% recorded, 1 no longer on the board)"],
+    [waits, false, over, "99 waits (100% recorded, 1 over the limit)"],
+    [waits, false, damaged, "99 waits (100% recorded, 1 cannot be read)"],
+    [waits, true, {}, "99 waits (100% recorded, last read failed)"],
+    [waits, true, skipped, "99 waits (100% recorded, 1 no longer on the board, last read failed)"],
+    [waits, true, over, "99 waits (100% recorded, 1 over the limit, last read failed)"],
+    [waits, true, damaged, "99 waits (100% recorded, 1 cannot be read, last read failed)"],
+    [broken, false, {}, "Lane is blocked 4 (100% recorded)"],
+    [broken, false, skipped, "Lane is blocked 4 (100% recorded, 1 no longer on the board)"],
+    [broken, false, over, "Lane is blocked 4 (100% recorded, 1 over the limit)"],
+    [broken, false, damaged, "Lane is blocked 4 (100% recorded, 1 cannot be read)"],
+    [broken, true, {}, "Lane is blocked 4 (100% recorded, last read failed)"],
+    [broken, true, skipped, "Lane is blocked 4 (100% recorded, 1 no longer on the board, last read failed)"],
+    [broken, true, over, "Lane is blocked 4 (100% recorded, 1 over the limit, last read failed)"],
+    [broken, true, damaged, "Lane is blocked 4 (100% recorded, 1 cannot be read, last read failed)"],
+    [both, false, {}, "Lane is blocked 4, 99 waits (100% recorded)"],
+    [both, false, skipped, "Lane is blocked 4, 99 waits (100% recorded, 1 no longer on the board)"],
+    [both, false, over, "Lane is blocked 4, 99 waits (100% recorded, 1 over the limit)"],
+    [both, false, damaged, "Lane is blocked 4, 99 waits (100% recorded, 1 cannot be read)"],
+    [both, true, {}, "Lane is blocked 4, 99 waits (100% recorded, last read failed)"],
+    [both, true, skipped, "Lane is blocked 4, 99 waits (100% recorded, 1 no longer on the board, last read failed)"],
+    [both, true, over, "Lane is blocked 4, 99 waits (100% recorded, 1 over the limit, last read failed)"],
+    [both, true, damaged, "Lane is blocked 4, 99 waits (100% recorded, 1 cannot be read, last read failed)"],
+    [[], false, {}, "none seen (100% recorded)"],
+    [[], false, skipped, "none seen (100% recorded, 1 no longer on the board)"],
+    [[], false, over, "none seen (100% recorded, 1 over the limit)"],
+    [[], false, damaged, "none seen (100% recorded, 1 cannot be read)"],
+    [[], true, {}, "none seen (100% recorded, last read failed)"],
+    [[], true, skipped, "none seen (100% recorded, 1 no longer on the board, last read failed)"],
+    [[], true, over, "none seen (100% recorded, 1 over the limit, last read failed)"],
+    [[], true, damaged, "none seen (100% recorded, 1 cannot be read, last read failed)"],
+  ];
+  assert.deepEqual(rows.map(([stops, failed, change]) => boardStopsText({ ...list, stops, ...change }, failed)?.line), rows.map((row) => `Stops, 7 days: ${row[3]}`));
+  const notRead = { line: "Stops, 7 days: not read", detail: null };
+  assert.deepEqual([boardStopsText(null, true), boardStopsText({ ...list, unreadable: ["projects"], projects: [] }, false), boardStopsText(null, false),
+    boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }, false)], [notRead, notRead, null, null]);
+  assert.deepEqual(boardStopsText({ ...list, stops: both, ...skipped }, false)?.detail,
+    ["Waits: Waits for an earlier task 99 (100% recorded, 1 no longer on the board)", "Broken: Lane is blocked 4 (100% recorded, 1 no longer on the board)",
+      "Muse: Recorded 0 min of the last 7 days (100%)", "Named but no longer on the board: gone"]);
+  const retry = createElement("button", null, "Retry");
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { ...notRead, action: retry } }));
+  assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
 });
