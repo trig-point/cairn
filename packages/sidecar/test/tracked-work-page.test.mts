@@ -801,11 +801,16 @@ void test("CAI-5415: failed reads hold only the selected project's failed reads,
   const selected = { ...evidence([linksFailed, linksUnread]),
     links: [{ subject: linksFailed.issueRef, rows: [failed(row({ role: "links", completion: linksFailed.completion! }, { links: [] }), "linear: 502")] }] };
   const other = { ...evidence(null), project: [failed(project(), "linear: 401")] };
+  // Read before, so its plan is known: none of these failures puts a ticket here in doubt.
+  const known = { ...evidence([linksFailed]), keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden")], links: selected.links };
   const stale = { ...policy, staleAfterMs: 60_000 };
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0 + 3_600_000, items: [{ item: item("a"), evidence: selected }, { item: item("b", "now", 1), evidence: other }],
     policyFor: () => stale, neglectWindowMs: new Map(), claims: [] });
   assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "project", subject: "Ship b", failure: "linear: 401" }, { read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
   assert.deepEqual([built.sources.linear.state, built.sources.linear.failedOrUnread], ["stale", 4], "the footer counts both projects' failed and unread reads");
+  const knownRead = { ...known, project: [failed(known.project[0]!, "linear: 401")], membership: [failed(known.membership[0]!, "linear: 500")] };
+  const beside = detail(page([{ item: item("a"), evidence: selected }, { item: { ...item("b", "now", 1), keelSource: KEEL_SOURCE }, evidence: knownRead }]));
+  assert.deepEqual(beside.failedReads, [{ read: "links", subject: "CAI-1", failure: "linear: 502" }], "a plan read before still never shows here");
 });
 
 type StatusSetup = Partial<Omit<Parameters<typeof buildTrackedWorkPage>[0], "items" | "asks">> & Readonly<{ asks?: readonly string[]; tracked?: TrackedItem; others?: Parameters<typeof page>[0]; plan?: ItemEvidence["keel"]; change?: (rows: ItemEvidence) => ItemEvidence }>;
