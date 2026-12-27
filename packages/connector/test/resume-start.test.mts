@@ -1960,7 +1960,7 @@ void test("muse resumes with resume <id> first and records the minted ID under t
 void test("a muse resume is refused on macOS while its conversation is held or cannot be checked", async (t) => {
   for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
     [true, "linux", false], [true, "win32", false]] as const) {
-    const harness = await world(t, { platform, museProof: { held: async () => held, paneRuns: async () => false } });
+    const harness = await world(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
     harness.receive(resumePayload("muse"));
     await harness.replied();
     const reply = harness.reply();

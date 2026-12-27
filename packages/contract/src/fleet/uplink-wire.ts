@@ -593,6 +593,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
+  "Could not check whether Muse is still running",
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
@@ -5229,7 +5230,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   const reasonFields = Object.keys(reason);
   const code = requiredString(reason, "code");
   if (reasonFields.some((fieldName) => fieldName !== "code"
-    && !((action === "agent.start" || action === "agent.switch") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
+    && !((action === "agent.start" || action === "agent.switch" || action === "agent.forget") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
     && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))

@@ -73,7 +73,7 @@ void test("a Muse conversation is held only while a process has its registry fil
 });
 
 void test("a suspended Muse under the pane's shell counts, and an unread process table is no answer", { timeout: timeoutMs }, async () => {
-  const table = (...rows: readonly (readonly [number, number, string])[]): typeof readProcessTable => async () => ({
+  const table = (...rows: readonly (readonly [number, number, string])[]): typeof readProcessTable => () => Promise.resolve({
     kind: "ok", durationMs: 0,
     rows: rows.map(([pid, parentPid, basename]) => ({ kind: "unread" as const, pid, parentPid, basename, reason: "fixture" })),
   });
@@ -82,6 +82,6 @@ void test("a suspended Muse under the pane's shell counts, and an unread process
   assert.equal(await runs(table([100, 1, "zsh"], [101, 100, "bash"], [102, 101, "muse-bin-1.5.5-R11585.1"])), true);
   assert.equal(await runs(table([100, 1, "zsh"], [200, 1, "muse-bin-1.5.5-R11585.1"])), false, "another pane's Muse");
   assert.equal(await runs(table([1, 1, "launchd"])), undefined, "the shell is not listed");
-  assert.equal(await runs(async () => ({ kind: "failed", reason: "exit", detail: "ps failed", durationMs: 0 })), undefined);
+  assert.equal(await runs(() => Promise.resolve({ kind: "failed", reason: "exit", detail: "ps failed", durationMs: 0 })), undefined);
   assert.equal(await readPaneRunsMuse({}, {}), undefined);
 });

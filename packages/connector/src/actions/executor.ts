@@ -995,6 +995,7 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
 ]);
 
+const MUSE_UNCHECKED = "Could not check whether Muse is still running";
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
 const PAID_NOT_THIS_AGENT = "Paid conversation: resume it in Cairn Web";
 const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
@@ -3700,7 +3701,7 @@ export class ActionExecutor {
       if (isDaemonNotFound(error, "pane_not_found")) return false;
       this.onDiagnostic("Muse pane processes not read", error);
     }
-    if (runs === undefined) throw new ActionRefusalError("internal", "Could not check whether Muse is still running");
+    if (runs === undefined) throw new ActionRefusalError("internal", MUSE_UNCHECKED, MUSE_UNCHECKED);
     return runs;
   }
 
@@ -8415,7 +8416,7 @@ export class ActionExecutor {
     }
     const reason = codeOnlyRefusalReason(code);
     // Every sidecar that knows the action reads its words.
-    if (request.action === "agent.switch") {
+    if (request.action === "agent.switch" || request.action === "agent.forget") {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }

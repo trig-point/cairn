@@ -547,8 +547,9 @@ async function forgetMuse(context: test.TestContext, agent: string, platform: No
     "agent.list": [listStepWithAgentPatch({ name: null, agent })],
     "pane.process_info": [processInfoStep],
     "pane.close": [captured.closePane],
-  }, undefined, {}, { platform, museProof: { held: async () => false, paneRuns: async () => runs } });
+  }, undefined, {}, { platform, museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(runs) } });
   context.after(world.cleanup);
+  await writeRoster(world.rosterPath, { [`unnamed agent (${captured.paneId})`]: strandedEntry });
   world.executor.receive(unnamedForgetRequest("forget-muse"), world.link);
   return { world, reply: await settledReply(world, "forget-muse") };
 }
