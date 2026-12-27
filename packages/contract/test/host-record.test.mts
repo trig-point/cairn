@@ -138,6 +138,32 @@ void test("a yes to a move adds one open entry with the role's next number, and 
   }
 });
 
+void test("a repeat without a number returns the running move, another person's yes is refused, and after the end it is a new move", async (context) => {
+  for (const end of ["done", "went-back"] as const) {
+    const { environment, recordPath } = await machine(context);
+    const opened = await recordOpenMove(MOVE, environment);
+    assert.deepEqual(await recordOpenMove(MOVE, environment), opened);
+    await assert.rejects(recordOpenMove({ ...MOVE, by: "someone" }, environment), { message: "Moving host to other (number 1)." });
+    if (end === "done") await recordMoveOutcome(opened, "started", environment);
+    assert.deepEqual(await recordOpenMove(MOVE, environment), { ...opened, outcome: end === "done" ? "started" : "open" });
+    await recordMoveOutcome(opened, end, environment);
+    assert.partialDeepStrictEqual(await recordOpenMove(MOVE, environment), { number: 2, outcome: "open" });
+    assert.equal((await entriesIn(recordPath)).length, 2);
+  }
+});
+
+void test("a yes and an outcome ask for the folder flush, and the first host entry does not", async (context) => {
+  const { environment } = await machine(context);
+  let flushes = 0;
+  const operations = { ...nodeConfigWriteOperations, flushFolder: () => { flushes += 1; return Promise.resolve(); } };
+  await recordFirstHost("this", environment, operations);
+  assert.equal(flushes, 0);
+  const opened = await recordOpenMove(MOVE, environment, operations);
+  assert.equal(flushes, 1);
+  await recordMoveOutcome(opened, "started", environment, operations);
+  assert.equal(flushes, 2);
+});
+
 void test("a second move is refused by the running one's name while either role is open or started, and so is a used number", async (context) => {
   const rows: ReadonlyArray<Readonly<{ running: HostRecordEntry; number?: number; refused?: string }>> = [
     { running: entry(2, "third", { outcome: "open" }), refused: "Moving host to third (number 2)." },
@@ -181,4 +207,14 @@ void test("a record that does not read back as written is an error", async (cont
   await save(recordPath, { version: 1, entries: [entry(1, "this"), entry(2, "other", { outcome: "open" })] });
   const lost = { ...nodeConfigWriteOperations, commitReplacing: (temporaryPath: string) => rm(temporaryPath) };
   await assert.rejects(recordMoveOutcome({ role: "host", number: 2 }, "started", environment, lost), { message: `${recordPath} did not read back as written.` });
+});
+
+void test("a move the record could not be read with is refused before anything is written", async (context) => {
+  const { environment, recordPath, save } = await machine(context);
+  const before = { version: 1, entries: [entry(1, "this")] };
+  await save(recordPath, before);
+  for (const wrong of [{ by: "" }, { machine: "" }, { at: "yesterday" }]) {
+    await assert.rejects(recordOpenMove({ ...MOVE, ...wrong }, environment), /^Error: This entry can't be recorded: (?:by|machine|at): /u, JSON.stringify(wrong));
+    assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), before, JSON.stringify(wrong));
+  }
 });

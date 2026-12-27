@@ -131,10 +131,12 @@ export async function readHostRefusal(environment: ConfigEnvironment = process.e
   return standing.kind === "host" || standing.kind === "no-entry" ? undefined : hostStandingProblem(standing);
 }
 
-/** Saves the entries and reads them back, so a caller goes on only from what the next start will find. */
-async function saveEntries(recordPath: string, previous: HostRecord | undefined, entries: readonly HostRecordEntry[], operations?: ConfigWriteOperations): Promise<void> {
-  const next: HostRecord = { version: 1, entries: [...entries] };
-  await writeConfigFileAtomically(recordPath, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: previous !== undefined }, operations);
+/** Checks the entries, saves them and reads them back, so a caller goes on only from what the next start will find. */
+async function saveEntries(recordPath: string, previous: HostRecord | undefined, entries: readonly HostRecordEntry[],
+  options: Readonly<{ flushFolder?: true }>, operations?: ConfigWriteOperations): Promise<void> {
+  const { data: next, error } = recordSchema.safeParse({ version: 1, entries });
+  if (error !== undefined) throw new Error(`This entry can't be recorded: ${error.issues[0]?.path.at(-1)?.toString() ?? "entries"}: ${error.issues[0]?.message ?? ""}`, { cause: error });
+  await writeConfigFileAtomically(recordPath, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: previous !== undefined, ...options }, operations);
   if (!isDeepStrictEqual(await readHostFile(recordPath, recordSchema), next)) throw new Error(`${recordPath} did not read back as written.`);
 }
 
@@ -145,7 +147,7 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (record?.entries.some(({ role }) => role === "host") !== true) {
     const entry: HostRecordEntry = { role: "host", number: 1, machine: nodeId, previousMachine: null, at: new Date().toISOString(),
       by: userInfo().username, how: "setup", outcome: "done" };
-    await saveEntries(recordPath, record, [...record?.entries ?? [], entry], operations);
+    await saveEntries(recordPath, record, [...record?.entries ?? [], entry], {}, operations);
   }
   // Read back as the host will read it, so a record it would refuse stops the install, not the host.
   const standing = await readHostStanding(environment, nodeId);
@@ -157,20 +159,21 @@ export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partia
 
 /**
  * The operator's yes to one move, as an open entry. Without `number` it takes the role's next one; another machine's
- * copy passes `number` and `at`. Repeating a move already recorded changes nothing and returns its entry as it is now.
+ * copy passes `number` and `at`. Repeating a move changes nothing and returns its entry as it is now: by its number at any
+ * time, without one only while it is running. After "done" or "went-back" the same call without a number is a new move.
  */
 export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<HostRecordEntry> {
   const { recordPath } = resolveHostRecordPaths(environment);
   const record = await readHostFile(recordPath, recordSchema);
   const entries = record?.entries ?? [];
   const last = entries.findLast(({ role }) => role === move.role)?.number ?? 0;
-  const entry: HostRecordEntry = { number: last + 1, at: new Date().toISOString(), ...move, outcome: "open" };
-  const recorded = entries.find(({ role, number }) => role === entry.role && number === entry.number);
-  if (recorded !== undefined && isDeepStrictEqual({ ...recorded, outcome: "open" }, entry)) return recorded;
   const running = entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+  const recorded = move.number === undefined ? running : entries.find(({ role, number }) => role === move.role && number === move.number);
+  if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) return recorded;
+  const entry: HostRecordEntry = { number: last + 1, at: new Date().toISOString(), ...move, outcome: "open" };
   if (running !== undefined) throw new Error(`Moving ${running.role} to ${running.machine} (number ${running.number}).`);
   if (entry.number <= last) throw new Error(`The last ${entry.role} entry is number ${last}, so number ${entry.number} can't be added.`);
-  await saveEntries(recordPath, record, [...entries, entry], operations);
+  await saveEntries(recordPath, record, [...entries, entry], { flushFolder: true }, operations);
   return entry;
 }
 
@@ -186,7 +189,7 @@ export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, 
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
   if (entry.outcome === outcome) return;
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
-  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), operations);
+  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
 }
 
 export async function writeHostFault(machine: string, number: number, environment: ConfigEnvironment = process.env): Promise<HostStanding & { kind: "fault" }> {
