@@ -1,13 +1,37 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { readConsoleMode } from "@cairn/host-service";
+
 import { foregroundShellName } from "./environment-probe.ts";
 
-export type PromptState = "prompt" | "busy" | "unknown";
+export type PromptState = "prompt" | "busy" | "unknown" | "unread";
 type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const execute = promisify(execFile);
+// Measured on Windows PowerShell 5.1 and pwsh 7.7.1. cmd and Git Bash show one mode in every state, so say nothing.
+const POWERSHELL_PROMPT_MODE = 0x1e4;
+/** A running command or startup file, Read-Host, Claude, and any prompt without PSReadLine. */
+const POWERSHELL_BUSY_MODES: readonly number[] = [0x1f7, 0x1e7, 0x208];
 const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
+
+/** Another shell or a number nobody measured says nothing about the prompt; "unread" is a reading that failed. */
+async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleMode | undefined,
+  onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
+  const shell = foregroundShellName(processInfo)?.toLowerCase().replace(/\.exe$/u, "");
+  if (shell !== "powershell" && shell !== "pwsh") return "unknown";
+  try {
+    const pid = (processInfo as { shell_pid: number }).shell_pid;
+    // Called by name, so that the PowerShell choke point sees one use and no value handed on.
+    const mode = readMode === undefined ? await readConsoleMode(pid) : await readMode(pid);
+    if (mode === POWERSHELL_PROMPT_MODE) return "prompt";
+    if (mode !== undefined) return POWERSHELL_BUSY_MODES.includes(mode) ? "busy" : "unknown";
+    onDiagnostic?.("a pane shell's console mode could not be read");
+  } catch (error) {
+    onDiagnostic?.("a pane shell's console mode could not be read", error);
+  }
+  return "unread";
+}
 
 /**
  * Whether the pane's shell stands at its own prompt: zsh or bash itself is in front of its terminal, and its line
@@ -16,8 +40,8 @@ const run: Run = async (file, args) => (await execute(file, [...args], { timeout
  * hook and `read` leave canonical on.
  */
 export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run,
-  onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
-  // Windows has no such reading yet; its ticket fills in this branch.
+  onDiagnostic?: (message: string, error?: unknown) => void, readMode?: typeof readConsoleMode): Promise<PromptState> {
+  if (platform === "win32") return await windowsPrompt(processInfo, readMode, onDiagnostic);
   if (platform !== "darwin" && platform !== "linux") return "unknown";
   const info = (typeof processInfo === "object" && processInfo !== null ? processInfo : {}) as Record<string, unknown>;
   const pid = info.shell_pid;
