@@ -55,11 +55,11 @@ The runners on the test machines SHALL run as the test user: on the macOS test m
 
 #### Scenario: An uninstall leaves a launchd job
 - **WHEN** the macOS uninstall leaves one launchd job behind
-- **THEN** the inventory comparison fails and names the job
+- **THEN** the check that nothing of Cairn's is running fails and names the job
 
 #### Scenario: An install step fails
 - **WHEN** the install fails on the Windows test machine
-- **THEN** the uninstall, the inventory comparison and the sign-in restore still run, undoing only what this run changed and restoring only the sign-ins it saved; a cleanup or restore failure is reported, and no retry starts until both machines are clean and their sign-ins restored
+- **THEN** the uninstall, its three checks and the sign-in restore still run, undoing only what this run changed and restoring only the sign-ins it saved; a cleanup or restore failure is reported, and no retry starts until both machines are clean and their sign-ins restored
 
 #### Scenario: A sign-in save fails
 - **WHEN** saving the sign-ins fails on either test machine
