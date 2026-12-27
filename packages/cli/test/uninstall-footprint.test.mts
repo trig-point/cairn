@@ -17,6 +17,7 @@ import { treeBytes } from "./host-install-fixture.mts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { stateLayout } from "../src/uninstall-layout.ts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
+import { linkDirectory } from "../../../test-support/symlink.mts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
 import { request, type Fixture, sandbox, uninstallContext, put, windowsServices, rootedPath, remainingFiles, knownLeftovers, plantInventory, entryAt, assertSurvivors, ed25519PublicKey, fakeSigningTools, plantRollbackRecord, uninstall } from "./support/uninstall-fixture.mts";
 
@@ -286,6 +287,36 @@ void sharedTest("uninstall removes the setup check folder under a configured spa
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
   for (const path of [probe, inHome]) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
   for (const path of neighbours) assert.equal(await readFile(path, "utf8"), "{}");
+}));
+
+for (const [title, folder, stays] of [["a checkout", "repo", true], ["a folder inside a checkout", join("repo", "inner"), true], ["a link", "link", false]] as const) {
+  void sharedTest(`uninstall removes everything else when the start folder is ${title}`, async () => sandbox(async (fixture) => {
+    const work = join(fixture.root, "work");
+    const spawnRoot = join(work, folder);
+    const real = folder === "link" ? join(work, "plain") : spawnRoot;
+    const persons = [join(work, "repo", ".git", "HEAD"), join(real, "project.txt"), join(real, ".cairn", "notes.txt")];
+    const probe = join(real, ".cairn", "setup-check");
+    for (const path of [...persons, join(probe, "probe.txt")]) await put(path, "{}");
+    if (folder === "link") await linkDirectory(real, spawnRoot);
+    const hostConfig = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: { paths: { spawnRoot?: string } } };
+    hostConfig.connector.paths.spawnRoot = spawnRoot;
+    await put(fixture.paths.configPath, JSON.stringify(hostConfig));
+    assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+    for (const path of [fixture.paths.configPath, fixture.paths.recordPath]) assert.equal(await entryAt(path), undefined, path);
+    const lines = fixture.output.join("\n").split("\n").filter((line) => line.includes(join(".cairn", "setup-check")) && line.includes(work));
+    if (stays) assert.ok(lines.length === 1 && lines[0]!.startsWith(`Kept ${probe}: Git checkout or worktree retained: ${join(work, "repo")}.`), lines.join("\n"));
+    else assert.deepEqual(lines, [`Removed ${probe}.`]);
+    assert.equal(await entryAt(probe) !== undefined, stays);
+    assert.ok(await entryAt(spawnRoot) !== undefined, "the start folder itself stays");
+    for (const path of persons) assert.equal(await readFile(path, "utf8"), "{}");
+  }));
+}
+
+void sharedTest("a start folder spelled in another letter case does not list the check folder twice on Windows", { skip: process.platform === "linux" ? "Needs a file system that ignores letter case" : false }, async () => sandbox(async (fixture) => {
+  const { home } = fixture.paths;
+  await put(join(home, ".cairn", "setup-check", "probe.txt"), "{}");
+  const layout = await stateLayout(fixture.paths, { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") }, "win32", [], process.execPath, [], false, [], { spawnRoot: home.toUpperCase() });
+  assert.equal(layout.entries.filter(({ path }) => path.toLowerCase() === join(home, ".cairn", "setup-check").toLowerCase()).length, 1);
 }));
 
 for (const platform of ["darwin", "win32"] as const) void sharedTest(`archive uninstall ${platform} removes the installed tree and a killed bootstrap's partial stage`, async () => sandbox(async (fixture) => {

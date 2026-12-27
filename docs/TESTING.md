@@ -94,7 +94,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
-| `macos` | The PR changes a macOS path (below). It runs in two shards | No macOS path is touched |
+| `macos` | The PR changes a macOS path (below). It runs in three shards | No macOS path is touched |
 
 The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
@@ -121,7 +121,7 @@ Any one of these paths starts it:
 - `packages/critic-harness/test/judge-subscription-seat.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
-The macOS job runs two shards, and each runs half of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
+The macOS job runs three shards, and each runs a third of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
 
 ### Docs-only and ignored paths
 

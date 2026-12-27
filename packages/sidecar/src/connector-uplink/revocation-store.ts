@@ -271,6 +271,9 @@ export class DurableRevocationStore implements RevocationStore {
     }
   }
 
+  /** The ID of this start, new each time; undefined when it could not be saved. */
+  public get startId(): string | undefined { return this.lock?.acquisitionId; }
+
   public close(): Promise<void> {
     const lock = this.lock;
     this.lock = undefined;

@@ -44,13 +44,13 @@ export async function awaitUplinkOperation<TValue>(
 }
 
 export async function waitForUplinkCondition(
-  condition: () => boolean,
+  condition: () => boolean | Promise<boolean>,
   description: string,
   timeoutMilliseconds = UPLINK_TEST_DEADLINE_MS,
 ): Promise<void> {
   const deadline = realPerformanceNow() + timeoutMilliseconds;
   while (realPerformanceNow() < deadline) {
-    if (condition()) {
+    if (await condition()) {
       return;
     }
     await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
