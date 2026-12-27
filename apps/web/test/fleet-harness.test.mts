@@ -173,7 +173,13 @@ void test("the host's settings row says a build is available, or which machine t
 });
 
 void test("a build in the host's status message reaches its settings row", () => {
-  const snapshot = reduceFleetMessage({ agents: [], feeds: [], departures: [], transport: { state: "live", since: null, reason: null } }, { type: "agent.feed.status", nodeId: "host", status: "feed-available", hostUpdate: { build: "abcdef1".padEnd(40, "0") } },
-    "2026-12-27T00:00:00.000Z");
+  const empty = { agents: [], feeds: [], departures: [], transport: { state: "live" as const, since: null, reason: null } };
+  const message: AgentFeedStatusMessage = {
+    type: "agent.feed.status",
+    nodeId: "host",
+    status: "feed-available",
+    hostUpdate: { build: "abcdef1".padEnd(40, "0") },
+  };
+  const snapshot = reduceFleetMessage(empty, message, "2026-12-27T00:00:00.000Z");
   assert.match(renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection, { view: fleetSettingsView(snapshot.feeds), initialScope: "host" })), />Update available abcdef1</u);
 });
