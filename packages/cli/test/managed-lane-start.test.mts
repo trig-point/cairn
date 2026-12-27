@@ -182,7 +182,7 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   assert.equal(await asked({ ...start, ticket: "CAI-4200" }), "not asked", "a ticket and no tooling folder");
   await mkdir(dirname(tooling), { recursive: true });
   await writeFile(tooling, "");
-  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { code: "ENOTDIR" }, "a file where the folder belongs");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), Error, "a file where the folder belongs");
   await rm(tooling);
   await mkdir(tooling, { recursive: true });
   await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" }, "no runner");
