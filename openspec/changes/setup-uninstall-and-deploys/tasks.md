@@ -178,7 +178,7 @@ Each waits for the trigger on its ticket.
 - [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
 - [x] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 8.9)
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
-- [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
+- [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet (depends on: 12.1, 12.2, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 12.10, 12.11, 12.13)
 - [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
 - [ ] 8.6 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
 - [ ] 8.7 CAI-2441 A machine flagged as drifted can be brought up to date from the web
@@ -220,6 +220,65 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
 - [ ] 10.15 CAI-7087 `cairn model-gateway login` offers the Claude sign-in when TeamClaude holds only paid keys (depends on: 10.9)
 - [x] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
+
+## 11. A smooth update of the whole fleet from the page
+
+One click on the page updates the whole fleet, and a failed update goes back.
+
+- [ ] 11.1 CAI-4429 The host knows the newest proven build and says why a machine can't take it (depends on: 11.15, 11.16)
+- [ ] 11.2 CAI-7362 The director can read the fleet's machines with one tool: build, state, and whether an update is available or why not (depends on: 11.1)
+- [ ] 11.3 CAI-7312 Update stands at its machine, shows only where a click works, and closing its terminal can't end it
+- [ ] 11.4 CAI-7290 A Mac whose Cairn starts with the machine updates without a password, like a Mac that starts it at sign-in
+- [ ] 11.5 CAI-7193 Setup's final check also starts, prompts and ends a Gemini agent, instead of "No installed agent kinds are reported" on a machine that has only agy
+- [ ] 11.6 CAI-7329 "Updated" appears only after the host has checked the updated machine (depends on: 11.5, 11.3)
+- [x] 11.7 CAI-7324 OPS (no PR): one real review goes through a restart of a test host, and we see whether its result survives
+- [ ] 11.8 CAI-7330 Everything a host update can change stands on one list, and one command saves it as one set
+- [ ] 11.9 CAI-7360 One command puts a saved host state back as one set, and says what stayed and what went back (depends on: 11.8)
+- [ ] 11.10 CAI-7346 A failed host update puts the saved set and the old release back, instead of installing the old release again (depends on: 11.8, 11.9)
+- [ ] 11.11 CAI-7338 A host update does its checks before it stops Cairn, so the page is away for under a minute (depends on: 11.8, 11.10)
+- [ ] 11.12 CAI-7339 A host update goes on by itself after a crash or a restart, and its way back always has its full time (depends on: 11.8, 11.10)
+- [ ] 11.13 CAI-7341 After a host update nobody but the check reaches the new version until the check has passed (depends on: 11.11, 11.12)
+- [ ] 11.14 CAI-7340 While the host updates itself, open pages say "Updating, back in about N minutes" and come back by themselves (depends on: 11.8, 11.3, 11.10)
+- [x] 11.15 CAI-4418 A build that passed its tests gets a proof file beside it, and proven builds are never cleaned up
+- [x] 11.16 CAI-7361 A proof file states how new its build is, and a test reads the needs out of a real archive
+- [x] 11.17 CAI-4419 Each night the newest build is installed, started and updated on the Windows test machine without an agent
+- [ ] 11.18 CAI-7326 The nightly proof run starts by itself after a green install run, and a broken build shows that it can fail (depends on: 11.17)
+- [x] 11.19 CAI-7379 The spawn test on Windows calls an agent stopped only when Herdr's saved session no longer names it
+- [ ] 11.20 CAI-7159 The Windows test machine's Claude sign-in has a saved copy, and the start test restores it instead of signing in again by mail
+- [ ] 11.21 CAI-7332 The host updates itself from the page: one click, no second machine, and the page finds the same run again afterwards (depends on: 11.8, 11.6, 11.1, 11.11, 11.12, 11.14, 11.13, 11.10)
+- [ ] 11.22 CAI-4431 After the host's update the members follow by themselves, one after the other, from the operator's one click (depends on: 11.6, 11.21)
+- [ ] 11.23 CAI-7331 Each machine has a setting on the page: Cairn starts when you sign in, or when the computer starts (depends on: 11.4)
+- [ ] 11.24 CAI-5322 A Windows computer's Cairn comes back after a restart without anyone signing in
+
+## 12. The host moves to another machine
+
+The host moves only on the operator's yes, and a broken move goes on or goes back.
+
+- [ ] 12.1 CAI-2681 A backed-up corpus can be put in place on a new machine, with one command and by the docs
+- [x] 12.2 CAI-7287 A record of the operator's yes decides which machine is host, and a machine without it doesn't start as host
+- [ ] 12.3 CAI-7387 The record of who is host takes one open entry per yes, and its outcomes change only in the allowed order
+- [ ] 12.4 CAI-7289 The operator gets a loud alert when a machine comes up as host without the operator's yes (depends on: 12.2)
+- [ ] 12.5 CAI-7381 The alert about a machine that stopped as host also reaches the operator's phone (depends on: 12.4)
+- [ ] 12.6 CAI-7304 Members follow a recorded move of the gateways to another machine by themselves, without a reinstall (depends on: 12.2)
+- [ ] 12.7 CAI-7383 The host refuses a move when a member knows a newer number of the record than the host itself (depends on: 12.6)
+- [ ] 12.8 CAI-7305 A move runs as a program of its own with a journal, and goes on or goes back after a break at any step (depends on: 12.2, 12.3)
+- [ ] 12.9 CAI-7385 The move program is started for the preparation, goes on after a restart of the machine, and removes itself at the end (depends on: 12.8)
+- [ ] 12.10 CAI-7386 Each machine of a move takes the record's entry from the host and confirms it, also when the host restarts in between (depends on: 12.8)
+- [ ] 12.11 CAI-7307 Two machines of a fleet hand over data sealed, through the host, and nothing of it is stored on the way (depends on: 12.8, 12.2)
+- [ ] 12.12 CAI-7382 The host takes the yes to a move only from the operator's own sign-in, for exactly the plan that was shown
+- [ ] 12.13 CAI-7306 The yes to a move is given on a screen of its own, with the plan and a lever (depends on: 12.2, 12.12)
+
+## 13. Other work
+
+Tickets that belong to neither of the two sections above.
+
+- [ ] 13.1 CAI-7192 Setup accepts a machine whose only agent is Gemini, instead of refusing it with "Claude Code or Codex is required"
+- [ ] 13.2 CAI-7194 Setup gives Gemini agents the Cairn tools too, and uninstall takes them away again (depends on: 13.1)
+- [ ] 13.3 CAI-7375 `cairn uninstall` and `cairn setup` work when the folder where agents start is a Git checkout or a link
+- [ ] 13.4 CAI-7380 An agent that was stopped just before the computer went down stays stopped after the next start
+- [ ] 13.5 CAI-7276 OPS (no PR): Cairn on a real Fedora x86 machine as a member, from install to uninstall (depends on: 8.4, 8.5)
+- [ ] 13.6 CAI-7277 One computer with two systems shows as two machines, and the one that is off on purpose raises no alarm (depends on: 13.5)
+- [ ] 13.7 CAI-7286 Machines of a fleet keep talking to each other on the local network when the internet is down
 
 ## Keel
 
@@ -335,7 +394,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-6034", "noPr": null, "dependsOn": ["8.9"], "complexity": "judgment", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
-    { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants to move the host to another machine.", "complexity": "judgment", "gate": "none" },
+    { "task": "8.4", "ticket": "CAI-4221", "noPr": null, "dependsOn": ["12.1", "12.2", "12.4", "12.5", "12.6", "12.7", "12.8", "12.9", "12.10", "12.11", "12.13"], "complexity": "judgment", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
     { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
@@ -366,7 +425,51 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "10.14", "ticket": "CAI-6954", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
     { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
     { "task": "10.15", "ticket": "CAI-7087", "noPr": null, "dependsOn": ["10.9"], "complexity": "standard", "gate": "none" },
-    { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.1", "ticket": "CAI-4429", "noPr": null, "dependsOn": ["11.15", "11.16"], "complexity": "standard", "gate": "none" },
+    { "task": "11.2", "ticket": "CAI-7362", "noPr": null, "dependsOn": ["11.1"], "complexity": "standard", "gate": "none" },
+    { "task": "11.3", "ticket": "CAI-7312", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.4", "ticket": "CAI-7290", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.5", "ticket": "CAI-7193", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.6", "ticket": "CAI-7329", "noPr": null, "dependsOn": ["11.5", "11.3"], "complexity": "standard", "gate": "none" },
+    { "task": "11.7", "ticket": "CAI-7324", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.8", "ticket": "CAI-7330", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.9", "ticket": "CAI-7360", "noPr": null, "dependsOn": ["11.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.10", "ticket": "CAI-7346", "noPr": null, "dependsOn": ["11.8", "11.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.11", "ticket": "CAI-7338", "noPr": null, "dependsOn": ["11.8", "11.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.12", "ticket": "CAI-7339", "noPr": null, "dependsOn": ["11.8", "11.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.13", "ticket": "CAI-7341", "noPr": null, "dependsOn": ["11.11", "11.12"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.14", "ticket": "CAI-7340", "noPr": null, "dependsOn": ["11.8", "11.3", "11.10"], "complexity": "standard", "gate": "none" },
+    { "task": "11.15", "ticket": "CAI-4418", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.16", "ticket": "CAI-7361", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.17", "ticket": "CAI-4419", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.18", "ticket": "CAI-7326", "noPr": null, "dependsOn": ["11.17"], "complexity": "standard", "gate": "none" },
+    { "task": "11.19", "ticket": "CAI-7379", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.20", "ticket": "CAI-7159", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.21", "ticket": "CAI-7332", "noPr": null, "dependsOn": ["11.8", "11.6", "11.1", "11.11", "11.12", "11.14", "11.13", "11.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.22", "ticket": "CAI-4431", "noPr": null, "dependsOn": ["11.6", "11.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.23", "ticket": "CAI-7331", "noPr": null, "dependsOn": ["11.4"], "waitsFor": "Web V1 has shipped.", "complexity": "judgment", "gate": "none" },
+    { "task": "11.24", "ticket": "CAI-5322", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 has shipped.", "complexity": "judgment", "gate": "none" },
+    { "task": "12.1", "ticket": "CAI-2681", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2", "ticket": "CAI-7287", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.3", "ticket": "CAI-7387", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.4", "ticket": "CAI-7289", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.5", "ticket": "CAI-7381", "noPr": null, "dependsOn": ["12.4"], "complexity": "standard", "gate": "none" },
+    { "task": "12.6", "ticket": "CAI-7304", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.7", "ticket": "CAI-7383", "noPr": null, "dependsOn": ["12.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.8", "ticket": "CAI-7305", "noPr": null, "dependsOn": ["12.2", "12.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.9", "ticket": "CAI-7385", "noPr": null, "dependsOn": ["12.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.10", "ticket": "CAI-7386", "noPr": null, "dependsOn": ["12.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.11", "ticket": "CAI-7307", "noPr": null, "dependsOn": ["12.8", "12.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.12", "ticket": "CAI-7382", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.13", "ticket": "CAI-7306", "noPr": null, "dependsOn": ["12.2", "12.12"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.1", "ticket": "CAI-7192", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "13.2", "ticket": "CAI-7194", "noPr": null, "dependsOn": ["13.1"], "complexity": "standard", "gate": "none" },
+    { "task": "13.3", "ticket": "CAI-7375", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "13.4", "ticket": "CAI-7380", "noPr": null, "dependsOn": [], "waitsFor": "Somebody sees it in daily use, or the restart sweep is changed next.", "complexity": "standard", "gate": "none" },
+    { "task": "13.5", "ticket": "CAI-7276", "noPr": "OPS", "dependsOn": ["8.4", "8.5"], "waitsFor": "CAI-4221 has moved the host to another machine.", "complexity": "standard", "gate": "none" },
+    { "task": "13.6", "ticket": "CAI-7277", "noPr": null, "dependsOn": ["13.5"], "waitsFor": "CAI-7276 has passed.", "complexity": "judgment", "gate": "none" },
+    { "task": "13.7", "ticket": "CAI-7286", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants local models.", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

@@ -6,14 +6,16 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import * as config from "@cairn/contract/config";
 import * as installConfig from "@cairn/contract/install-config";
-import { ALLOWED_TO_REMAIN, BOOTSTRAP_WRITES, GATEWAY_RESOURCE_KINDS, KEPT_WITH_PROOF, LAUNCHER_WRITES, PATH_RESOLVERS, PLATFORM_WRITES, RECORD_FIELDS,
+import { ALLOWED_TO_REMAIN, AUDIT_WRITES, BOOTSTRAP_WRITES, GATEWAY_RESOURCE_KINDS, KEPT_WITH_PROOF, LAUNCHER_WRITES, PATH_RESOLVERS, PLATFORM_WRITES, RECORD_FIELDS,
   RESOLVED_PATHS, SERVICE_KINDS, SHARED_WRITES, resolvedPaths, unclassified } from "./support/install-footprint.mts";
 import { lstat, readFile, writeFile } from "node:fs/promises";
+import { unlistedHostState } from "@cairn/contract/host-state-list";
 import { recordReceipt } from "@cairn/contract/install-receipt";
 import { resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { runInstall, runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { treeBytes } from "./host-install-fixture.mts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
+import { stateLayout } from "../src/uninstall-layout.ts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
 import { request, type Fixture, sandbox, uninstallContext, put, windowsServices, rootedPath, remainingFiles, knownLeftovers, plantInventory, entryAt, assertSurvivors, ed25519PublicKey, fakeSigningTools, plantRollbackRecord, uninstall } from "./support/uninstall-fixture.mts";
@@ -127,6 +129,28 @@ void test("CAI-3197 red control: an unclassified name and a row for a name that 
   assert.deepEqual(unclassified(aliasFields(file, "InstallRecord"), RECORD_FIELDS), ["cacheFolder"]);
   const kinds = ts.createSourceFile("kinds.ts", "type A = Readonly<{ kind: \"network\" }>;", ts.ScriptTarget.Latest, true);
   assert.deepEqual(unclassified(kindLiterals(kinds), GATEWAY_RESOURCE_KINDS), ["network"]);
+});
+
+void test("every path an install writes is on the list a failed host update puts back, or on the one it leaves alone", async () => {
+  const home = environment.HOME, local = join(home, "local-app-data"), nodeId = "local-node";
+  const paths = installConfig.resolveHostInstallPaths(environment, nodeId);
+  for (const platform of ["darwin", "win32"] as const) {
+    const cairn = platform === "win32" ? join(local, "Cairn") : join(home, ".local", "share", "cairn");
+    const config = dirname(paths.configPath);
+    const roots = { connector: join(paths.cairnState, "connector"), state: paths.cairnState, fleet: join(paths.cairnState, "fleet-revocation.json"), config, roster: join(config, "dispatch-roster.json"),
+      besideRoster: config, models: join(config, "models.env"), publisher: dirname(paths.publisherConfigPath), account: join(home, ".local", "state", "cairn"), herdr: paths.herdr,
+      commands: platform === "win32" ? join(cairn, "bin") : join(home, ".local", "bin"), launcher: cairn, home };
+    const spelled = { S: paths.cairnState, C: dirname(paths.configPath), H: home, L: local, X: paths.herdr };
+    const planted = [...SHARED_WRITES, ...PLATFORM_WRITES[platform], ...AUDIT_WRITES.shared, ...AUDIT_WRITES[platform], LAUNCHER_WRITES[platform].record, ...LAUNCHER_WRITES[platform].launchers]
+      .map((entry) => join(spelled[entry[0] as keyof typeof spelled], entry.slice(2)));
+    const resolved = [...resolvedPaths(environment, nodeId)].filter(([field]) => ["removed", "kept"].includes(RESOLVED_PATHS[field]?.kind ?? "")).map(([, path]) => path);
+    const layout = await stateLayout(paths, { ...environment, LOCALAPPDATA: local }, platform, [], process.execPath, [], false, []);
+    const written = [...planted, ...resolved, ...layout.entries.map(({ path }) => path)];
+    assert.deepEqual(written.filter((path) => !Object.values(roots).some((root) => path === root || path.startsWith(root + sep))), []);
+    // The same walk as on a real host, over the paths an install writes.
+    const below = (folder: string) => [...new Set(written.map((path) => path.split(sep).join("/")).filter((path) => path.startsWith(`${folder}/`)).map((path) => path.slice(folder.length + 1).split("/")[0]!))];
+    assert.deepEqual(unlistedHostState(roots, (folder) => below(folder).filter((name) => name !== "").map((name) => ({ name, folder: true }))), [], `${platform}: add these to packages/contract/src/host-state-list.ts`);
+  }
 });
 
 void test("CAI-3223: every file write in the bootstrap scripts has an uninstall disposition and a planted footprint file, and every kept one has its proof", () => {
