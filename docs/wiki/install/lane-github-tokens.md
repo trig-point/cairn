@@ -4,12 +4,46 @@
 
 Cairn uses one GitHub token for each organization or user account that owns
 repos your macOS, native Windows and WSL lanes work on. Git uses the token for the remote's
-owner. GitHub CLI uses the token for the owner in the checkout's `origin`.
+owner. In a lane that started in a checkout, GitHub CLI uses the token for the
+owner in that checkout's `origin`.
 
 Use a plain `https://github.com/OWNER/REPO` URL for the checkout's `origin`.
 Remove any `insteadOf` or `pushInsteadOf` rule that redirects fetch or push away
 from that address. If you change the origin, create a new lane workspace from
 that checkout.
+
+## Agents that start without a repository
+
+An agent that starts outside a GitHub checkout uses the machine's own `gh` and
+`git` logins. To give it Cairn's tokens, add this to that machine's Cairn config:
+
+```json
+{ "connector": { "githubForAgentsWithoutRepository": "cairn" } }
+```
+
+Keep the other keys you already have under `connector`. The setting applies to
+the next agent start. Any value other than `"machine"` or `"cairn"` stops those
+starts with a message that names the setting.
+
+With `"cairn"`, GitHub CLI picks the repository in this order:
+
+1. `CAIRN_GITHUB_REPO`, when it is set to `<owner>/<name>`.
+2. The repository the command names: `-R` or `--repo`, the repository of
+   `gh repo view` or `gh repo clone`, a `repos/<owner>/<name>/...` path for
+   `gh api`, or a pull request or issue address.
+3. The `origin` of the checkout you run it in.
+
+A command that names two owners is refused. These agents can't run `gh auth`,
+extensions or other commands outside `pr`, `issue`, `repo`, `api`, `run`,
+`workflow`, `release`, `label` and `search`, and they reach only github.com. To
+read a public repository of an owner you have no token for, set
+`CAIRN_GITHUB_REPO` to one of your own repositories. To clone a public
+repository without a token, run the machine's own `git` by its full path.
+
+While the Cairn host is unreachable, these agents can't read a token, so `gh`
+and `git` to GitHub stop working.
+
+To go back, remove the key or set it to `"machine"`, then start the agent again.
 
 ## Make a token
 

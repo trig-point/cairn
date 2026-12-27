@@ -4,7 +4,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind } from "@cairn/contract";
 import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
-import { installGitHubLaneCommands } from "./github-lane-environment.ts";
+import { GITHUB_CLI_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
 import { createChoosingJudge, createClaudeJudge, createCodexJudge, createSubscriptionJudge } from "./subscription-judge.ts";
@@ -494,8 +494,12 @@ export async function buildConnector(
     process.argv[1] ?? fileURLToPath(import.meta.url),
   );
   await releaseLockOnProbeFailure(await startupProbes, nodeLock);
+  let githubCliMissing = false;
   const githubLaneCommands = await installGitHubLaneCommands(connectorConfig.paths.stateRoot, connectorConfig.uplink.credentialPath, environment,
-    windowsGitHubReady !== undefined, onDiagnostic).catch(windowsGitHubSetupFailure(windowsGitHubReady, onDiagnostic));
+    windowsGitHubReady !== undefined, message => {
+      githubCliMissing ||= message === GITHUB_CLI_NOT_FOUND;
+      onDiagnostic(message);
+    }).catch(windowsGitHubSetupFailure(windowsGitHubReady, onDiagnostic));
   const settingsStore = new ModelSettingsStore(settingsPaths, { diagnostic: onDiagnostic });
   let resetServer: Awaited<ReturnType<typeof startSettingsResetServer>> | undefined;
   let resetStarting: Promise<void> | undefined;
@@ -620,6 +624,8 @@ export async function buildConnector(
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
+    githubCliMissing,
+    readGithubWithoutRepository: async () => (await loadConfig({ environment })).connector?.githubForAgentsWithoutRepository,
     machineName: () => {
       try {
         const savedName = readMachineName(environment);

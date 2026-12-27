@@ -9,7 +9,8 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
-import { posixLaneGitScript } from "./github-lane-environment.ts";
+import { findRelayGit, GitHubWorktreeRefusal, posixLaneGitScript, readCheckoutRepository } from "./github-lane-environment.ts";
+import { commandRepositories } from "./github-lane-target.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
 import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
 import { forwardFiltered } from "./github-lane-output.ts";
@@ -26,6 +27,11 @@ type CommandOptions = Readonly<{
 }>;
 class LaneCommandError extends Error {}
 const TOKEN_READ_LIMIT_MS = 10_000;
+const NOT_HTTPS_ORIGIN = "Use an HTTPS GitHub or GitHub relay origin.";
+const NO_REPOSITORY = "No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
+  + "or add -R <owner>/<name> where the command takes it.";
+const AUTH_STATUS = "Cairn reads a GitHub token for each repository owner. Check access with: gh repo view <owner>/<name>";
+const PUBLIC_REPOSITORY_HINT = " To read a public repository, set CAIRN_GITHUB_REPO to one of your own.";
 type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; every(callback: () => void, milliseconds: number): () => void }>;
 const tokenReadClock: TokenReadClock = { signal: milliseconds => AbortSignal.timeout(milliseconds), now: () => performance.now(),
   every: (callback, milliseconds) => { const timer = setInterval(callback, milliseconds).unref(); return () => clearInterval(timer); } };
@@ -47,7 +53,8 @@ function githubArguments(command: string, args: readonly string[]): string[] {
   const checked: string[] = [];
   const refusal = () => new LaneCommandError("Cairn lanes reach " + GITHUB_HOST + " only.");
   for (const [index, argument] of args.entries()) {
-    if (/^--hostname(?:=|$)/u.test(argument)) throw refusal();
+    const host = argument === "--hostname" ? args[index + 1] ?? "" : /^--hostname=(.*)$/u.exec(argument)?.[1];
+    if (host !== undefined && host.toLowerCase() !== GITHUB_HOST) throw refusal();
     const repo = repoFlag.exec(argument) ?? (command === "repo" ? repoCommandFlag.exec(argument) : null);
     if (repo && foreignRepo(repo[1] || args[index + 1] || "")) throw refusal();
     const foreign = urlPrefix.test(argument) ? !githubUrl(argument, command === "api") :
@@ -67,14 +74,15 @@ function isTextFlag(command: string, flag: string): boolean {
   return flag !== "--template" || command !== "repo";
 }
 
-async function readToken(owner: string, options: CommandOptions, progressOutput: Writable, clock: TokenReadClock): Promise<string> {
+async function readToken(owner: string, options: CommandOptions, progressOutput: Writable, clock: TokenReadClock,
+  missingHint: string): Promise<string> {
   const started = clock.now();
   const stopProgress = clock.every(() => {
     progressOutput.write(`Reading GitHub access (${Math.floor((clock.now() - started) / 1000)}s)\n`);
   }, 2_000);
   try {
     const key = await loadSpawnRelayKey(options.credentialPath, options.stateRoot);
-    return await readTokenBeforeDeadline(owner, signal => readGitHubTokenViaRelay(options.socketPath, key, owner, signal), clock);
+    return await readTokenBeforeDeadline(owner, signal => readGitHubTokenViaRelay(options.socketPath, key, owner, signal), clock, missingHint);
   } finally { stopProgress(); }
 }
 
@@ -83,7 +91,7 @@ async function readToken(owner: string, options: CommandOptions, progressOutput:
  * because the listener's deadline starts later and the listener answers `unavailable` while this signal may still be live.
  */
 async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal) => Promise<GitHubTokenResult>,
-  clock: TokenReadClock): Promise<string> {
+  clock: TokenReadClock, missingHint: string): Promise<string> {
   const signal = clock.signal(TOKEN_READ_LIMIT_MS);
   const started = clock.now();
   const timeout = () => signal.aborted || clock.now() - started >= TOKEN_READ_LIMIT_MS
@@ -95,8 +103,23 @@ async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal
     throw timeout() ?? error;
   }
   if (result.kind === "available") return result.token;
-  if (result.kind === "missing") throw new LaneCommandError(`No GitHub token for ${owner}. Add it in Settings.`);
+  if (result.kind === "missing") throw new LaneCommandError(`No GitHub token for ${owner}. Add it in Settings.${missingHint}`);
   throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
+}
+
+/** For a lane without a repository: the one the command names, else the one of the folder gh runs in. */
+async function unrecordedRepository(command: string, parameters: readonly string[], options: CommandOptions,
+  environment: NodeJS.ProcessEnv, clock: TokenReadClock): Promise<string> {
+  const named = commandRepositories(command, parameters);
+  if (new Set(named.map(name => githubRepositoryOwner(name)!.toLowerCase())).size > 1) {
+    throw new LaneCommandError("This command names two GitHub owners. Name one.");
+  }
+  if (named[0] !== undefined) return named[0];
+  const git = options.windows?.git ?? await findRelayGit(options.stateRoot, environment);
+  if (git === undefined) throw new LaneCommandError("Git unavailable.");
+  const checkout = await readCheckoutRepository(git, join(options.stateRoot, "lane-bin"), clock.signal(TOKEN_READ_LIMIT_MS), environment);
+  if (checkout === undefined) throw new LaneCommandError(NO_REPOSITORY);
+  return checkout;
 }
 
 async function prepareChildCommands(bin: string, options: CommandOptions): Promise<NodeJS.ProcessEnv> {
@@ -123,12 +146,17 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
 ): Promise<number> {
   try {
     const [command, ...parameters] = args;
+    if (command === "auth" && parameters[0] === "status") throw new LaneCommandError(AUTH_STATUS);
     if (command === undefined || !commands.has(command)) throw new LaneCommandError("GitHub CLI command unavailable.");
     const checkedArguments = githubArguments(command, parameters);
     if (!isAbsolute(options.executable)) throw new LaneCommandError("GitHub CLI unavailable.");
-    const repo = environment.CAIRN_GITHUB_REPO;
+    const recorded = environment.CAIRN_GITHUB_REPO || undefined;
+    if (recorded !== undefined && githubRepositoryOwner(recorded) === undefined) {
+      throw new LaneCommandError(`${NOT_HTTPS_ORIGIN} CAIRN_GITHUB_REPO is ${JSON.stringify(recorded)}.`);
+    }
+    const repo = recorded ?? await unrecordedRepository(command, parameters, options, environment, clock);
     const owner = githubRepositoryOwner(repo);
-    if (owner === undefined) throw new LaneCommandError("Use an HTTPS GitHub or GitHub relay origin.");
+    if (owner === undefined) throw new LaneCommandError(NOT_HTTPS_ORIGIN);
     const home = await mkdtemp(join(tmpdir(), "cairn-gh-"));
     try {
       const bin = join(home, "bin"), config = join(home, "config");
@@ -136,7 +164,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       await mkdir(config);
       const commandsEnvironment = await prepareChildCommands(bin, options);
       const disabled = options.windows === undefined ? "/usr/bin/false" : "false.exe";
-      const token = await readToken(owner, options, output.stderr, clock);
+      const token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "");
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
         ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
@@ -159,7 +187,8 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         output.stderr.write("GitHub command cleanup failed.\n"));
     }
   } catch (error) {
-    output.stderr.write((error instanceof LaneCommandError ? error.message : "GitHub token unavailable.") + "\n");
+    const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
+    output.stderr.write((known ? error.message : "GitHub token unavailable.") + "\n");
     return 1;
   }
 }
