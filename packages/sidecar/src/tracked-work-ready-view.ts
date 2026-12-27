@@ -32,7 +32,8 @@ export function readyTicketRows(answer: ReadyWaitsAnswer | undefined, keel: Proj
   const keys = new Map(members.map(({ issueRef, identifier }) => [refKey(issueRef), identifier]));
   const tasks = new Map((keel?.tasks ?? []).flatMap(({ task, ticket }) => (ticket ? [[ticket.identifier.toUpperCase(), task] as const] : [])));
   const named = (issueRef: ExternalRef, planKey: string): Pick<ReadyTicket, "issueRef" | "identifier" | "task"> => {
-    const identifier = keys.get(refKey(issueRef)) ?? planKey;
+    // A stored row of a ticket without a plan task keeps its key in lower case.
+    const identifier = keys.get(refKey(issueRef)) ?? planKey.toUpperCase();
     return { issueRef, identifier, task: tasks.get(identifier.toUpperCase()) ?? tasks.get(planKey) ?? null };
   };
   return { readyTickets: [...answer.waits.map(({ issueRef, planKey, since }) => ({ ...named(issueRef, planKey), since })),
@@ -62,8 +63,9 @@ const NOT_READ = { nextStep: null, noNextStep: { state: "not-read" } } as const;
 const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight", "ready", "waiting"]);
 
 /** Every ready ticket of a plan in the order to start them, or null when that could not be judged. `step` is null for a ticket that could not be judged itself. */
-export function planReadyOrder({ current, planless, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string | null; why?: NextWhy; step: Step | null }>[] | null {
-  if (!current || (keel === null && !planless) || (answer !== undefined && answer.judged !== "yes")) return null;
+export function planReadyOrder({ current, planless, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string | null; why?: NextWhy; step: Step | null; ticket?: string }>[] | null {
+  // Without a plan the order is of ready tickets alone, which only the lanes tell.
+  if (!current || (keel === null && (!planless || answer === undefined)) || (answer !== undefined && answer.judged !== "yes")) return null;
   const unplanned = unplannedOrder(readyTickets, memberOf);
   if (keel === null) return unplanned;
   const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
@@ -81,7 +83,8 @@ function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: Orde
   };
   return (readyTickets ?? []).filter(({ task }) => task === null)
     .sort((left, right) => rank(left.identifier) - rank(right.identifier) || left.identifier.localeCompare(right.identifier, "en", { numeric: true }))
-    .map((row) => ({ task: null, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));
+    // One that cannot be judged keeps its place and its key, so it costs the order nothing but its issue.
+    .map((row) => ({ task: null, ticket: row.identifier, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));
 }
 
 /** The next step of a project with a plan. It never names a ticket it could not check. */

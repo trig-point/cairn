@@ -129,14 +129,20 @@ export function registerText(outcome: TrackedWorkRegisterOutcome): string {
   }
 }
 
+type FailedRead = NonNullable<ProjectDetail["failedReads"]>[number];
 type ProjectNote = ProjectDetail["notes"][number] | SummaryDetail["notes"][number];
 type KeelCheckNote = Extract<ProjectNote, { code: "keel-check-unavailable" }>;
 
+const READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel" } as const satisfies Readonly<Record<FailedRead["read"], string>>;
 const KEEL_CHECK_READS = { keel: "keel", membership: "issue list" } as const satisfies Readonly<Record<KeelCheckNote["read"], string>>;
 const KEEL_CHECK_REASONS = {
   unread: "not read yet", absent: "not found", failed: "not read", stale: "out of date", "behind-membership": "older than the issue list",
 } as const satisfies Readonly<Record<KeelCheckNote["reason"], string>>;
 const withFailure = (line: string, failure: string | null) => (failure === null ? line : `${line}: ${failure}`);
+
+/** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
+export const failedReadText = ({ read, subject, failure }: FailedRead): string =>
+  withFailure(`${subject === null ? READ_WORDS[read] : `${READ_WORDS[read]} ${subject}`} not read`, failure);
 
 /** The line for one note; `name` gives a ticket's identifier from its ref. */
 export function noteText(note: ProjectNote, name: (ref: ExternalRef) => string): string {

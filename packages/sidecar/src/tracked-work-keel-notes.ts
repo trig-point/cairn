@@ -1,5 +1,5 @@
 import { earlierTasks } from "@cairn/contract/keel";
-import { scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
@@ -13,10 +13,14 @@ export function keelObservation(item: TrackedItem, evidence: KeelEvidence): Obse
   return evidence.keel?.find((row) => scopeKey(row.scope) === wanted) ?? { outcome: "unread" };
 }
 
-/** The last accepted keel of the item's current source; a failed attempt leaves it in place. */
+/** A reply without an error said there is no such file at the ref. That is an answer, also after the file was read before. */
+export const isPlanMissing = (keel: Observation<"keel"> | undefined): boolean =>
+  keel !== undefined && "latest" in keel && keel.latest.outcome === "failed" && keel.latest.failure === KEEL_NOT_FOUND;
+
+/** The last accepted keel of the item's current source; a failed attempt leaves it in place, a missing file does not. */
 export function keelSnapshot(item: TrackedItem, evidence: KeelEvidence): StoredSnapshot<"keel"> | null {
   const observation = keelObservation(item, evidence);
-  return observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
+  return !isPlanMissing(observation) && observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
 }
 
 /**
@@ -75,6 +79,16 @@ export function currentKeelReads(input: Pick<KeelCheckInput, "keel" | "membershi
   }
   const present = membership.snapshot.members.filter((member): member is Present => member.presence === "present");
   return { kind: "current", keel: keel.snapshot, present };
+}
+
+/** `currentKeelReads` for judging tickets: a missing plan file is a current plan with no task. The keel notices keep their own reading. */
+export function planReads(input: Parameters<typeof currentKeelReads>[0]): ReturnType<typeof currentKeelReads> {
+  const { keel, membership, now, staleAfterMs } = input;
+  if (!isPlanMissing(keel) || !("latest" in keel)) return currentKeelReads(input);
+  const members = confirmedRead(membership);
+  const readAt = Math.min(Date.parse(keel.latest.readAt), members === null ? -Infinity : Date.parse(members.readAt));
+  if (members === null || "latest" in membership && membership.latest.outcome === "failed" || staleAfterMs !== null && now - readAt > staleAfterMs) return currentKeelReads(input);
+  return { kind: "current", keel: { sections: [], tasks: [] }, present: members.snapshot.members.filter((member): member is Present => member.presence === "present") };
 }
 
 function confirmedRead<Role extends "keel" | "membership">(observation: Observation<Role>) {

@@ -5,10 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import type { BoardList } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
-import { failedReadText } from "@cairn/contract/tracked-work-page";
 
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
-import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
+import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";

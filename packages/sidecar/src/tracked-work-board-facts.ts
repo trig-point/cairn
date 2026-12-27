@@ -4,13 +4,14 @@ import type { TicketAsk } from "./operator-asks.ts";
 import { SESSION_TICKET_LIMITS, type SessionTicketStore } from "./session-ticket-store.ts";
 import { ReservationRefused, type LaneReservations } from "./spawn/reservations.ts";
 import type { BoardInput, PlanTask, Read } from "./tracked-work-board-step.ts";
-import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts";
+import { isPlanMissing, keelObservation, planReads } from "./tracked-work-keel-notes.ts";
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
-import { deliveryReader, LINK_SWEEP_MS, planNames, PULL_REQUEST_REF } from "./tracked-work-page.ts";
+import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
+import { newestReads, planNaming } from "./tracked-work-plan-reading.ts";
 import { boardOf, laneDoubt, lanesOn, machinesOff, pullRequestsOf, readinessOf, ticketNames } from "./tracked-work-ready-waits.ts";
 import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
@@ -74,11 +75,12 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const outsideOf = sources.outsideTickets ?? ((id: string) => store.outsideTickets(id));
   const outside = outsideOf(connectionId);
   const categories = outsideCategories(outside, now, staleAfterMs);
+  const naming = planNaming(item, entries, board.issueOf, outside);
   const plan = planOf(own);
   const otherPlans = others.filter((entry) => entry.item.abandonment === null && entry.item.projectRef.connectionId === connectionId).map(planOf);
   const projectMembers = new Map(entries.map((entry) => [entry, new Map(membersOf(entry.evidence).map((member) => [refKey(member.issueRef), member]))]));
-  // The project's own read of a ticket goes last, so it wins over another project's.
-  const members = new Map([...others, own].flatMap((entry) => [...projectMembers.get(entry)!].map(([key, member]): [string, Found] => [key, { member, entry }])));
+  const newest = newestReads([own, ...railOrder(others.filter((entry) => entry.item.abandonment === null))]);
+  const members = new Map([...newest].map(([key, read]): [string, Found] => [key, { member: read.member, entry: entries.find((entry) => entry.item.itemId === read.itemId)! }]));
   const names = ticketNames(board, [...otherPlans, plan].flatMap((read) => read.outside));
   const waits = new Map(store.readyWaits(item.itemId).map((row) => [refKey(row.issueRef), row]));
   const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
@@ -88,7 +90,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const off = machinesOff(fleet);
 
   const planned = new Map(plan.tickets.map(({ issueRef, planKey }) => [refKey(issueRef), ticketNamed(issueRef, planKey)]));
-  const unplanned = membersOf(own.evidence).filter(({ issueRef }) => !planned.has(refKey(issueRef))).map(({ issueRef, identifier }) => ticketNamed(issueRef, identifier));
+  const unplanned = membersOf(own.evidence).filter(({ issueRef }) => !planned.has(refKey(issueRef)) && members.get(refKey(issueRef))?.entry === own).map(({ issueRef, identifier }) => ticketNamed(issueRef, identifier));
   const requirements = requirementsOf([...planned.values(), ...unplanned]);
   const sessions = sources.sessions.sessionsOf([...planned.values(), ...unplanned].flatMap(({ keys }) => keys));
   const sessionsByKey = sessions.kind === "read" ? Map.groupBy(sessions.sessions, ({ key }) => key) : undefined;
@@ -110,7 +112,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   return {
     inputs: tickets.map(inputOf),
     incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? (sessionsByKey === undefined ? "sessions-not-read"
-      : [...plan.named ?? []].some((key) => !known.has(key)) ? "plan-ticket-not-read" : null),
+      : [...plan.keys].some((key) => !known.has(key)) ? "plan-ticket-not-read" : null),
     finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
     finishedNoLongerRead: finishedInDoubt.filter((ticket) => !willBeRead(ticket)).map(({ key }) => key),
     finished: new Map(finished.map((ticket) => [ticket.ref, stateOf(ticket)])),
@@ -174,20 +176,20 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, holderIsCurrent: (holder) => current.has(holder.itemId) });
     const [project] = evidence.project;
     const lastProject = newestConfirmed(evidence.project);
-    // A deleted project names no plan any more, so its last one is looked up.
-    const names = planNames(tracked, evidence);
+    const names = naming.plans.find(({ itemId }) => itemId === tracked.itemId)!;
     const accepted = keel === undefined ? names.snapshot === null ? null : newestConfirmed(evidence.keel ?? []) : "latest" in keel ? keel.confirmed : null;
     // The project's link names the plan, unless the item stores its own.
     const linkFailed = tracked.keelSource === null && project?.latest.outcome === "failed";
-    const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
+    const reads = keel === undefined ? undefined : planReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
     // A confirmed missing file names no ticket, so it puts none in doubt.
-    const isMissing = keel !== undefined && names.snapshot === null && names.unread === null;
+    const isMissing = isPlanMissing(keel);
     const isWithoutPlan = project?.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(project.latest.readAt) <= staleAfterMs)
       && !keelLinkUnreadable(tracked, lastProject);
     return {
       doubt: linkFailed ? "project-failed" : reads === undefined ? isWithoutPlan ? null : "keel-link-not-read" : reads.kind === "current" || isMissing ? null : `${reads.notes[0]!.read}-${reads.notes[0]!.reason}`,
       none: keel === undefined || isMissing, readAt: accepted?.readAt ?? null,
-      named: names.unread !== null ? null : new Set((names.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])),
+      keys: (names.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]),
+      names: names.unread !== null ? null : names.names,
       tasks: new Map(read.readiness.flatMap(({ issueRef, inPlan }) => inPlan === undefined ? [] : [[refKey(issueRef), {
         task: inPlan.task.task, ticketClass: inPlan.task.complexity, noPr: inPlan.task.noPr !== null, hold: inPlan.hold }] as const])),
       tickets: read.readiness.filter(({ unplanned }) => unplanned !== true), outside: read.outside ?? [],
@@ -221,13 +223,13 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   function plansOf({ ref, keys }: Ticket): BoardInput["plan"] {
     // A plan's failed read puts only the tickets it names, or may name, in doubt.
-    if (plan.doubt !== null && (plan.named === null || keys.some((key) => plan.named!.has(key)))) return { doubt: plan.doubt };
-    const naming = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
+    if (plan.doubt !== null && (plan.names === null || plan.names(ref, keys))) return { doubt: plan.doubt };
+    const holding = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
     // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
-    const hidden = otherPlans.find(({ doubt, named }) => doubt !== null && (named === null ? naming.length === 0 : keys.some((key) => named.has(key))));
+    const hidden = otherPlans.find(({ doubt, names }) => doubt !== null && (names === null ? holding.length === 0 : names(ref, keys)));
     if (hidden !== undefined) return { doubt: hidden.doubt! };
-    const [readAt = plan.readAt] = naming.map((read) => read.readAt).sort();
-    return { value: naming.length === 0 && plan.none ? null : naming.map(({ tasks }) => tasks.get(ref)!), readAt };
+    const [readAt = plan.readAt] = holding.map((read) => read.readAt).sort();
+    return { value: holding.length === 0 && plan.none ? null : holding.map(({ tasks }) => tasks.get(ref)!), readAt };
   }
 
   function startsOf(ticket: Ticket): BoardInput["unconfirmed"] {

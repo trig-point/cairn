@@ -141,14 +141,6 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
   return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
 }
 
-const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel" } as const;
-
-/** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
-export const failedReadText = ({ read, subject, failure }: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
-  const line = `${subject === null ? FAILED_READ_WORDS[read] : `${FAILED_READ_WORDS[read]} ${subject}`} not read`;
-  return failure === null ? line : `${line}: ${failure}`;
-};
-
 const freeLanesSchema = zod.discriminatedUnion("kind", [
   zod.object({ kind: zod.literal("known"), count: zod.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
   zod.object({ kind: zod.literal("unknown") }).strict(),

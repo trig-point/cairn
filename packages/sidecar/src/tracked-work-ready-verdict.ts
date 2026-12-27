@@ -19,10 +19,12 @@ export type VerdictInput<Held extends Holder> = Readonly<{
   outside: OutsideEntries;
   blockerState: BlockerState;
   holderIsCurrent: (item: TrackedItem) => boolean;
+  /** Which read of a ticket counts; its blockers are looked up in that read. */
+  newest?: ReadonlyMap<string, Readonly<{ readAt: number; byRef: ReadonlyMap<string, BlockerSnapshot> }>>;
 }>;
 
 /** The one reading of whether a ticket that is not started is ready, with or without a task of the plan. */
-export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, present, placed, planned, answered, outside, blockerState, holderIsCurrent }: VerdictInput<Held>) {
+export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, present, placed, planned, answered, outside, blockerState, holderIsCurrent, newest }: VerdictInput<Held>) {
   const own = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const ownByRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const ownReadAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
@@ -53,7 +55,8 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
     const key = ticket.toUpperCase();
     const ownMember = own.get(key);
     if (ownMember !== undefined) {
-      return { descriptionWait: descriptionWaitOf(ownMember.descriptionWait), blockers: openBlockers(ownMember.blockedBy, ownByRef, blockerState, ownReadAt) };
+      const from = newest?.get(refKey(ownMember.issueRef));
+      return { descriptionWait: descriptionWaitOf(ownMember.descriptionWait), blockers: openBlockers(ownMember.blockedBy, from?.byRef ?? ownByRef, blockerState, from?.readAt ?? ownReadAt) };
     }
     const holder = placed.tracked.get(key);
     if (holder !== undefined) {
@@ -66,7 +69,8 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
           .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member] as const] : []));
         holderMembers.set(holder.item.itemId, membersOfHolder);
       }
-      return { descriptionWait: descriptionWaitOf(holder.member.descriptionWait), blockers: openBlockers(holder.member.blockedBy, membersOfHolder, blockerState, holderReadAt) };
+      const from = newest?.get(refKey(holder.member.issueRef));
+      return { descriptionWait: descriptionWaitOf(holder.member.descriptionWait), blockers: openBlockers(holder.member.blockedBy, from?.byRef ?? membersOfHolder, blockerState, from?.readAt ?? holderReadAt) };
     }
     const answer = outside.get(key)?.answer;
     const outsideTicket = answer?.ticket ?? null;

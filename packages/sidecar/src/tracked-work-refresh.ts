@@ -1210,7 +1210,7 @@ export class TrackedWorkRefresher {
       const members = readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!, ({ projectRef }, planKey) => {
         const found = outsideMemberOf(this.#store.outsideTickets(projectRef.connectionId), projectRef.connectionId, planKey);
         if (found !== undefined) outside.set(refKey(projectRef), [...outside.get(refKey(projectRef)) ?? [], found.issueRef]);
-      });
+      }, (connectionId) => this.#store.outsideTickets(connectionId));
       this.#ready = { key, tickets: { members, outside } };
     }
     return this.#ready.tickets;
