@@ -51,27 +51,65 @@ void test("CAI-3156: a gateway host's uninstall removes the balancer containers,
   await assert.rejects(readFile(gateway.publicCaPath), { code: "ENOENT" });
 }));
 
-void test("a moved gateway's volumes go with the uninstall, on the Docker they were left on", async () => sandbox(async (fixture) => {
+const MOVED_HOST = "ssh://someone@docker-machine";
+
+void test("a moved gateway's containers, volumes and images go with the uninstall, on the Docker they were left on", async () => sandbox(async (fixture) => {
   const gateway = await gatewayHost(fixture);
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.movedGateways = [{ resources: record.modelGateway!.resources, dockerHost: MOVED_HOST }];
   delete record.modelGateway;
-  record.movedGatewayVolumes = { names: ["teamclaude-data", "codex-lb-data"], dockerHost: "ssh://someone@docker-machine" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(record));
   // The bytes a gateway move saved hold the old config and its passphrase.
   const saved = join(fixture.paths.cairnState, "gateway-role-change.json");
   await put(saved, "{}\n");
-  const local = fakeDocker(new Map(), gateway.volumes, new Set());
-  const addressed: string[] = [];
-  const docker: ModelGatewayDockerAdapter = { ...local, run: (argumentsList, ...rest) => {
-    if (argumentsList[0] !== "--host") return local.run(argumentsList, ...rest);
-    if (argumentsList[2] === "volume") addressed.push(argumentsList[3]!);
-    return local.run(argumentsList.slice(2), ...rest);
-  } };
-  assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
-  assert.equal(gateway.volumes.size, 0);
-  assert.ok(addressed.includes("rm"), addressed.join(" "));
+  const remote = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  const asked: (string | undefined)[] = [];
+  const gatewayDocker = (host: string | undefined) => { asked.push(host); return remote; };
+  assert.equal(await uninstall(fixture, { gatewayDocker }), 0, fixture.output.join("\n"));
+  assert.deepEqual([gateway.containers.size, gateway.volumes.size, gateway.images.size], [0, 0, 0]);
+  assert.ok(asked.length > 0 && asked.every((host) => host === MOVED_HOST), String(asked));
+  for (const image of [TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE]) assert.ok(fixture.output.includes(`Removed Docker image ${image}.`), image);
   await assert.rejects(readFile(saved), { code: "ENOENT" });
   assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+}));
+
+void test("a present gateway and a moved one are both removed, each on its own Docker", async () => sandbox(async (fixture) => {
+  const present = await gatewayHost(fixture);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.movedGateways = [{ resources: record.modelGateway!.resources, dockerHost: MOVED_HOST }];
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const moved = { containers: new Map(present.containers), volumes: new Set(present.volumes), images: new Set(present.images) };
+  const docker = fakeDocker(present.containers, present.volumes, present.images);
+  const remote = fakeDocker(moved.containers, moved.volumes, moved.images);
+  assert.equal(await uninstall(fixture, { docker, gatewayDocker: () => remote }), 0, fixture.output.join("\n"));
+  assert.deepEqual([present.volumes.size, moved.volumes.size, moved.containers.size], [0, 0, 0]);
+}));
+
+void test("a moved gateway on the present gateway's Docker is removed in one pass", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const login = record.modelGateway!.resources.filter((resource) => resource.name === "teamclaude-login");
+  record.modelGateway = { ...record.modelGateway!, resources: record.modelGateway!.resources.filter((resource) => resource.name !== "teamclaude-login") };
+  record.movedGateways = [{ resources: login }];
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const docker = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+  assert.deepEqual([gateway.containers.size, gateway.images.size], [0, 0]);
+  assert.equal(fixture.output.some((line) => line.startsWith("Left Docker image")), false, fixture.output.join("\n"));
+}));
+
+void test("codex-lb's saved login stays while the Docker a gateway was moved from holds its data", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  record.movedGateways = [{ resources: record.modelGateway!.resources.map((resource) => ({ ...resource, created: !resource.name.startsWith("codex-lb") })), dockerHost: MOVED_HOST }];
+  delete record.modelGateway;
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const login = codexLoginPaths(fixture.paths.cairnState).saved;
+  await put(login, "{}\n");
+  const remote = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  await uninstall(fixture, { gatewayDocker: () => remote });
+  assert.deepEqual([...gateway.volumes], ["codex-lb-data"]);
+  assert.equal(await readFile(login, "utf8"), "{}\n");
 }));
 
 void test("a gateway on earlier pins uninstalls with its containers and images", async (context) => sandbox(async (fixture) => {

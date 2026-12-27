@@ -6,6 +6,7 @@ import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { requiredHostServices } from "./host-install-services.ts";
 import { applyServicePlan, planService, readInstallRecord } from "./host-install-record.ts";
 import type { HostPaths } from "./host-install-config.ts";
+import { installWait } from "./install-progress.ts";
 import { confirmSidecarRestart, hostServiceManager, hostWriteOperations, installAdmissionOptions, waitForHostServices } from "./install-host.ts";
 import { resolveMemberContext } from "./install-member.ts";
 import type { HostInstallContext, InstallContext } from "./install-types.ts";
@@ -21,7 +22,7 @@ const ROLE_SERVICES = ["sidecar", "relay", "connector"];
 type Services = Readonly<{
   manager: ServiceManager; record: InstallRecord; recordPath: string; configPath: string; config: CairnConfig; paths: HostPaths;
   writes: ConfigWriteOperations | undefined; clock: AdmissionClock; specs: readonly Readonly<{ spec: ServiceSpec; digest: string | null }>[];
-}> & (Readonly<{ role: "host"; host: HostInstallContext }> | Readonly<{ role: "member"; member: ReturnType<typeof resolveMemberContext> }>);
+}> & (Readonly<{ role: "host"; host: HostInstallContext }> | Readonly<{ role: "member"; context: InstallContext; member: ReturnType<typeof resolveMemberContext> }>);
 
 export type GatewayRoleRestart = Readonly<{ status: "running"; services: readonly string[] }> | Readonly<{ status: "refused"; reason: string }>;
 
@@ -61,7 +62,8 @@ async function unreadyReason(services: Services, specs: readonly ServiceSpec[]):
     return ready.ready ? undefined : ready.reason;
   }
   const { member, config, manager, clock } = services;
-  const ready = await (member.readiness ?? checkMemberReadiness)(config, manager, clock, specs);
+  const ready = await installWait(services.context, "waiting for services to start", clock,
+    () => (member.readiness ?? checkMemberReadiness)(config, manager, clock, specs), (result) => result);
   return ready ? undefined : "The connector did not start.";
 }
 
@@ -78,7 +80,7 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
     const member = resolveMemberContext(context);
     const planned = memberConnectorService(input, paths, member, record.agentKinds ?? [], problems, record.antigravityPaths);
     const connector = await keepingConnectorAgents(member, member.manager, planned, problems);
-    return { ...shared, role: "member", member, manager: member.manager, writes: member.writeOperations, clock: member.clock ?? admissionClock, specs: [connector] };
+    return { ...shared, role: "member", context, member, manager: member.manager, writes: member.writeOperations, clock: member.clock ?? admissionClock, specs: [connector] };
   }
   const servicePrefix = context.host?.servicePrefix ?? HOST_INSTALL_SERVICE_PREFIX;
   const supplied: HostInstallContext = { ...context, ...context.host, servicePrefix };
@@ -88,6 +90,7 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   const host: HostInstallContext = { ...supplied, resolveCli, manager, ...installAdmissionOptions(supplied, paths, manager),
     ...(writes === undefined ? {} : { writeOperations: writes }) };
   const required = await requiredHostServices(config, text, undefined, paths, host, "cloudflared", "herdr", problems, record);
-  const specs = required.filter(({ spec }) => ROLE_SERVICES.includes(serviceName(spec.target).split(".").at(-1)!));
+  const specs = await Promise.all(required.filter(({ spec }) => ROLE_SERVICES.includes(serviceName(spec.target).split(".").at(-1)!))
+    .map((entry) => serviceName(entry.spec.target).endsWith(".connector") ? keepingConnectorAgents({ platform: host.platform, resolveCli }, manager, entry, problems) : entry));
   return { ...shared, role: "host", host, manager, writes, clock: host.clock ?? admissionClock, specs };
 }

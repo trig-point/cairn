@@ -11,14 +11,14 @@ import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts
 import { digest, readInstallRecord } from "./host-install-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { parseEffectiveMemberConfigText, renderMemberConfig } from "./member-config-render.ts";
-import { GATEWAY_LOGIN_COMMAND, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { carryingCreated, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN, mergedResources, openGatewayMove, resourcesBeyond, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { parseSetupAnswers } from "./setup-answer-schema.ts";
 import { setupSelectionPath } from "./setup-selection.ts";
 import { GATEWAY_ROLE_SAVED_FILE } from "./uninstall-layout.ts";
 
-export type GatewayRoleMove = Readonly<{ from: string; to: string }>;
+type GatewayRoleMove = Readonly<{ from: string; to: string }>;
 
 /** What only the caller knows about the new gateway machine; it has made the containers, stopped. */
 export type NewGatewayMachine = Readonly<{
@@ -42,7 +42,7 @@ export type GatewayRoleRequest = Readonly<{
 }>;
 
 /** A null text is a file that is not there. */
-export type GatewayRoleFile = Readonly<{ path: string; before: string | null; after: string | null; mode: number }>;
+type GatewayRoleFile = Readonly<{ path: string; before: string | null; after: string | null; mode: number }>;
 export type GatewayRolePlan = Readonly<{ move: GatewayRoleMove; savedPath: string; files: readonly GatewayRoleFile[] }>;
 type Refused = Readonly<{ status: "refused"; reason: string }>;
 
@@ -64,7 +64,7 @@ type Planning = Readonly<{
 }>;
 
 /** Where this machine's saved bytes are kept until the move is over. */
-export function gatewayRoleSavedPath(environment: NodeJS.ProcessEnv): string {
+function gatewayRoleSavedPath(environment: NodeJS.ProcessEnv): string {
   // The node ID is not part of this folder's path.
   return join(resolveHostInstallPaths(environment, "any").cairnState, GATEWAY_ROLE_SAVED_FILE);
 }
@@ -193,33 +193,46 @@ async function readCheckedRecord(path: string, text: string): Promise<InstallRec
 }
 
 /** Nothing unfinished moves along, so it has to be finished on this machine first. */
-function needFinished({ modelGateway }: InstallRecord): void {
+function needFinished({ modelGateway }: InstallRecord, balancers: readonly ModelBalancerId[]): void {
   const unfinished = modelGateway?.unfinished ?? [], missing = Object.keys(modelGateway?.missingImages ?? {});
   need(unfinished.length === 0, `The sign-in or setup of ${unfinished.join(", ")} is not finished. Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(missing.length === 0, `A gateway container is missing: ${missing.join(", ")}. Run cairn install on this machine first.`);
+  need(openGatewayMove(modelGateway) === undefined, GATEWAY_MOVE_OPEN);
+  const owed = modelGateway !== undefined && balancers.includes("codex") && modelGateway.codexOnboarding === undefined;
+  need(!owed, `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(modelGateway?.removingGemini !== true, "Gemini's removal is not finished. Run cairn install on this machine first.");
 }
 
-/** The old volumes stay until someone deletes them, so their names outlive the gateway entry. */
+/** What the gateway recorded outlives its entry, or uninstall would know less than it did. */
 function leaveGateway(planning: Planning, record: InstallRecord): void {
-  needFinished(record);
-  const names = record.modelGateway?.resources.filter((resource) => resource.kind === "volume").map((resource) => resource.name) ?? [];
-  const dockerHost = planning.config.connector?.modelGateway?.dockerHost;
-  record.movedGatewayVolumes = { names, ...(dockerHost === undefined ? {} : { dockerHost }) };
+  needFinished(record, planning.balancers);
+  if (record.modelGateway !== undefined) {
+    const dockerHost = planning.config.connector?.modelGateway?.dockerHost;
+    const earlier = record.movedGateways?.find((moved) => moved.dockerHost === dockerHost)?.resources ?? [];
+    keepMoved(record, dockerHost, mergedResources(earlier, record.modelGateway.resources));
+  }
   delete record.modelGateway;
+}
+
+function keepMoved(record: InstallRecord, dockerHost: string | undefined, resources: readonly ModelGatewayResourceRecord[]): void {
+  const moved = [...record.movedGateways?.filter((other) => other.dockerHost !== dockerHost) ?? [],
+    ...resources.length === 0 ? [] : [{ resources, ...(dockerHost === undefined ? {} : { dockerHost }) }]];
+  if (moved.length === 0) delete record.movedGateways;
+  else record.movedGateways = moved;
 }
 
 function takeGateway(planning: Planning, record: InstallRecord): void {
   const gateway = planning.request.newGateway!;
+  const earlier = record.movedGateways?.find((moved) => moved.dockerHost === gateway.dockerHost)?.resources ?? [];
   const codex = gateway.resources.find((resource) => resource.kind === "container" && resource.name === "codex-lb");
   const containerId = codex?.kind === "container" ? codex.containerId : undefined;
   record.modelGateway = {
-    resources: gateway.resources,
+    resources: carryingCreated(gateway.resources, earlier),
     balancers: planning.balancers,
     publicCaPath: teamClaudeCaPath(planning.paths.cairnState),
     ...(gateway.codexOnboarded && containerId !== undefined ? { codexOnboarding: { confirmed: true as const, containerId } } : {}),
   };
-  delete record.movedGatewayVolumes;
+  keepMoved(record, gateway.dockerHost, resourcesBeyond(earlier, gateway.resources));
 }
 
 async function planFleetMode(planning: Planning): Promise<void> {

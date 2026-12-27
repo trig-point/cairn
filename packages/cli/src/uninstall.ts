@@ -20,7 +20,7 @@ import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember
 import { sameOwnedDefinitions } from "./uninstall-services.ts";
 import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
-import { dockerAt, GATEWAY_KEY_NOTICE, heldCodexLogins, previewGateway, removeGateway } from "./uninstall-gateway.ts";
+import { codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
@@ -75,7 +75,7 @@ async function settleCodexLogins({ plan }: Removal, context: UninstallContext): 
   const { saved } = codexLoginPaths(plan.paths.cairnState);
   try {
     if (await entryAt(saved) === undefined || await plan.retained?.protects(saved) === true) return true;
-    const held = await heldCodexLogins(plan.paths.cairnState, dockerAt(context.docker, plan.record.movedGatewayVolumes?.dockerHost));
+    const held = await heldCodexLogins(plan.paths.cairnState, codexLoginDockers({ gateway: plan.gateway, keptGateways: plan.keptGateways ?? [] }, context.docker));
     held.forEach((kept) => context.print(keptLine(kept, context.platform)));
     if (held.length > 0) return true;
     const remove = (path: string, folders: readonly string[] = []) => applyState([path], plan.protectedRoots, context.print, folders, plan.retained);
@@ -154,7 +154,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
-  (await previewGateway(plan.gateway, dockerAt(context.docker, plan.gatewayHost))).forEach(print);
+  for (const { gateway, docker } of gatewaysOf(plan, context)) (await previewGateway(gateway, docker)).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
   const recorded = [...plan.producerKeys.map((link) => link.path), ...removablePaths(plan)];
@@ -339,14 +339,18 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
   return registryConfirmed;
 }
 
+const gatewaysOf = (plan: UninstallPlan, context: UninstallContext) => [{ gateway: plan.gateway, docker: context.docker }, ...plan.keptGateways ?? []];
+
 // An unrecorded container still holds its volume, so it goes before the recorded balancers.
 async function removeBalancers(plan: UninstallPlan, context: UninstallContext, reportedDockerLeftovers: Set<string> | undefined): Promise<void> {
-  if (plan.gateway?.resources.some((resource) => resource.created)) {
+  const gateways = gatewaysOf(plan, context);
+  const resources = gateways.flatMap(({ gateway }) => gateway?.resources ?? []);
+  if (resources.some((resource) => resource.created)) {
     const loaded = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
-    const recorded = new Set(plan.gateway.resources.flatMap((resource) => resource.kind === "container" && (resource.containerId !== undefined || !resource.created) ? [resource.name] : []));
+    const recorded = new Set(resources.flatMap((resource) => resource.kind === "container" && (resource.containerId !== undefined || !resource.created) ? [resource.name] : []));
     await removeReceiptContainers(loaded, recorded, context.docker, context.print, (line) => plan.problems.push(line));
   }
-  await removeGateway(plan.gateway, dockerAt(context.docker, plan.gatewayHost), context.print, plan.problems, reportedDockerLeftovers);
+  for (const { gateway, docker } of gateways) await removeGateway(gateway, docker, context.print, plan.problems, reportedDockerLeftovers);
 }
 
 // A stopped Herdr leaves both sockets behind, and the next install's socket check reads them.
@@ -499,7 +503,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
-    recordedDocker: plan.gateway?.resources ?? [],
+    recordedDocker: [plan.gateway, ...plan.keptGateways?.map(({ gateway }) => gateway) ?? []].flatMap((gateway) => gateway?.resources ?? []),
     knownServices: [...Object.keys(plan.record.services), ...plan.record.corpusSyncService === undefined ? [] : [serviceName(plan.record.corpusSyncService.target)]],
     bootstrapRoot: bootstrapRoot(context.environment, context.platform),
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };

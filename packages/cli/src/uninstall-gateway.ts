@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
@@ -10,23 +10,33 @@ import type { KeptPath } from "./uninstall-state.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
 
-/** `adapter` aimed at the Docker address a moved gateway's config named, which the config no longer holds. */
-export function dockerAt(adapter: ModelGatewayDockerAdapter, host: string | undefined): ModelGatewayDockerAdapter {
-  if (host === undefined) return adapter;
-  return { ...adapter, commandPrefix: `docker --host ${host}`, run: (argumentsList, outputMode, signal) => adapter.run(["--host", host, ...argumentsList], outputMode, signal) };
+/** A gateway this machine handed over, with the adapter for its own Docker address. */
+export type KeptGateway = Readonly<{ gateway: ModelGatewayInstallRecord; docker: ModelGatewayDockerAdapter }>;
+
+export type RecordedGateways = Readonly<{ gateway: ModelGatewayInstallRecord | undefined; keptGateways: readonly KeptGateway[] }>;
+
+/** The present gateway and the handed-over ones; one on the present gateway's Docker goes with it, in one pass. */
+export function recordedGateway(record: InstallRecord, publicCaPath: string, presentHost: string | undefined,
+  dockerAt: (host: string | undefined) => ModelGatewayDockerAdapter): RecordedGateways {
+  let gateway = record.modelGateway;
+  const keptGateways: KeptGateway[] = [];
+  for (const { resources, dockerHost } of record.movedGateways ?? []) {
+    if (gateway !== undefined && dockerHost === presentHost) gateway = { ...gateway, resources: mergedResources(resources, gateway.resources) };
+    else keptGateways.push({ gateway: { resources, publicCaPath }, docker: dockerAt(dockerHost) });
+  }
+  return { gateway, keptGateways };
 }
 
-/** The record's gateway; a moved one left only its volumes here, which go by the same rule. */
-export function recordedGateway(record: InstallRecord, publicCaPath: string): Readonly<{ gateway: ModelGatewayInstallRecord | undefined; gatewayHost?: string | undefined }> {
-  const moved = record.movedGatewayVolumes;
-  if (record.modelGateway !== undefined || moved === undefined || moved.names.length === 0) return { gateway: record.modelGateway };
-  return { gateway: { resources: moved.names.map((name) => ({ kind: "volume" as const, name, created: true })), publicCaPath }, gatewayHost: moved.dockerHost };
+/** Every Docker that may hold codex-lb's volume. */
+export function codexLoginDockers({ gateway, keptGateways }: RecordedGateways, present: ModelGatewayDockerAdapter): ModelGatewayDockerAdapter[] {
+  const kept = keptGateways.filter((entry) => entry.gateway.resources.some((resource) => resource.kind === "volume" && resource.name === CODEX_LB_VOLUME));
+  return [...gateway !== undefined || kept.length === 0 ? [present] : [], ...kept.map((entry) => entry.docker)];
 }
 
 /** Without its saved logins nobody can sign in to codex-lb's data again, so the file stays as long as that volume may. */
-export async function heldCodexLogins(cairnState: string, adapter: ModelGatewayDockerAdapter): Promise<KeptPath[]> {
+export async function heldCodexLogins(cairnState: string, adapters: readonly ModelGatewayDockerAdapter[]): Promise<KeptPath[]> {
   const path = codexLoginPaths(cairnState).saved;
-  if (await entryAt(path) === undefined || await volumeGone(adapter, CODEX_LB_VOLUME)) return [];
+  if (await entryAt(path) === undefined || (await Promise.all(adapters.map((adapter) => volumeGone(adapter, CODEX_LB_VOLUME)))).every(Boolean)) return [];
   return [{ path, reason: `it holds the password for Docker volume ${CODEX_LB_VOLUME}`, volume: CODEX_LB_VOLUME }];
 }
 
