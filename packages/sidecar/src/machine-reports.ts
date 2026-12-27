@@ -9,18 +9,23 @@ export type MachineReportsOptions = Readonly<{
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
   admittedGeneration: (nodeId: string) => number | undefined;
   onDiagnostic: (message: string) => void;
+  /** The ID of this server's start; undefined when it could not be saved, and then no machine counts as reported. */
+  start?: string | undefined;
 }>;
 
 type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number;
   /** The highest number this machine reported for each role, with the machine it last named for it. */
-  roles?: readonly RecordedRole[] }>;
+  roles?: readonly RecordedRole[];
+  /** The server start in which this machine last reported its roles, even when it knew no number. */
+  reportedStart?: string }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build, connectorProtocol, updateNeedsPassword, roles } = value as Record<string, unknown>;
+  const { nodeId, credentialGeneration, os, build, connectorProtocol, updateNeedsPassword, roles, reportedStart } = value as Record<string, unknown>;
   const known = recordedRolesOf(roles);
-  if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string" || (roles !== undefined && known === undefined)) throw new Error("unknown format");
+  if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string" || (roles !== undefined && known === undefined)
+    || (reportedStart !== undefined && typeof reportedStart !== "string")) throw new Error("unknown format");
   return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}),
-    ...(updateNeedsPassword === true ? { updateNeedsPassword } : {}), ...(known === undefined ? {} : { roles: known }) };
+    ...(updateNeedsPassword === true ? { updateNeedsPassword } : {}), ...(known === undefined ? {} : { roles: known }), ...(reportedStart === undefined ? {} : { reportedStart }) };
 }
 
 /** The higher number for each role, with its machine. The newest report of an equal number names the machine. */
@@ -85,15 +90,20 @@ export class MachineReports {
     return changed;
   }
 
-  /** Whether the machine reported a higher number for a role than before, or another machine for the same one; only that is kept. */
+  /**
+   * Whether the machine reported a higher number for a role than before, or another machine for the same one; only that is kept.
+   * The first report since the start is saved in the same write, so a machine never counts without its number.
+   */
   public recordRoles(nodeId: string, reports: readonly RoleReport[]): boolean {
     const row = this.#admitted(nodeId);
     if (row === undefined) return false;
     const known = row.roles ?? [];
     const roles = highestRoles(known, reports.flatMap(({ role, number, machine }) => number === undefined ? [] : [{ role, number, machine }]));
     const changed = roles !== known;
-    if (changed) this.#rows.set(nodeId, { ...row, roles });
-    if (changed || this.#unsaved) this.#save();
+    const { start } = this.#options;
+    const first = start !== undefined && row.reportedStart !== start;
+    if (changed || first) this.#rows.set(nodeId, { ...row, ...(roles.length === 0 ? {} : { roles }), ...(first ? { reportedStart: start } : {}) });
+    if (changed || first || this.#unsaved) this.#save();
     return changed;
   }
 
