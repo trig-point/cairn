@@ -47,6 +47,8 @@ import {
 import { checkHostReadiness, observeMemberRoster } from "./host-install-readiness.ts";
 import { hostServiceTarget, notificationHostService, planeConfigDigest, requiredHostServices } from "./host-install-services.ts";
 import { retireNotificationService } from "./host-install-notifications.ts";
+import { hostOutage, type HostOutage } from "./host-outage.ts";
+import { sidecarReachable } from "./sidecar-reachable.ts";
 import { retireHostCorpusSync } from "./host-install-corpus-sync.ts";
 import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmissionBudget, type AdmissionFrontDoor } from "./admission-front-door.ts";
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
@@ -599,6 +601,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   let configWritten = false;
   let connectorRun: ReturnType<typeof connectorWatch> | undefined;
   const backupPath = `${paths.configPath}.pre-upgrade`;
+  const outage = hostOutage(context.environment, context.recordOutage);
   try {
     await sweepPosixHostStages(paths, backupPath, context.platform);
     await installWait(context, "preparing keys", context.clock ?? admissionClock, () => publishHostCredential(paths, request.nodeId, materials, context.platform === "win32" ? context.writeOperations : undefined));
@@ -638,7 +641,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
-      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }), {
+      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config), {
       platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
@@ -650,7 +653,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     await markInstallReceipt(site, "end");
     step = "readiness";
     await restoreHerdr?.restored();
-    let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText);
+    let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText, outage);
     readiness = await linked.settle(readiness, (link) => servedRevisionProblem(config, link, context.servedRevision),
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));
     const issues = readiness.status === "written" ? await restoreHerdr?.finish() : await restoreHerdr?.interrupted("Host services did not start");
@@ -669,6 +672,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
     return hostInstallFailure(error, step, paths, record, plans);
   } finally {
+    await outage.report();
     if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     // A rollback may have written the earlier config since.
     if (configWritten) await putRestartPairBack(paths, context);
@@ -810,7 +814,7 @@ function addHostGeminiPage(context: HostInstallContext, record: InstallRecord): 
 
 async function applyHostServices(manager: ServiceManager, plans: readonly ServicePlan[], record: import("./host-install-record.ts").InstallRecord,
   paths: HostPaths, context: HostInstallContext, notificationPlanningFailed: boolean, checkHerdrRestart: ReturnType<typeof herdrRestartCheck>,
-  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">): Promise<void> {
+  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage, config: CairnConfig): Promise<void> {
   if (!notificationPlanningFailed && !plans.some((plan) => isNotificationService(plan.spec))) {
     const target = context.platform === "win32"
       ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}notify`.toLowerCase() }
@@ -828,15 +832,24 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
     const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
+    const confirmOutage = await watchSidecarRestart(plan, context, config, outage);
     try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
       (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
-      linked.started(plan); }
+      linked.started(plan);
+      confirmOutage(); }
     catch (error) {
       if (!isNotificationService(plan.spec) || error instanceof ConfigPublicationError) throw error;
       record.notificationRetry = { operation: "application" };
       await writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }
   }
+}
+
+/** Starts the look for the replace that restarts the sidecar; the result confirms that replace, and does nothing for the others. */
+async function watchSidecarRestart(plan: ServicePlan, context: HostInstallContext, config: CairnConfig, outage: HostOutage): Promise<() => void> {
+  if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return () => undefined;
+  await outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), (milliseconds, signal) => admissionClock.wait(milliseconds, signal));
+  return () => outage.confirm();
 }
 
 async function retainPreUpgradeConfig(path: string, prior: string | undefined, next: string, operations: HostInstallContext["writeOperations"]): Promise<{ text: string | undefined; created: boolean }> {
@@ -929,12 +942,12 @@ async function checkedHostDirectories(paths: HostPaths, context: HostInstallCont
   return undefined;
 }
 
-async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined): Promise<InstallOutcome> {
+async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined, outage: HostOutage): Promise<InstallOutcome> {
   const agentKinds = record.agentKinds;
   if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
   const clock = context.clock ?? admissionClock;
   let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
-    relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+    relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, onHttpReady: () => outage.answered(), print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
   if (ready.ready && context.readiness === undefined) {
     ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
       const connector = config.connector;
