@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "tracked_work_may_start"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -52,8 +52,8 @@ const LANE = {type: "agent.state", nodeId: "member", agentId: "agent-one", occur
 	paneId: "w1:p2", parentAgentId: null, questionId: null, state: "waiting", agentKind: "claude"};
 /** The agent list, the reply that ends it, and then the command's lease notice ahead of its answer. */
 const LEASE_NOTICE = {type: "lease.released", nodeId: "member", sessionId: "session-one", epoch: 1, reason: "released"};
-const commandPlane = (answer: Record<string, unknown>) => (frame: Record<string, unknown>) =>
-	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [LEASE_NOTICE, {type: "agent.command.result", ...answer}];
+const commandPlane = (answer: Record<string, unknown>, notices: Record<string, unknown>[] = [LEASE_NOTICE]) => (frame: Record<string, unknown>) =>
+	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [...notices, {type: "agent.command.result", ...answer}];
 const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
@@ -709,4 +709,18 @@ void test("agent_command behind a Mac host's shared process names the CLI comman
 	assert.deepEqual(await call({name: "agent_command", arguments: {...COMMAND.arguments, machine: "alpha", sendId: "send-1"}}),
 		{text: "[pane-proof-needed] Run `cairn agent command lane-one reconnect-tools --machine alpha --send-id send-1` instead.", isError: true});
 	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("director_role_set sends the caller's pane for the named agent, and a Mac host's shared process names the CLI command", async context => {
+	// A role request takes no lease, so no lease notice comes ahead of its answer.
+	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
+	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
+		{type: "director.role.request", paneId: PANE, operation: {action: "set", nodeId: "member", occurrenceId: "occurrence-one"}});
+	const connected = sidecar.connections.length;
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director role set lane-one` instead.", isError: true});
+	assert.equal(sidecar.connections.length, connected);
 });

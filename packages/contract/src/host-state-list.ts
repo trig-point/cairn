@@ -60,6 +60,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "review-line", root: "fleet", path: ".review-line.json", kind: "file", after: "stays" },
   { name: "architecture", root: "fleet", path: ".architecture.json", kind: "file", after: "stays" },
   { name: "machine-reports", root: "fleet", path: ".machine-reports.json", kind: "file", after: "stays" },
+  { name: "proven-builds", root: "fleet", path: ".proven-builds.json", kind: "file", after: again },
   { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
@@ -130,7 +131,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   ...leftAlone("Programs and releases beside the link.", { launcher: ["tools/*-*", "tools/gh", "tools/pnpm", "tools/cloudflared", "tools/bootstrap.lock", "tools/releases"], commands: ["herdr.pre-sign"], account: ["herdr-signing"] }),
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
-  ...leftAlone("A host update runs only on Windows.", { home: ["Library/LaunchAgents", ".codex/hooks.json", ".codex/.cairn-profile"] }),
+  ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", ".codex/.cairn-profile"] }),
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", ".cache/cairn", ".cairn/setup-check", ".gemini/*"] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
