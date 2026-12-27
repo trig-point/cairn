@@ -1731,7 +1731,7 @@ void test("every home and state variable of this test process points into its sc
 
 void test("a failed PowerShell read says PowerShell's own reason", () => {
   // As Windows PowerShell 5.1 writes it for an encoded command.
-  const stderr = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">Get-ScheduledTask : No matching objects found for _x000D__x000A_</S><S S="Error">&apos;not-there&apos;._x000D__x000A_</S><S S="Error">At line:2 char:1_x000D__x000A_</S></Objs>';
+  const stderr = '#< CLIXML\r\n<Objs><S S="Error">Get-ScheduledTask : No matching objects found for _x000D__x000A_</S><S S="Error">&apos;not-there&apos;._x000D__x000A_</S><S S="Error">At line:2 char:1_x000D__x000A_</S></Objs>';
   assert.equal(runner.childReason(stderr), "Get-ScheduledTask : No matching objects found for 'not-there'.");
   assert.equal(runner.childReason("plain\r\n"), "plain");
 });
