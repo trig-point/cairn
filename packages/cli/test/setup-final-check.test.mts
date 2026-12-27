@@ -86,7 +86,7 @@ await test("readProgress accepts a Gemini progress line on interruption", TEST, 
   assert.equal(interrupted.ok, false);
   assert.deepEqual(interrupted.failure, {
     machine: "host", kind: "gemini", stage: "start",
-    reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.",
+    reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.", fault: "uncertain",
   });
 });
 
