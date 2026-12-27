@@ -15,6 +15,7 @@ export {
   FleetConnector,
   connectorFramePayload,
 } from "./connector.ts";
+export { roleFaultSender } from "./role-fault-reporter.ts";
 export type { ReviewCapacityPublisher } from "./uplink/review-capacity.ts";
 export {
   ClaudeSessionStatusReader,
@@ -237,6 +238,7 @@ export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BU
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
 export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 export { askAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
+export { laneGitHubCli, readGitHubTokenKind } from "./github-token-kind.ts";
 export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-restore-gate.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
