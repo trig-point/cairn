@@ -374,16 +374,16 @@ void test("API approach seats read the repository view through the harness and n
     }
   });
 
-  await context.test("a direct seat hands the view root to the harness and ends unavailable when it cannot be read", async () => {
-    const direct = approachSeats.find(candidate => candidate.kind === "direct")!;
-    const directRoute = { kind: "direct" as const, baseUrl: "https://127.0.0.1/v1beta/openai", credentialHeaderFile: join(scratch, "unused-header") };
+  await context.test("a Gemini seat hands the view root to the harness and ends unavailable when it cannot be read", async () => {
+    const gemini = approachSeats.find(candidate => candidate.kind === "gemini")!;
+    const geminiRoute = { kind: "gateway" as const, baseUrl: "http://127.0.0.1:9/v1", credentialHeaderFile: join(scratch, "unused-header") };
     const starts: string[] = [];
     const refuse: SeatProcessGate = (_start, role = "seat") => {
       starts.push(role);
       return Promise.reject(new Error("Fixture refused a seat process"));
     };
     const absent = join(scratch, "absent");
-    const answer = await ask(directRoute, { ...view, root: absent }, direct, refuse);
+    const answer = await ask(geminiRoute, { ...view, root: absent }, gemini, refuse);
     assert.deepEqual(starts, []);
     assert.equal(answer.exitCode, 3);
     assert.match(answer.reason ?? "", /^ENOENT[^\n]*$/u);
@@ -2411,7 +2411,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
     assert.equal(refused.reason, "Seat route does not match the configured provider");
     const neverStart = () => assert.fail("Unexpected seat process");
     assert.deepEqual(await launchApproachSeat({
-      seat: approachSeats.find(seat => seat.kind === "direct")!, round: "R1", route: untypedRoute, prompt: "Fixture",
+      seat: approachSeats.find(seat => seat.kind === "gemini")!, round: "R1", route: untypedRoute, prompt: "Fixture",
       signal, processGate: neverStart, preparationGate: neverStart, unverifiedDrain: neverStart, deadline: Date.now() + 60_000, launcher: null, cwd: repo,
     }), { exitCode: 3, reason: "Seat credential handoff is unavailable" });
   });
