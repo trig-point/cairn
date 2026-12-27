@@ -2858,15 +2858,18 @@ void test("buildConnector forwards laneHiddenSkills on agent.start and skillOver
       },
       agentCli: {
         platform: process.platform,
-        ...(process.platform === "win32" ? { resolveCli: fixtureAgentResolution } : {}),
+        resolveCli: fixtureAgentResolution,
         run: (program, runArgs) => {
           const name = basename(program);
           if (name.startsWith("codex") && runArgs.includes("mcp")) {
             return Promise.resolve({ kind: "exited", code: 0, stdout: "[]" });
           }
+          if (name.startsWith("claude") && runArgs[0] === "auth") {
+            return Promise.resolve({ kind: "exited", code: 0, stdout: JSON.stringify({ loggedIn: true }) });
+          }
           if (name.startsWith("claude") || name.startsWith("codex")) {
             return Promise.resolve({ kind: "exited", code: 0,
-              stdout: name.startsWith("claude") ? "2.1.358" : runArgs[0] === "--version" ? `codex-cli ${MANAGED_CODEX_VERSION}` : "Logged in" });
+              stdout: name.startsWith("claude") ? "2.1.358" : runArgs[0] === "--version" ? `codex-cli ${MANAGED_CODEX_VERSION}` : "Logged in using ChatGPT" });
           }
           return Promise.resolve({ kind: "spawn-error", code: "ENOENT", message: "missing" });
         },

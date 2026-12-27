@@ -828,7 +828,7 @@ export async function buildConnector(
     corpusMcpFlags: async (kind) => await resolveCorpusMcpFlags({
       kind,
       host: connectorConfig.corpusMcpHost,
-      readRegistrations: codexMcpRegistrationReader(serviceProbeOptions),
+      readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
