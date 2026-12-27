@@ -1,6 +1,7 @@
-import { labelPrNumbers } from "../query-review.ts";
+import { roundKeyPrNumbers } from "../query-review.ts";
 import { resolveRepoSpellings } from "../repo-key.ts";
-import { isPrNumber, isStringArray } from "../round/format.ts";
+import { commitOf, prNumber } from "../report-rounds.ts";
+import { isStringArray } from "../round/format.ts";
 import type { HistoryRead } from "../types.ts";
 import { isProductionPath, type ChangedFile } from "./diff-facts.ts";
 
@@ -12,45 +13,90 @@ function instant(value: string): number {
   return parsed;
 }
 
-function roundPr(payload: string, label: string): number | undefined {
-  const recorded = (JSON.parse(payload) as { pr?: unknown }).pr;
-  if (isPrNumber(recorded)) return recorded;
-  const named = new Set(labelPrNumbers(label));
-  return named.size === 1 ? [...named][0] : undefined;
+type Change = Readonly<{
+  repository: string; earlierNames: readonly string[]; headSha: string; pr: number | undefined; at: number;
+}>;
+
+// Payloads are large, so a round is kept without its own and read again by key for its number.
+function smallRounds(history: HistoryRead, at: number) {
+  const rounds = [];
+  for (const row of history.iterateRows("review_round")) {
+    const recordedAt = instant(row.recorded_at);
+    if (recordedAt >= at) continue;
+    rounds.push({
+      key: row.round_key, repo: row.repo, label: row.correlation_id, target: row.target_ref, recordedAt,
+      replaces: row.supersedes_round_key, files: at - recordedAt <= 60 * DAY ? row.changed_files_json : undefined,
+    });
+  }
+  return rounds;
 }
 
-type Change = Readonly<{ repository: string; headSha: string; pr: number | undefined; at: number }>;
+type Round = ReturnType<typeof smallRounds>[number];
 
-/** Other pull requests' rounds of this repository before `at`, excluding review-bot sweeps and replaced rounds. */
-function earlierRounds(history: HistoryRead, { repository, headSha, pr, at }: Change) {
-  const rows = [...history.iterateRows("review_round")];
-  const resolution = resolveRepoSpellings(repository, [...new Set(rows.map((row) => row.repo))]);
-  if (!resolution.ok) throw new Error("Repository name is ambiguous");
-  const replaced = new Set(rows.filter((row) => instant(row.recorded_at) < at).map((row) => row.supersedes_round_key));
-  return rows.flatMap((row) => {
-    const age = at - instant(row.recorded_at);
-    if (age <= 0 || replaced.has(row.round_key) || row.target_ref === headSha || row.correlation_id.startsWith("backfill:") ||
-        !resolution.spellings.includes(row.repo)) return [];
-    const other = roundPr(row.payload_json, row.correlation_id);
-    if (other === undefined || other === pr) return [];
-    const paths: unknown = JSON.parse(row.changed_files_json);
+/** Which of the repository's names each stored spelling stands for. */
+function spellingNames({ repository, earlierNames }: Change, rounds: readonly Round[]) {
+  const stored = [...new Set(rounds.map((round) => round.repo))];
+  return new Map([repository, ...earlierNames].flatMap((name) => {
+    const resolution = resolveRepoSpellings(name, stored);
+    if (!resolution.ok) throw new Error("Repository name is ambiguous");
+    return resolution.spellings.map((spelling) => [spelling, name.trim().toLowerCase()] as const);
+  }));
+}
+
+function ownNumber(history: HistoryRead, key: string, label: string) {
+  const [row] = history.readRows("review_round", [key]);
+  if (!row) throw new Error("Review round replaces a round that is not stored");
+  const recorded = (JSON.parse(row.payload_json) as { pr?: unknown }).pr ?? null;
+  const named = new Set(roundKeyPrNumbers(key));
+  return prNumber(recorded, label) ?? (named.size === 1 ? [...named][0]! : null);
+}
+
+/** A correction without a number takes the nearest replaced round's, and counts from the first round's time. */
+function numbered(history: HistoryRead, round: Round, names: ReadonlyMap<string, string>, byKey: ReadonlyMap<string, Round>) {
+  let pr = ownNumber(history, round.key, round.label);
+  let { recordedAt } = round;
+  for (let key = pr === null ? round.replaces : null; key !== null;) {
+    const earlier = byKey.get(key);
+    if (!earlier) throw new Error("Review round replaces a round that is not stored");
+    if (names.get(earlier.repo) === names.get(round.repo)) pr ??= ownNumber(history, earlier.key, earlier.label);
+    recordedAt = Math.min(recordedAt, earlier.recordedAt);
+    key = earlier.replaces;
+  }
+  return { pr, recordedAt };
+}
+
+/** Other pull requests' rounds that touched one of `changed`, excluding review-bot sweeps and replaced rounds. */
+function touchingRounds(history: HistoryRead, change: Change, changed: ReadonlySet<string>) {
+  const rounds = smallRounds(history, change.at);
+  const names = spellingNames(change, rounds);
+  const own = change.repository.trim().toLowerCase();
+  const byKey = new Map(rounds.map((round) => [round.key, round]));
+  const replaced = new Set(rounds.filter((round) => names.has(round.repo)).map((round) => round.replaces));
+  return rounds.flatMap((round) => {
+    const name = names.get(round.repo);
+    if (name === undefined || round.files === undefined || replaced.has(round.key) ||
+        commitOf(round.target) === change.headSha || round.label.startsWith("backfill:")) return [];
+    const paths: unknown = JSON.parse(round.files);
     if (!isStringArray(paths)) throw new Error("Review round contains invalid changed files");
-    return [{ key: row.round_key, pr: other, age, paths }];
+    if (!paths.some((path) => changed.has(path))) return [];
+    const { pr, recordedAt } = numbered(history, round, names, byKey);
+    const age = change.at - recordedAt;
+    if (pr === null || age > 60 * DAY || (name === own && pr === change.pr)) return [];
+    // A number belongs to the name it was recorded under.
+    return [{ key: round.key, pullRequest: `${name}#${pr}`, age, paths }];
   });
 }
 
 export function historyFacts(history: HistoryRead, change: Change, files: readonly ChangedFile[]) {
   const names = files.map((file) => [file.filename, file.previousFilename]
     .filter((path): path is string => path !== undefined && isProductionPath(path)));
-  const changed = new Set(names.flat());
-  const touching = earlierRounds(history, change)
-    .filter((round) => round.age <= 60 * DAY && round.paths.some((path) => changed.has(path)));
+  const touching = touchingRounds(history, change, new Set(names.flat()));
   const hot = new Set(touching
     .filter((round) => history.readRows("review_finding", [round.key])
       .some((finding) => finding.assessment === "accepted" && finding.severity === "high"))
     .flatMap((round) => round.paths));
   return {
-    prs30: new Set(touching.filter((round) => round.age <= 30 * DAY).map((round) => round.pr)).size,
+    prs30: new Set(touching.filter((round) => round.age <= 30 * DAY).map((round) => round.pullRequest)).size,
     hot60: names.filter((paths) => paths.some((path) => hot.has(path))).length,
   };
 }

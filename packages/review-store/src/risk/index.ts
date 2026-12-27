@@ -12,12 +12,16 @@ export type { DiffFacts } from "./diff-facts.ts";
 
 export type RiskReading =
   | Readonly<{ read: true; headSha: string; facts: RiskFacts & Pick<DiffFacts, "linesNotCounted">; score: number }>
-  | Readonly<{ read: false; missing: PullMissing }>
+  | Readonly<{ read: false; missing: PullMissing; cause?: unknown }>
   | Readonly<{ read: false; missing: "store"; cause: unknown }>;
 
 /** `at` is the scoring time: only rounds recorded before it are counted. */
 export async function readRisk(
-  target: PullTarget & Readonly<{ at: string }>,
+  target: PullTarget & Readonly<{
+    at: string;
+    /** Names this repository's rounds were recorded under before. */
+    earlierNames?: readonly string[];
+  }>,
   request: GitHubRequest,
   history: Pick<ReviewHistory, "readTransaction">,
 ): Promise<RiskReading> {
@@ -28,7 +32,8 @@ export async function readRisk(
   let recorded: Pick<RiskFacts, "prs30" | "hot60">;
   try {
     recorded = history.readTransaction((read) =>
-      historyFacts(read, { repository: target.repository, headSha: pull.headSha, pr: pull.pr, at }, pull.files));
+      historyFacts(read,
+      { repository: target.repository, earlierNames: target.earlierNames ?? [], headSha: pull.headSha, pr: pull.pr, at }, pull.files));
   } catch (error) {
     return { read: false, missing: "store", cause: error };
   }

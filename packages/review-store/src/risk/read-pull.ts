@@ -18,7 +18,7 @@ export type PullMissing = "target" | "no-base" | "pull-request" | "comparison" |
   "file-limit" | "files-page" | "page-limit" | "head" | "changed";
 export type PullReading =
   | Readonly<{ read: true; headSha: string; pr: number | undefined; files: readonly ChangedFile[] }>
-  | Readonly<{ read: false; missing: PullMissing }>;
+  | Readonly<{ read: false; missing: PullMissing; cause?: unknown }>;
 
 class Unread extends Error {
   readonly missing: PullMissing;
@@ -145,7 +145,7 @@ async function readChange(target: PullTarget, request: GitHubRequest, headSha: s
 
 /** The change's files at exactly `headSha`, or what could not be read. Never a partial list. */
 export async function readPullFiles(target: PullTarget, request: GitHubRequest): Promise<PullReading> {
-  const headSha = target.headSha.toLowerCase();
+  const headSha = typeof target.headSha === "string" ? target.headSha.toLowerCase() : "";
   if (!/^[\w-]+\/(?!\.\.?$)[\w.-]+$/.test(target.repository) || !/^[0-9a-f]{40}$/.test(headSha) || target.base === "" ||
       (target.pr !== undefined && (!Number.isSafeInteger(target.pr) || target.pr < 1))) return { read: false, missing: "target" };
   try {
@@ -153,7 +153,9 @@ export async function readPullFiles(target: PullTarget, request: GitHubRequest):
     need(files.length > 0, "empty");
     return { read: true, headSha, pr, files };
   } catch (error) {
-    if (error instanceof Unread) return { read: false, missing: error.missing };
+    if (error instanceof Unread) {
+      return { read: false, missing: error.missing, ...(error.cause === undefined ? {} : { cause: error.cause }) };
+    }
     throw error;
   }
 }
