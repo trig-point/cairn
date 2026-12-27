@@ -276,7 +276,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
   });
 });
 
-type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "offline" | "unanswered" | "other" | "gone";
+type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "offline" | "unanswered" | "choosing" | "gone";
 
 /** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
 async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
@@ -308,7 +308,8 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       offline: { attachmentsAvailable: false, machineFeed: awaited, agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
       // The connection is back and the box enabled, before the machine's status.
       unanswered: { attachmentsAvailable: false, machineFeed: awaited },
-      other: { agent: { ...stories.LiveNoQuestion.args.agent, id: "another-agent" } },
+      // A waiting question without a text field, so the box still says it sends a prompt.
+      choosing: { attachmentsAvailable: false, question: { id: "choice", acceptsText: false, needsOpen: true } },
       dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
     };
     const changes = table[next];
@@ -420,21 +421,6 @@ for (const line of ["Take photo", "Choose photo"]) {
   });
 }
 
-void test("after a reload another agent in the pane gets none of the text, and Photo not added is said once", ceiling, async () => {
-  await withBrowser(async (browser) => {
-    const { page, show } = await openChangingSurface(browser);
-    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
-    await openCamera(page);
-    await page.reload({ waitUntil: "load" });
-    await show("other");
-    const words = page.getByText("Photo not added");
-    await words.waitFor();
-    assert.equal(await page.locator("textarea").inputValue(), "");
-    assert.equal(await words.count(), 1);
-    assert.equal(await page.locator("[data-composer-status]").filter({ hasText: "Photo not added" }).count(), 0);
-  });
-});
-
 void test("a photo that returns as the connection comes back is in the box", ceiling, async () => {
   await withBrowser(async (browser) => {
     const { page, show } = await openChangingSurface(browser);
@@ -460,6 +446,17 @@ void test("a page loaded anew under the camera keeps the text and says Photo not
     await words.waitFor();
     await box.fill("Look again.");
     await words.waitFor({ state: "detached" });
+  });
+});
+
+void test("a photo that returns while a question without a text field waits is refused aloud", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("choosing");
+    await returnPhoto(camera);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
   });
 });
 

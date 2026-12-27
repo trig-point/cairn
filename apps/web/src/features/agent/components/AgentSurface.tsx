@@ -211,6 +211,7 @@ interface PromptInputProps {
   occupant: PaneOccupant;
   /** True only once the machine's status has said it takes no images. */
   machineTakesNoImages: boolean;
+  questionWaiting: boolean;
   agentKind?: AgentRow["agentKind"];
   customCommands?: AgentRow["slashCommands"];
   feedState: FeedState;
@@ -975,6 +976,7 @@ function PromptInput({
   attachmentsAvailable = false,
   machineTakesNoImages,
   occupant,
+  questionWaiting,
   sendStore,
   onClearLine,
   phone,
@@ -1013,7 +1015,7 @@ function PromptInput({
     pageRef,
     attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
     // A question takes no images even while its box is shut.
-    refusesImages: sendRoute !== "prompt" || (!attachmentsAvailable && machineTakesNoImages),
+    refusesImages: questionWaiting || (!attachmentsAvailable && machineTakesNoImages),
     occupant,
     onClaim: onDraftEdit,
     onRouteChosen: () => {
@@ -1486,6 +1488,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       outcomeShown={rowNotice !== null}
       onDraftEdit={() => claimComposerDraft(agent)}
       occupant={agent}
+      questionWaiting={question !== null}
       machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}

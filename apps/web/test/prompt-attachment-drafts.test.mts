@@ -345,18 +345,16 @@ async function openPicker(page: Page): Promise<FileChooser> {
   return chooser;
 }
 
-for (const leaving of ["A exits and a new agent starts in its pane", "The feed reconnects before A is listed"]) {
-  void test(`${leaving}: a photo for an untouched box says Photo not added`, async () => {
-    await withComposer(async (page, box) => {
-      const picker = await openPicker(page);
-      await box.press(leaving);
-      await picker.setFiles(PHOTO);
-      const words = page.getByText("Photo not added");
-      await words.or(page.getByRole("img", { name: "photo.png" })).waitFor();
-      assert.equal(await words.count(), 1);
-    });
+void test("a photo for an untouched box says Photo not added when A exits and a new agent takes its pane", async () => {
+  await withComposer(async (page, box) => {
+    const picker = await openPicker(page);
+    await box.press("A exits and a new agent starts in its pane");
+    await picker.setFiles(PHOTO);
+    const words = page.getByText("Photo not added");
+    await words.or(page.getByRole("img", { name: "photo.png" })).waitFor();
+    assert.equal(await words.count(), 1);
   });
-}
+});
 
 void test("a photo survives /clear in the agent's terminal", async () => {
   await withComposer(async (page, box) => {
@@ -454,5 +452,159 @@ void test("a cleared notice stays gone while its message waits for an empty box"
     await box.input.fill("");
     await box.holds("Look.");
     assert.equal(await notice.count(), 0);
+  });
+});
+
+type Listed = "A" | "B";
+type LiveHarness = ReturnType<typeof import("./agent-composer-draft-strict-harness.mts").mountLiveComposer>;
+type LiveWindow = Window & { live: LiveHarness; finishRead?: () => void };
+
+async function mountLive(page: Page): Promise<void> {
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+    await import(`${origin}/src/styles.css`);
+    const host = document.createElement("div");
+    host.style.height = "100vh";
+    document.body.replaceChildren(host);
+    const live = harness.mountLiveComposer(host);
+    await live.ready;
+    (window as unknown as LiveWindow).live = live;
+  }, sharedWebTestServerUrl());
+}
+
+type Row = Readonly<{
+  photo: "before" | "after";
+  then: "A there" | "pane empty" | "B in the pane";
+  reload: boolean;
+  photoIn: Listed | null;
+  textIn: Listed | null;
+  said: 0 | 1;
+}>;
+
+/** For a reload, "before" and "after" say when B's or A's box is opened: before the machine's status, or after. */
+const ROWS: readonly Row[] = [
+  { photo: "before", then: "A there", reload: false, photoIn: "A", textIn: "A", said: 0 },
+  { photo: "after", then: "A there", reload: false, photoIn: "A", textIn: "A", said: 0 },
+  { photo: "before", then: "pane empty", reload: false, photoIn: null, textIn: null, said: 1 },
+  { photo: "after", then: "pane empty", reload: false, photoIn: null, textIn: null, said: 1 },
+  { photo: "before", then: "B in the pane", reload: false, photoIn: null, textIn: null, said: 1 },
+  { photo: "after", then: "B in the pane", reload: false, photoIn: null, textIn: null, said: 1 },
+  { photo: "before", then: "A there", reload: true, photoIn: null, textIn: "A", said: 1 },
+  { photo: "after", then: "A there", reload: true, photoIn: null, textIn: "A", said: 1 },
+  { photo: "before", then: "B in the pane", reload: true, photoIn: null, textIn: null, said: 1 },
+  { photo: "after", then: "B in the pane", reload: true, photoIn: null, textIn: null, said: 1 },
+];
+
+async function withLive(run: (page: Page, picker: FileChooser) => Promise<void>): Promise<void> {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await mountLive(page);
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.list(["A"]);
+      live.open("A");
+    });
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    await run(page, await openPicker(page));
+  } finally {
+    await page.close();
+  }
+}
+
+/** Opens each listed box in turn and reads where the photo and the text ended up. */
+async function boxes(page: Page, listed: readonly Listed[]): Promise<{ photoIn: Listed | null; textIn: Listed | null }> {
+  let photoIn: Listed | null = null;
+  let textIn: Listed | null = null;
+  for (const agent of listed) {
+    await page.evaluate((name) => (window as unknown as LiveWindow).live.open(name), agent);
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    await box.waitFor();
+    if (await page.getByRole("img", { name: "photo.png" }).count() > 0) photoIn = agent;
+    if (await box.inputValue() === "Look.") textIn = agent;
+  }
+  return { photoIn, textIn };
+}
+
+const listedAfter = (then: Row["then"]): Listed[] => then === "A there" ? ["A"] : then === "B in the pane" ? ["B"] : [];
+
+for (const row of ROWS) {
+  const event = row.reload ? `reloaded, box opened ${row.photo} the status` : `photo ${row.photo} the reconnect`;
+  void test(`${event}, ${row.then}: photo in ${String(row.photoIn)}, text in ${String(row.textIn)}, said ${String(row.said)}`, async () => {
+    await withLive(async (page, picker) => {
+      const listed = listedAfter(row.then);
+      const words = page.getByText("Photo not added");
+      if (row.reload) {
+        await page.reload({ waitUntil: "load" });
+        await mountLive(page);
+        await page.evaluate(({ agents, early }) => {
+          const { live } = window as unknown as LiveWindow;
+          if (early) {
+            live.list(agents, false);
+            live.open(agents[0]!);
+          }
+          live.list(agents);
+          live.open(agents[0]!);
+        }, { agents: listed, early: row.photo === "before" });
+      } else {
+        await page.evaluate(() => (window as unknown as LiveWindow).live.cut());
+        if (row.photo === "before") await picker.setFiles(PHOTO);
+        if (row.photo === "before") await page.getByRole("img", { name: "photo.png" }).waitFor();
+        await page.evaluate((agents) => (window as unknown as LiveWindow).live.reconnect(agents), listed);
+        if (row.photo === "after") await picker.setFiles(PHOTO);
+      }
+      const shown = row.said === 1 ? words : page.getByRole("img", { name: "photo.png" });
+      await shown.first().waitFor();
+      assert.equal(await words.count(), row.said);
+      assert.deepEqual(await boxes(page, listed), { photoIn: row.photoIn, textIn: row.textIn });
+    });
+  });
+}
+
+void test("before the roster is complete nothing is released and nothing is said", async () => {
+  await withLive(async (page, picker) => {
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.cut();
+      live.reconnect([], false);
+    });
+    await picker.setFiles(PHOTO);
+    await page.evaluate(() => (window as unknown as LiveWindow).live.list(["A"]));
+    await page.getByRole("img", { name: "photo.png" }).waitFor();
+    assert.equal(await page.getByText("Photo not added").count(), 0);
+    assert.deepEqual(await boxes(page, ["A"]), { photoIn: "A", textIn: "A" });
+  });
+});
+
+void test("a photo still being read when A turns out to be gone says Photo not added once", async () => {
+  await withLive(async (page, picker) => {
+    await page.evaluate(() => {
+      const held = window as unknown as LiveWindow;
+      const gate = new Promise<void>((resolve) => { held.finishRead = resolve; });
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        await gate;
+        return read.call(this);
+      };
+      held.live.cut();
+    });
+    await picker.setFiles(PHOTO);
+    await page.evaluate(() => (window as unknown as LiveWindow).live.reconnect([]));
+    const words = page.getByText("Photo not added");
+    await words.waitFor();
+    await page.evaluate(() => (window as unknown as LiveWindow).finishRead!());
+    assert.equal(await words.count(), 1);
+  });
+});
+
+void test("over the live source, a draft keeps its photo through the moment /clear leaves the pane unlisted", async () => {
+  await withLive(async (page, picker) => {
+    await page.evaluate(() => (window as unknown as LiveWindow).live.clearA());
+    await picker.setFiles(PHOTO);
+    const photo = page.getByRole("img", { name: "photo.png" });
+    await photo.or(page.getByText("Photo not added")).waitFor();
+    assert.equal(await photo.count(), 1);
   });
 });

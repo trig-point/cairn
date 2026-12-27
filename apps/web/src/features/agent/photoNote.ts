@@ -20,9 +20,13 @@ export function writePhotoNote(note: PhotoNote): void {
   }
 }
 
-export function clearPhotoNote(): void {
+/** Given a pane, only that pane's note goes. */
+export function clearPhotoNote(pane?: string): void {
   try {
-    sessionStorage.removeItem(PHOTO_NOTE_KEY);
+    const stored = pane === undefined ? null : JSON.parse(sessionStorage.getItem(PHOTO_NOTE_KEY) ?? "null") as Partial<PhotoNote> | null;
+    if (pane === undefined || stored?.pane === pane) {
+      sessionStorage.removeItem(PHOTO_NOTE_KEY);
+    }
   } catch (error) {
     console.warn("photo note not cleared", error);
   }
