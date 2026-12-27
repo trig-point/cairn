@@ -104,3 +104,5 @@
 - 2026-12-27 | 5.7 | added | split | The gateway has to pass Muse's paths.
 - 2026-12-27 | 5.8 | added | split | A Muse lane has to use the gateway.
 - 2026-12-27 | 4.77 | added | operator | He wants to see how much of the Gemini account's limits is used.
+- 2026-12-27 | 4.78 | added | operator | Provider rows must be right on a computer without a gateway.
+- 2026-12-27 | 4.79 | added | operator | Usage should show a computer's own Claude plan limits.

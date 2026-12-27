@@ -336,6 +336,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.77 The Usage page and the director's tool show how much of the Gemini account's five hours and week is used (CAI-7430)
 
+- [ ] 4.78 Settings' provider rows are right on a computer without a gateway: own sign-in, and what a paid key needs (CAI-7507)
+
+- [ ] 4.79 Usage shows the limits of the computer's own Claude plan when no gateway is there (CAI-7508)
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -779,6 +783,8 @@ Their numbers are not used again.
     { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.77", "ticket": "CAI-7430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.78", "ticket": "CAI-7507", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.79", "ticket": "CAI-7508", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
