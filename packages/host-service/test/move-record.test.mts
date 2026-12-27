@@ -22,10 +22,10 @@ async function machines(context: TestContext) {
 }
 
 /** One move with made-up steps; `log` holds what happened, in order. */
-async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; cutAt?: string; number?: number }> = {}) {
+async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; cutAt?: string; installsAfterOpen?: string; number?: number }> = {}) {
   const log: string[] = [];
   const entry = { ...ENTRY, number: options.number ?? ENTRY.number };
-  const state = { offline: options.offline, failing: options.failing, isOldGivenUp: false, cutAt: options.cutAt, cut: () => undefined as void };
+  const state = { installing: undefined as string | undefined, offline: options.offline, failing: options.failing, isOldGivenUp: false, cutAt: options.cutAt, cut: () => undefined as void };
   const copy = (machine: string): RecordCopy => {
     const real = localRecordCopy(machine, home(machine));
     // A machine is lost only once the program is at work; before that the move would not begin.
@@ -37,11 +37,12 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
       if (before !== outcome) log.push(`${machine}: ${outcome}${reference.number === entry.number ? "" : ` (${String(reference.number)})`}`);
     };
     return { machine,
-      open: async (opened) => { if (state.cutAt === machine) { state.cut(); await new Promise<never>(() => undefined); } await logged(opened, "open", () => real.open(opened)); },
+      open: async (opened) => { if (state.cutAt === machine) { state.cut(); await new Promise<never>(() => undefined); } await logged(opened, "open", () => real.open(opened)); if (machine === names.new) state.installing ??= options.installsAfterOpen; },
       settle: (reference, outcome) => logged(reference, outcome, () => real.settle(reference, outcome)),
       outcome: async (reference) => { reach(); return real.outcome(reference); },
       newest: async (role) => { reach(); return real.newest(role); },
-      running: async () => { reach(); return real.running(); } };
+      running: async () => { reach(); return real.running(); },
+      installing: async () => { await Promise.resolve(); if (state.installing === `${machine}?`) throw new Error("no answer"); return state.installing === machine ? "cairn install" : undefined; } };
   };
   const step = (name: string): ProgramStep => {
     let isDone = false;
@@ -184,6 +185,23 @@ void test("a run that somebody closed in the host's record ends without a step, 
   assert.equal(await finishing.record.outcome(ENTRY), "done");
   assert.equal(await finishing.start(), "completed");
   assert.deepEqual(finishing.since(), ["forget plan"]);
+});
+
+void test("a move goes back before anything stops while Cairn is being installed on one of its machines, or when nobody can tell", async (context) => {
+  const names = { host: "host", old: "old", new: "new" };
+  for (const [installing, reason] of [["host", "cairn install is running on host."], ["old", "cairn install is running on old."], ["new", "cairn install is running on new."],
+    ["new?", "Can't tell whether Cairn is being installed on new: no answer"]] as const) {
+    const reasonOf = async (environment: { HOME: string }) => { const reading = await readProgramRun("role-move", environment); return reading.kind === "run" ? reading.run.reason : undefined; };
+    const before = await move(await machines(context), names);
+    before.state.installing = installing;
+    assert.equal(await before.start(), "went-back", installing);
+    assert.deepEqual(before.log, [], installing);
+    assert.equal(await reasonOf(before.environment), reason);
+    const after = await move(await machines(context), names, { installsAfterOpen: installing });
+    assert.equal(await after.start(), "went-back", installing);
+    assert.deepEqual(after.log, ["prepare", "host: open", "old: open", "new: open", "new: went-back", "host: went-back", "old: went-back", "start old again", "undo prepare"], installing);
+    assert.equal(await reasonOf(after.environment), reason);
+  }
 });
 
 void test("while the host's record can't be read, the program touches no step and says why, and goes on once it can", async (context) => {

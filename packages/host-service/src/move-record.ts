@@ -2,6 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readMoveOutcome, readNewestNumber, readRunningMove, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
 import { programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { readRunningInstall } from "./running-install.ts";
 
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
 export type MoveReference = Pick<HostRecordEntry, "role" | "number">;
@@ -21,6 +22,8 @@ export type RecordCopy = Readonly<{
   newest(role: MoveReference["role"]): Promise<number | undefined>;
   /** The move whose entry is open or started there, whichever role it is for. */
   running(): Promise<MoveReference | undefined>;
+  /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
+  installing(): Promise<string | undefined>;
 }>;
 
 /** The copy on the machine the program runs on. */
@@ -32,6 +35,7 @@ export function localRecordCopy(machine: string, environment: ConfigEnvironment)
     outcome: (move) => readMoveOutcome(move, environment),
     newest: (role) => readNewestNumber(role, environment),
     running: () => readRunningMove(environment),
+    installing: () => readRunningInstall(environment),
   };
 }
 
@@ -98,6 +102,19 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     },
   };
 
+  /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
+  const nothingInstalls = (name: string): ProgramStep => {
+    let isChecked = false;
+    return { name, isDone: () => Promise.resolve(isChecked), undo: nothingToUndo, async run() {
+      for (const copy of once([host, copies.old, copies.new])) {
+        let running: string | undefined;
+        try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
+        if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
+      }
+      isChecked = true;
+    } };
+  };
+
   const started = (name: string, copy: RecordCopy): ProgramStep => ({
     name,
     isDone: async () => ["started", "done"].includes(await copy.outcome(reference) ?? ""),
@@ -111,10 +128,12 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
   };
 
   return [
+    nothingInstalls("check-installs"),
     ...prepare,
     // Before "open", so that on the way back its undo comes after every record says "went back".
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
     openEverywhere,
+    nothingInstalls("check-installs-again"),
     ...move,
     // Written before anything lets the new machine start, on the machine the program runs on.
     { ...started("started", host), noWayBack: true },
