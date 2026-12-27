@@ -609,6 +609,9 @@ void test("with the cairn setting a start or resume without a repository gets Ca
   const resumed = await harness.start({ name: "resumed", resumeSessionId: store.records[0]!.tuple.value });
   assert.equal(resumed.outcome, "ok", JSON.stringify(resumed));
   assert.equal(resumed.result?.repository, undefined);
+  const afterResume = await readAgentIdentities(harness.path);
+  assert.ok(afterResume.kind === "ok");
+  assert.ok(afterResume.records.every(record => record.githubRepo === undefined));
   assert.equal(harness.daemon.shellInputs.length, 3);
   for (const input of harness.daemon.shellInputs) {
     assert.match(input, /export CAIRN_GITHUB_REPO=''/u);
@@ -659,6 +662,19 @@ void test("a broken Windows relay still types a machine-login setup into the pan
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()) + harness.diagnostics.join("\n"));
   assert.match(harness.daemon.shellInputs[0] ?? "", /\$env:CAIRN_GITHUB_REPO = \$null/u);
+});
+
+void test("a relay that dies during a machine-login start doesn't stop it", async context => {
+  let reads = 0;
+  const harness = await world(context, { windowsLane: windowsLaneOptions, ownLogins: true, trustWorkspace: true,
+    githubLaneReady: () => reads++ === 0 });
+  harness.daemon.shellName = "powershell.exe";
+  harness.daemon.runShellSetup = async text => {
+    await writeFile(/WriteAllText\('([^']+ready)'/u.exec(text)?.[1] ?? assert.fail("No setup marker"), "");
+  };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()) + harness.diagnostics.join("\n"));
 });
 
 void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {

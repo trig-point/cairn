@@ -523,6 +523,7 @@ export const GITHUB_WITHOUT_REPOSITORY_REFUSALS = {
   settingUnreadable: "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
   relayUnavailable: "GitHub Git relay unavailable.",
   cliMissing: "GitHub CLI not found on this machine",
+  gitMissing: "Git not found on this machine",
 } as const;
 
 const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";

@@ -2,11 +2,22 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 
 /** gh flags whose next argument is their value, so it is never read as the command's target. */
-const valueFlags = new Set(["-b", "--body", "--body-file", "-t", "--title", "--subject", "-n", "--notes", "--notes-file", "-q", "--jq",
-  "--template", "--json", "-B", "--base", "-H", "--head", "-S", "--search", "-L", "--limit", "-c", "--comment", "--branch"]);
+const valueFlags = new Set([...["add-assignee", "add-label", "add-project", "add-reviewer", "add-blocked-by", "add-blocking", "add-sub-issue",
+  "remove-assignee", "remove-label", "remove-project", "remove-reviewer", "remove-blocked-by", "remove-blocking", "remove-sub-issue",
+  "app", "assignee", "attach", "author", "author-email", "base", "blocked-by", "blocking", "body", "body-file", "branch", "color",
+  "comment", "duplicate-of", "exclude", "head", "interval", "jq", "json", "label", "limit", "mention", "milestone", "name", "notes",
+  "notes-file", "parent", "project", "reason", "recover", "reviewer", "search", "state", "subject", "template", "title", "type",
+  "upstream-remote-name", "worktree"].map(name => "--" + name),
+  ..."abcelmnpqrstuABFHLST".split("").map(letter => "-" + letter), "-i"]);
+/** The subcommands where one of those is a switch instead. */
+const switchFlags = new Map<string, readonly string[]>([
+  ["pr view", ["-c"]], ["pr status", ["-c"]], ["pr review", ["-c", "--comment", "-a", "-r"]], ["pr merge", ["-s", "-m", "-r"]],
+  ["pr comment", ["-e"]], ["pr create", ["-e"]], ["issue view", ["-c"]], ["issue develop", ["-c", "-l"]], ["issue comment", ["-e"]],
+  ["issue create", ["-e"]], ["run list", ["-a"]], ["workflow list", ["-a"]], ["release create", ["-p"]],
+]);
 const apiValueFlags = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template",
   "-p", "--preview", "--input", "--cache", "--hostname"]);
-const repoFlag = /^(?:--repo(?:=|$)|-[a-zA-Z]*?R=?)(.*)$/u;
+export const repoFlag = /^(?:--(?:repo|branch-repo)(?:=|$)|-[a-zA-Z]*?R=?)(.*)$/u;
 const itemAddress = new RegExp(`^https://${GITHUB_HOST}/([^/?#]+/[^/?#]+)/(?:pull|issues)/[0-9]+(?:[/?#]|$)`, "iu");
 const apiPath = new RegExp(`^(?:https://api[.]${GITHUB_HOST})?/?repos/([^/?#{}]+/[^/?#{}]+)`, "iu");
 
@@ -22,15 +33,14 @@ export function commandRepositories(command: string, parameters: readonly string
   const flagged: string[] = [];
   const positional: string[] = [];
   const takesValue = command === "api" ? apiValueFlags : valueFlags;
-  // `pr review --comment` is a switch, not a flag with a value.
-  const isSwitch = (flag: string) => parameters[0] === "review" && (flag === "-c" || flag === "--comment");
+  const switches = switchFlags.get(`${command} ${parameters[0] ?? ""}`) ?? [];
   for (let index = 0; index < parameters.length; index++) {
     const argument = parameters[index]!;
     if (argument === "--") break;
     if (!argument.startsWith("-")) { positional.push(argument); continue; }
     const repo = command === "api" ? null : repoFlag.exec(argument);
     if (repo !== null) flagged.push(repo[1] || (parameters[++index] ?? ""));
-    else if (takesValue.has(argument) && !isSwitch(argument)) index++;
+    else if (takesValue.has(argument) && !switches.includes(argument)) index++;
   }
   let named: (string | undefined)[] = [];
   if (command === "api") named = [apiPath.exec(positional[0] ?? "")?.[1]];

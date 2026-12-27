@@ -337,8 +337,8 @@ export type ActionExecutorOptions = Readonly<{
   githubLaneReady?: (() => boolean) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
   readGithubWithoutRepository?: (() => Promise<string | undefined>) | undefined;
-  /** No gh was found when the lane commands were installed. */
-  githubCliMissing?: boolean | undefined;
+  /** The refusal for a gh or git that the lane command install did not find. */
+  githubCommandMissing?: string | undefined;
   verifySpawnProfile?: (source: ProfileLaunchSource, cwd: string, signal: AbortSignal) => Promise<CodexProfileLaunch | undefined>;
   observesProfileEpoch?: (link: ActionControlLink, identity: AgentProfileIdentity) => boolean;
   refreshProfileEpoch?: (link: ActionControlLink, signal: AbortSignal) => Promise<boolean>;
@@ -1062,7 +1062,7 @@ export class ActionExecutor {
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
   private readonly readGithubWithoutRepository: ActionExecutorOptions["readGithubWithoutRepository"];
-  private readonly githubCliMissing: boolean;
+  private readonly githubCommandMissing: string | undefined;
   private readonly verifySpawnProfile: ActionExecutorOptions["verifySpawnProfile"];
   private readonly observesProfileEpoch: ActionExecutorOptions["observesProfileEpoch"];
   private readonly refreshProfileEpoch: ActionExecutorOptions["refreshProfileEpoch"];
@@ -1163,7 +1163,7 @@ export class ActionExecutor {
     this.githubLaneCommands = options.githubLaneCommands;
     this.githubLaneReady = options.githubLaneReady;
     this.readGithubWithoutRepository = options.readGithubWithoutRepository;
-    this.githubCliMissing = options.githubCliMissing === true;
+    this.githubCommandMissing = options.githubCommandMissing;
     this.verifySpawnProfile = options.verifySpawnProfile;
     this.observesProfileEpoch = options.observesProfileEpoch;
     this.refreshProfileEpoch = options.refreshProfileEpoch;
@@ -4858,7 +4858,8 @@ export class ActionExecutor {
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
     if (this.githubLaneReady?.() === false) {
-      await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, request.payload.resumeSessionId, request.payload.kind);
+      await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, request.payload.resumeSessionId,
+        request.payload.kind as ResumeTarget["kind"]);
     }
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
@@ -4901,6 +4902,8 @@ export class ActionExecutor {
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
+    // The machine's own login needs no relay, so one that dies from here on doesn't stop this start.
+    if (github.kind === "none" && this.githubLaneCommands !== undefined) entry.githubLaneNotNeeded = true;
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -5230,11 +5233,12 @@ export class ActionExecutor {
     const directory = this.githubLaneCommands;
     if (directory === undefined) throw new GitHubWorktreeRefusal(EXPECTED_REPOSITORY_REFUSALS.noLaneSetup);
     this.requireGitHubLaneReady();
-    if (this.githubCliMissing) throw new GitHubWorktreeRefusal(GITHUB_CLI_NOT_FOUND);
+    if (this.githubCommandMissing !== undefined) throw new GitHubWorktreeRefusal(this.githubCommandMissing);
     const laneBin = this.platform === "win32" ? win32.dirname(directory) : directory;
-    if (typeof await readGitRelayRoute(join(laneBin, "gitconfig")) !== "number") {
-      throw new GitHubWorktreeRefusal(GITHUB_GIT_RELAY_UNAVAILABLE);
-    }
+    const route = await readGitRelayRoute(join(laneBin, "gitconfig")).catch((cause: unknown) => {
+      throw new GitHubWorktreeRefusal(GITHUB_GIT_RELAY_UNAVAILABLE, { cause });
+    });
+    if (typeof route !== "number") throw new GitHubWorktreeRefusal(GITHUB_GIT_RELAY_UNAVAILABLE);
     return { kind: "cairn" };
   }
 
@@ -5243,7 +5247,7 @@ export class ActionExecutor {
    * which is the way back from "cairn".
    */
   private async requireGitHubLaneForStart(entry: PendingAction, cwd: string | undefined, sessionId: string | undefined,
-    kind: string): Promise<void> {
+    kind: ResumeTarget["kind"]): Promise<void> {
     const directory = this.githubLaneCommands;
     if (directory === undefined || await this.githubWorktreeStep(() => githubWithoutRepository(this.readGithubWithoutRepository)) !== "machine") {
       this.requireGitHubLaneReady();
@@ -5253,14 +5257,15 @@ export class ActionExecutor {
       // A GitHub checkout fails this probe or returns its repository, and both need the relay.
       const found = cwd === undefined ? undefined : await probeGitHubWorktree(cwd, directory, entry.abort.signal, undefined, this.environment, true)
         .catch((error: unknown) => {
-          this.onDiagnostic("Could not tell whether this start has a GitHub repository", error);
+          this.onDiagnostic("Could not read whether the agent has a GitHub repository", error);
           return "unknown" as const;
         });
       if (found !== undefined) this.requireGitHubLaneReady();
     } else {
       const stored = await this.identities?.read();
       const recorded = stored?.kind !== "ok" || stored.records.some(({ tuple, githubRepo }) => githubRepo !== undefined
-        && tuple.kind === "id" && tuple.value === sessionId && tuple.agent === herdrAgentKindFor(kind as ResumeTarget["kind"]));
+        && tuple.kind === "id" && tuple.value === sessionId && tuple.agent === herdrAgentKindFor(kind)
+        && tuple.source === herdrSessionSourceFor(kind));
       if (recorded) this.requireGitHubLaneReady();
     }
     entry.githubLaneNotNeeded = true;
@@ -5967,7 +5972,7 @@ export class ActionExecutor {
     const verify = versionProbe?.verify ?? (target.probe === undefined ? undefined
       : this.paneCliBinding(entry, paneId, terminalId, daemonIdentity, target.probe.reading.cwd));
     const directory = this.githubLaneCommands;
-    const githubSetup = pinned === undefined || directory === undefined || repo === undefined ? []
+    const githubSetup = pinned === undefined || directory === undefined ? [] : repo === undefined ? [skipGitHubLaneSetup(directory)]
       : [githubLaneLaunchSetup(directory, repo, kind === "claude", announce), `${githubLaneProof(directory)} || exit 1`];
     const launcher = await prepareManagedLauncher(kind, target.executable, paneId, launchArgs, (marker, environment) => [
       `export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,

@@ -10,7 +10,7 @@ import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { findRelayGit, GitHubWorktreeRefusal, posixLaneGitScript, readCheckoutRepository } from "./github-lane-environment.ts";
-import { commandRepositories } from "./github-lane-target.ts";
+import { commandRepositories, repoFlag } from "./github-lane-target.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
 import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
 import { forwardFiltered } from "./github-lane-output.ts";
@@ -19,7 +19,6 @@ const commands = new Set(["pr", "issue", "repo", "api", "run", "workflow", "rele
 const urlPrefix = /^(?:[a-z][a-z0-9+.-]*:)?\/\//iu;
 const textFlags = new Set(["-b", "--body", "-t", "--title", "-n", "--notes", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "--template"]);
 const repoCommands = new Set(["repo", "issue", "label"]);
-const repoFlag = /^(?:--(?:repo|branch-repo)(?:=|$)|-[a-zA-Z]*?R=?)(.*)$/u;
 const repoCommandFlag = /^(?:--(?:source|template)(?:=|$)|-[a-zA-Z]*?[ps]=?)(.*)$/u;
 type CommandOptions = Readonly<{
   executable: string; stateRoot: string; credentialPath: string; socketPath: string;

@@ -20,6 +20,7 @@ import { installWindowsGitHubLauncher, windowsGitHubLauncherDirectory, writeWind
 
 const execute = promisify(execFile);
 export const GITHUB_CLI_NOT_FOUND = WITHOUT_REPOSITORY.cliMissing;
+export const GITHUB_LANE_GIT_NOT_FOUND = WITHOUT_REPOSITORY.gitMissing;
 export const GITHUB_GIT_RELAY_UNAVAILABLE = WITHOUT_REPOSITORY.relayUnavailable;
 export const originRemote = "origin";
 export const originUrlKey = `remote.${originRemote}.url`;
@@ -424,6 +425,7 @@ export async function installGitHubLaneCommands(stateRoot: string, credentialPat
       writeLaneScript(shim, "claude-env", githubLaneSetup(bashShim)),
     ]);
     if (executable === undefined) report?.(GITHUB_CLI_NOT_FOUND);
+    if (git === undefined) report?.(GITHUB_LANE_GIT_NOT_FOUND);
     return shim;
   }
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -574,10 +576,15 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
       `@for %%D in ("%~dp0..\\claude-env") do @if /i "!CLAUDE_ENV_FILE!"=="%%~fD" (endlocal & set "CLAUDE_ENV_FILE=") else endlocal`,
     ]),
     ...(repo === undefined ? [
-      `@setlocal EnableDelayedExpansion`,
-      `@set "CAIRN_CLEAN_PATH=;!PATH!;"`,
-      `@for %%D in ("%~dp0..") do @set "CAIRN_CLEAN_PATH=!CAIRN_CLEAN_PATH:;%%~fD;=;!"`,
-      `@for /f "delims=" %%P in ("!CAIRN_CLEAN_PATH:~1,-1!") do @endlocal & set "PATH=%%P"`,
+      // Doubled separators let one replacement take every copy. No delayed expansion, which would eat a "!" in PATH.
+      `@setlocal DisableDelayedExpansion`,
+      `@set "CAIRN_PATH="`,
+      `@for %%D in ("%~dp0..") do @set "CAIRN_LANE_DIR=%%~fD"`,
+      `@if defined PATH set "CAIRN_PATH=;%PATH:;=;;%;"`,
+      `@if defined CAIRN_PATH call set "CAIRN_PATH=%%CAIRN_PATH:;%CAIRN_LANE_DIR%;=%%"`,
+      `@if not defined CAIRN_PATH set "CAIRN_PATH=;;"`,
+      `@set "CAIRN_PATH=%CAIRN_PATH:;;=;%"`,
+      `@endlocal & set "PATH=%CAIRN_PATH:~1,-1%"`,
       `@set "CAIRN_GITHUB_REPO="`,
       `@set "CAIRN_TEST_GIT_DIRECTORY="`,
       windowsGhConfigDirectoryCmd,

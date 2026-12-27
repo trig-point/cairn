@@ -273,7 +273,7 @@ export type FleetConnectorOptions = Readonly<{
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
   readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
-  githubCliMissing?: ActionExecutorOptions["githubCliMissing"];
+  githubCommandMissing?: ActionExecutorOptions["githubCommandMissing"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
   shutdown?: ShutdownBudget;
   uplinkUrl: string;
@@ -811,7 +811,7 @@ export class FleetConnector {
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
           readGithubWithoutRepository: options.readGithubWithoutRepository,
-          githubCliMissing: options.githubCliMissing,
+          githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,

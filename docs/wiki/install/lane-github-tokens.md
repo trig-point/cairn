@@ -43,6 +43,9 @@ repository without a token, run the machine's own `git` by its full path.
 While the Cairn host is unreachable, these agents can't read a token, so `gh`
 and `git` to GitHub stop working.
 
+`cairn lane direct start` is for an outage and uses the machine's own login
+whatever the setting says.
+
 To go back, remove the key or set it to `"machine"`, then start the agent again.
 
 ## Make a token

@@ -310,6 +310,11 @@ void test("gh takes its repository from the command's own target, the address be
     ["pr", ["merge", "-s", address("a/one/pull/3"), "-R", "a/two"], ["a/one", "a/two"]],
     ["issue", ["view", address("a/one/issues/3")], ["a/one"]],
     ["pr", ["create", "--body", address("x/y/pull/1"), "--title", address("x/y/pull/2")], []],
+    ["pr", ["view", "-c", address("a/one/pull/3")], ["a/one"]],
+    ["pr", ["view", "12", "-c", "-R", "a/one"], ["a/one"]],
+    ["issue", ["close", "5", "--duplicate-of", address("x/y/issues/1")], []],
+    ["repo", ["clone", "--upstream-remote-name", "parent", "a/one"], ["a/one"]],
+    ["issue", ["develop", "5", "--branch-repo", "a/one"], ["a/one"]],
     ["pr", ["create", "--body", "-R x/y"], []],
     ["pr", ["view", "--", address("x/y/pull/1"), "-R", "x/y"], []],
     ["run", ["view", address("a/one/actions/runs/1")], []],
@@ -364,13 +369,19 @@ void test("Windows shell setup removes Cairn's commands when a pane goes back to
   await mkdir(directory);
   await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
   const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), PATHEXT: process.env.PATHEXT };
-  const print = `console.log([process.env.Path.split(';').includes(process.argv[1]), process.env.CAIRN_GITHUB_REPO ?? 'unset', `
+  // A leading separator and a "!" are what the cmd rewrite of PATH can lose.
+  const kept = join(root, "kept!folder");
+  const print = `const parts = process.env.Path.split(';'); console.log([parts.filter(part => part === process.argv[1]).length, `
+    + `parts.includes(process.argv[2]), parts[0] === '', process.env.CAIRN_GITHUB_REPO ?? 'unset', `
     + `process.env.CAIRN_TEST_GIT_DIRECTORY ?? 'unset'].join(' '))`;
   const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
     const cmd = shell === "cmd";
-    const child = cmd ? `@"${process.execPath}" -e "${print}" "${directory}"` : `& ${quote(process.execPath)} -e ${quote(print)} ${quote(directory)}`;
-    const lines = [cmd ? "@echo off" : "$ErrorActionPreference = 'Stop'"];
-    for (const [index, repo] of ["", undefined].entries()) {
+    const args = `"${directory}" "${kept}"`;
+    const child = cmd ? `@"${process.execPath}" -e "${print}" ${args}`
+      : `& ${quote(process.execPath)} -e ${quote(print)} ${quote(directory)} ${quote(kept)}`;
+    const lines = cmd ? ["@echo off", `@set "PATH=;${kept};%PATH%"`]
+      : ["$ErrorActionPreference = 'Stop'", `$env:Path = ${quote(`;${kept};`)} + $env:Path`];
+    for (const [index, repo] of ["", "", undefined].entries()) {
       const setup = join(directory, `${shell}-${index}`);
       await mkdir(setup);
       const text = await prepareWindowsGitHubShell(directory, join(setup, "ready"), shell, repo, false);
@@ -379,13 +390,14 @@ void test("Windows shell setup removes Cairn's commands when a pane goes back to
     const driver = cmd ? "driver.cmd" : "driver.ps1";
     await writeFile(join(root, driver), [...lines, ""].join("\r\n"));
     const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
-    const args = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
-    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, args, context.signal);
+    const shellArgs = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
+    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, shellArgs, context.signal);
     assert.ok(result.ok, result.ok ? undefined : result.detail);
     return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
   }));
-  const expected = [`true unset ${join(directory, "test-git")}`, "false unset unset"];
-  assert.deepEqual(outcomes, [expected, expected]);
+  // Two starts leave two copies, and the return takes both, keeping the empty first entry.
+  assert.deepEqual(outcomes.map(([first, second, back]) => [first?.split(" ")[0], second?.split(" ")[0], back]),
+    Array.from({ length: 2 }, () => ["1", "2", "0 true true unset unset"]));
 });
 
 void test("gh uses only the connector executable and its own environment for allowed commands", async context => {
@@ -519,6 +531,8 @@ async function requireUnrecordedRepository({ launcher, checkout, environment, gi
 }): Promise<void> {
   const outside = await mkdtemp(join(tmpdir(), "cai-gh-outside-"));
   context.after(() => rm(outside, { recursive: true, force: true }));
+  // The Windows fake gh is node.exe, which runs the file named after the gh command in the current folder.
+  if (process.platform === "win32") await copyFile(join(checkout, "pr"), join(outside, "pr"));
   const launched = await readFile(launches, "utf8");
   const known = lookups.length;
   const gh = async (cwd: string, args: string[], origin?: string) => {
