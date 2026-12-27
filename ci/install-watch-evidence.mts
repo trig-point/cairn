@@ -100,10 +100,13 @@ export async function downloadInstallJson(command: Command, run: Run, name: stri
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+/** The artifact that holds one platform's result. Only a run's first attempt is ever read. */
+export const installResultName = (run: string, platform: InstallPlatform) => `install-check-result-${run}-1-${platform}`;
+
 export async function readInstallEvidence(download: Download, run: Run, artifacts: Artifact[],
   platform: InstallPlatform, build: string, deadline: number, expired: boolean): Promise<Evidence> {
   const suffix = `${run.id}-1-${platform}`;
-  const resultName = `install-check-result-${suffix}`, stagePrefix = `install-stage-receipts-${suffix}-`;
+  const resultName = installResultName(run.id, platform), stagePrefix = `install-stage-receipts-${suffix}-`;
   const matching = artifacts.filter(({ name }) => name === resultName || name.startsWith(stagePrefix));
   const belongs = (value: Record<string, unknown>) => value.run === run.id && value.attempt === "1" && value.platform === platform && value.build === build;
   const available = matching.filter(artifact => artifact.created <= deadline);
