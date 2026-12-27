@@ -222,6 +222,8 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Today every small change of a plan costs a pull request and a CI run, and counts only after the merge. It needs an approach check and a split before a build. Tests: named by the split.
 - [x] 6.58 A planned ticket with an open Linear blocker or a description starting with "Waits for:" or "Trigger:" is never ready (CAI-7145)
   One pure readiness rule feeds `readinessOf` and the board's next step; outside tickets store their blockers and description wait, and the newest read by issue ID decides closing and reopening.
+- [x] 6.59 A plan's rows and its ready count show the same readiness verdict as the next step: a held ticket reads Waiting, one that cannot be judged reads Not read (CAI-7389)
+  Tests: an open blocker, a leading wait and unread blockers on the row and as the next step; an old read of the plan.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -451,6 +453,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "6.56", "ticket": "CAI-6904", "noPr": null, "dependsOn": ["6.53"], "complexity": "standard", "gate": "none" },
     { "task": "6.57", "ticket": "CAI-7125", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is released.", "complexity": "judgment", "gate": "none" },
     { "task": "6.58", "ticket": "CAI-7145", "noPr": null, "dependsOn": ["6.39", "6.44", "9.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.59", "ticket": "CAI-7389", "noPr": null, "dependsOn": ["6.58"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },

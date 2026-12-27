@@ -66,7 +66,8 @@ export async function readAntigravityPaths(paths: VerifiedAntigravityPaths, path
   return { paths: { binary: paths.binary, launcher: paths.launcher }, path, binary, launcher };
 }
 
-async function trustedExecutablePath(path: string, user: number): Promise<string> {
+/** The real path behind `path`; throws unless only `user` or root can change every folder, link and file on the way. */
+export async function trustedPath(path: string, user: number, what = "Antigravity path"): Promise<string> {
   let current = "/";
   let remaining = path.split("/").filter(Boolean);
   let links = 0;
@@ -77,10 +78,10 @@ async function trustedExecutablePath(path: string, user: number): Promise<string
     if ((info.uid !== user && info.uid !== 0)
       || (!info.isSymbolicLink() && (info.mode & 0o022) !== 0
         && !(info.isDirectory() && info.uid === 0 && (info.mode & 0o1000) !== 0))) {
-      throw new Error(`Antigravity path has an untrusted entry at ${entry}`);
+      throw new Error(`${what} has an untrusted entry at ${entry}`);
     }
     if (info.isSymbolicLink()) {
-      if (++links > 40) throw new Error("Antigravity path has too many symbolic links");
+      if (++links > 40) throw new Error(`${what} has too many symbolic links`);
       const target = await readlink(entry);
       if (posix.isAbsolute(target)) current = "/";
       remaining = [...target.split("/").filter(Boolean), ...rest];
@@ -96,8 +97,8 @@ async function readPath(command: string, path: string, searchPath: string): Prom
   const resolved = resolveServiceAgentCli(command, { PATH: searchPath });
   const user = process.getuid?.();
   if (user === undefined) throw new Error("Antigravity paths require a POSIX user");
-  const canonical = await trustedExecutablePath(path, user);
-  if (!resolved.found || await trustedExecutablePath(resolved.executable, user) !== canonical) {
+  const canonical = await trustedPath(path, user);
+  if (!resolved.found || await trustedPath(resolved.executable, user) !== canonical) {
     throw new Error(`Service PATH does not resolve to the registered ${command}`);
   }
   const reading = await inspectPosixFile(canonical, "file");
@@ -145,11 +146,15 @@ export async function revalidateServiceApply(apply: ServiceApplyOptions | undefi
   }
 }
 
-export async function verifyOwnedDefinitions(actual: readonly ServiceDefinition[], expected: readonly ServiceDefinition[], recovery = false, owner?: number): Promise<void> {
+export function matchAcceptedDefinitions(actual: readonly ServiceDefinition[], expected: readonly ServiceDefinition[], recovery = false): void {
   if ((!recovery && actual.length !== expected.length) || !actual.every(definition =>
     expected.some(accepted => accepted.path === definition.path && accepted.text === definition.text))) {
     throw new Error("Service definition does not match the accepted prior definition");
   }
+}
+
+export async function verifyOwnedDefinitions(actual: readonly ServiceDefinition[], expected: readonly ServiceDefinition[], recovery = false, owner?: number): Promise<void> {
+  matchAcceptedDefinitions(actual, expected, recovery);
   for (const { path, text } of actual) {
     const reading = await inspectPosixFile(path, "file");
     if (reading.kind !== "read" || reading.realPath !== path || reading.owner !== (owner === undefined ? reading.user : String(owner)) || reading.othersReadOnly !== true

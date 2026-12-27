@@ -1,8 +1,9 @@
+import { stat, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
-import { readHostFile, UnreadableHostFile } from "./host-record.ts";
+import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.ts";
 
 /**
  * The journal of a program that works through named steps and must go on or go back after a break. One file per kind
@@ -35,6 +36,11 @@ export type ProgramRunReading =
   | Readonly<{ kind: "run"; run: ProgramRun }>
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
+/** While a program works on a run, in every step, it renews the time stamp of the journal's file this often. */
+export const PROGRAM_RUN_SEEN_EVERY_MILLISECONDS = 10_000;
+/** Three missed signs: no program goes on with the run. */
+export const PROGRAM_RUN_SILENT_AFTER_MILLISECONDS = 3 * PROGRAM_RUN_SEEN_EVERY_MILLISECONDS;
+
 /** The run that moves the host or the gateways to another machine. */
 export const ROLE_MOVE_RUN = "role-move";
 
@@ -57,6 +63,21 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
   await writeConfigFileAtomically(resolveProgramRunPath(run.run, environment), `${JSON.stringify(runSchema.parse(run), null, 2)}\n`, { replaceExisting: true, flushFolder: true }, operations);
 }
+
+export async function showProgramRunAlive(run: string, environment: ConfigEnvironment = process.env): Promise<void> {
+  const now = new Date();
+  await utimes(resolveProgramRunPath(run, environment), now, now);
+}
+
+/** When a program last worked on the run, also for a journal that can't be read; undefined without a journal. */
+export async function programRunSeenAt(run: string, environment: ConfigEnvironment = process.env): Promise<number | undefined> {
+  try { return (await stat(resolveProgramRunPath(run, environment))).mtimeMs; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+export const removeProgramRun = (run: string, environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(resolveProgramRunPath(run, environment));
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */
 export async function openProgramRun(request: Readonly<{ run: string; id: string; steps: readonly string[] }>, environment: ConfigEnvironment = process.env,

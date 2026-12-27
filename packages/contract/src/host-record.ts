@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -57,6 +57,14 @@ export class UnreadableHostFile extends Error {
     super(`Can't read ${path}: ${reason}`, { cause });
     this.path = path;
     this.reason = reason;
+  }
+}
+
+/** Whether the file was there. */
+export async function removeHostFile(path: string): Promise<boolean> {
+  try { await rm(path); return true; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
   }
 }
 
@@ -180,6 +188,13 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
 }
 
+const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+
+/** The move of either role that is open or started on this machine. A damaged record throws. */
+export async function readRunningMove(environment: ConfigEnvironment = process.env): Promise<HostRecordEntry | undefined> {
+  return runningMove((await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? []);
+}
+
 export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>
   & Readonly<{ previousMachine: string; how: "button" | "terminal" }>;
 
@@ -193,7 +208,7 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
   const record = await readHostFile(recordPath, recordSchema);
   const entries = record?.entries ?? [];
   const last = entries.findLast(({ role }) => role === move.role)?.number ?? 0;
-  const running = entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+  const running = runningMove(entries);
   const recorded = move.number === undefined ? running : entries.find(({ role, number }) => role === move.role && number === move.number);
   if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) {
     // The earlier write may have ended "unconfirmed".
