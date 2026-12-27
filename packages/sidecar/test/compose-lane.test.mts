@@ -34,6 +34,7 @@ import { ManualSourceTimer } from "./support/manual-source-timer.mts";
 import { ACCEPTED_GAP_NOTICE } from "../src/agent-profile.ts";
 
 const LANE_NODE_ID = "lane-member";
+const LANE_BUILD = "c".repeat(40);
 const LANE_SECRET = "lane-member-secret-value";
 const OTHER_NODE_ID = "other-member";
 const OTHER_SECRET = "other-member-secret-value";
@@ -294,7 +295,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     });
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
-      daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+      build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
@@ -1025,6 +1026,9 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
+  const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
+  assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
+  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
@@ -1607,15 +1611,16 @@ void test("a renamed one-shot lane still closes", async (context) => {
 });
 
 /** The auto-close alone, so that what it tells the parent is known the moment a report is handed to it. */
-function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number) {
+function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number, away?: ReadonlySet<string>) {
   const diagnostics: string[] = [];
   const notices: unknown[] = [];
   let queued: ((report: unknown) => void) | undefined;
+  let listed: ((list: unknown) => void) | undefined;
   const lane = { nodeId: LANE_NODE_ID, occurrenceId: "lane", agentId: "lane", sessionId: "lane", name: "worker", role: "lane",
     parentRef: { kind: "name", node: LANE_NODE_ID, value: "boss" } };
   const parent = { nodeId: LANE_NODE_ID, occurrenceId: "boss", agentId: "boss", sessionId: "boss", name: "boss", role: "orchestrator" };
   const autoClose = new LaneAutoClose({
-    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: () => () => undefined,
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: (listener: (list: unknown) => void) => { listed = listener; return () => undefined; },
       subscribe: () => () => undefined },
     reports: { onReportAttempts: (listeners: { queued: (report: unknown) => void }) => { queued = listeners.queued; return () => undefined; },
       submitNotice: (_target: unknown, text: string) => { notices.push(text); } },
@@ -1623,6 +1628,7 @@ function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: numb
     diagnostics: (line: string) => { diagnostics.push(line); },
   } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
   for (let report = 0; report < reports; report += 1) {
+    if (report > 0 && away !== undefined) listed!({ nodeId: LANE_NODE_ID, turns: [], complete: true, away });
     queued!({ attemptId: `attempt-${report}`, sendId: "00000001", completionHeadline: "done", sender: lane,
       target: { nodeId: LANE_NODE_ID, sessionId: "boss", occurrenceId: "boss" } });
   }
@@ -1640,6 +1646,10 @@ void test("a second report of a lane that stays open tells the parent nothing mo
   const { diagnostics, notices } = reportedToAutoClose("not-reopenable", 2);
   assert.equal(diagnostics.filter(line => line.includes('"reason":"not-reopenable"')).length, 2);
   assert.deepEqual(notices, ["Automated notice: one-shot lane worker stays open: it could not be reopened."]);
+});
+
+void test("the automatic close keeps a lane whose agent is away for its switch", () => {
+  assert.equal(reportedToAutoClose("not-reopenable", 2, new Set(["lane"])).notices.length, 1);
 });
 
 void test("a report lost while the lane works is told once the turn has ended", async (context) => {

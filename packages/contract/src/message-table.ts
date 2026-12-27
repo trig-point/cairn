@@ -1848,6 +1848,7 @@ export const wireMessageTable = {
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
           "paid-agents": {},
+          machines: {},
           "board-setting": {},
           "set-board-setting": boardSettingChangeFields,
         },
@@ -1876,6 +1877,10 @@ export const wireMessageTable = {
             paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
+          machines: { machines: { kind: "array", items: { kind: "object", fields: {
+            name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
+            update: { ...nonEmptyStringField, optional: true },
+          } } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -2968,6 +2973,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "agent.state" },
       agentSwitch: agentSwitchField,
+      // The agent is away for its open switch: nothing reaches it until it is back.
+      away: { kind: "boolean", optional: true },
       slashCommands: { ...slashCommandListField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       agentId: requiredIdentifier,
@@ -3154,6 +3161,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       reason: { kind: "enum", values: ["pane-closed", "snapshot-absent"] },
       replacedBy: replacedByField,
+      // A permission switch took this launch's row: a return may carry the same session, and no other agent gets its place.
+      switched: { kind: "boolean", optional: true },
     },
     refinements: [
       // A closed pane has no successor in it, and a launch that never reached a session has no

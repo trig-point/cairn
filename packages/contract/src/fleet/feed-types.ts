@@ -134,13 +134,16 @@ export type RawPaneLifecycleEvent = Readonly<{
   workspace_id: string;
 }>;
 
+/** An open switch, with the terminal and conversation it was saved for. */
+export type OpenSwitch = import("../agent-switch.ts").AgentSwitch & Readonly<{ pane_id: string; terminal_id: string; session_id: string }>;
+
 export type RawFeedEvent =
   | Readonly<{
       event: "agent.list";
       agents: readonly RawAgentSnapshot[];
       fresh?: boolean;
-      /** Saved permission switches still open: their agents may be away without having left. */
-      open_switches?: readonly Readonly<{ id: string; pane_id: string; terminal_id: string }>[];
+      /** Saved permission switches still open, `[]` for none. Absent: the machine could not tell. */
+      open_switches?: readonly OpenSwitch[];
     }>
   | Readonly<{
       event: "subscription.started";

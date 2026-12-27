@@ -1,5 +1,5 @@
 import type { AgentSpawnedMessage, AgentStateMessage } from "@cairn/contract";
-import type { InventoryPosition } from "@cairn/contract/fleet";
+import type { InventoryPosition, OpenSwitch } from "@cairn/contract/fleet";
 
 export type ManagedLaunchTarget = Readonly<{
   paneId: string;
@@ -18,13 +18,15 @@ type Launch = {
   result?: AgentSpawnedMessage;
   observed?: AgentStateMessage;
   restarting?: "held" | "gap";
+  switchId?: string;
 };
 
 function matches(agent: AgentStateMessage, launch: Launch): boolean {
   const previous = launch.observed ?? launch.result;
   if (previous === undefined || agent.paneId !== launch.target.paneId) return false;
   if (agent.occurrenceId === previous.occurrenceId) return true;
-  if (agent.agentId !== previous.agentId) return false;
+  // A switch may have moved the launch to another terminal since it was last seen.
+  if (agent.agentId !== previous.agentId && agent.agentId !== launch.target.terminalId) return false;
   if (agent.sessionId !== null && agent.sessionId === previous.sessionId) return true;
   return agent.cairnAgentIdStatus === "bound" && previous.cairnAgentId != null && agent.cairnAgentId === previous.cairnAgentId;
 }
@@ -91,6 +93,18 @@ export class ManagedOccupancy {
     };
   }
 
+  /** A launch whose agent is in a switch goes where that switch now has it, known by the switch's ID. */
+  public follow(nodeId: string, switches: readonly OpenSwitch[]): void {
+    for (const launch of this.launches.get(nodeId) ?? []) {
+      const previous = launch.observed ?? launch.result;
+      const open = switches.find((saved) => saved.id === launch.switchId)
+        ?? switches.find((saved) => saved.terminal_id === launch.target.terminalId && saved.session_id === previous?.sessionId);
+      if (open === undefined || previous === undefined) continue;
+      launch.switchId = open.id;
+      launch.target = { ...launch.target, paneId: open.pane_id, terminalId: open.terminal_id };
+    }
+  }
+
   public observe(
     nodeId: string,
     position: InventoryPosition,
@@ -134,13 +148,16 @@ export class ManagedOccupancy {
     }
   }
 
-  public reading(nodeId: string, agents: readonly AgentStateMessage[]) {
+  public reading(nodeId: string, agents: readonly AgentStateMessage[], switching: ReadonlySet<string>) {
     const credits = new Map<string, string>();
     let incomplete = false;
     for (const launch of this.launches.get(nodeId) ?? []) {
       const matched = agents.filter((agent) => matches(agent, launch));
       const occurrenceId = matched.length === 1 ? matched[0]?.occurrenceId : undefined;
-      if (occurrenceId === undefined) incomplete = true;
+      // A place an open switch keeps is one taken place, known, whether or not its agent is listed.
+      if (occurrenceId === undefined && switching.has(launch.target.terminalId)) {
+        credits.set(`switch:${launch.target.terminalId}`, launch.requestId);
+      } else if (occurrenceId === undefined) incomplete = true;
       else if (credits.has(occurrenceId)) incomplete = true;
       else credits.set(occurrenceId, launch.requestId);
     }
