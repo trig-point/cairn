@@ -23,7 +23,7 @@ async function machine(context: TestContext) {
     const lines: string[] = [];
     const print = (line: string) => { lines.push(line); };
     const result = await runSetupSteps([setupReviewStep(print)],
-      { answers, environment, platform: process.platform }, { print });
+      { answers, environment, platform: process.platform, repositoryRoot: home }, { print });
     return { exitCode: result.exitCode, lines };
   };
   return { home, directory, setup };

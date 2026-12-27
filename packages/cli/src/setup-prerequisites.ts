@@ -8,6 +8,10 @@ import { setupSelectionPath } from "./setup-selection.ts";
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
 const CLAUDE_SETUP_GUIDE = "https://code.claude.com/docs/en/setup";
+const AGENTS = {
+  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, guide: CLAUDE_SETUP_GUIDE },
+  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u, guide: "https://developers.openai.com/codex/cli/" },
+};
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -128,10 +132,8 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
     let version = "";
-    const installed = await check(agent === "claude" ? "Claude Code" : "Codex", agent, ["--version"], output => {
-      version = output;
-      return agent === "claude" ? /^\d+\.\d+\.\d+ \(Claude Code\)$/u.test(output) : /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(output);
-    }, agent === "claude" ? CLAUDE_SETUP_GUIDE : "https://developers.openai.com/codex/cli/");
+    const { name, reply, guide } = AGENTS[agent];
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, guide);
     if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {
