@@ -177,19 +177,19 @@ void test("role-move end clears away a move that a person or a newer move closed
   const own = { ...MOVE, at: at(60) };
   for (const { name, entries, direction = "forward", steps, says } of [
     { name: "closed before it opened anything", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "waiting")], says: [] },
-    { name: "went back by hand", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "finished"), waits], says: LEFT_BACK, isAhead: true },
+    { name: "went back by hand", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "finished"), { ...waits, ahead: undefined }], says: LEFT_BACK },
     { name: "done by hand", entries: [{ ...own, outcome: "done" }], steps: [step("open", "finished"), step("started", "finished"), step("done", "waiting")], says: LEFT_DONE },
     { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")],
       says: ["If host-record.json on the old machine still says open, change it to went-back. Check that the new machine doesn't run, then start the old machine if it isn't running.",
         "The record on the new machine may still say open. It can't start then. The next move corrects that."] },
     { name: "a machine was away before anything opened", entries: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: "Waiting for old: old not reached" })], says: [] },
     { name: "a newer entry", entries: [{ ...own, outcome: "went-back" }, newer], steps: [step("open", "finished"), waits], says: [] },
-  ] as ReadonlyArray<{ name: string; entries: HostRecordEntry[]; direction?: "back"; steps: ProgramRun["steps"]; says: readonly string[]; isAhead?: true }>) {
+  ] as ReadonlyArray<{ name: string; entries: HostRecordEntry[]; direction?: "back"; steps: ProgramRun["steps"]; says: readonly string[] }>) {
     const { environment, run, lines, command, left, programSeen } = await machine(context);
     const { recordPath } = resolveHostRecordPaths(environment);
     const record = JSON.stringify({ version: 1, entries });
     await writeFile(recordPath, record, { mode: 0o600 });
-    await saveProgramRun({ ...run, direction, steps: steps.map((one) => name === "went back by hand" ? { ...one, ahead: undefined } : one) }, environment);
+    await saveProgramRun({ ...run, direction, steps }, environment);
     await programSeen(31);
     assert.equal(await command("status"), 0, name);
     if (steps.some(({ reason }) => reason !== null)) assert.equal(lines.at(-1), "To end it: cairn role-move end", name);
