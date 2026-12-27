@@ -70,7 +70,8 @@ export function parseRawFeedEvent(value: unknown): RawFeedEvent {
 
 function parseOpenSwitch(value: unknown) {
   const open = asRecord(value, "open switch");
-  return { id: requiredString(open, "id"), pane_id: requiredString(open, "pane_id"), terminal_id: requiredString(open, "terminal_id") };
+  return { ...parseAgentSwitch(open), pane_id: requiredString(open, "pane_id"), terminal_id: requiredString(open, "terminal_id"),
+    session_id: requiredString(open, "session_id") };
 }
 
 export function rawFeedEventForPeer(event: RawFeedEvent, geminiKind: boolean, directorRole = false): RawFeedEvent {
