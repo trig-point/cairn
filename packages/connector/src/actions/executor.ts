@@ -4877,10 +4877,8 @@ export class ActionExecutor {
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
-    let hiddenSkills: readonly string[] | undefined;
-    const resolveRoute = () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway,
-      claudeSkillOverrideSettings(hiddenSkills ?? []));
-    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
+    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway,
+      () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway));
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -4907,7 +4905,7 @@ export class ActionExecutor {
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
     this.noteMachineLogin(entry, github);
-    hiddenSkills = await this.resolveHiddenSkills(entry, request.payload.kind, resume, github);
+    const hiddenSkills = await this.resolveHiddenSkills(entry, request.payload.kind, resume, github);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -4915,7 +4913,8 @@ export class ActionExecutor {
       });
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
-    const route = gemini ?? await resolveRoute();
+    const route = gemini ?? await this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway,
+      claudeSkillOverrideSettings(hiddenSkills ?? []));
     this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const started = this.withPaidCodex(account, request.payload, { pinned: pinned !== undefined, resumed: resume !== undefined },

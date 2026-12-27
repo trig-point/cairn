@@ -2162,6 +2162,7 @@ void test("launchArgsWith passes lane skillOverrides on gateway, paid, own-login
     claudeCaCertPath: paths.caPath,
     routeDirectory: paths.routeDirectory,
     paidConversationsPath: paidConversationsPath(join(paths.root, "state")),
+    windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }),
   });
   context.after(() => route.stop());
   const gateway = { route, probe: () => Promise.resolve({ reachable: true } as const) };

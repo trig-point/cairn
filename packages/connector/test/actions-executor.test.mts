@@ -6796,7 +6796,14 @@ void test("agent.start hides configured skills for Claude and Codex lanes outsid
     }
     const routeCalls: unknown[] = [];
     const diagnostics: string[] = [];
-    const files = new ClaudeSettingsFiles({ routeDirectory: join(root, `claude-settings-${input.id}`) });
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-settings-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
     const table = new LaunchRouteTable(undefined);
     const identities = {
       ...fileIdentities(resolveAgentIdentitiesPath(join(root, `claude-settings-${input.id}`, "dispatch-roster.json"))),
@@ -6979,7 +6986,14 @@ void test("resuming a lane without saved hiddenSkills ignores current machine se
       client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.sessionId } } } });
     }
     const routeCalls: unknown[] = [];
-    const files = new ClaudeSettingsFiles({ routeDirectory: join(root, `claude-${input.id}`) });
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
     const table = new LaunchRouteTable(undefined);
     const base = fileIdentities(identitiesPath);
     const world = actionWorld(client, {
