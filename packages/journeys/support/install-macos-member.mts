@@ -11,13 +11,14 @@ import { cairnKeyPaths, changedOwnedFiles, existingPaths, keychainLabels, launch
 import { atomicJson, checked, destroy, packHarness, execute, guestAgents, guestConfig, guestPath, guestReport, guestSignInHistory, identity, inGuest, memberConfig, names, privateFile, privateIn, readGuest, required,
   stopGuestTask, prepareMacRunner, macGuestReadiness, tart, tartList, tool, launchFailed, launchPhase, launchReceipt, launchTerminalTask, waitForMacGuest, GUEST_START_MS, type GuestConfig, type GuestReport } from "./install-macos-host-guest.mts";
 import { installBootstrapArguments, redactStageError } from "./install-macos.mts";
+import { previousReleaseMode } from "./install-previous-release.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { confirmedInstallCommit, keepUninstallCommandLog } from "./install-run-files.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { fetchPublished, publishedBuild, type PublishedBuild } from "./install-download.mts";
 import { hostJoinAddress, memberAnswers, memberHandoffKey, memberJoinDestination, memberSetupOutcome, requireHostRevoke, requireJoinName, requireUnchangedMemberIdentity, retryMemberSetup, sealMemberAdmitLine } from "./install-member.mts";
 import { PAIRED_MEMBER_APPROVAL_MS, PAIR_CLEANUP_MS, PAIR_HOST_INSTALL_MS, PAIR_JOBS, PAIR_REINSTALL_MS, PAIR_STEPS, pairReadinessDeadline, readPairStep, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { pointAgentsAtStandIn, STAND_IN_TOKEN } from "./stand-in-model.mts";
+import { STAND_IN_TOKEN } from "./stand-in-model.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
 import { adoptedUninstallProblems, adoptLegacyMember, expectedLeftover, type AdoptedMember } from "./install-macos-adopt.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
@@ -42,9 +43,8 @@ export { memberConfig };
 
 /** The published build the host guest installs; the member has no previous-release form. */
 export function memberBootstrap(environment = process.env): string[] {
-  const bootstrap = installBootstrapArguments(environment);
-  if (!bootstrap.includes("--downloads")) throw new Error("The member installs only a published build");
-  return bootstrap;
+  if (previousReleaseMode(environment)) throw new Error("The member installs only a published build");
+  return installBootstrapArguments(environment);
 }
 
 export function firstMemberUninstallError(stdout: string, stderr: string, credentialReadable: boolean): string {
@@ -343,9 +343,6 @@ async function memberStages(task: MemberTask, address: string, approvalBy: numbe
     planted = await plantOwnedFiles(config.home, `${task.run}-${task.attempt}`, join(config.home, ".zprofile"));
   })) return;
   const installed = await stage("install", () => installUntilCleanup(release => memberGate(folder, "finish", approvalBy + PAIR_REINSTALL_MS, release), async signal => {
-    await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
-    for (const command of config.provision) if ((await execute(command[0]!, command.slice(1), { output: log.fd, timeoutMs: 10 * 60_000, signal })).code !== 0) throw new Error("Guest provisioning failed");
-    await pointAgentsAtStandIn(config.home, async () => (await execute(config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n`, timeoutMs: 60_000, signal })).code === 0);
     const bundle = await fetchPublished("bootstrap", task.selected, folder,
       (input, init) => fetch(input, { ...init, signal: AbortSignal.any([signal, init?.signal ?? signal]) }));
     signal.throwIfAborted();
@@ -435,7 +432,7 @@ async function guestTask(taskPath: string): Promise<void> {
   const log = await open(join(folder, "stages.log"), "a", 0o600);
   try {
     process.env.PATH = guestPath(config, process.env.PATH);
-    const ready = await macGuestReadiness(config, folder, async () => {
+    const ready = await macGuestReadiness(config, folder, log.fd, async () => {
       requireJoinName(hostname(), task.nodeId);
       const { configPath, credentialPath, recordPath } = resolveMemberInstallPaths({ ...process.env, HOME: config.home }, task.nodeId);
       if ((await existingPaths([configPath, credentialPath, recordPath])).length > 0) throw new Error("Existing Cairn member state");

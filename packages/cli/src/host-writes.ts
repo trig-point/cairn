@@ -14,7 +14,7 @@ const ASK_FIELDS = [...DELIVERY, "owner", "reviewOwner", "reviewReceipt", "revie
 
 const without = (record: Json, fields: readonly string[]): Json => Object.fromEntries(Object.entries(record).filter(([name]) => !fields.includes(name)));
 /** The host writes a record's fields back in the order of its schema. */
-const inOrder = (value: unknown): string => JSON.stringify(value, (_name, each: unknown) =>
+export const inOrder = (value: unknown): string => JSON.stringify(value, (_name, each: unknown) =>
   each === null || typeof each !== "object" || Array.isArray(each) ? each : Object.fromEntries(Object.entries(each).sort(([left], [right]) => left < right ? -1 : 1)));
 
 /** An ask that the sidecar posted itself (insertHostAsk in operator-asks.ts); a posted one hashes a list. */
@@ -67,15 +67,18 @@ function leaveOutOfLaunches(database: DatabaseSync, folder: string): void {
   database.exec("DELETE FROM main.launches");
 }
 
+/** Why the host keeps a project on its own when its initiative drops it (#leaveInitiative in tracked-work-store.ts). */
+const KEPT_BY_HOST = `(orchestrator_name IS NOT NULL OR keel_source IS NOT NULL OR version > 1 OR item_id IN (
+    SELECT value FROM json_each((SELECT iif(json_valid(projects), projects, '[]') FROM saved.board_settings ORDER BY sequence DESC LIMIT 1))))`;
 /**
- * Each read of an initiative adds its projects and drops them again (syncInitiative in tracked-work-store.ts). One that a
- * person set something on only leaves the initiative then, and is tracked on its own.
+ * Each read of an initiative adds its projects and drops them again. One that the host has a reason to keep stays in the
+ * comparison, so its removal counts. Without a reason in the saved row, a person tracked it on its own.
  */
 const PROJECTS_OF_INITIATIVES = `
   UPDATE main.tracked_items SET on_own = 0 WHERE initiative_id IS NULL
-    AND item_id IN (SELECT item_id FROM saved.tracked_items WHERE on_own = 0 AND initiative_id IS NOT NULL);
-  ${SIDES.map((side) => `DELETE FROM ${side}.tracked_items WHERE on_own = 0 AND version = 1 AND orchestrator_name IS NULL AND orchestrator_set_by IS NULL
-    AND keel_source IS NULL AND json_extract(added_by, '$.kind') = 'initiative'`).join(";\n  ")}`;
+    AND item_id IN (SELECT item_id FROM saved.tracked_items WHERE on_own = 0 AND initiative_id IS NOT NULL AND ${KEPT_BY_HOST});
+  ${SIDES.map((side) => `DELETE FROM ${side}.tracked_items WHERE on_own = 0 AND NOT ${KEPT_BY_HOST} AND orchestrator_set_by IS NULL
+    AND json_extract(added_by, '$.kind') = 'initiative'`).join(";\n  ")}`;
 
 /**
  * Takes out of two scratch copies, `main` (live) and `saved`, the rows and fields that the host writes by itself and that no
