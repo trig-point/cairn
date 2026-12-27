@@ -732,7 +732,7 @@ registerTool(
 			const doc = await getDoc({relativePath: relative_path, includeStatus: include_typed ? undefined : include_status, typed: include_typed, corpus});
 			if (include_typed) {
 				const {path, content, provenance, redactions, html, sha256} = doc;
-				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions, ...(sha256 === undefined ? {} : {sha256})});
+				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions, sha256});
 				if (html !== undefined && !typed.success) throw new ReadError("HTML_TOO_LARGE", "HTML reply exceeds the structured read limit");
 				if (!typed.success) throw new ReadError("IO_ERROR", "Document exceeds the structured read limits");
 				const reply = html === undefined ? {content: [{type: "text" as const, text: "Document read"}]}
