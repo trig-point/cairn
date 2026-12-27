@@ -21,6 +21,7 @@ import {
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
+  completeAgentSwitch,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -1052,7 +1053,8 @@ void test("a switch's start launches a conversation filed under another folder's
 });
 
 void test("a switch saved on the own login does not start through a route configured since", async (context) => {
-  const harness = await world(context, { gatewayMember: "configured", claudeLister: true,
+  // Own logins, so no start gets a managed route: only the configured one says the sign-in changed.
+  const harness = await world(context, { ownLogins: true, claudeLister: true,
     switchRoute: () => ({ managed: undefined, current: { route: "configured", label: "Gateway" } }) });
   const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
   await mkdir(folder, { recursive: true });
@@ -1104,6 +1106,20 @@ void test("only a resume that asks for it names the default mode", async (contex
     harness.daemon.cwd = target.cwd;
     await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
+  }
+});
+
+void test("every start Cairn makes of a conversation switched to default names the mode", async (context) => {
+  for (const [way, extra] of [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
+    ["cairn lane resume", {}], ["ordinary default record", {}]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const saved = way === "ordinary default record" ? {} : { switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+      process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } };
+    await recordLaunch(harness.path, "claude", undefined, saved);
+    await completeAgentSwitch(harness.path, "switch-1");
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);
   }
 });
 

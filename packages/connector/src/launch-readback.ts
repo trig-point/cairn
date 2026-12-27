@@ -50,6 +50,11 @@ export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "d
   return bypass ? "bypass" : "default";
 }
 
+/** Bypass asked for in the arguments, by its flag or as the permission mode. */
+export function claudeArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag)) || claudeArgvPermissionMode(argv) === "bypass";
+}
+
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
 type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true; homeFolder?: true }>;
@@ -173,7 +178,7 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
 
 /** Whether these arguments, or the settings they give Claude, start it in bypass. */
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
-  const flagged = (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag));
+  const flagged = claudeArgvBypass(argv);
   // Claude takes this argument over the settings' default mode.
   if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) === "default") return "none";
   return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);

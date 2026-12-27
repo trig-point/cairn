@@ -14,7 +14,7 @@ export type RestartReason =
   | typeof SWITCH_OPEN_REASON | "switch stopped" | GeminiWaitingReason | GeminiSentence;
 
 /** No reason until a pass has looked at it. */
-export type MissingAgent = Readonly<{ reason?: RestartReason }>;
+export type MissingAgent = Readonly<{ reason?: RestartReason; switchOpen?: true }>;
 
 /** The terminal that sat in a missing agent's last pane in the run's first list, and that terminal's latest pane ID. */
 type Home = { readonly terminalId: string; paneId: string };

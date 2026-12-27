@@ -1495,6 +1495,15 @@ void test("the row of an away agent with a switch says whether it can still come
   }
 });
 
+void test("a dropped Herdr connection leaves the row of a switch being started as it was", async (context) => {
+  const made = await rig(context, [record(1, { switch: switched({ state: "waiting" }) })]);
+  await made.list([pane(1)]);
+  made.sweep.linkLost();
+  const answer = await made.sweep.lastAnswer();
+  assert.ok(answer.state === "listed");
+  assert.deepEqual(answer.entries.map((entry) => [entry.reason, entry.command]), [["restarting", undefined]]);
+});
+
 void test("the not-back entry carries the open switch, and neither the paid key's name nor the route", async (context) => {
   const made = await rig(context, [record(1, { switch: switched({ paidKey: "secret-key-name", expectedRoute: { label: "Gemini gateway", revision: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" } }) })]);
   await made.list([pane(1)]);

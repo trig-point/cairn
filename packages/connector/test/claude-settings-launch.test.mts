@@ -195,6 +195,13 @@ void test("a named default mode starts no bypass whatever the settings say", asy
   await rm(user, { force: true });
 });
 
+void test("bypass typed as the permission mode meets the warning screen like the flag", async () => {
+  await rm(join(claudeHome, "settings.json"), { force: true });
+  for (const argv of [["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"]]) {
+    assert.equal(await claudeSettingsBypass(["claude", ...argv], projectDirectory, { claudeHome }), "warns", argv[0]);
+  }
+});
+
 void test("bypass whose warning screen was not switched off says that the screen comes first", async () => {
   const user = join(claudeHome, "settings.json");
   const flag = ["claude", "--dangerously-skip-permissions"];

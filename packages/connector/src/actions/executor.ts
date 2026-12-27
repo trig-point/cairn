@@ -960,6 +960,8 @@ type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
   target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
+  /** A finished switch set this conversation to default. */
+  choseDefault?: boolean;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
@@ -5227,6 +5229,7 @@ export class ActionExecutor {
     if (record === undefined) return;
     // The launch writes only over the record its settings came from.
     local.priorLaunch = record;
+    local.choseDefault = record.defaultModeSession === local.target.sessionId;
     local.ranHere = ranInPane(record, stored, local.target.paneId, this.identities?.herdrSession);
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
@@ -5237,6 +5240,8 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
+    // Kept even where the settings below come from the old daemon's own reading.
+    local.choseDefault = record !== undefined && record.defaultModeSession === target.sessionId;
     if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
@@ -5495,7 +5500,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const defaultFlags = this.localResumes.get(request.requestId)?.target.sayDefaultMode === true ? ["--permission-mode", "default"] : [];
+    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
     const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
@@ -8732,6 +8737,11 @@ function refuseManagedOwnLogin(local: LocalResume | undefined, account: LaunchAc
 // A revision is signed with a key each connector process makes anew, so a saved switch is held to the way in itself.
 function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boolean {
   return selected?.label === saved.label && selected.native === saved.native;
+}
+
+// Without the argument, settings naming bypass override the default a person switched to.
+function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
