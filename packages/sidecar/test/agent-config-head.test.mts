@@ -26,22 +26,25 @@ function poll(context: TestContext) {
 
 void test("the second failed poll in a row drops the head, and one failure between successes does not", async (context) => {
   const { head, reads, onPoll, logged, answer, tick } = poll(context);
+  const lines = (): number => logged.mock.callCount();
   assert.equal(reads[0]?.repository, "trig-point/agent-config");
   tick(500);
   await answer(found);
   assert.deepEqual(head(), { commit: commitA, requestedAt: 1_000 });
-  for (const reply of [refused, found, refused]) {
+  for (const [reply, logLines] of [[refused, 1], [found, 1], [refused, 2]] as const) {
     tick();
     await answer(reply);
     assert.equal(head()?.commit, commitA);
+    assert.equal(lines(), logLines);
   }
   tick();
   await answer(refused);
   assert.equal(head(), undefined);
+  assert.equal(lines(), 2);
   assert.equal(onPoll.mock.callCount(), 5);
   tick();
   await answer(refused);
-  assert.equal(logged.mock.callCount(), 2, "one line per run of failures");
+  assert.equal(lines(), 2, "one line per run of failures");
 });
 
 void test("one read runs at a time, and each is aborted before the next is due", async (context) => {
@@ -61,7 +64,10 @@ void test("one read runs at a time, and each is aborted before the next is due",
 
 void test("closing aborts the open read and ends the poll", async (context) => {
   const { head, reads, stopping, onPoll, answer, tick } = poll(context);
+  const cleared = context.mock.fn(globalThis.clearInterval);
+  globalThis.clearInterval = cleared;
   stopping.abort();
+  assert.equal(cleared.mock.callCount(), 1);
   assert.equal(reads[0]?.signal.aborted, true);
   await answer(found);
   tick();

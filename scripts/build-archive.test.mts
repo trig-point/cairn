@@ -13,7 +13,8 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapDownloads, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, stampRelease, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, deployPageCommand, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, stampRelease, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { addBuild, addProof, commit, fakeGitHub, november } from "./test-fixtures/fake-builds-release.mts";
 import { pageStep } from "./build-release-rules.mts";
 
 void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
@@ -63,7 +64,8 @@ void test("the release manifest reports the built protocol ranges and tracked wo
   mkdirSync(join(stage, "packages"));
   mkdirSync(join(stage, "node_modules", "@cairn"), { recursive: true });
   symlinkSync(join(checkout, "packages", "contract"), join(stage, "node_modules", "@cairn", "contract"), "junction");
-  symlinkSync(join(checkout, "packages", "sidecar"), join(stage, "packages", "sidecar"), "junction");
+  for (const name of ["sidecar", "host-service", "review-store"]) symlinkSync(join(checkout, "packages", name), join(stage, "packages", name), "junction");
+  writeFileSync(join(stage, ".nvmrc"), "22.23.4\n");
   const commit = "b".repeat(40);
   stampBuildCapabilities(stage, commit, 42);
   const manifest: unknown = JSON.parse(readFileSync(join(stage, "BUILD_CAPABILITIES.json"), "utf8"));
@@ -74,6 +76,9 @@ void test("the release manifest reports the built protocol ranges and tracked wo
     browserProtocol: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
     connectorProtocol: { min: CONNECTOR_PROTOCOL_VERSION_MIN, max: CONNECTOR_PROTOCOL_VERSION },
     trackedWorkStoreVersion: SCHEMA_VERSION,
+    node: "22.23.4",
+    herdr: "0.9.5",
+    reviewHistorySchema: 5,
     commitCount: 42,
   });
 });
@@ -155,6 +160,23 @@ void test("retention keeps every build younger than 24 hours beyond the newest 2
     const builds = dates.map((createdAt, index) => ({ commit: sha(index), createdAt }));
     assert.deepEqual(publicBuildsToDelete(builds, [], 20, now), deleted.map(sha), name);
   }
+});
+
+void test("public retention keeps an old proven build and deletes an unproven one of the same age, and unreadable proofs stop it", async context => {
+  context.mock.property(process, "env", { ...process.env, CAIRN_DOWNLOADS_HOST: "downloads", CAIRN_DOWNLOADS_PAGE_HOST: "page", GH_TOKEN: "test" });
+  context.mock.method(process.stdout, "write", () => true);
+  const builds = [1, 2, 3].map(index => ({ commit: commit(index), createdAt: november(1) })), pruned: string[][] = [];
+  const page = (fake: ReturnType<typeof fakeGitHub>) => deployPageCommand(new Map([["commit", commit(3)], ["repo", "owner/repo"]]), { request: fake.github.request,
+    deploy: () => Promise.resolve({ step: "already current", shown: [commit(3)] }), prune: held => Promise.resolve(pruned.push(publicBuildsToDelete(builds, held, 0, Date.parse(november(5))))) });
+  const fake = fakeGitHub();
+  for (const index of [1, 2]) addBuild(fake, index, 1);
+  addProof(fake, 1);
+  await page(fake);
+  assert.deepEqual(pruned, [[commit(2)]]);
+  addProof(fake, 2, "not a proof");
+  await assert.rejects(page(fake), /it is not a valid proof/u);
+  await assert.rejects(page(fakeGitHub({ release: false })), /Release builds was not found/u);
+  assert.equal(pruned.length, 1);
 });
 
 void test("public retention counts only this publisher's build files, dated by the archive", () => {

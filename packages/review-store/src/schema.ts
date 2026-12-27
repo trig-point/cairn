@@ -219,7 +219,10 @@ export const revision5Schema = defineTables({
   },
 });
 
-export function verifySchema(database: DatabaseSync): "2" | "5" {
+/** The newest revision this build reads and writes; revision 2 is still read. */
+export const REVIEW_HISTORY_REVISION = "5";
+
+export function verifySchema(database: DatabaseSync): "2" | typeof REVIEW_HISTORY_REVISION {
   const table = database.prepare("SELECT type FROM pragma_table_list(?) WHERE schema = 'main'");
   const columns = database.prepare("SELECT name, pk, upper(type) AS type, [notnull] AS required FROM pragma_table_info(?, 'main')");
   const verify = (name: string, expectedKey: readonly string[], expectedColumns: Readonly<Record<string, string>>) => {
@@ -241,11 +244,11 @@ export function verifySchema(database: DatabaseSync): "2" | "5" {
   verify("store_meta", metadata.key, metadata.columns);
   const revision = database.prepare("SELECT value, typeof(value) AS storage FROM main.store_meta WHERE key = ?").all("schema_revision");
   const value = revision[0]?.value;
-  if (revision.length !== 1 || (value !== "2" && value !== "5") || revision[0]?.storage !== "text") {
+  if (revision.length !== 1 || (value !== "2" && value !== REVIEW_HISTORY_REVISION) || revision[0]?.storage !== "text") {
     throw new ReviewHistoryError("incompatible", "Review history schema revision is unsupported");
   }
-  const schema = value === "5" ? revision5Schema : historySchema;
+  const schema = value === REVIEW_HISTORY_REVISION ? revision5Schema : historySchema;
   for (const [name, { key, columns: expected }] of Object.entries(schema)) verify(name, key, expected);
-  if (value === "5") verifyRevisionFiveDdl(database);
+  if (value === REVIEW_HISTORY_REVISION) verifyRevisionFiveDdl(database);
   return value;
 }
