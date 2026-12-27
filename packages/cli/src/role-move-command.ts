@@ -44,8 +44,14 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
     warn(await whyItMustStay(environment, now()) ?? "To remove it: cairn role-move end");
     return 1;
   }
-  for (const line of reading.kind === "none" ? ["No move is running."] : describe(reading.run)) print(line);
+  for (const line of reading.kind === "none" ? [await withoutProgram(environment)] : describe(reading.run)) print(line);
   return 0;
+}
+
+/** The record can hold an open move on a machine where no move program has a journal. */
+async function withoutProgram(environment: ConfigEnvironment): Promise<string> {
+  const move = await readRunningMove(environment);
+  return move === undefined ? "No move is running." : `Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No steps are saved here.`;
 }
 
 /** Throws away what nobody goes on with. Who may run is decided by the record alone, so a move that stands there stays. */
