@@ -248,7 +248,7 @@ A run's output, at most 4 KB, is kept in a database file of its own (`<state>.op
 ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
 output that arrives after that is not stored. A start removes what a crash left behind.
 
-A live operator updates a machine with `machine.update.run` (`nodeId`, `runId`, optional `endedRunId`).
+A live operator updates a machine with `machine.update.run` (`nodeId`, `runId`, `build`, optional `endedRunId`).
 The page sends no command: the host makes it, for the build it runs itself. The host refuses the click
 unless the machine is admitted, has an update and can run a command in a terminal now. The run is that
 of an ask, by the same rules, with its own tables: one transaction makes it, two clicks start one, and
@@ -257,10 +257,8 @@ folder, and the line names that folder resolved. Only the latest run of a machin
 
 A run carries `wantedBuild`, saved at the click, and `reportedBuild`, the build in the newest hello
 after it, from a refused connector too. The two and the exit code may come in any order. The update is
-done with exit code 0 and both builds equal, and no later build changes that. It is also done when the
-run ended without an exit code, as after its terminal was closed, and the machine reports the wanted
-build. Exit code 0 without a report waits, with no time limit. Everything else that ended has failed,
-and an exit code other than 0 stays a failure when the machine reports the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
+done once the machine reports the wanted build, however the run ended, and no later build changes that.
+Exit code 0 without a report waits, with no time limit. Everything else that ended has failed. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
 at once and at every change. `machine.update.output` reads the latest run's output from the file that
 no backup copies; it goes when the update is done, at the next click, or with the machine. A start also
 removes the runs and output of a machine that is no longer admitted, unless the fleet state cannot be read. No lane,
@@ -271,7 +269,7 @@ machine's run is going or `updateBlocked` is `updating`. A connected machine tha
 `updateBlocked` gets the click, and any other the same command to copy; `mac-password` also shows that reason. How a run
 stands is shown on the machine's own lines, not in a page-wide row: `Updating` with a link to its terminal, `Updated` in a
 browser that saw it going, or why it failed. A run whose machine reports the wanted build counts as updated. When the list
-cannot be read, its error stands where `Updating` did. The home page shows the same lines at every width.
+cannot be read, its error stands where `Updating` did. A failed run is shown no more once the machine has no `updateCommand`. The home page shows the same lines at every width.
 
 The update's terminal is an ordinary listed terminal named `Cairn update`. While its run is going the host refuses
 `terminal.close` for it with `Update is running. Stop it?`, and the page then offers `Stop update`, which sends the close with

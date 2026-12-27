@@ -304,3 +304,17 @@ void test("two updates at once in a browser that cannot save settle their marks"
     // Each place that shows a line marks its run once. Marks that undo each other never stop.
     assert.ok(writes >= 2 && writes < 10, `refused writes: ${String(writes)}`);
   }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true }));
+
+void test("a failed line goes once the host has no update for that machine", () =>
+  withFleet(async (page) => {
+    await listed(page, ran("exited", { exitCode: 7 }));
+    await line(page).getByText("Update failed (code 7)").waitFor();
+    const current = notBehind();
+    await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
+      const offered = { ...feed };
+      delete offered.updateCommand;
+      delete offered.updateBuild;
+      return offered;
+    }) });
+    await line(page).waitFor({ state: "detached" });
+  }));

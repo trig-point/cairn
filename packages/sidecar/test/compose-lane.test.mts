@@ -2459,8 +2459,16 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
-  // What the hello says about the password has to reach the page's status.
+  // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
+  const behind = await dial(oldBuild, 8);
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.updateBlocked === undefined, "the machine behind once more");
+  exitCode = undefined;
+  await click(randomUUID(), run()!.id);
+  operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "stop", id: run()!.terminalId, stopUpdate: true }));
+  await waitFor(() => run()?.state === "ended", "the stopped update");
+  // What the hello says about the password has to reach the page's status.
+  behind.terminate();
   await dial(oldBuild, 8, { os: "darwin", updateNeedsPassword: true });
   await waitFor(() => status()?.updateBlocked === "mac-password", "a Mac that needs its password reads as such");
 });

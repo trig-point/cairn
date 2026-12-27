@@ -74,9 +74,14 @@ export function isUpdateShown(run: MachineUpdateRun, seenRunId: string | undefin
   return machineUpdateOutcome(run) !== "updated" || seenRunId === run.id;
 }
 
+/** A failure goes once the host has no update for its machine, as after an update by the copied command. */
+export function isFailureOver(run: MachineUpdateRun, feed: UpdatableMachine | undefined): boolean {
+  return machineUpdateOutcome(run) === "failed" && feed?.updateCommand === undefined;
+}
+
 /** The machines whose line says how an update stands. */
-export function useShownUpdates(): ReadonlySet<string> {
+export function useShownUpdates(feeds: readonly MachineFeed[]): ReadonlySet<string> {
   const view = useMachineUpdateView();
   const seen = useSeenUpdates((state) => state.seen);
-  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId])).map(({ nodeId }) => nodeId));
+  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId]) && !isFailureOver(run, feeds.find((feed) => feed.machine === run.nodeId))).map(({ nodeId }) => nodeId));
 }

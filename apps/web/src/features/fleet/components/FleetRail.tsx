@@ -754,7 +754,7 @@ function FeedFoot({ machineFeeds, band, drifted }: Readonly<{
   band: RailWidthBand;
   drifted: ReadonlyMap<string, DriftBadge>;
 }>): React.JSX.Element | null {
-  const updates = useShownUpdates();
+  const updates = useShownUpdates(machineFeeds);
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
     machineFeed.feed !== "live" || drifted.has(machineFeed.machine) || updates.has(machineFeed.machine)

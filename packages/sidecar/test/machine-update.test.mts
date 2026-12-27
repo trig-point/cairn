@@ -291,6 +291,8 @@ void test("CAI-7312: a Mac with system services has no Update, and a click sent 
   assert.equal((await sidecar.click(randomUUID())).message, "Needs the Mac password");
   assert.deepEqual(state.sent, []);
   state.machine.terminals = false;
+  assert.equal(sidecar.updates.updateBlocked(NODE), "mac-password", "a refused machine opens no terminal");
+  state.machine.update = { command: "SECRET-COMMAND", build: "new" };
   assert.equal(sidecar.updates.updateBlocked(NODE), "no-terminal");
 });
 

@@ -119,8 +119,9 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function check(nodeId: string): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
-    if (!options.opensTerminals(nodeId)) return NO_TERMINAL;
-    return update.needsPassword === true ? NEEDS_PASSWORD : update;
+    // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
+    if (update.needsPassword === true) return NEEDS_PASSWORD;
+    return options.opensTerminals(nodeId) ? update : NO_TERMINAL;
   }
 
   /** `command` is present only for a run this click created. */

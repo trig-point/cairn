@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { machineUpdateOutcome, type MachineUpdateRun } from "@cairn/contract";
 
-import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
+import { isFailureOver, isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
 import { updateLine, updateReason } from "../fleet/machineUpdateText.ts";
 import type { MachineFeed } from "../fleet/model.ts";
 
@@ -115,7 +115,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
     );
   }
   const offer = updateOffer(machine, run);
-  const failed = run !== undefined && outcome === "failed";
+  const failed = run !== undefined && outcome === "failed" && !isFailureOver(run, machine);
   const updated = run !== undefined && outcome === "updated" && offer === undefined && isUpdateShown(run, seen);
   if (updated) return <span role="status">Updated</span>;
   if (!failed && (offer === undefined || machine.machine === undefined)) return null;
@@ -137,7 +137,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
 
 /** One line for each machine with an update to tell about, for a list of agents that has no machine lines. */
 export function MachineUpdateLines({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
-  const shown = useShownUpdates();
+  const shown = useShownUpdates(feeds);
   const listed = feeds.filter(({ machine }) => shown.has(machine));
   if (listed.length === 0) return null;
   return (
