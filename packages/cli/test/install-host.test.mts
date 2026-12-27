@@ -505,9 +505,7 @@ async function gatewayHost(fixture: Fixture): Promise<{ request: HostInstallRequ
 }
 
 void test("CAI-7190 a first install without --model-gateway-kinds takes all three gateways, and a rerun keeps the saved ones", () => sandbox(async fixture => {
-  const { context, request: unnamed } = await gatewayHost(fixture);
-  delete unnamed.modelGatewayKinds;
-  const saved = ["claude", "codex"] as const;
+  const { context, request: { modelGatewayKinds: saved = [], ...unnamed } } = await gatewayHost(fixture);
   const kinds = async () => (JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as import("@cairn/contract/config").CairnConfigInput).modelRelay?.balancers;
   await installed({ ...fixture, context }, unnamed);
   assert.deepEqual(await kinds(), ["claude", "codex", "gemini"]);
