@@ -419,6 +419,22 @@ void test("a live handoff update whose stated hash disagrees with its audit line
   assert.equal(result.outcome, "unreadable");
 });
 
+void test("a direct update reads as written only when its audit line records that publication", () => {
+  const path = "_global/personal/cairn/notes.md";
+  const [sha256, baseSha256] = ["a".repeat(64), "b".repeat(64)];
+  const audit = {tool: "aidb_update", requested: path, resolved: `/corpus/${path}`, sha256, outcome: "published",
+    publicationMode: "direct", bytesWritten: 42};
+  const parse = (entry: unknown) => interpretPublisherReply("update", {isError: false,
+    text: `A copy still waits at _inbox/${path}.\n\nUpdated live at ${path} (42 bytes). sha256=${sha256}. base_sha256=${baseSha256}.`,
+    stderr: `[cairn-mcp audit] ${JSON.stringify(entry)}`});
+  assert.deepEqual(parse(audit), {outcome: "written", written: {kind: "update", stagedRelativePath: path, promotesTo: path,
+    bytesWritten: 42, contentSha256: sha256, writeResult: null, handoffResult: null,
+    updateResult: {baseSha256, inPlace: true, topicWarning: `A copy still waits at _inbox/${path}.`}}});
+  for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}, {...audit, sha256: baseSha256}]) {
+    assert.equal(parse(wrong).outcome, "unreadable");
+  }
+});
+
 const WINDOWS_AUTHORING_ROOT = String.raw`D:\corpus\AIDB`;
 
 /** Rewrites every audit line's resolved path the way the publisher prints it on a Windows host. */

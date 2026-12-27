@@ -44,6 +44,8 @@ const PAYLOADS = {
     create: false,
     status: "Reference",
     clearStatus: false,
+    expectedSha256: "a".repeat(64),
+    allowWipe: true,
   },
   handoffCreate: {
     kind: "handoff-create",

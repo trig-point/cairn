@@ -2,7 +2,7 @@
  * The four document writes consult the host's forwarder before the local publisher and use
  * the same reply format on either machine.
  */
-import {mkdtempSync, readdirSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
@@ -11,6 +11,7 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
+import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {registerCorpusTools} from "./register-tools.ts";
 import type {CorpusWriteToolName, ForwardOutcome, ForwardWrite} from "./write-forwarding.ts";
 
@@ -237,6 +238,47 @@ describe("write tools and the host's forwarder", () => {
 			},
 		]);
 		expect(readdirSync(aidbRoot)).toEqual([]);
+	});
+
+	it.each([
+		["the approval on", "_inbox/_global/personal/cairn/notes.md", false, `Staged update to _inbox/_global/personal/cairn/notes.md`],
+		["the approval off", "_global/personal/cairn/notes.md", true, "Updated live at _global/personal/cairn/notes.md"],
+		["an _inbox/ path", "_inbox/_global/personal/cairn/notes.md", true, "Edited staged doc _inbox/_global/personal/cairn/notes.md in place"],
+	])("a member words an update from the host's reply alone: %s", async (_name, stagedRelativePath, inPlace, opening) => {
+		const promotesTo = "_global/personal/cairn/notes.md";
+		const written = {stagedRelativePath, promotesTo, bytesWritten: 42, contentSha256: "c".repeat(64), baseSha256: "b".repeat(64), inPlace};
+		const connected = await connect({outcome: "written", reply: {...WRITTEN_REPLY, kind: "update"}, written});
+		const result = await connected.callTool({name: "aidb_update", arguments: {relative_path: promotesTo, mode: "append_section", content: "x"}});
+		expect(getResponseText(result).startsWith(opening)).toBe(true);
+	});
+
+	it("a sha256 read through a member is accepted by the host's update", async () => {
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		const root = realpathSync(aidbRoot);
+		const path = "_global/personal/cairn/notes.md";
+		mkdirSync(join(root, "_global/personal/cairn"), {recursive: true});
+		writeFileSync(join(root, path), "---\ntitle: Notes\n---\n# Notes\n\nold\n");
+		const connectTo = async (deps: Partial<Parameters<typeof registerCorpusTools>[1]>) => {
+			const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+			registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}), ...deps});
+			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+			const connected = new Client({name: "forwarding-test", version: "1"});
+			await Promise.all([server.connect(serverTransport), connected.connect(clientTransport)]);
+			return connected;
+		};
+		const {dev, ino} = statSync(root);
+		const host = await connectTo({admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
+		const member = await connectTo({forwardRead: async (tool, args) =>
+			({outcome: "forward", result: await host.callTool({name: tool, arguments: {...args}}) as never})});
+
+		const read = getResponseText(await member.callTool({name: "aidb_get", arguments: {relative_path: path}}));
+		const expected = /^sha256: ([0-9a-f]{64})$/mu.exec(read)?.[1];
+		const updated = await host.callTool({name: "aidb_update", arguments: {relative_path: path, mode: "replace", content: "# Notes\n\nnew\n", expected_sha256: expected}});
+
+		expect(getResponseText(updated)).toContain(`Updated live at ${path}`);
+		expect(readFileSync(join(root, path), "utf8")).toContain("new");
+		await Promise.all([host.close(), member.close()]);
 	});
 
 	it("a refusal is an error naming the code and the refusal reason", async () => {

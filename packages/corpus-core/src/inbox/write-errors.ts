@@ -7,6 +7,8 @@ export type WriteErrorCode =
 	| "SECRET_DETECTED" // token-like content, no allow_secrets override
 	| "ALREADY_EXISTS" // create-only: target present
 	| "STAGED_DOC_CONFLICT"
+	| "LIVE_DOC_CONFLICT" // a direct update's base is not the live text
+	| "EXPECTED_HASH_REQUIRED" // a direct replace named no base
 	| "SYMLINK_IN_PATH" // a path component is a symlink (escape vector)
 	| "ESCAPES_INBOX" // resolved path landed outside _inbox/
 	| "ESCAPES_ROOT" // CAI-276 direct-to-live publish: resolved path landed outside the AIDB root
