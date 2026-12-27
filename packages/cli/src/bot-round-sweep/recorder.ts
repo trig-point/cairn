@@ -24,6 +24,8 @@ export interface PullRequestEvidence {
   files: Array<{ path: string }>;
   commits: Array<{ commit: { oid: string; committedDate: string } }>;
   checkRuns: Array<{ app: { slug: string } | null; conclusion: string | null; head_sha?: string; started_at: string | null; completed_at: string | null }>;
+  /** GitHub refused the check results, so a bot that left only a check result is not seen. */
+  checksRefused?: boolean;
 }
 type Assessment = 'false_positive' | 'hallucination' | 'accepted' | 'unadjudicated';
 interface Finding {

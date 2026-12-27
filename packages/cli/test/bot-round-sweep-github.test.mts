@@ -136,3 +136,67 @@ void test('inventory carries each merge time', async () => {
   const client = fixture({request: async () => ({total_count: 1, items: [{number: 7, pull_request: {merged_at: times.merged}}]})});
   assert.deepEqual(await client.inventory('owner/repo', '2026-10-12T00:00:00Z'), [{...entry, mergedAt: times.merged}]);
 });
+// The error GitHub sends a token without the checks permission, as captured from a private repository on Dec 27.
+function refusal(suite: number, changes: {type?: string; message?: string; path?: (string | number)[]} = {}) {
+  return {type: 'FORBIDDEN', path: ['p0', 'pullRequest', 'head', 'nodes', 0, 'commit', 'checkSuites', 'nodes', suite],
+    extensions: {saml_failure: false, ip_allow_list_failure: false}, message: 'Resource not accessible by personal access token', ...changes};
+}
+function withoutSuites() {
+  const pull = graphqlPull();
+  return {...pull, head: {nodes: [{commit: {oid: 'head', checkSuites: {pageInfo: more, nodes: [null, null]}}}]}};
+}
+void test('refused check suites leave the reviews and comments, marked as unread', async () => {
+  const answer = {data: {p0: {pullRequest: withoutSuites()}}, errors: [refusal(0), refusal(1)]};
+  const client = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), runGh: async () => { throw Object.assign(new Error('gh exited 1'), {stdout: response(answer)}); }});
+  const [read] = await client.batch([entry]);
+  assert.ok(read && !(read instanceof Error));
+  assert.equal(read.checksRefused, true);
+  assert.deepEqual(read.checkRuns, []);
+  assert.equal(read.reviews.length, 1);
+});
+void test('any other error at or around the check suites stays an error', async () => {
+  const others = [[refusal(0, {type: 'NOT_FOUND'}), refusal(1)], [refusal(0, {message: 'Something went wrong'}), refusal(1)],
+    [refusal(0, {path: ['p0', 'pullRequest', 'head', 'nodes', 0, 'commit', 'checkSuites']}), refusal(1)], [refusal(0)]];
+  for (const errors of others) {
+    const client = fixture({request: async () => ({data: {p0: {pullRequest: withoutSuites()}}, errors})});
+    const [read] = await client.batch([entry]);
+    assert.ok(read instanceof Error, JSON.stringify(errors));
+  }
+});
+void test('detail() reads past refused check runs and no other 403', async () => {
+  const detailClient = (message: string) => new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')),
+    request: async endpoint => endpoint.includes('/check-runs') ? response({message}, '', 403) : response(restAnswer(endpoint))});
+  const read = await detailClient('Resource not accessible by personal access token').detail(entry);
+  assert.equal(read.checksRefused, true);
+  assert.deepEqual(read.checkRuns, []);
+  assert.equal(read.reviews.length, 1);
+  await assert.rejects(detailClient('Must have admin rights').detail(entry), /status 403/);
+  const page = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')),
+    request: async endpoint => endpoint.includes('/check-runs') ? 'HTTP/2.0 403 Forbidden\nx-ratelimit-remaining: 4000\n\n<html>Forbidden</html>' : response(restAnswer(endpoint))});
+  await assert.rejects(page.detail(entry), /status 403/);
+});
+void test('each owner is asked in its own query and every request names its repository', async () => {
+  const repos: (string | undefined)[] = [];
+  const client = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), runGh: async (args, _options, repo) => {
+    repos.push(repo);
+    const query = args.find(arg => arg.startsWith('query='));
+    if (!query) return {stdout: response(restAnswer(String(args[2])))};
+    const headRefOid = query.includes('owner:"other"') ? 'moved' : 'head';
+    return {stdout: response({data: Object.fromEntries([...query.matchAll(/(p\d+):repository/g)].map(match => [String(match[1]), {pullRequest: {...graphqlPull(), headRefOid}}] as const))})};
+  }});
+  const read = await client.batch([entry, {repo: 'other/repo', number: 7}, {repo: 'Owner/second', number: 7}]);
+  assert.deepEqual(read.map(result => result === null ? null : (result as {repo: string}).repo), ['owner/repo', null, 'Owner/second']);
+  await client.detail({repo: 'other/repo', number: 7});
+  assert.deepEqual(repos, ['owner/repo', 'other/repo', ...Array<string>(7).fill('other/repo')]);
+});
+void test("one owner's failed query fails its pull requests alone, and a STOP ends the whole read", async () => {
+  const client = (failure: string) => new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), runGh: async (_args, _options, repo) => {
+    if (repo?.startsWith('other/')) throw new Error(failure);
+    return {stdout: response({data: {p0: {pullRequest: graphqlPull()}}})};
+  }});
+  const entries = [{repo: 'other/repo', number: 7}, entry];
+  const [refused, read] = await client('token refused').batch(entries);
+  assert.ok(refused instanceof Error && read && !(read instanceof Error));
+  assert.equal(refused.message, 'token refused');
+  await assert.rejects(client('STOP: GitHub remaining 2000').batch(entries), /^Error: STOP: GitHub remaining/);
+});

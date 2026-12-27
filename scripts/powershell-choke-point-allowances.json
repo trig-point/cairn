@@ -148,6 +148,22 @@
       "arguments": "launch",
       "reason": "windowsSupervisorPorts: hands out a PowerShell value; a parameter reaches runJobScriptInvocation"
     },
+    "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runBotRoundSweepCommand: a parameter reaches sweepResult"
+    },
+    "packages/cli/src/bot-round-sweep/gh-access.ts#sweepGh": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sweepGh: a parameter reaches readGitHubTokenKind"
+    },
     "packages/cli/src/bot-round-sweep/store.ts#routeCall": {
       "value": [
         ""
@@ -1486,6 +1502,14 @@
       "arguments": "launch",
       "reason": "scheduledGitFetch: a parameter reaches loadSpawnRelayKey"
     },
+    "packages/connector/src/github-token-kind.ts#readGitHubTokenKind": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readGitHubTokenKind: a parameter reaches loadSpawnRelayKey"
+    },
     "packages/connector/src/launch-models.ts#AgentCliPresenceProbe": {
       "value": [
         ""
@@ -2714,9 +2738,6 @@
     "packages/cli/src/agent-report-command.ts#reportFromStdin": {
       "reason": "reportFromStdin starts PowerShell inside and hands callers data only"
     },
-    "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
-      "reason": "runBotRoundSweepCommand starts PowerShell inside and hands callers data only"
-    },
     "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
       "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
     },
@@ -2869,6 +2890,7 @@
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
+    "packages/connector/src/index.ts#readGitHubTokenKind": "packages/connector/src/github-token-kind.ts#readGitHubTokenKind",
     "packages/connector/src/index.ts#readPosixProcessStartedAtMs": "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs",
     "packages/connector/src/index.ts#readWindowsProcessStartedAtMs": "packages/connector/src/windows-process-end.ts#readWindowsProcessStartedAtMs",
     "packages/connector/src/index.ts#requestLocalReviewHistory": "packages/connector/src/local-review-history.ts#requestLocalReviewHistory",
@@ -2978,16 +3000,20 @@
       "reason": "runCliEntry in module scope"
     },
     "packages/cli/src/bot-round-sweep/command.ts": {
-      "count": 1,
-      "reason": "routeCall in sweepResult"
+      "count": 3,
+      "reason": "routeCall in sweepResult; sweepGh in sweepResult; sweepResult in runBotRoundSweepCommand"
+    },
+    "packages/cli/src/bot-round-sweep/gh-access.ts": {
+      "count": 3,
+      "reason": "holder in sweepGh; readGitHubTokenKind in holder; readGitHubTokenKind in sweepGh"
     },
     "packages/cli/src/bot-round-sweep/store.ts": {
       "count": 2,
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 39,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 40,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3437,6 +3463,10 @@
       "count": 1,
       "reason": "loadSpawnRelayKey in scheduledGitFetch"
     },
+    "packages/connector/src/github-token-kind.ts": {
+      "count": 1,
+      "reason": "loadSpawnRelayKey in readGitHubTokenKind"
+    },
     "packages/connector/src/launch-models.ts": {
       "count": 12,
       "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner; createAgentCliResolver in lookUp; probeAgentCliKindPresence in #probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
@@ -3658,8 +3688,8 @@
       "reason": "startWebhooks in startTrackedWork (2)"
     },
     "packages/sidecar/src/update-command.ts": {
-      "count": 2,
-      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands"
+      "count": 4,
+      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands (3)"
     },
     "packages/sidecar/src/webhooks.ts": {
       "count": 5,
