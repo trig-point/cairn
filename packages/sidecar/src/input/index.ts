@@ -16,6 +16,7 @@
  * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
  */
 import {
+  inputLineRows,
   checkEncodedPromptAttachments,
   errorSchema,
   inputAcceptedSchema,
@@ -50,7 +51,7 @@ import {
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readComposer } from "@cairn/connector";
+import { readInputLine, readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -167,6 +168,7 @@ export type InputAdmissionValidator = Readonly<{
 }>;
 
 export interface DaemonInputPort {
+  clearLineOffered?(nodeId: string): boolean;
   sendText(
     nodeId: string,
     paneId: string,
@@ -485,7 +487,10 @@ export interface SessionInputHandlerOptions {
   /** The same, for an agent addressed by its occurrence before it has a session. */
   readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
   readonly observer: PaneObserver;
-  /** The visible screen with its colours, read right before a write that is not the operator's; absent means no such check. */
+  /**
+   * The visible screen with its colours, read before a write that is not the operator's, and for the text in the
+   * input line when a menu refuses one that is; absent means neither look.
+   */
   readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
   readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined) => string | undefined;
   readonly deliveryTimeoutMs: number;
@@ -845,6 +850,13 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     : undefined;
 }
 
+/** Carries the rows of a refusal made for text in the input line back to the page that sent the message. */
+function withInputLine(error: ErrorMessage, failure: unknown): ErrorMessage {
+  return typeof failure === "object" && failure !== null && "inputLine" in failure && failure.inputLine !== undefined
+    ? { ...error, inputLine: failure.inputLine as NonNullable<ErrorMessage["inputLine"]> }
+    : error;
+}
+
 function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
   if (failure instanceof PromptAttachmentRefusal) {
     return createError(requestId, failure.routerCode, failure.message);
@@ -1139,6 +1151,18 @@ export class SessionInputHandler {
     } catch (failure: unknown) {
       return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
     }
+  }
+
+  /** The rows in a Claude agent's input line, on a machine whose Clear line can empty it; undefined without any. */
+  async #heldInputLine({ nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>): Promise<InputLineRows | undefined> {
+    const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
+    if (this.#readScreen === undefined || session === undefined || this.#port.clearLineOffered?.(nodeId) !== true) return undefined;
+    if (this.#occupantOf(nodeId, session.occurrenceId)?.agentKind !== "claude") return undefined;
+    // An unread screen leaves the menu refusal, which types nothing either.
+    const screen = await this.#readScreen(nodeId, session.paneId)
+      .catch((failure: unknown) => new Error(`Input line unread: ${describeFailure(failure)}`));
+    const line = typeof screen === "string" ? readInputLine(screen) : undefined;
+    return line?.state === "text" ? inputLineRows(line.rows) : undefined;
   }
 
   #occupantOf(nodeId: string, occurrenceId: string | undefined): LocatedOccurrence | undefined {
@@ -1717,11 +1741,11 @@ export class SessionInputHandler {
           keyBatches.length,
         );
       }
-      return createError(
+      return withInputLine(createError(
         message.requestId,
         routerCodeFromFailure(failure) ?? "internal",
         `Failed to deliver occurrence keys to pane ${paneId}: ${describeFailure(failure)}`,
-      );
+      ), failure);
     }
   }
 
@@ -2237,7 +2261,7 @@ export class SessionInputHandler {
         );
       } catch (failure: unknown) {
         if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
-        return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
+        return withInputLine(sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true), failure);
       }
       confirmWrite();
       const deliveredAt = this.#now();
@@ -2446,9 +2470,13 @@ export class SessionInputHandler {
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
       // Recent text can show a menu that the screen no longer does; waiting for the line would then never help.
-      if (await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
-      return { count: createError(message.requestId, "operator-session-required",
-        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
+      // Text in the line is checked before the menu: Claude's slash list shows both, and the operator can clear text.
+      const inputLine = origin === "operator" ? await this.#heldInputLine(message) : undefined;
+      if (inputLine === undefined && await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
+      const why = inputLine === undefined ? "a menu is open on screen" : "Input line has text";
+      return { count: Object.assign(createError(message.requestId, "operator-session-required",
+        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${why}`),
+        inputLine === undefined ? {} : { inputLine }) };
     }
     // An unread screen may hold a menu, and an ask's answer gets no later screen check.
     const agent = this.#occupantOf(message.nodeId, message.occurrenceId);
