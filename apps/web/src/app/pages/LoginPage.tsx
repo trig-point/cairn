@@ -33,15 +33,15 @@ function formatLoginProbeFailure(
     case "credential-refusal":
       return "That passphrase was not accepted.";
     case "version-mismatch":
-      return "This page and the Cairn service are different versions. Reload after the update finishes.";
+      return "This page and the Tidewaiter service are different versions. Reload after the update finishes.";
     case "transport-failed":
-      return "Cairn could not be reached. Check that it is running and try again.";
+      return "Tidewaiter could not be reached. Check that it is running and try again.";
     default:
       console.error("Login verification failed", {
         type: result.failure.type,
         reason: safeReason,
       });
-      return "Cairn could not check the passphrase.";
+      return "Tidewaiter could not check the passphrase.";
   }
 }
 
@@ -134,7 +134,7 @@ export function LoginPage({
         token: submission.token,
       });
     } catch {
-      setErrorMessage("This page is not configured with a Cairn address.");
+      setErrorMessage("This page is not configured with a Tidewaiter address.");
       setIsProbing(false);
       return;
     }
@@ -160,7 +160,7 @@ export function LoginPage({
         }
       })
       .catch(() => {
-        setErrorMessage("Cairn could not be reached. Check that it is running and try again.");
+        setErrorMessage("Tidewaiter could not be reached. Check that it is running and try again.");
       })
       .finally(() => {
         setIsProbing(false);
