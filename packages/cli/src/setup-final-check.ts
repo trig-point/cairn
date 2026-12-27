@@ -116,6 +116,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   try {
     report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine)),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
+    for (const notice of report.notices ?? []) options.print(notice);
     if (!report.ok) {
       failure = report.failure === undefined ? "Final check failed without a reason." : `${report.failure.machine} ${report.failure.kind} ${report.failure.stage}: ${report.failure.reason}`;
       options.print(failure);
