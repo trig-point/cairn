@@ -1938,7 +1938,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       });
       register(() => daemon.close());
       await daemon.ready();
-      const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential }] : [world.localRow];
+      const awayCredential = join(world.root, "relay-away.json");
+      await writeFile(awayCredential, JSON.stringify({ nodeId: "relay-away", secret: "relay-away-test-secret" }), { mode: 0o600 });
+      const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential },
+        { nodeId: "relay-away", credentialPath: awayCredential }] : [world.localRow];
       const base = world.configWith(rows);
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
@@ -2023,8 +2026,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
         });
+        const fleetLines = mode !== "remote" ? "" : `\nMachines: this agent runs on ${LOCAL_NODE_ID}. The others: ${REMOTE_NODE_ID}, ${sourceNode}, relay-away (offline). What you find here is true for ${LOCAL_NODE_ID} only.`
+          + "\nA count, audit, search or change about agents, settings, skills, rules, memories, hooks, logs or installed programs covers every machine, or your report's first lines name the machines left out. Work ordered for one named machine stays there.";
         assert.equal(daemon.requestsFor("agent.prompt").at(-1)?.params?.text,
-          `${launch.firstPrompt}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
+          `${launch.firstPrompt}${fleetLines}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
       }
     });
   });
