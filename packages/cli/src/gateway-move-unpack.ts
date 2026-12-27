@@ -128,7 +128,10 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   try {
     end = await readItem(read, signal, volume, async (bytes) => {
       // A program that ended early takes no more; its exit code says so below.
-      if (!input.destroyed && !input.write(bytes)) await Promise.race([once(input, "drain"), once(input, "close"), loading]);
+      if (input.destroyed || input.write(bytes)) return;
+      // The two that lose the race are taken off again, or every wait would leave listeners behind.
+      const waited = new AbortController();
+      await Promise.race([once(input, "drain", waited), once(input, "close", waited), loading]).finally(() => waited.abort());
     });
   } finally {
     // The program holds the volume until it ends, so it ends before anything is refused or removed.

@@ -273,3 +273,14 @@ void test("a stop ends the reading of a volume that never ends, and cleans up", 
   await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
   assert.deepEqual(left(), []);
 });
+
+void test("a slow program does not gather listeners while a large volume waits for it", async (t) => {
+  const { from, pack, unpack } = await machines(t);
+  from.volumes.get("claude-volume")!.content = "made up ".repeat(4 * 1024 ** 2);
+  const warnings: string[] = [];
+  const note = (warning: Error) => { warnings.push(warning.name); };
+  process.on("warning", note);
+  t.after(() => { process.off("warning", note); });
+  await unpack(await pack());
+  assert.deepEqual(warnings, []);
+});
