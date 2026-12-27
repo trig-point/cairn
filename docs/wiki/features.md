@@ -435,7 +435,9 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 **Settings** has these sections, in order:
 
-- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval.
+- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
+  a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
+  can't check who can change the setting, documents keep waiting and the section says why.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
