@@ -1,16 +1,16 @@
 # Cairn
 
-Install Cairn on one Mac and start or control coding agents from your phone browser. You can connect other computers and share the same knowledge corpus.
+Install Cairn on one Mac or Windows PC and start or control coding agents from your phone browser. You can connect other computers and share the same knowledge corpus.
 
 ## Install Cairn
 
 Start with the [install guide](docs/wiki/onboarding.md), or go straight to the page for your machine: [macOS](docs/wiki/install/macos.md) or [Windows](docs/wiki/install/windows.md). To have your own agent follow it with you, use [Install Cairn with an agent](docs/install-with-an-agent.md). [Day two](docs/wiki/install/day-two.md) covers upgrades, uninstall and revocation.
 
-You need a Cloudflare account with a domain. Install the coding agents you want to run. Cairn supports Claude Code, Codex, Gemini (`agy`) and Muse. The installer and local corpus don't need a GitHub account.
+You need a Cloudflare account with a domain. Install the coding agents you want to run. Cairn supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine. The installer and local corpus don't need a GitHub account.
 
 ## What runs where
 
-Your browser reaches the host through Cloudflare Access. The host stores the corpus in a local folder. If you add member machines, they read and write the corpus through their Cairn connection to the host. Keep the host awake when you want to connect.
+Your browser reaches the host through Cloudflare Access. The host stores the corpus in a local folder, and that is the only copy, so [back it up](docs/wiki/install/backup.md). If you add member machines, they read and write the corpus through their Cairn connection to the host. Keep the host awake when you want to connect.
 
 ```mermaid
 flowchart LR
@@ -26,6 +26,7 @@ flowchart LR
   hconn --> sidecar
   mconn -- "Cairn connection" --> sidecar
   hconn -- "Corpus reads and writes" --> corpus
+  sidecar -- "Web corpus reader" --> corpus
 ```
 
 The [architecture page](docs/wiki/architecture.md) goes further into the packages and protocols.
@@ -34,7 +35,7 @@ The [architecture page](docs/wiki/architecture.md) goes further into the package
 
 This is the official Cairn repository, trig-point/cairn.
 
-- The spec is in `openspec/changes/cross-machine-control-plane/`: proposal, design, capability specs and task graph.
+- The spec is in `openspec/changes/cross-machine-control-plane/`: proposal, design, capability specs and task graph. Where the corpus lives is set by `openspec/changes/host-local-corpus-and-split-setup/`, which wins where the two disagree.
 - Agent instructions are in `AGENTS.md`.
 - The [wiki](docs/wiki/README.md) explains what the web UI shows, starting with [questions the UI raises](docs/wiki/README.md#questions-the-ui-raises).
 
@@ -63,3 +64,6 @@ pnpm storybook                          # stories on http://localhost:6006
 
 `VITE_CAIRN_TOKEN` is read only by the dev server. A running fleet signs you in through Cloudflare Access.
 
+## License
+
+[AGPL-3.0-only](LICENSE).
