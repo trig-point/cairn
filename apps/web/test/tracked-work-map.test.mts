@@ -90,15 +90,15 @@ void test("the header names only the recorded parts of who added the project and
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const director = { kind: "director", name: "example-director" } as const;
   const shown = (record: Parameters<typeof recordText>[0]) =>
-    /<p class="tracked-work-project__meta">((?:Added by|Orchestrator set by)?[^<]*)<\/p>/u.exec(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })))?.[1];
+    [...renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })).matchAll(/<p class="tracked-work-project__meta">([^<]*)<\/p>/gu)].map((paragraph) => paragraph[1]);
   assert.equal(recordText({}), undefined);
   assert.doesNotMatch(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText({}) })), /Added by|Orchestrator set by|not recorded|<p class="tracked-work-project__meta"><\/p>/u);
   assert.deepEqual([
     shown({ addedBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
     shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }), shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }),
   ], [
-    "Added by: operator", "Orchestrator set by: director",
-    "Added by: initiative · Orchestrator set by: example-director", "Added by: example-director · Orchestrator set by: operator",
+    ["Added by: operator"], ["Orchestrator set by: director"],
+    ["Added by: initiative · Orchestrator set by: example-director"], ["Added by: example-director · Orchestrator set by: operator"],
   ]);
 });
 
