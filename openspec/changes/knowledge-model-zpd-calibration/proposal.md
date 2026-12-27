@@ -50,8 +50,8 @@ the same failures back in. Both are cited in `design.md`.
   vocabulary does not collapse back into a blanket downshift.
 - **A calibration-era flag** on early observations, so later consumers can exclude anchoring debt. A
   wrong prior is worse than `NO_DATA`.
-- **Reachable from any repo**, through the `cairn-aidb` MCP server, which is already installed at user
-  scope for exactly this reason.
+- **Reachable from any repo.** Where the `cairn-corpus` MCP server is registered, `knowledge_read`,
+  `knowledge_record` and `knowledge_name_topic` go through it.
 - **Adherence reported honestly.** The log gives a floor on demonstrated consultations and states that
   the denominator is unknown. It does not claim a missing entry proves a skipped lookup, because the
   same lapse skips both.
@@ -88,8 +88,8 @@ by an AI. Its spec is deleted so it cannot become active on archive; the text is
 ## Impact
 
 - New package `packages/knowledge-model`, following the `@cairn/fleet-settings` shape.
-- New tools on the `cairn-aidb` MCP server. That server is user-scope by deliberate convention; do not
-  add a project-scoped entry.
+- New tools on the Cairn MCP server, registered as `cairn-corpus`. The registration is user-scope by
+  deliberate convention; do not add a project-scoped entry.
 - The explain skill family gains a read step, gated on the artifact's audience.
 - The global agent rules gain the contract. **That file lives in the `trig-point/agent-config` repository**, so
   that task needs its own worktree and PR there.
