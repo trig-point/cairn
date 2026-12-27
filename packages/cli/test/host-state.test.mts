@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
+import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
-import { buildInstallConfig } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { WebSocket } from "ws";
 import { runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 
 const query = (path: string, sql: string) => {
   const database = new DatabaseSync(path);
@@ -31,6 +37,13 @@ const registry = (nodes: readonly string[], generation = 1, typedName?: string) 
   version: 1, generation, revokedHashes: [],
   admitted: nodes.map((nodeId) => ({ nodeId, secretHash: machineSecretHash(nodeId), credentialGeneration: 1, ...(typedName === undefined ? {} : { operatorMachineName: typedName }) })),
 });
+async function until(done: () => boolean): Promise<void> {
+  const end = Date.now() + BACKUP_TEST_HANG_CEILING_MILLISECONDS;
+  while (!done()) {
+    if (Date.now() > end) return;
+    await new Promise((resolve) => { setImmediate(resolve); });
+  }
+}
 /** Changes the tables too, so the store cannot stay. */
 const reshape = (path: string): void => { run(path, "ALTER TABLE kept ADD COLUMN added TEXT; UPDATE kept SET words = 'new'"); };
 
@@ -351,7 +364,8 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   // The plan is saved again after the first change and around the last one; elsewhere "after" is "before the next".
   for (const [when, after] of [...changes.map((when) => [when, false] as const), ...[1, whole.done() - 1, whole.done()].map((when) => [when, true] as const)]) {
     update();
-    await assert.rejects(restoreHostState(stopping(each, when, after).host, folder), /stopped|move each file back by hand/u);
+    assert.equal(await restoreHostState(stopping(each, when, after).host, folder), 1);
+    assert.deepEqual(lines, ["The restore stopped halfway, and Cairn's tasks are off: stopped", "Run the same restore again."]);
     lines.length = 0;
     assert.equal(await restoreHostState(saved, folder), 0, `${String(when)} ${String(after)}: ${lines.join("\n")}`);
     assert.deepEqual([lines, state()], [said, before], `stopped ${after ? "after" : "before"} change ${String(when)}`);
@@ -370,7 +384,7 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
     assert.equal(await saveHostState(saved, folder), 0);
     writeFileSync(live("config"), "new config");
     link.release = "cairn-new";
-    await assert.rejects(restoreHostState(stopping(each, 3, false).host, folder), /stopped|move each file back by hand/u);
+    assert.equal(await restoreHostState(stopping(each, 3, false).host, folder), 1);
     change(each);
     const files = () => readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).map((path) => [path, readFileSync(path, "hex")]);
     const before = [files(), Object.fromEntries(tasks), link.release];
@@ -382,13 +396,18 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
 }));
 
 cases.push(suite.test("a restore whose files are back only switches the tasks on, also while Cairn runs again", async (context) => {
-  const each = smallHost(context, ["tracked-work"]), { live, tasks, off, folder, host: saved } = each;
+  const each = smallHost(context, ["tracked-work"]), { live, tasks, off, link, lines, folder, host: saved } = each;
   assert.equal(await saveHostState(saved, folder), 0);
   writeFileSync(live("config"), "new config");
   const counted = stopping(each, Infinity, false);
   assert.equal(await restoreHostState(counted.host, folder), 0);
   writeFileSync(live("config"), "new config");
-  await assert.rejects(restoreHostState(stopping(each, counted.done(), false).host, folder), /stopped/u);
+  assert.equal(await restoreHostState(stopping(each, counted.done(), false).host, folder), 1);
+  link.release = "cairn-third";
+  assert.equal(await restoreHostState(saved, folder), 1);
+  assert.equal(lines.at(-1), "This restore stopped halfway, and the current release was changed since. Nothing was changed now.");
+  assert.deepEqual([...off], ["cairn.sidecar"]);
+  link.release = "cairn-old";
   const running = new DatabaseSync(live("tracked-work"));
   try {
     running.exec("BEGIN IMMEDIATE; UPDATE refresh_counter SET next = 7; COMMIT");
@@ -435,6 +454,69 @@ cases.push(suite.test("what a start writes by itself does not block the way back
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.deepEqual(query(live("lane-attempts"), "SELECT state FROM lane_attempts"), [{ state: lane("running", "start") }]);
   assert.equal(readFileSync(paths.fleetStatePath, "utf8"), registry(["host-a"], 9, "a typed name"), "a machine's typed name stays");
+}));
+
+/** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
+async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean): Promise<void> {
+  const machines = [["host-a", "a"], ["member", "b"]].map(([nodeId, letter]) => ({ nodeId: nodeId!, secret: letter!.repeat(43), credentialPath: join(root, `${nodeId!}.json`) }));
+  for (const { credentialPath, ...credential } of machines) writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });
+  const config = buildHostInstallConfig({ nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test", reviewResearchHostNodeId: "host-a",
+    environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  const fleet = config.sidecar.fleet!;
+  const sidecar = await composeSidecar(configSchema.parse({ ...config, sidecar: { ...config.sidecar, webBuildDirectory: undefined, port: 0, authToken: "a".repeat(43),
+    fleet: { ...fleet, machines: machines.map(({ nodeId, credentialPath }) => ({ nodeId, credentialPath })), statePath: paths.fleetStatePath, uplink: { ...fleet.uplink!, port: 0 } } } }), { stateEnvironment: { XDG_STATE_HOME: join(root, "state") } });
+  const machine = new WebSocket(`ws://127.0.0.1:${String(sidecar.connectorUplink!.address().port)}${CONNECTOR_UPLINK_PATH}`, [...machineSubprotocols(machines[1]!.secret)]);
+  try {
+    const send = (frame: object) => { machine.send(JSON.stringify(frame)); };
+    machine.on("message", (data: Buffer) => {
+      const frame = JSON.parse(data.toString("utf8")) as { type: string; fence?: number };
+      if (frame.type !== "connector.fence") return;
+      send({ type: "connector.fence.ack", fence: frame.fence, legId: "leg", daemonGeneration: 1 });
+      send({ type: "connector.feed", event: { event: "agent.list", agents } });
+    });
+    await once(machine, "open");
+    send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "a".repeat(40), daemonProtocolVersion: 20, build: "b".repeat(40), capabilities: [] });
+    send({ type: "connector.feed.status", status: "feed-available" });
+    await until(done);
+  } finally {
+    machine.terminate();
+    await sidecar.close();
+  }
+}
+
+cases.push(suite.test("a real start of the sidecar between the save and the way back does not block it", async (context) => {
+  const each = host(context), { live, lines, folder, host: saved } = each;
+  const asks = live("operator-asks"), at = "2026-12-27T08:00:00.000Z";
+  const bound = (id: string, name: string, terminal: string): RawAgentSnapshot => ({ terminal_id: terminal, agent_status: "working", agent: "claude", name, pane_id: `pane-${terminal}`, workspace_id: "workspace",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: id }, cairn_agent_id: id, cairn_agent_id_status: "bound" });
+  const [old, successor, running, stuck] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  // The host's own registry and tables first, as on a host that has run before.
+  rmSync(each.paths.fleetStatePath);
+  await runSidecar(each, [], () => true);
+  const add = (path: string, table: string, ...values: (string | number)[]): void => {
+    const database = new DatabaseSync(path);
+    try { database.prepare(`INSERT INTO ${table} VALUES (${values.map(() => "?").join(", ")})`).run(...values); } finally { database.close(); }
+  };
+  add(asks, "asks", stuck, -1, JSON.stringify({ id: stuck, machine: "member", owner: "sidecar", title: "stuck did not start", body: "Screen not read", startup: { nodeId: "member", agentId: "terminal-stuck", occurrenceId: "earlier" },
+    postHash: "a".repeat(64), crew: "crew", options: [], status: "open", createdAt: at, updatedAt: at, answer: null }));
+  add(asks, "rail_groups", 1, JSON.stringify([{ id: randomUUID(), name: "Group", expanded: true, memberIds: [old], remembered: [{ id: old, node: "member", name: "agent", replaced: [] }] }]));
+  add(asks, "update_runs", "member", "run", "terminal", JSON.stringify({ runId: "run", terminalId: "terminal", nodeId: "member", state: "running", close: "later", wantedBuild: "c".repeat(40) }));
+  add(live("lane-attempts"), "lane_attempts", "lane", JSON.stringify({ request: { requestId: "lane", nodeId: "member", name: "lane", kind: "claude" }, id: "lane", principal: "principal", digest: "digest", phase: "live",
+    binding: { paneId: "pane-lane", terminalId: "lane", workspaceId: "workspace" }, live: { occurrenceId: "earlier", sessionId: running, confirmed: true } }));
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  const record = (path: string, sql: string) => JSON.parse(String(Object.values(query(path, sql)[0]!)[0])) as { startup?: { occurrenceId: string }; reportedBuild?: string; live?: { occurrenceId: string } };
+  const written = () => [
+    record(asks, "SELECT record FROM asks").startup?.occurrenceId !== "earlier",
+    record(asks, "SELECT record FROM update_runs").reportedBuild !== undefined,
+    record(live("lane-attempts"), "SELECT state FROM lane_attempts").live?.occurrenceId !== "earlier",
+    String(query(asks, "SELECT record FROM rail_groups")[0]!.record).includes(`"memberIds":["${successor}"]`),
+  ];
+  await runSidecar(each, [bound(successor, "agent", "successor"), bound(running, "lane", "lane"),
+    { terminal_id: "terminal-stuck", agent_status: "idle", agent: "claude", name: "stuck", pane_id: "pane-stuck", workspace_id: "workspace", interactive_ready: false }], () => written().every(Boolean));
+  assert.deepEqual(written(), [true, true, true, true]);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(written(), [false, false, false, false]);
 }));
 
 cases.push(suite.test("an inbox entry that was only read or reminded of does not block the way back, an acknowledged one does", async (context) => {

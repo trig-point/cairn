@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
+import { LEAVE_OUT } from "./host-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
@@ -29,6 +30,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   board_orders: "The same write keeps the order of each project's ready tickets when it changes. A restore puts back the backup's orders, and the next pass adds the one in force.",
   board_recorded: "The same write keeps from when to when each project was looked at. A restore puts back the backup's times, and the next pass goes on from them or starts a new interval.",
   keel_notices: "Refresh records when each ticket was first seen outside its plan, and who was told of it, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
+  mirrors: "Each pass keeps here what it wrote to Linear (tracked-work-mirror.ts). A restore puts back the backup's rows, and the next pass reads Linear again and goes on.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
@@ -48,7 +50,9 @@ function trackedWorkExclusions(liveVersion: number): Readonly<Record<string, str
 }
 
 const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  "ask_runs.record": "The host writes how a run went. A new run is a new row, which is compared.",
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
+  "update_runs.record": "The host writes how a machine's update went and which build the machine reports. A new update is a new row, which is compared.",
 });
 
 const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
@@ -57,10 +61,10 @@ const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freez
   "entries.record.wakeProblem": "The host writes by itself why it could not wake the director (director-inbox-wake.ts).",
 });
 
-const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  "lane_attempts.state": "Each start writes the new connection into every running lane's row. A new lane is a new row, which is compared. A lane that ended meanwhile is found again by the next list of agents (reservations.ts, observe); only its closing time is lost.",
-  launches: "Each start marks the launches it finds, and the update's own check adds one. A new lane also has a row in lane_attempts.",
-});
+/** What a start and each list of agents write into a lane's row (reservations.ts). Every other field counts, a new one too. */
+const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
+  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced"]
+    .map((field) => [`lane_attempts.state.${field}`, "The next list of agents settles it again."])));
 
 const EXCLUSIONS: Readonly<Partial<Record<Store["name"], Readonly<Record<string, string>>>>> = {
   "operator-asks": OPERATOR_ASKS_EXCLUSIONS,
@@ -162,7 +166,7 @@ export function removeLeftover(path: string, output: Output): void {
 }
 
 /** Moves each live file aside, then the staged copy in unless the file goes; any failure puts every move back. Returns the originals to delete. */
-export async function swapStagedIn(stores: readonly Readonly<{ livePath: string; goes?: boolean }>[], renamer: Renamer): Promise<readonly string[]> {
+async function swapStagedIn(stores: readonly Store[], renamer: Renamer): Promise<readonly string[]> {
   const moves: { from: string; to: string }[] = [];
   const originals: string[] = [];
   const move = async (from: string, to: string): Promise<void> => { await renamer.renameTemporaryDocument(from, to); moves.push({ from, to }); };
@@ -173,7 +177,7 @@ export async function swapStagedIn(stores: readonly Readonly<{ livePath: string;
         await move(path, `${path}${ORIGINAL_SUFFIX}`);
         originals.push(`${path}${ORIGINAL_SUFFIX}`);
       }
-      if (store.goes !== true) await move(stagedPath(store), store.livePath);
+      await move(stagedPath(store), store.livePath);
     }
   } catch (error) {
     const stuck: string[] = [];
@@ -217,13 +221,13 @@ function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Re
   return changed === undefined;
 }
 
-function changedTable(database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined {
-  const live = tableDefinitions(database, "main");
-  const saved = tableDefinitions(database, "saved");
-  return [...new Set([...live.keys(), ...saved.keys()])].sort()
-    .find((table) => live.get(table) !== saved.get(table)
-      || (!Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions)));
+function changedDefinition(database: DatabaseSync): string | undefined {
+  const [live, saved] = [tableDefinitions(database, "main"), tableDefinitions(database, "saved")];
+  return [...new Set([...live.keys(), ...saved.keys()])].sort().find((table) => live.get(table) !== saved.get(table));
 }
+
+const changedTable = (database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined =>
+  [...tableDefinitions(database, "main").keys()].sort().find((table) => !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
 
 function migrateBackup(store: Store, savedPath: string, scratchState: string, backupVersion: number, liveVersion: number): void {
   switch (store.name) {
@@ -252,10 +256,14 @@ function oneLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replaceAll(/[\r\n]+/gu, " ");
 }
 
-function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>): string | undefined {
-  live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, "ro"));
+/** `leaveOut` changes both copies. */
+function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): string | undefined {
+  live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, leaveOut === undefined ? "ro" : "rw"));
   try {
     if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
+    const reformed = changedDefinition(live);
+    if (reformed !== undefined) return reformed;
+    leaveOut?.(live);
     return changedTable(live, exclusions);
   } finally { live.exec("DETACH DATABASE saved"); }
 }
@@ -282,7 +290,8 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
-    return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name]);
+    return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
+      store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : LEAVE_OUT[store.name]);
   } finally { live.close(); }
 }
 

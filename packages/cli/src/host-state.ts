@@ -11,7 +11,7 @@ import { existingDatabaseUri, nodeRevocationStateFilesystem } from "@cairn/sidec
 import { parse as parseToml } from "smol-toml";
 import { isHerdrService } from "./host-install-record.ts";
 import { sessionTable } from "./member-herdr-restore.ts";
-import { checkUnchanged, ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, swapStagedIn, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
+import { checkUnchanged, ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
 /** The parts of a host's state that are not files. */
@@ -456,11 +456,16 @@ async function savePlan(folder: string, plan: Plan): Promise<Plan> {
 }
 
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
-  const known = (files: readonly Omit<StateFile, "entry">[]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
+  const known = (files: Plan["back"]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
   const [back, extra] = [known(plan.back), known(plan.extra)];
   const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher" || entry.root === "commands";
-  const swap = (commands: boolean): Promise<unknown> => swapStagedIn([...back.filter((file) => isCommand(file) === commands).map(({ live }) => ({ livePath: live })),
-    ...extra.filter((file) => isCommand(file) === commands).map(({ live }) => ({ livePath: live, goes: true }))], renamer);
+  // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
+  const swap = async (commands: boolean): Promise<void> => {
+    for (const file of [...back, ...extra].filter((each) => isCommand(each) === commands)) {
+      for (const path of ["", ...SIDE_SUFFIXES].map((side) => file.live + side).filter((each) => existsSync(each))) await renamer.renameTemporaryDocument(path, path + ORIGINAL_SUFFIX);
+      if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
+    }
+  };
   for (const file of back) await stage(file, folder);
   await swap(false);
   for (const { live, saved } of plan.inPlace) {
@@ -495,28 +500,37 @@ export async function restoreHostState(host: Host, folder: string): Promise<numb
     rmSync(planPath);
     return 0;
   };
-  // Cairn may already run again, and what a person entered since then is not compared.
-  if (earlier?.step === "files") return finish(earlier);
+  const stops = async (work: () => Promise<number>): Promise<number> => {
+    try { return await work(); }
+    catch (error) {
+      output.warn(`The restore stopped halfway, and Cairn's tasks are off: ${error instanceof Error ? error.message : String(error)}`);
+      output.warn("Run the same restore again.");
+      return 1;
+    }
+  };
+  const blocked = (changed: string): number => {
+    output.warn(`This restore stopped halfway, and ${changed} was changed since. Nothing was changed now.`);
+    return 1;
+  };
+  if (earlier?.step === "files") {
+    // Cairn may run again already, and what a person entered since then is not compared.
+    const release = system?.readRelease();
+    return release !== undefined && set.release !== null && release !== set.release ? blocked("the current release") : stops(() => finish(earlier));
+  }
   return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
     if (earlier?.step === undefined) {
       const refused = changedSince(set, folder, output);
       if (refused !== 0) return refused;
     } else {
       const changed = changedSinceStop(set, earlier, folder, system);
-      if (changed !== undefined) {
-        output.warn(`This restore stopped halfway, and ${changed} was changed since. Nothing was changed now.`);
-        return 1;
-      }
+      if (changed !== undefined) return blocked(changed);
     }
     const plan = earlier?.step === undefined ? await savePlan(folder, await planRestore(set, folder, host, earlier)) : earlier;
-    try {
+    return stops(async () => {
       await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
       await savePlan(folder, { ...plan, step: "begun" });
       await putBack(set, plan, folder, host);
-      return await finish(await savePlan(folder, { ...plan, step: "files" }));
-    } catch (error) {
-      output.warn("The restore stopped halfway, and Cairn's tasks are off. Run the same restore again.");
-      throw error;
-    }
+      return finish(await savePlan(folder, { ...plan, step: "files" }));
+    });
   });
 }
