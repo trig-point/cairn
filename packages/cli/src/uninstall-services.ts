@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
-import { LAUNCH_DAEMONS_DIRECTORY, parseWindowsTaskName, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
+import { LAUNCH_DAEMONS_DIRECTORY, launchdStartMissing, parseWindowsTaskName, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
 import type { InstallRecord } from "./host-install-record.ts";
 import { SNAPSHOT_PRODUCER_LABEL, windowsLauncherPath, type UninstallService } from "./uninstall-legacy-corpus.ts";
 import type { RetainedOwnership } from "./uninstall-state.ts";
@@ -107,7 +107,8 @@ export async function serviceTargets(inputs: ServiceInputs, agents: string, laun
 
 export function ownedDefinitions(saved: InstallRecord["services"][string] | undefined, name: WindowsTaskName | undefined, actual: ServiceInspection): readonly ServiceDefinition[] | undefined {
   if (saved === undefined || saved.adopted || actual.status !== "present") return undefined;
-  return [saved.recorded, saved.pending].some((definitions) => definitions !== null && sameOwnedDefinitions(name, definitions, actual.definitions)) ? actual.definitions : undefined;
+  return [saved.recorded, saved.pending].some((definitions) => definitions !== null
+    && (sameOwnedDefinitions(name, definitions, actual.definitions) || launchdStartMissing(serviceName(saved.target), definitions, actual.definitions))) ? actual.definitions : undefined;
 }
 
 function uninstallTaskName(name: string, target: ServiceTarget): WindowsTaskName | undefined {

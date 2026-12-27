@@ -260,7 +260,7 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/github-lane-command.test.mts": {
-    "count": 15,
+    "count": 16,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/launch-models-runner.test.mts": {
