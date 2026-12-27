@@ -31,7 +31,7 @@ export interface RecentSend {
   sessionId: string;
   text: string;
   sentAt: string;
-  status: "sent" | "delivered" | "started" | "pending" | "seen" | "not-received" | "not-seen" | "unconfirmed" | "failed" | "unknown";
+  status: "sent" | "delivered" | "started" | "pending" | "seen" | "not-received" | "canceled" | "not-seen" | "unconfirmed" | "failed" | "unknown";
   inputLine?: InputLineRows;
   /** When the send became `seen`. */
   seenAt?: string;
@@ -507,6 +507,7 @@ const SEND_OUTCOME_LINES: Record<RecentSend["status"], string | null> = {
   started: null,
   seen: "Sent",
   "not-received": "Receipt not confirmed",
+  canceled: "Canceled",
   pending: "Send not started yet",
   "not-seen": "Send not seen in the pane",
   unconfirmed: "Send not confirmed",

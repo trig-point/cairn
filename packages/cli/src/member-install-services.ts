@@ -106,6 +106,8 @@ async function checkHerdrPlan(config: CairnConfig, context: ResolvedMemberContex
   }));
 }
 
+type AgentReadContext = Pick<ResolvedMemberContext, "platform" | "resolveCli">;
+
 /** The one reading of the connector an upgrade plans from: its inspection and each agent kind. */
 type ConnectorReading = Readonly<{ inspection: Exclude<ServiceInspection, { status: "unreadable" }>; connector?: ConnectorSnapshot }>;
 type MemberAgents = Readonly<{ snapshot?: ConnectorReading; discovered: readonly SetupAgent[] }>;
@@ -130,7 +132,7 @@ async function memberAgentKinds(context: ResolvedMemberContext, manager: Service
 }
 
 /** Undefined, with a problem, when the definition or any kind it lists cannot be read for certain. */
-async function readConnector(context: ResolvedMemberContext, manager: ServiceManager, target: ServiceSpec["target"],
+async function readConnector(context: AgentReadContext, manager: ServiceManager, target: ServiceSpec["target"],
   problems: string[]): Promise<ConnectorReading & Readonly<{ kinds: readonly ConnectorAgentKind[] }> | undefined> {
   const name = serviceName(target);
   const inspection = await manager.inspect(target);
@@ -155,6 +157,13 @@ async function readConnector(context: ResolvedMemberContext, manager: ServiceMan
 // Added after the digest, so keeping the prior definition never by itself forces a restart.
 function withConnectorSnapshot<Planned extends Readonly<{ spec: ServiceSpec }>>(planned: Planned, snapshot: ConnectorReading | undefined): Planned {
   return snapshot?.connector === undefined ? planned : { ...planned, spec: { ...planned.spec, connectorSnapshot: snapshot.connector } };
+}
+
+/** The connector spec with what its present definition runs, so a restart keeps the same claude and codex. */
+export async function keepingConnectorAgents<Planned extends Readonly<{ spec: ServiceSpec }>>(context: AgentReadContext, manager: ServiceManager,
+  planned: Planned, problems: string[]): Promise<Planned> {
+  if (context.platform !== "darwin") return planned;
+  return withConnectorSnapshot(planned, await readConnector(context, manager, planned.spec.target, problems));
 }
 
 // Pane PATHs are CAI-5407's; herdr keeps requiring only what the login shell finds.
