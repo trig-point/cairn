@@ -94,7 +94,7 @@ function PublishApprovalSettings({ control, waiting }: {
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
       {reading.kind === "ready" && reading.unproved !== undefined ? (
         <>
-          <p className="m-0 text-step--1 text-ink-2" role="status">Documents still wait: Cairn couldn't check who can change this setting.</p>
+          <p className="m-0 text-step--1 text-ink-2" role="status">Documents still wait: Cairn couldn't confirm this setting.</p>
           <ReasonDetails reason={reading.unproved} />
         </>
       ) : null}

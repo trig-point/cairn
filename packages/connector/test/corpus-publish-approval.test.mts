@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
-  bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
+  aidbUpdate, aidbWrite, bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
 } from "@cairn/corpus-core";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createWindowsConfigWriteOperations, quote, runScript, securePrivateDirectory } from "@cairn/host-service";
@@ -37,7 +37,8 @@ async function fixture(context: TestContext, privacy?: PublishPrivacy) {
   const state = await service.read(caller, admitted);
   assert.equal(state.outcome, "state");
   const request = { ...caller, saveId: randomUUID(), rootId: state.rootId, approvalRequired: false };
-  return { directory, root, options, service, request, path: join(directory, PUBLISH_POLICY_FILENAME) };
+  const environment = options.environment;
+  return { directory, root, environment, options, service, request, path: join(directory, PUBLISH_POLICY_FILENAME) };
 }
 
 void test("refuses a save bound to a different root", { skip: unsupported }, async (context) => {
@@ -239,6 +240,53 @@ void test("an unsafe policy folder refuses turning approval on and says why", as
   await assert.rejects(readFile(path), { code: "ENOENT" });
 });
 
+type SwitchFixture = Readonly<{
+  root: string; directory: string; environment: Readonly<{ AIDB_CORPUS_CONFIG: string }>; service: CanonicalCorpusApproval;
+  request: Parameters<CanonicalCorpusApproval["save"]>[0];
+}>;
+
+/** Saves the switch through the service, then writes as an agent does with the admission that follows. */
+async function assertSwitchGovernsWrites(context: TestContext, fixtureUnderTest: SwitchFixture, privacy?: PublishPrivacy) {
+  const { directory, environment, service, request } = fixtureUnderTest;
+  const root = await realpath(fixtureUnderTest.root);
+  const variables = { AIDB_CORPUS_CONFIG: environment.AIDB_CORPUS_CONFIG, CAIRN_CORPUS_WRITE_LOCK_DB: join(directory, "write-lock.db") };
+  for (const [name, value] of Object.entries(variables)) {
+    const prior = process.env[name];
+    process.env[name] = value;
+    context.after(() => {
+      if (prior === undefined) delete process.env[name];
+      else process.env[name] = prior;
+    });
+  }
+  const write = async (relativePath: string) => {
+    const admission = await readDirectPublishAdmission(root, privacy);
+    return await aidbWrite({ relativePath, content: "# Note\n\nfirst\n", source: "mcp:test", aidbRoot: root,
+      ...(admission === undefined ? {} : { directPublish: admission }) });
+  };
+
+  assert.equal((await service.save(request, admitted, admitted)).outcome, "state");
+  const written = await write("notes/direct.md");
+  assert.equal(written.publicationMode, "direct", written.topicWarning);
+  const admission = await readDirectPublishAdmission(root, privacy);
+  assert.ok(admission !== undefined);
+  const updated = await aidbUpdate({ relativePath: "notes/direct.md", mode: "replace", content: "# Note\n\nsecond\n", expectedSha256: written.contentSha256,
+    source: "mcp:test", aidbRoot: root, directPublish: admission });
+  assert.equal(updated.publicationMode, "direct");
+  assert.match(await readFile(join(root, "notes/direct.md"), "utf8"), /second/u);
+  await assert.rejects(readdir(join(root, "_inbox")), { code: "ENOENT" });
+
+  assert.equal((await service.save({ ...request, saveId: randomUUID(), approvalRequired: true }, admitted, admitted)).outcome, "state");
+  const staged = await write("notes/waits.md");
+  assert.equal(staged.publicationMode, "review");
+  assert.match(staged.stagedRelativePath, /^_inbox\//u);
+  await readFile(join(root, staged.stagedRelativePath), "utf8");
+  await assert.rejects(readFile(join(root, "notes/waits.md")), { code: "ENOENT" });
+}
+
+void test("the saved switch decides whether an agent's write goes live", { skip: unsupported }, async (context) => {
+  await assertSwitchGovernsWrites(context, await fixture(context));
+});
+
 const windowsOnly = process.platform !== "win32";
 // No clock in a test: the rights check gets a signal that never fires.
 const unhurried = () => windowsPublishPrivacy(() => new AbortController().signal);
@@ -317,6 +365,10 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
       else process.env.AIDB_CORPUS_CONFIG = prior;
     });
     assert.equal((await readDirectPublishAdmission(root, unhurried()))?.root, root);
+  });
+
+  await suite.test("on Windows the saved switch decides whether an agent's write goes live", async (context) => {
+    await assertSwitchGovernsWrites(context, await windowsFixture(context), unhurried());
   });
 
   await suite.test("a Windows policy another account can change is replaced by turning approval on", async (context) => {

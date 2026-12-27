@@ -8,6 +8,14 @@ export function emptyInboxText(reading: PublishApprovalReading): string {
     : "Nothing waits. Agent documents are published at once.";
 }
 
+/** Which listing state Settings speaks for: none until the machines are known, "unsent" where none can be asked. */
+export function waitingListing(known: boolean, nodeId: string | undefined, sent: boolean | undefined,
+  listing: CorpusInboxListingState["kind"]): CorpusInboxListingState["kind"] | "unsent" {
+  if (!known) return "idle";
+  if (nodeId === undefined || sent === false) return "unsent";
+  return sent === undefined ? "idle" : listing;
+}
+
 /** What Settings says about documents still waiting; an unread listing never counts as none. */
 export function waitingDocumentsText(listing: CorpusInboxListingState["kind"] | "unsent", count: number): string | undefined {
   if (listing === "listed") {

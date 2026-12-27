@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyInboxText, waitingDocumentsText } from "../src/features/corpus/approval-texts.ts";
+import { emptyInboxText, waitingDocumentsText, waitingListing } from "../src/features/corpus/approval-texts.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 
 import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
@@ -1788,6 +1788,13 @@ void test("Settings counts every waiting document and never reads an unread inbo
   assert.equal(waitingDocumentsText("listed", 3), "3 documents still wait in the inbox");
   assert.equal(waitingDocumentsText("pending", 0), undefined);
   for (const unread of ["refused", "unknown", "unsent"] as const) assert.equal(waitingDocumentsText(unread, 0), "Could not list the inbox");
+});
+
+void test("Settings says nothing about the inbox until the machines are known", () => {
+  assert.equal(waitingDocumentsText(waitingListing(false, undefined, undefined, "idle"), 0), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, undefined, undefined, "idle"), 0), "Could not list the inbox");
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", undefined, "refused"), 0), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", true, "listed"), 2), "2 documents still wait in the inbox");
 });
 
 void test("the empty inbox says where agent documents go only when the setting is known", () => {
