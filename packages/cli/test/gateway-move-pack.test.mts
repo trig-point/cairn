@@ -7,7 +7,7 @@ import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
-import { packGateway, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
+import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source.ts";
 import { removeUnpacked, unpackGateway, type UnpackGatewayInputs, type UnpackedGateway } from "../src/gateway-move-unpack.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
@@ -20,11 +20,13 @@ const STORE = JSON.stringify({ version: "1.0.0", revisions: ["r1"] });
 /** Volumes are one string each, which is also what `tar` reads and writes. */
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
-  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0, unread: "", stores: [] as string[], damaged: [] as string[], started: () => {} };
+  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0, unread: "", stores: [] as string[], damaged: [] as string[], started: () => {}, tarFails: "" as "" | "pack" | "load", helperStays: false, listedExtra: "" };
+  const asked: string[] = [];
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
   const adapter: ModelGatewayDockerAdapter = {
     run: async (args) => {
       const line = args.join(" "), last = args.at(-1)!;
+      asked.push(line);
       const answer = (stdout = "", exitCode = 0, stderr = "") => ({ exitCode, stdout, stderr });
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
@@ -44,7 +46,8 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       // Docker keeps a volume that a running container holds.
       if (line.startsWith("volume rm") && state.loading > 0) return answer("", 1, "volume is in use");
       if (line.startsWith("volume rm")) { volumes.delete(last); return answer(); }
-      if (line.includes("--entrypoint sh")) return answer(`regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
+      if (args[0] === "rm" && state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
+      if (line.includes("--entrypoint sh")) return answer(`${state.listedExtra}regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
       if (line.includes("alembic_version")) return answer(STORE);
       if (line.includes("get_heads")) return answer(state.image);
@@ -54,6 +57,15 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       const output = new PassThrough();
       const volume = volumes.get(volumeOf(args))!;
       const done = { exitCode: 0, stdout: "" };
+      if (input === undefined && state.tarFails === "pack") {
+        setImmediate(() => output.destroy(new Error("Docker exited with code 2: tar: made-up@example.com: Cannot open")));
+        return { output, result: Promise.resolve({ exitCode: 2, stdout: "" }) };
+      }
+      if (input !== undefined && state.tarFails === "load") {
+        input.resume();
+        output.end();
+        return { output, result: Promise.resolve({ exitCode: 2, stdout: "" }) };
+      }
       if (input === undefined) {
         output.end(volume.content);
         return { output, result: Promise.resolve(done) };
@@ -65,7 +77,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, volumes, state };
+  return { adapter, volumes, state, asked };
 }
 
 const container = (kind: "claude" | "codex"): GatewayMoveContainer => ({
@@ -100,6 +112,9 @@ async function machines(t: TestContext) {
   const arrived = async () => (await Promise.all(gatewayMoveFiles(next).map((file) => stat(file.path).then(() => file.name, () => undefined)))).filter(Boolean);
   return { directory, old, next, from, to, pack, unpack, saved, left, arrived };
 }
+/** What an earlier move saved, for the files and volumes it left. */
+const leftBy = async (volumes: readonly string[], files: readonly string[] = []): Promise<UnpackedGateway> => ({ volumes: volumes.map((name) => ({ name, containerId: "" })),
+  files: await Promise.all(files.map(async (path) => ({ path, sha256: sha256(await readFile(path)) }))) });
 const bytes = async (stream: Promise<Readable>) => await buffer(await stream);
 const stream = (data: Buffer) => Readable.from([data], { objectMode: false });
 
@@ -189,7 +204,7 @@ void test("a damaged stream is refused and leaves nothing", async (t) => {
     ["a changed byte that no file list shows", changedAt("unlisted"), /codex-volume did not arrive as it was/u],
     ["a changed byte in a file beside the volumes", changedAt("made-up keys"), /keys\.json did not arrive as it was/u],
     ["a cut stream", whole.subarray(0, whole.length - 40), /cut off or damaged/u],
-    ["no end mark", whole.subarray(0, whole.length - 5), /cut off or damaged/u],
+    ["no end mark", whole.subarray(0, whole.length - 69), /cut off or damaged/u],
   ] as const) {
     await t.test(name, async () => {
       await assert.rejects(unpack(stream(data)), message);
@@ -204,7 +219,7 @@ void test("unpacking never writes over something", async (t) => {
   const file = gatewayMoveFiles(next)[0]!.path;
   await t.test("a volume that is not this move's, also when named", async () => {
     to.volumes.set("codex-volume", { content: "theirs", label: "" });
-    await assert.rejects(unpack(stream(whole), { leftovers: ["codex-volume"] }), /codex-volume is already there/u);
+    await assert.rejects(unpack(stream(whole), { leftovers: await leftBy(["codex-volume"]) }), /codex-volume is already there/u);
     assert.deepEqual([left(), to.volumes.get("codex-volume")!.content], [["codex-volume"], "theirs"]);
   });
   await t.test("a leftover nobody named", async () => {
@@ -213,12 +228,12 @@ void test("unpacking never writes over something", async (t) => {
   });
   await t.test("a file nobody named", async () => {
     await put(file, "theirs");
-    await assert.rejects(unpack(stream(whole), { leftovers: ["codex-volume"] }), /is already there/u);
+    await assert.rejects(unpack(stream(whole), { leftovers: await leftBy(["codex-volume"]) }), /is already there/u);
     assert.equal(await readFile(file, "utf8"), "theirs");
     assert.equal(to.volumes.get("codex-volume")!.content, "earlier");
   });
   await t.test("named leftovers are replaced", async () => {
-    await unpack(stream(whole), { leftovers: ["codex-volume", file] });
+    await unpack(stream(whole), { leftovers: await leftBy(["codex-volume"], [file]) });
     assert.deepEqual([to.volumes.get("codex-volume")!.content, await readFile(file, "utf8")], ["codex data~unlisted", "made-up keys"]);
   });
 });
@@ -293,7 +308,7 @@ void test("a file the old side does not have is not left on the new machine", as
   await put(stale, "old keys");
   await assert.rejects(unpack(stream(whole)), /keys\.json is already there/u);
   assert.deepEqual([left(), await readFile(stale, "utf8"), to.volumes.size], [[], "old keys", 0]);
-  await unpack(stream(whole), { leftovers: [stale] });
+  await unpack(stream(whole), { leftovers: await leftBy([], [stale]) });
   await assert.rejects(stat(stale), { code: "ENOENT" });
 });
 
@@ -304,4 +319,88 @@ void test("an existing key folder is made private again", { skip: process.platfo
   await chmod(folder, 0o755);
   await unpack(await pack());
   assert.equal((await stat(folder)).mode & 0o777, 0o700);
+});
+
+void test("a file is removed or replaced only while it holds what the move wrote", async (t) => {
+  const { to, next, pack, unpack, saved } = await machines(t);
+  const whole = await bytes(pack());
+  await unpack(stream(whole));
+  const file = gatewayMoveFiles(next)[0]!.path;
+  await writeFile(file, "the connector's own keys");
+  assert.deepEqual((await removeUnpacked(to.adapter, saved[0]!)).map((refusal) => refusal.message), [`Not removed, changed since: ${file}.`]);
+  await assert.rejects(unpack(stream(whole), { leftovers: saved[0]! }), /keys\.json is already there/u);
+  assert.equal(await readFile(file, "utf8"), "the connector's own keys");
+});
+
+void test("a tar that fails while packing names the volume and its exit code, and no file", async (t) => {
+  const { from, pack } = await machines(t);
+  from.state.tarFails = "pack";
+  await assert.rejects(bytes(pack()), { message: "Volume claude-volume could not be packed (exit code 2)." });
+});
+
+void test("a changed list of packed values is refused", async (t) => {
+  const { pack, unpack, left, arrived } = await machines(t);
+  const changed = await bytes(pack());
+  changed[changed.indexOf("made-up certificate")]! ^= 1;
+  await assert.rejects(unpack(stream(changed)), /The list of the packed data did not arrive/u);
+  assert.deepEqual([left(), await arrived()], [[], []]);
+});
+
+void test("a list that differs after unpacking is refused", async (t) => {
+  const { to, pack, unpack, left } = await machines(t);
+  to.state.listedExtra = "symbolic link|777|0:0|./extra\n";
+  Object.assign(to.adapter, { run: ((run) => async (args: readonly string[]) => args.includes("chown") ? { exitCode: 0, stdout: "" } : run(args))(to.adapter.run) });
+  await assert.rejects(unpack(await pack()), /A file in volume claude-volume did not arrive/u);
+  assert.deepEqual(left(), []);
+});
+
+void test("a loading program that fails is removed, and named when it stays", async (t) => {
+  const { to, pack, unpack } = await machines(t);
+  to.state.tarFails = "load";
+  to.state.helperStays = true;
+  await assert.rejects(unpack(await pack()), /Volume claude-volume did not arrive.*Could not remove container cairn-move-load-/u);
+  assert.equal(to.asked.filter((line) => line.startsWith("rm --force cairn-move-load-")).length, 1);
+});
+
+void test("a stop removes the volumes although ordinary Docker calls are stopped", async (t) => {
+  const { to, pack, unpack, left } = await machines(t);
+  const stopped = new AbortController();
+  const run = to.adapter.run;
+  Object.assign(to.adapter, { runCleanup: run, run: (args: readonly string[]) => {
+    if (stopped.signal.aborted) return Promise.reject(new Error("Stopped."));
+    if (args.some((argument) => argument.includes("quick_check"))) stopped.abort();
+    return run(args);
+  } });
+  await assert.rejects(unpack(await pack(), { signal: stopped.signal }), /Unpacking was stopped/u);
+  assert.deepEqual(left(), []);
+});
+
+void test("a file that changes while it is packed refuses the pack", async (t) => {
+  const { from, old, pack, unpack } = await machines(t);
+  const run = from.adapter.stream!;
+  const adapter = { ...from.adapter, stream: async (...inputs: Parameters<typeof run>) => { await writeFile(gatewayMoveFiles(old)[0]!.path, "newer keys"); return run(...inputs); } };
+  await assert.rejects(unpack(await pack({ run: { adapter } as PackGatewayInputs["run"] })), /cut off or damaged/u);
+});
+
+void test("a stop during the last write is not answered as done", async (t) => {
+  const { pack, unpack, left, arrived } = await machines(t);
+  const whole = await bytes(pack());
+  const stopped = new AbortController();
+  // The end mark is asked for only after the last file is written.
+  const input = { destroy: () => {}, async *[Symbol.asyncIterator]() {
+    yield whole.subarray(0, whole.length - 69);
+    stopped.abort();
+    yield whole.subarray(whole.length - 69);
+  } } as unknown as Readable;
+  await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
+  assert.deepEqual([left(), await arrived()], [[], []]);
+});
+
+void test("on Windows the private folder is left for the securing call to make", async (t) => {
+  const { pack, unpack, next } = await machines(t);
+  const made: boolean[] = [];
+  const folder = dirname(gatewayMoveFiles(next)[0]!.path);
+  const secure = async () => { made.push(await stat(folder).then(() => true, () => false)); throw new Error("secured"); };
+  await assert.rejects(unpack(await pack(), { platform: "win32", securePrivateDirectory: secure }), /secured/u);
+  assert.deepEqual(made, [false]);
 });

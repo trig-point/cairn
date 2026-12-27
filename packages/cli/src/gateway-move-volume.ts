@@ -1,5 +1,7 @@
 /** What runs in a throwaway container of a gateway's own image to read a volume. Nothing here writes into one. */
+import { randomUUID } from "node:crypto";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { GATEWAY_STORES } from "./gateway-move-items.ts";
 import { PackProblem } from "./gateway-move-stream.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -21,17 +23,31 @@ find . -type s -exec sh -c 'for socket; do printf "socket|%s\\n" "$socket"; done
 
 const CANNOT_CARRY = /^(?:block|character) special file\|/u;
 
-export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal): Promise<string> {
-  const result = await adapter.run(argumentsList, "capture", signal);
-  signal.throwIfAborted();
-  // Docker's own words can hold file names, and a file can be named after an account.
-  if (result.exitCode !== 0) throw new PackProblem(problem);
-  return result.stdout;
+/** A failure with what could not be removed after it, so that the caller can name it. */
+export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[]) =>
+  new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "));
+
+/** A helper that did not end well is removed by name: a stop ends the Docker client and can leave the container. */
+export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal,
+  stays: GatewayMoveRefusal[] = []): Promise<string> {
+  const [verb, ...rest] = argumentsList;
+  const name = verb === "run" ? `cairn-move-helper-${randomUUID()}` : undefined;
+  let exitCode: number | undefined;
+  try {
+    const result = await adapter.run(name === undefined ? argumentsList : [verb!, "--name", name, ...rest], "capture", signal);
+    exitCode = result.exitCode;
+    signal.throwIfAborted();
+    // Docker's own words can hold file names, and a file can be named after an account.
+    if (exitCode === 0) return result.stdout;
+  } finally {
+    if (name !== undefined && (exitCode !== 0 || signal.aborted)) await removeThrowaway(adapter, ["rm", "--force", name], `container ${name}`, stays);
+  }
+  throw withStays(problem, stays);
 }
 
-export async function listVolume(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal):
+export async function listVolume(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal, stays?: GatewayMoveRefusal[]):
   Promise<Readonly<{ files: readonly string[]; sockets: readonly string[] }>> {
-  const output = await helperOutput(adapter, [...helperArguments(image, volume, "sh", true), "-c", LIST_SCRIPT], `Volume ${volume} could not be read.`, signal);
+  const output = await helperOutput(adapter, [...helperArguments(image, volume, "sh", true), "-c", LIST_SCRIPT], `Volume ${volume} could not be read.`, signal, stays);
   const lines = output.split("\n").filter((line) => line !== "").sort();
   if (lines.some((line) => CANNOT_CARRY.test(line))) throw new PackProblem(`Volume ${volume} holds a device file, which cannot move.`);
   const socket = "socket|";
@@ -79,11 +95,11 @@ for (const name of process.argv.slice(1)) {
 }
 `;
 
-export async function checkStores(adapter: ModelGatewayDockerAdapter, kind: ModelBalancerId, image: string, volume: string, signal: AbortSignal): Promise<void> {
+export async function checkStores(adapter: ModelGatewayDockerAdapter, kind: ModelBalancerId, image: string, volume: string, signal: AbortSignal, stays?: GatewayMoveRefusal[]): Promise<void> {
   const stores = GATEWAY_STORES[kind];
   if (stores.length === 0) return;
   const [entrypoint, ...script] = kind === "claude" ? ["node", "-e", NODE_STORES] : ["python3", "-c", PYTHON_STORES];
-  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint!, true), ...script, ...stores], `A store in volume ${volume} is damaged.`, signal);
+  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint!, true), ...script, ...stores], `A store in volume ${volume} is damaged.`, signal, stays);
 }
 
 export type CodexStore = Readonly<{ version: string; revisions: readonly string[] }>;

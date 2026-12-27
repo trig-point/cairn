@@ -11,9 +11,10 @@ import { readStillStopped, type HeldGateway } from "./model-gateway-move-stop.ts
 import type { StopRun } from "./model-gateway-stop.ts";
 
 export type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
+export type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
 export type PackedManifest = Readonly<{
   volumes: readonly PackedVolume[];
-  files: readonly GatewayMoveFileName[];
+  files: readonly PackedFile[];
   values: GatewayMoveValues;
   codex?: CodexStore;
 }>;
@@ -48,16 +49,19 @@ async function readFiles(inputs: PackGatewayInputs): Promise<readonly Readonly<{
   for (const { name, path, required } of gatewayMoveSourceFiles(inputs, inputs.connector)) {
     try { found.push({ name, bytes: await readFile(path) }); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new PackProblem(`${path} cannot be read.`);
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT") throw new PackProblem(`${path} cannot be read.`, { cause: code });
       if (required) throw new PackProblem(`Your config names ${path}, which is not there.`);
     }
   }
   return found;
 }
 
+const fileSums = (files: Awaited<ReturnType<typeof readFiles>>): readonly PackedFile[] => files.map(({ name, bytes }) => ({ name, sha256: sha256(bytes) }));
+
 async function readValues({ containers, connector, claudeCaPath }: PackGatewayInputs): Promise<GatewayMoveValues> {
   const claude = containers.some((container) => container.kind === "claude");
-  const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch(() => { throw new PackProblem("TeamClaude's exported certificate is missing."); }) : undefined;
+  const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch((error: NodeJS.ErrnoException) => { throw new PackProblem("TeamClaude's exported certificate is missing.", { cause: error.code }); }) : undefined;
   const port = connector?.modelGateway?.mode === "gateway" ? connector.modelGateway.codex?.port : undefined;
   const image = connector?.codexGatewayImage;
   return { codexReader: port !== undefined && connector?.providerUsage?.codex?.port === port,
@@ -80,7 +84,7 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
   }
   const codex = containers.find((container) => container.kind === "codex");
   const manifest: PackedManifest = {
-    volumes: containers.map(({ kind, plan }) => ({ name: plan.volume, kind })), files: files.map((file) => file.name), values,
+    volumes: containers.map(({ kind, plan }) => ({ name: plan.volume, kind })), files: fileSums(files), values,
     ...codex === undefined ? {} : { codex: await readCodexStore(adapter, codex.imageId, codex.plan.volume, signal) },
   };
   return Readable.from(packed(inputs, manifest, files), { objectMode: false });
@@ -88,7 +92,8 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
 
 async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, files: Awaited<ReturnType<typeof readFiles>>): AsyncGenerator<Buffer> {
   const { run: { adapter }, containers, signal, progress = () => undefined } = inputs;
-  yield* jsonFrame(FRAME.manifest, manifest);
+  const listed = Buffer.from(JSON.stringify(manifest));
+  yield* frame(FRAME.manifest, listed);
   for (const { kind, imageId, plan } of containers) {
     progress(`Packing ${plan.volume}`);
     const list = await listVolume(adapter, imageId, plan.volume, signal);
@@ -97,13 +102,18 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
     yield* jsonFrame(FRAME.item, { volume: plan.volume });
     const { output, result } = await adapter.stream!([...helperArguments(imageId, plan.volume, "tar", true), "-C", "/v", "--numeric-owner", "-cf", "-", "."], undefined, signal);
     const hash = createHash("sha256");
+    let cutBy: string | undefined;
     try {
       for await (const chunk of output) {
         hash.update(chunk as Buffer);
         yield* dataFrames(chunk as Buffer);
       }
+    } catch (error) {
+      // tar's words can hold file names made of accounts, so only the kind of error goes along.
+      cutBy = (error as Error).name;
     } finally { output.destroy(); }
-    if ((await result).exitCode !== 0) throw new PackProblem(`Volume ${plan.volume} could not be packed.`);
+    const { exitCode } = await result;
+    if (cutBy !== undefined || exitCode !== 0) throw new PackProblem(`Volume ${plan.volume} could not be packed (exit code ${exitCode}).`, { cause: cutBy });
     yield* jsonFrame(FRAME.itemEnd, { sha256: hash.digest("hex"), files: list.files });
   }
   for (const { name, bytes } of files) {
@@ -111,7 +121,8 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
     yield* dataFrames(bytes);
     yield* jsonFrame(FRAME.itemEnd, { sha256: sha256(bytes) });
   }
-  // A gateway that ran in between may have changed what was already sent.
+  // A gateway that ran in between may have changed what was already sent, and so may the connector a file.
   await needStopped(inputs);
-  yield* frame(FRAME.end, Buffer.alloc(0));
+  if (JSON.stringify(fileSums(await readFiles(inputs))) !== JSON.stringify(manifest.files)) throw new PackProblem("A gateway file changed while it was packed.");
+  yield* frame(FRAME.end, Buffer.from(sha256(listed)));
 }

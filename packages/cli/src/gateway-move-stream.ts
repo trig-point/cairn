@@ -23,7 +23,7 @@ export function* dataFrames(bytes: Buffer): Generator<Buffer> {
 }
 
 export class PackProblem extends Error {}
-const cut = () => new PackProblem("The packed data is cut off or damaged.");
+const cut = (cause?: string) => new PackProblem("The packed data is cut off or damaged.", { cause });
 
 /** Reads one frame at a time, so no more than a frame is held. */
 export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Frame> {
@@ -33,7 +33,7 @@ export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Fram
     const parts = [held];
     let size = held.length;
     while (size < length) {
-      const next = await chunks.next().catch(() => { throw cut(); });
+      const next = await chunks.next().catch((error: Error) => { throw cut(error.name); });
       if (next.done) throw cut();
       parts.push(next.value);
       size += next.value.length;
@@ -52,5 +52,6 @@ export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Fram
 
 export function parseFrame<Value>({ bytes }: Frame): Value {
   try { return JSON.parse(bytes.toString("utf8")) as Value; }
-  catch { throw cut(); }
+  // The parser's words quote the frame, which can hold a sign-in, so only the kind of error goes along.
+  catch (error) { throw cut((error as Error).name); }
 }
