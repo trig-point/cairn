@@ -1398,6 +1398,14 @@
       "arguments": "launch",
       "reason": "PublicationJobReader: hands out a PowerShell value; a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/corpus/windows-publish-privacy.ts#windowsPublishPrivacy": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "windowsPublishPrivacy: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/github-lane-command.ts#runGitHubCli": {
       "value": [
         ""
@@ -2674,6 +2682,9 @@
     "packages/connector/src/actions/terminal-run.ts#terminalRunShellOf": {
       "reason": "terminalRunShellOf starts PowerShell inside and hands callers data only"
     },
+    "packages/connector/src/corpus/publish-approval.ts#CanonicalCorpusApproval": {
+      "reason": "CanonicalCorpusApproval starts PowerShell inside and hands callers data only"
+    },
     "packages/connector/src/gemini-acp-folder.ts#prepareGeminiAcpFolder": {
       "reason": "prepareGeminiAcpFolder starts PowerShell inside and hands callers data only"
     },
@@ -3291,6 +3302,14 @@
       "count": 5,
       "reason": "inspectNativeFile in #readPrivateFileOnce; inspectNativeFile in #requireNativeIdentity; inspectNativeFile in #requirePrivateDirectory; inspectNativeFile in #verifyFilePath; inspectNativeFile in constructor"
     },
+    "packages/connector/src/corpus/publish-approval.ts": {
+      "count": 1,
+      "reason": "createWindowsConfigWriteOperations in #windowsWrites"
+    },
+    "packages/connector/src/corpus/windows-publish-privacy.ts": {
+      "count": 1,
+      "reason": "inspectNativeFiles in assertApprovalOff"
+    },
     "packages/connector/src/gemini-acp-folder.ts": {
       "count": 1,
       "reason": "powershellPrivacy in prepareGeminiAcpFolder"
@@ -3476,8 +3495,8 @@
       "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
     },
     "packages/mcp/src/server.ts": {
-      "count": 1,
-      "reason": "registerDirectorTools in module scope"
+      "count": 2,
+      "reason": "registerDirectorTools in module scope; windowsPublishPrivacy in admitDirectPublish"
     },
     "packages/model-relay/src/bin.ts": {
       "count": 1,
