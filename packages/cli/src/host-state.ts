@@ -39,6 +39,8 @@ const RESTORE_CHANGED_EXIT_CODE = 2;
 export const HERDR_WENT_BACK = "Herdr's task went back. Restart it.";
 const VARIABLES = [HERDR_SOCKET_VARIABLE, HERDR_CONFIG_VARIABLE] as const;
 const SQLITE_BUSY = 5;
+/** The lock file of a key folder. */
+const FOLDER_LOCK = /^write\.sqlite(?:-wal|-shm|-journal)?$/u;
 
 /** The files on the list that exist now. */
 export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
@@ -47,7 +49,7 @@ export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): State
     if (root === undefined) return [];
     const path = entry.root === "fleet" ? root + entry.path : join(root, entry.path);
     if (entry.kind === "folder") {
-      return !existsSync(path) ? [] : readdirSync(path, { recursive: true, withFileTypes: true }).filter((file) => file.isFile())
+      return !existsSync(path) ? [] : readdirSync(path, { recursive: true, withFileTypes: true }).filter((file) => file.isFile() && !FOLDER_LOCK.test(file.name))
         .map((file) => join(file.parentPath, file.name)).map((live) => ({ entry, live, saved: join(entry.name, relative(path, live)) }));
     }
     if (!path.includes("*")) return existsSync(path) ? [{ entry, live: path, saved: entry.name }] : [];
@@ -132,14 +134,26 @@ function readSet(folder: string): SavedSet | undefined {
 }
 
 /** Who may connect. A machine reports its own name by itself, so names do not count. */
-function registeredMachines(path: string): string {
-  if (!existsSync(path)) return "";
-  const { admitted, revokedHashes } = JSON.parse(readFileSync(path, "utf8")) as { admitted: { nodeId: string; secretHash: string }[]; revokedHashes: string[] };
-  return JSON.stringify([admitted.map(({ nodeId, secretHash }) => [nodeId, secretHash]).sort(), [...revokedHashes].sort()]);
+function registeredMachines(bytes: Buffer): string | undefined {
+  try {
+    const { admitted, revokedHashes } = JSON.parse(bytes.toString("utf8")) as { admitted: { nodeId: string; secretHash: string }[]; revokedHashes: string[] };
+    return JSON.stringify([admitted.map(({ nodeId, secretHash }) => [nodeId, secretHash]).sort(), [...revokedHashes].sort()]);
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) return undefined;
+    throw error;
+  }
+}
+
+/** A list in a form this build cannot read counts as changed, unless its bytes are the saved ones. */
+function sameMachines(live: string, saved: string): boolean {
+  if (!existsSync(live) || !existsSync(saved)) return existsSync(live) === existsSync(saved);
+  const [now, before] = [readFileSync(live), readFileSync(saved)];
+  const machines = registeredMachines(now);
+  return now.equals(before) || machines !== undefined && machines === registeredMachines(before);
 }
 
 function changedSince(paths: HostStatePaths, folder: string, output: Output): number {
-  if (registeredMachines(paths.fleetStatePath) !== registeredMachines(join(folder, "fleet-registry"))) {
+  if (!sameMachines(paths.fleetStatePath, join(folder, "fleet-registry"))) {
     output.warn("Restore blocked by changes in fleet-registry.");
     return RESTORE_CHANGED_EXIT_CODE;
   }
@@ -152,7 +166,9 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
   mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
   rmSync(target, { force: true });
   if (process.platform === "win32" && entry.keys === true && entry.kind !== "sqlite") {
-    await createWindowsConfigWriteOperations().writeNewFile(target, readFileSync(join(folder, saved), "utf8"));
+    // Made private while empty; the bytes then go in as they are.
+    await createWindowsConfigWriteOperations().writeNewFile(target, "");
+    writeFileSync(target, readFileSync(join(folder, saved)), { flush: true });
     return;
   }
   copyFileSync(join(folder, saved), target);
@@ -196,11 +212,11 @@ export async function restoreHostState(host: Host, folder: string): Promise<numb
     const entryOf = (saved: string): HostStateEntry => HOST_STATE.find(({ name }) => name === saved.split(/[\\/]/u)[0])!;
     const saved: StateFile[] = set.files.map((file) => ({ ...file, entry: entryOf(file.saved) }));
     const swapped = saved.filter(({ entry }) => entry.inPlace !== true);
-    const differs = ({ entry, live, saved: copy }: StateFile): boolean => entry.kind === "sqlite" || !existsSync(live)
-      || (entry.linked === true ? !sameFile(live, join(folder, copy)) : !readFileSync(live).equals(readFileSync(join(folder, copy))));
+    const differs = ({ entry, live, saved: copy }: StateFile): boolean => !existsSync(live) || entry.stays !== true && (entry.kind === "sqlite"
+      || (entry.linked === true ? !sameFile(live, join(folder, copy)) : !readFileSync(live).equals(readFileSync(join(folder, copy)))));
     const changed = swapped.filter(differs);
     const known = new Set(saved.map(({ live }) => live));
-    const extra = hostStateFiles(paths).filter(({ entry, live }) => entry.inPlace !== true && !known.has(live));
+    const extra = hostStateFiles(paths).filter(({ entry, live }) => entry.inPlace !== true && entry.stays !== true && !known.has(live));
     const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher";
     const swap = async (commands: boolean): Promise<void> => {
       const originals = await swapStagedIn([...changed.filter((file) => isCommand(file) === commands).map(({ live }) => ({ livePath: live })),

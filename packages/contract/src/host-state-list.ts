@@ -18,6 +18,11 @@ export type HostStateEntry = Readonly<{
   inPlace?: true;
   /** Holds keys: written back for this account only. */
   keys?: true;
+  /**
+   * The live file stays and the saved one is used only if it is missing: the other side holds the new key, or a person
+   * entered it. A build that changes the file's form takes this off, because the old release could not read it.
+   */
+  stays?: true;
   /** Its files never change once written and can reach gigabytes, so a save links them instead of copying. */
   linked?: true;
 }>;
@@ -34,7 +39,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   beside("lane-attempts", ".lane-attempts.sqlite", "sqlite", { refuseIfChanged: true }),
   beside("ask-output", ".operator-ask-output", "sqlite"),
   beside("sender-identity", ".sender-identity.sqlite", "sqlite"),
-  beside("session-tickets", ".session-tickets.sqlite", "sqlite", { keys: true }),
+  beside("session-tickets", ".session-tickets.sqlite", "sqlite"),
   beside("turn-completions", ".turn-completions.sqlite", "sqlite"),
   beside("terminals", ".terminals.sqlite", "sqlite"),
   beside("webhooks", ".webhooks", "sqlite"),
@@ -43,17 +48,17 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   beside("architecture", ".architecture.json", "file"),
   beside("machine-reports", ".machine-reports.json", "file"),
   beside("gateway-instance", ".gateway-instance.json", "file"),
-  beside("gateway-key-state", ".gateway-keys.json", "file", { keys: true }),
+  beside("gateway-key-state", ".gateway-keys.json", "file"),
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", owner: "sidecar" },
-  { name: "github-access", root: "state", path: "github-access", kind: "folder", owner: "sidecar", keys: true },
-  { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", owner: "sidecar", keys: true },
-  { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", owner: "sidecar", keys: true },
+  { name: "github-access", root: "state", path: "github-access", kind: "folder", owner: "sidecar", keys: true, stays: true },
+  { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", owner: "sidecar", keys: true, stays: true },
+  { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", owner: "sidecar", keys: true, stays: true },
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", owner: "sidecar" },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", owner: "sidecar" },
   { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", owner: "connector" },
   { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", owner: "connector" },
   { name: "fleet-mode", root: "connector", path: "fleet-mode.json", kind: "file", owner: "installer" },
-  { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", owner: "connector", keys: true },
+  { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", owner: "connector", keys: true, stays: true },
   { name: "gateway-routes", root: "connector", path: "gateway-routes", kind: "folder", owner: "connector" },
   { name: "paid-sessions", root: "connector", path: "paid-sessions", kind: "folder", owner: "connector" },
   { name: "agent-profiles", root: "connector", path: "agent-profiles", kind: "folder", owner: "connector" },

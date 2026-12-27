@@ -96,7 +96,7 @@ void test("a way back puts every entry of the list back, with its tasks, variabl
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   assert.match(lines.join("\n"), /^Saved \d+ files, [\d.]+ MB\.$/u);
 
-  const changing = HOST_STATE.filter(({ refuseIfChanged, inPlace, name }) => refuseIfChanged !== true && inPlace !== true && name !== "install-record");
+  const changing = HOST_STATE.filter(({ refuseIfChanged, inPlace, stays, name }) => refuseIfChanged !== true && inPlace !== true && stays !== true && name !== "install-record");
   const holder = new DatabaseSync(live("terminals"));
   holder.exec("INSERT INTO kept VALUES ('only in the WAL')");
   const wal = readFileSync(`${live("terminals")}-wal`);
@@ -140,6 +140,7 @@ void test("the way back asks for a Herdr restart only when Herdr's own task chan
 void test("the way back refuses before it touches anything when a person's or an agent's words arrived after the save", async (context) => withSharedPowerShell(async () => {
   const cases: readonly (readonly [string, string, (live: (name: string) => string, statePath: string) => void])[] = [
     ["fleet-registry", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, registry([], 2)); }],
+    ["fleet-registry in another form", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, JSON.stringify({ version: 3, machines: [] })); }],
     ["operator-asks", "Restore blocked by changes in operator-asks.asks.", (live) => { run(live("operator-asks"), "INSERT INTO asks VALUES ('new', 1, '{}')"); }],
     ["director-inbox", "Restore blocked by changes in director-inbox.entries.", (live) => { run(live("director-inbox"), "INSERT INTO entries (id, director, ask_key, record) VALUES ('new', 'director', 'key', '{}')"); }],
     ["lane-attempts", "Restore blocked by changes in lane-attempts.lane_attempts.", (live) => { run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "done")}')`); }],
@@ -250,6 +251,37 @@ void test("the way back needs only the saved set, also when the failed update le
   const environment = { HOME: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root };
   assert.equal(await runHostStateCommand(["restore", folder], { ...saved.output, environment, platform: "linux" }), 0, lines.join("\n"));
   assert.equal(readFileSync(live("config"), "utf8"), "old config");
+}));
+
+void test("a key that changed after the save stays, and a missing one comes back", async (context) => withSharedPowerShell(async () => {
+  const kept = ["github-access", "linear-connections", "linear-webhooks", "connector-gateway-keys"];
+  for (const missing of [false, true]) {
+    const { live, lines, folder, host: saved } = host(context);
+    assert.equal(await saveHostState(saved, folder), 0);
+    const added = kept.map((name) => join(dirname(live(name)), "added"));
+    for (const name of kept) {
+      if (missing) rmSync(live(name));
+      else writeFileSync(live(name), "renewed");
+    }
+    for (const path of added) writeFileSync(path, "first set up after the save");
+    assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+    assert.deepEqual(kept.map((name) => readFileSync(live(name), "utf8")), kept.map((name) => missing ? `old ${name}` : "renewed"));
+    assert.deepEqual(added.map((path) => existsSync(path)), kept.map(() => true));
+  }
+}));
+
+void test("a key file comes back byte for byte, and a key folder's lock is not saved", async (context) => withSharedPowerShell(async () => {
+  const { live, lines, folder, host: saved } = host(context);
+  const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0xff, 0x00, 0x80, 0x0d, 0x0a]);
+  writeFileSync(live("credentials"), bytes);
+  const lock = join(dirname(dirname(live("linear-webhooks"))), "write.sqlite");
+  writeFileSync(lock, "a lock");
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(live("credentials"), "new");
+  writeFileSync(lock, "a newer lock");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual([readFileSync(live("credentials")), readFileSync(lock, "utf8")], [bytes, "a newer lock"]);
+  assert.deepEqual(readdirSync(folder, { recursive: true }).filter((name) => String(name).endsWith("write.sqlite")), []);
 }));
 
 void test("a folder without its last file is no saved set", async (context) => withSharedPowerShell(async () => {
