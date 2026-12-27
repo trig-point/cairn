@@ -54,7 +54,7 @@ export function settingsModel(settings: unknown): string | undefined {
 type SettingsSource = Readonly<{ path: string; required: boolean }>;
 
 /** Claude's own order: a `--settings` file, then the project's local and shared files, then the user's. */
-function settingsSources(target: ClaudeSettingsTarget, claudeHome: string): SettingsSource[] {
+function settingsSources(target: ClaudeSettingsTarget, claudeHome: string, projectFiles = true): SettingsSource[] {
   const sources: SettingsSource[] = [];
   if (target.settingsFile !== undefined) {
     if (isAbsolute(target.settingsFile)) {
@@ -63,7 +63,7 @@ function settingsSources(target: ClaudeSettingsTarget, claudeHome: string): Sett
       sources.push({ path: resolve(target.cwd, target.settingsFile), required: true });
     }
   }
-  if (target.cwd !== undefined) {
+  if (projectFiles && target.cwd !== undefined) {
     sources.push(
       { path: join(target.cwd, ".claude", "settings.local.json"), required: false },
       { path: join(target.cwd, ".claude", "settings.json"), required: false },
@@ -164,22 +164,26 @@ async function readSettingsFile(source: SettingsSource, options: ClaudeSettingsR
   }
 }
 
-export type SettingsBypass = "named" | "none" | "unread";
+export type SettingsBypass = "named" | "warns" | "none" | "unread";
 
 /**
- * Whether the settings Claude reads for this folder, or its inline `--settings`, start it in bypass. Any file that
- * names it counts, whatever its rank, and one that cannot be read leaves the answer open.
+ * Whether Claude starts in bypass, by its flag (`flagged`) or by the settings that can: inline and file
+ * `--settings` and the user's, never a project's. "warns": its warning screen, not switched off, comes first.
  */
 export async function readClaudeSettingsBypass(target: Pick<ClaudeSettingsTarget, "cwd" | "settingsFile">, inline: unknown,
-  options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
-  const names = (settings: unknown) => recordAt(recordAt(settings, "permissions"), "defaultMode") === "bypassPermissions";
-  if (names(inline)) return "named";
+  flagged: boolean, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
   let unread = false;
   const onDiagnostic = (message: string, error?: unknown) => { unread = true; options.onDiagnostic?.(message, error); };
-  for (const source of settingsSources({ ...target, model: undefined }, options.claudeHome)) {
-    if (names(await readSettingsFile(source, { ...options, onDiagnostic }))) return "named";
+  const files = [inline];
+  for (const source of settingsSources({ ...target, model: undefined }, options.claudeHome, false)) {
+    files.push(await readSettingsFile(source, { ...options, onDiagnostic }));
   }
-  return unread ? "unread" : "none";
+  const named = files.some((settings) => recordAt(recordAt(settings, "permissions"), "defaultMode") === "bypassPermissions");
+  const off = files.some((settings) => recordAt(settings, "skipDangerousModePermissionPrompt") === true);
+  if (named) return off ? "named" : "warns";
+  if (flagged && off) return "named";
+  if (unread) return "unread";
+  return flagged ? "warns" : "none";
 }
 
 /**

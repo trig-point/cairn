@@ -213,6 +213,8 @@ function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed
 
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
+  /** Another Claude stands in the pane once the switch is saved. */
+  replaced?: boolean;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
   after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
@@ -233,6 +235,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     const frame = parseConnectorFrame(text);
     if (frame.type === "connector.action.reply") reply.resolve(frame);
   } };
+  let claudePid = 11;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
@@ -264,7 +267,8 @@ async function switchEndFixture(context: test.TestContext, options: {
         return Promise.resolve({});
       }
       assert.equal(method, "pane.process_info");
-      return Promise.resolve({ process_info: info });
+      return Promise.resolve({ process_info: claudePid === 11 ? info
+        : { ...info, foreground_process_group_id: claudePid, foreground_processes: [{ pid: claudePid, argv: ["claude.exe"] }] } });
     } },
     identities: createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
@@ -275,7 +279,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, agentCliPresence: () => ({ claude: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
-      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(11, 10, "claude"), row(12, 11, "helper"), ...(options.extraRows ?? [])])) },
+      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
       calls.push(targets.map(({ pid }) => pid));
       if (options.answer !== undefined) return options.answer(targets, bounds);
@@ -298,6 +302,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     return reply.promise;
   };
   assert.equal((await ask(wish)).outcome, "ok");
+  if (options.replaced === true) claudePid = 14;
   const saved = async () => {
     const stored = await readAgentIdentities(join(folder, "identities.json"));
     assert.ok(stored.kind === "ok");
@@ -313,6 +318,13 @@ void test("a Windows end refuses another child of the shell before dispatching a
   assert.deepEqual(reply.outcome === "refused" && reply.reason, {
     code: "launch-precondition-failed", cause: "Shell has another child",
   });
+  assert.deepEqual(calls, []);
+});
+
+void test("a Windows end says that the process changed when Claude was replaced in the pane", async (context) => {
+  const { end, calls } = await switchEndFixture(context, { replaced: true });
+  const reply = await end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process changed" });
   assert.deepEqual(calls, []);
 });
 

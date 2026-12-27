@@ -34,6 +34,8 @@ export type LocalResume = Readonly<{
   permissionMode?: AgentPermissionMode;
   /** The route a saved switch was accepted on. Set in process only. */
   expectedRoute?: ManagedRoute;
+  /** A saved switch accepted on the machine's own login: it starts through no route. Set in process only. */
+  ownLogin?: true;
   /** The paid key a saved switch names, null for none; absent, the last launch's own is used. Set in process only. */
   paidKey?: string | null;
 }>;

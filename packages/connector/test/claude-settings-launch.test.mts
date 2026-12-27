@@ -162,19 +162,40 @@ void test("a source that stalls past its deadline is skipped, and the next file 
   assert.deepEqual(diagnostics.messages, [`settings ${stalled} timed out; skipped`]);
 });
 
-void test("bypass as the default mode is found wherever Claude reads settings, and an unreadable file leaves it open", async () => {
+void test("bypass as the default mode counts in the user's and --settings files, and an unreadable file leaves it open", async () => {
   const bypass = { permissions: { defaultMode: "bypassPermissions" } };
+  const off = { skipDangerousModePermissionPrompt: true };
   const named = join(scratch, "named.json");
-  const local = projectFile("settings.local.json");
+  const user = join(claudeHome, "settings.json");
   for (const [place, argv, files, expected] of [
-    ["the project's local file", [], [[local, JSON.stringify(bypass)]], "named"],
-    ["a file named by --settings", ["--settings", named], [[named, JSON.stringify(bypass)]], "named"],
-    ["inline in --settings", ["--settings", JSON.stringify(bypass)], [], "named"],
-    ["nowhere", [], [[local, JSON.stringify({ permissions: { defaultMode: "plan" } })]], "none"],
-    ["a file that is no JSON", [], [[local, "{broken"]], "unread"],
+    ["the user's file", [], [[user, JSON.stringify({ ...bypass, ...off })]], "named"],
+    ["a file named by --settings", ["--settings", named], [[named, JSON.stringify(bypass)], [user, JSON.stringify(off)]], "named"],
+    ["inline in --settings", ["--settings", JSON.stringify({ ...bypass, ...off })], [], "named"],
+    ["nowhere", [], [[user, JSON.stringify({ permissions: { defaultMode: "plan" } })]], "none"],
+    ["a file that is no JSON", [], [[user, "{broken"]], "unread"],
   ] as const) {
-    await rm(local, { force: true });
+    await rm(user, { force: true });
     for (const [path, text] of files) await writeFile(path, text);
     assert.equal(await claudeSettingsBypass(["claude", ...argv], projectDirectory, { claudeHome }), expected, place);
   }
+  await rm(user, { force: true });
+});
+
+void test("bypass in a project's files does not start Claude in it", async () => {
+  const paths = [projectFile("settings.json"), projectFile("settings.local.json")];
+  for (const path of paths) await writeFile(path, JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
+  assert.equal(await claudeSettingsBypass(["claude"], projectDirectory, { claudeHome }), "none");
+  for (const path of paths) await rm(path, { force: true });
+});
+
+void test("bypass whose warning screen was not switched off says that the screen comes first", async () => {
+  const user = join(claudeHome, "settings.json");
+  const flag = ["claude", "--dangerously-skip-permissions"];
+  await rm(user, { force: true });
+  assert.equal(await claudeSettingsBypass(flag, projectDirectory, { claudeHome }), "warns");
+  await writeFile(user, JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
+  assert.equal(await claudeSettingsBypass(["claude"], projectDirectory, { claudeHome }), "warns");
+  await writeFile(user, JSON.stringify({ skipDangerousModePermissionPrompt: true }));
+  assert.equal(await claudeSettingsBypass(flag, projectDirectory, { claudeHome }), "named");
+  await rm(user, { force: true });
 });

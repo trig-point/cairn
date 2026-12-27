@@ -171,9 +171,10 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
   return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
 }
 
-/** Whether these arguments' settings, or the folder's, start Claude in bypass. */
+/** Whether these arguments, or the settings they give Claude, start it in bypass. */
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
-  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), options);
+  const flagged = (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag));
+  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);
 }
 
 function claudeArgvModel(argv: readonly string[]): string | undefined {

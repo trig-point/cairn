@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
@@ -572,6 +573,8 @@ export class RestartSweep {
         // Asked again: the session-live answer can be about the process that is just ending.
         && (PASSING_REFUSALS.has(error.code) || error.code === "session-live"),
       refusalWords: (error) => error.asks ? "waiting for you" : error.paid ? "paid key" : error.routeMissing ? "no login route"
+        // The words Save refuses the same route with.
+        : error.refusalCause === AGENT_SWITCH_REFUSALS.routeChanged ? error.refusalCause
         : FINAL_REASONS.get(error.code) ?? "start refused",
     });
   }

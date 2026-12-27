@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
-import { parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
@@ -277,6 +277,7 @@ async function world(t: test.TestContext, options: Readonly<{
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
   claudeLister?: true;
   sessionSettings?: SessionSettingsReader;
+  switchRoute?: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"];
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   windowsLane?: typeof windowsLaneOptions;
@@ -447,6 +448,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.lister === "absent" ? {} : { sessionLister }),
     ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.switchRoute === undefined ? {} : { switchRoute: options.switchRoute }),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
     executor.receive({
@@ -1043,6 +1045,21 @@ void test("a switch's start launches a conversation filed under another folder's
   const args = harness.daemon.starts[0]?.args;
   assert.ok(Array.isArray(args));
   assert.deepEqual(args.slice(-2), ["--resume", SESSION]);
+});
+
+void test("a switch saved on the own login does not start through a route configured since", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true,
+    switchRoute: () => ({ managed: undefined, current: { route: "configured", label: "Gateway" } }) });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  // Any other start without an expected route goes on as before.
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1);
 });
 
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {

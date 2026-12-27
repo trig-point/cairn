@@ -193,14 +193,14 @@ export class SwitchStarts {
     startedAtMs: number): Promise<boolean> {
     const mode = await this.sweep.switches.readMode(saved.sessionId, startedAtMs);
     let other = mode !== undefined && (mode === "bypass" ? "bypass" : "default") !== saved.permissionMode;
-    // Nothing recorded yet, and no flag asks for the default mode: the settings can still start it in bypass.
-    if (mode === undefined && saved.permissionMode === "default") {
+    // Before its first prompt Claude records no mode: settings can start it in bypass, or hold it at the warning screen.
+    if (mode === undefined) {
       const named = await this.sweep.switches.settingsBypass(argv, harnessCwd(info, process.platform) ?? saved.home.agentFolder ?? saved.home.cwd);
-      if (named === "unread") {
+      if (named === "unread" || (named === "warns" && saved.permissionMode === "bypass")) {
         if (saved.state !== "stopped") await this.lookFor(saved, progress, "mode-unread");
         return false;
       }
-      other = named === "named";
+      other = saved.permissionMode === "default" && named !== "none";
     }
     if (other) await this.close(saved, "other-mode");
     return !other;
@@ -223,7 +223,7 @@ export class SwitchStarts {
       await this.sweep.resume({ type: "session.resume", kind: "claude", unasked: true, name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
-        ...(saved.expectedRoute === undefined ? {} : { expectedRoute: saved.expectedRoute }),
+        ...(saved.expectedRoute === undefined ? { ownLogin: true } : { expectedRoute: saved.expectedRoute }),
         // No list proves what is in a terminal now; only this reading, right before each line, does.
         readyLine: async () => {
           held = await this.notFree(record, saved, pane);
@@ -285,14 +285,17 @@ export class SwitchStarts {
    * because a Herdr run forgets the home of an agent that is back.
    */
   private async mark(saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<boolean> {
+    // Another start's mark reads back the same, so only this write's own counts.
+    let own = false;
     await this.sweep.switches.update(saved.id, (current) => {
-      if (current.state !== "waiting") return undefined;
+      own = current.state === "waiting";
+      if (!own) return undefined;
       // The end that stopped the old process has nothing left to say.
       // A tap is good for one start.
       return { ...without(current, "detail", "endSentAtMs", "endSettled", "byPerson"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
     });
     const stored = await this.sweep.switches.read(saved.id);
-    return stored?.state === "starting" && stored.written === true;
+    return own && stored?.state === "starting" && stored.written === true;
   }
 
   /** Only where no agent start was sent; a setup line may have been. */

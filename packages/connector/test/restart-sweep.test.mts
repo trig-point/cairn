@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { RESTART_UNFINISHED_REASONS } from "@cairn/contract";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -118,7 +119,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     fresh: (paneId: string): ListedPane | undefined => ({ paneId, terminalId: paneId.replace("w1:p", "new-"), cwd: FOLDER }),
     prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
-    settings: "none" as "named" | "none" | "unread",
+    settings: "none" as "named" | "warns" | "none" | "unread",
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -1752,6 +1753,41 @@ void test("a dismissal that throws leaves the agent listed as not dismissed", as
   await made.list([pane(1)]);
   await assert.rejects(made.sweep.answer(idOf(1)), /disk/u);
   assert.equal(made.run.dismissed.has(idOf(1)), false);
+});
+
+void test("a mark that another start wrote is not this start's", async (context) => {
+  const made = await switchRig(context);
+  made.state.prompt = async () => {
+    await updateAgentSwitch(made.path, "switch-1", (saved) => ({ ...saved, state: "starting", written: true }));
+    return "prompt";
+  };
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started, await made.standing()], [[], ["starting", undefined, undefined]]);
+});
+
+void test("a switch saved on the own login says so in its start", async (context) => {
+  const made = await switchRig(context);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, false, false,
+    AGENT_SWITCH_REFUSALS.routeChanged));
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started[0]?.ownLogin, made.state.started[0]?.expectedRoute, (await made.standing())[2]],
+    [true, undefined, AGENT_SWITCH_REFUSALS.routeChanged]);
+});
+
+void test("a switch to bypass is not done while Claude stands at its warning screen", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  made.state.processes.set("w1:p1", inPane("bypass"));
+  made.state.settings = "warns";
+  await made.list([shellPane()], [agent(1, "new-1")]);
+  assert.deepEqual(await made.standing(), ["starting", undefined, undefined]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()], [agent(1, "new-1")]);
+  assert.deepEqual(await made.standing(), ["stopped", "mode-unread", undefined]);
+  // Accepting the screen records that it is off.
+  made.state.settings = "named";
+  await made.list([shellPane()], [agent(1, "new-1")]);
+  assert.equal((await made.stored()).switch, undefined);
 });
 
 void test("a switch whose record does not take the mark is not started", async (context) => {

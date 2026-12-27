@@ -36,7 +36,7 @@ export class MemberHerdrConfigRecoveryError extends Error {}
 /** An agent Cairn brings back, from the connector's own record of it. */
 type Expected = Readonly<{ cairnAgentId: string; paneId: string; kind: string; name: string | undefined; label: string; cwd: string; sessionId: string }>;
 /** Reasons that mean the connector is still at work, so only the end of the wait makes them an answer. */
-const STILL_GOING = new Set([...RESTART_UNFINISHED_REASONS, "started but not seen"]);
+const STILL_GOING = new Set([...RESTART_UNFINISHED_REASONS, "started but not seen", "switch open"]);
 
 async function checkHerdrDirectory(paths: RestorePaths): Promise<void> {
   const problems: string[] = [];
@@ -339,7 +339,8 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
-          if (result?.state === "listed" && entry === undefined && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
+          // An open switch's row also stands for an agent that runs.
+          if (result?.state === "listed" && (entry === undefined || entry.reason === "switch open") && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
           else if (entry !== undefined && !STILL_GOING.has(entry.reason)) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
         }
