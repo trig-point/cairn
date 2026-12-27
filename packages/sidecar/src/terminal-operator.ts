@@ -19,6 +19,8 @@ export type TerminalOperatorOptions = Readonly<{
     Promise<Readonly<{ absolutePath: string }> | Readonly<{ reason: string }>>;
   openDeadlineMs: number;
   inputDeadlineMs: (nodeId: string) => number;
+  /** Why the operator cannot close this terminal now. */
+  closeRefusal?: ((id: string) => Failure | undefined) | undefined;
   nowMs?: (() => number) | undefined;
   monotonicNow?: MonotonicClock | undefined;
 }>;
@@ -203,6 +205,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     } },
     "terminal.close": { kind: "handler", async handle({ requestId, id }, context) {
       if (!permitted(requestId, context)) return;
+      const refusal = options.closeRefusal?.(id);
+      if (refusal !== undefined) return context.send({ type: "error", requestId, ...refusal });
       const result = await close(id, context.ownerId, row => operatorGrant(row, context));
       if (!permitted(requestId, context)) return;
       reply(context, requestId, result, () => ({ type: "terminal.closed", requestId, id, ...result as { alreadyGone: boolean } }));

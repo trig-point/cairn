@@ -113,6 +113,13 @@ lower than the host's. A machine whose order is unknown is never behind: an offl
 connected since the host started gets no command, after a failed update either. A newer machine never gets one.
 When a run changes whether the last update failed, the host sends the status again. Absence means there is nothing to run, and no reason is sent.
 
+A connector on a Mac whose Cairn runs as system services sends `systemServices: true` in its hello; the host keeps it with the
+machine's build. The command for such a Mac starts with `sudo -v &&`, because the installer only runs `sudo -n`. Beside
+`updateCommand` the status MAY carry `updateBlocked`, why the machine has no Update now: `updating` (its run is going, or waits
+for a report), `no-terminal` (it cannot run a command in a terminal now) or `mac-password`. The host makes the same checks at the
+click, and it sends the status again when the answer changes. The status also carries `updateBuild`, the build the command
+installs. `machine.update.run` names it as `build`; if the host offers another build by then, nothing starts. Like `updateCommand`, only the operator's connections get it.
+
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
 them appears at the reply root or inside `reason`, so sensitive details never cross the refusal
@@ -260,8 +267,11 @@ removes the runs and output of a machine that is no longer admitted, unless the 
 automation or setup host may send or receive any of these.
 
 The page offers an update only for a machine whose status has `updateCommand`, and none while that
-machine's run is going or waits for a report, unless the machine is refused. A connected machine that
-can run a command in a terminal gets the click, and any other the same command to copy. Every page,
+machine's run is going or `updateBlocked` is `updating`. A connected machine that can run a command in a terminal and has no
+`updateBlocked` gets the click, and any other the same command to copy; `mac-password` also shows that reason. How a run
+stands is shown on the machine's own lines, not in a page-wide row: `Updating` with a link to its terminal, `Updated` in a
+browser that saw it going, or why it failed. Its terminal is an ordinary listed terminal named `Cairn update`, and the host
+refuses `terminal.close` for it while the run is going. A run that ended without an exit code says so and offers the update again. Every page,
 except a phone's full-screen ones, shows each going or failed run, whatever the machine now reports.
 A page never hides a going run. It hides any other for good once the operator dismissed it in that
 browser, but shows a run again that was dismissed while it waited for a report and then failed.

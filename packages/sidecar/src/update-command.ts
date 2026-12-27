@@ -4,7 +4,7 @@ import type { HarnessStatusField } from "./harness-status.ts";
 import type { MachineReport } from "./machine-reports.ts";
 
 /** One machine's update: the command, and the build that same command installs. */
-export type MachineUpdate = Readonly<{ command: string; build: string }>;
+export type MachineUpdate = Readonly<{ command: string; build: string; needsPassword?: true }>;
 
 export type MachineUpdateOptions = Readonly<{
   hostNodeId: string;
@@ -58,9 +58,12 @@ export function updateCommands(options: MachineUpdateOptions): (nodeId: string) 
   };
   return (nodeId) => {
     if (nodeId === hostNodeId || bootstrapUrl === undefined || build === undefined || !FULL_COMMIT.test(build)) return undefined;
-    const { os, build: reported } = options.reportFor(nodeId) ?? {};
+    const { os, build: reported, systemServices } = options.reportFor(nodeId) ?? {};
     if (os !== "darwin" && os !== "win32") return undefined;
     if (!isOffered(nodeId, reported)) return undefined;
-    return { command: updateCommandText(os, bootstrapUrl), build };
+    const command = updateCommandText(os, bootstrapUrl);
+    // The installer only runs `sudo -n`, so the password has to be given first in the same terminal.
+    return os === "darwin" && systemServices === true
+      ? { command: `sudo -v && ${command}`, build, needsPassword: true } : { command, build };
   };
 }

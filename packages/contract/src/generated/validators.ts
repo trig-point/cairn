@@ -633,6 +633,7 @@ export const machineUpdateRunSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+  "build": zod.string().min(1),
   "endedRunId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
 }).strip();
 export const machineUpdateOutputSchema = zod.object({
@@ -2339,6 +2340,8 @@ export const agentFeedStatusSchema = zod.object({
     }).strip(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
+  "updateBuild": zod.string().min(1).optional(),
+  "updateBlocked": zod.enum(["mac-password", "no-terminal", "updating"]).optional(),
   "fleetDefaultsSource": zod.object({
     "state": zod.enum(["ready", "missing", "unreadable", "malformed"]),
     "version": zod.string().min(1).nullable(),

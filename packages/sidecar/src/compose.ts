@@ -1283,6 +1283,7 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
+    updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {
       harnessStatus.inputsChanged();
@@ -1786,6 +1787,9 @@ async function composeStartedSidecar(
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
+    // The runner's own close does not pass here.
+    closeRefusal: id => machineUpdates.current?.isGoing(id) === true
+      ? { code: "validation-failed", message: "Update is running" } : undefined,
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -1811,6 +1815,7 @@ async function composeStartedSidecar(
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
+    onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({

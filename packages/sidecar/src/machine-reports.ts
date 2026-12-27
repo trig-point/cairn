@@ -3,7 +3,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { reportedOs, type MachineOs } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
-export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string }>;
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; systemServices?: true | undefined }>;
 export type MachineReportsOptions = Readonly<{
   path: string;
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
@@ -14,9 +14,9 @@ export type MachineReportsOptions = Readonly<{
 type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build } = value as Record<string, unknown>;
+  const { nodeId, credentialGeneration, os, build, systemServices } = value as Record<string, unknown>;
   if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string") throw new Error("unknown format");
-  return { nodeId, credentialGeneration, ...reportedOs(os), build };
+  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(systemServices === true ? { systemServices } : {}) };
 }
 
 /**
@@ -46,8 +46,8 @@ export class MachineReports {
   public read(nodeId: string): MachineReport | undefined {
     const row = this.#rows.get(nodeId);
     if (row === undefined || row.credentialGeneration !== this.#options.admittedGeneration(nodeId)) return undefined;
-    const { os, build } = row;
-    return { ...(os === undefined ? {} : { os }), build };
+    const { os, build, systemServices } = row;
+    return { ...(os === undefined ? {} : { os }), build, ...(systemServices === undefined ? {} : { systemServices }) };
   }
 
   /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
@@ -55,9 +55,10 @@ export class MachineReports {
     if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
     const known = this.read(nodeId);
     const os = report.os ?? known?.os;
-    const { build } = report;
-    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build) return;
-    this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build });
+    const { build, systemServices } = report;
+    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build && known.systemServices === systemServices) return;
+    this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build,
+      ...(systemServices === undefined ? {} : { systemServices }) });
     this.#save();
   }
 

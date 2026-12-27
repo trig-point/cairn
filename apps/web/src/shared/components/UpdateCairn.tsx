@@ -1,7 +1,11 @@
-import { useState } from "react";
-import { machineUpdateOutcome } from "@cairn/contract";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useRouter } from "@tanstack/react-router";
+import { machineUpdateOutcome, type MachineUpdateRun } from "@cairn/contract";
 
-import { updateOffer, useMachineUpdateClient, useMachineUpdateView, useUpdatePanel, type UpdatableMachine } from "../fleet/machine-updates.ts";
+import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
+import { updateLine, updateReason } from "../fleet/machineUpdateText.ts";
+import type { MachineFeed } from "../fleet/model.ts";
 
 function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JSX.Element {
   const [result, setResult] = useState<Readonly<{ command: string; text: string }>>();
@@ -21,10 +25,9 @@ function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JS
   );
 }
 
-function RunUpdate({ nodeId }: Readonly<{ nodeId: string }>): React.JSX.Element {
+function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }>): React.JSX.Element {
   const client = useMachineUpdateClient();
   const view = useMachineUpdateView();
-  const open = useUpdatePanel((state) => state.open);
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string>();
   const run = view?.runs.find((candidate) => candidate.nodeId === nodeId);
@@ -32,10 +35,9 @@ function RunUpdate({ nodeId }: Readonly<{ nodeId: string }>): React.JSX.Element 
     setStarting(true);
     setProblem(undefined);
     const ended = run !== undefined && machineUpdateOutcome(run) !== "unfinished" ? run.id : undefined;
-    const started = await client?.run(nodeId, ended) ?? "Not sent";
+    const started = await client?.run(nodeId, build, ended) ?? "Not sent";
     setStarting(false);
     if (typeof started === "string") setProblem(started);
-    else open(started.id);
   };
   return (
     <>
@@ -48,17 +50,93 @@ function RunUpdate({ nodeId }: Readonly<{ nodeId: string }>): React.JSX.Element 
   );
 }
 
-/** Update, or the command to copy for a machine that cannot open a terminal. `withCommand` shows both. */
-export function UpdateCairn({ machine, withCommand = false }: Readonly<{ machine: UpdatableMachine; withCommand?: boolean }>): React.JSX.Element | null {
+/** Storybook and static renders have no router, so the link falls back to a plain anchor. */
+function UpdateTerminalLink({ terminalId }: Readonly<{ terminalId: string }>): React.JSX.Element {
+  const router = useRouter({ warn: false }) as unknown;
+  const className = "inline-flex items-center underline pointer-coarse:min-h-[44px]";
+  return router === null || router === undefined
+    ? <a className={className} href={`/terminals/${terminalId}`}>Open terminal</a>
+    : <Link className={className} to="/terminals/$terminalId" params={{ terminalId }}>Open terminal</Link>;
+}
+
+function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.Element | null {
   const client = useMachineUpdateClient();
-  const run = useMachineUpdateView()?.runs.find(({ nodeId }) => nodeId === machine.machine);
-  const offer = updateOffer(machine, run);
-  if (offer === undefined || machine.machine === undefined || machine.updateCommand === undefined) return null;
-  const canRun = offer === "run" && client !== undefined;
+  const connected = useMachineUpdateView()?.connected === true;
+  // Off while disconnected, so a read cut off by a lost connection is made again.
+  const output = useQuery({ queryKey: ["machine-update-output", run.id], retry: false, enabled: connected, queryFn: async () => {
+    const read = await client?.output(run.nodeId) ?? "Output not read";
+    if (typeof read === "string") throw new Error(read);
+    return read;
+  } });
+  if (output.data === undefined) return output.error === null || !connected ? null : <span>{output.error.message}</span>;
+  if (output.data.runId !== run.id) return null;
   return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      {canRun ? <RunUpdate key={machine.machine} nodeId={machine.machine} /> : null}
-      {canRun && !withCommand ? null : <CopyUpdateCommand command={machine.updateCommand} />}
-    </span>
+    <details className="w-full">
+      <summary className="cursor-pointer">{`Output (code ${String(run.exitCode)})`}</summary>
+      <pre className="m-0 mt-2 max-h-[40dvh] overflow-auto whitespace-pre-wrap font-mono text-step--1 wrap-anywhere">{output.data.output}</pre>
+    </details>
+  );
+}
+
+/**
+ * How a machine's update stands, or what it offers: Update, the command to copy, or why there is neither.
+ */
+export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>): React.JSX.Element | null {
+  const client = useMachineUpdateClient();
+  const view = useMachineUpdateView();
+  const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
+  const see = useSeenUpdates((state) => state.see);
+  const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
+  const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
+  const going = outcome === "unfinished" || outcome === "waiting";
+  useEffect(() => {
+    if (going && run !== undefined && seen !== run.id) see(run.nodeId, run.id);
+  }, [going, run, see, seen]);
+  // A refused machine sends no report, so its waiting run gives way to the command.
+  const updating = machine.updateBlocked === "updating" || outcome === "unfinished"
+    || (outcome === "waiting" && machine.unavailable !== "version-mismatch");
+  if (updating) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span role="status">Updating</span>
+        {outcome === "unfinished" && run?.terminalId !== undefined && run.state !== "opening" ? <UpdateTerminalLink terminalId={run.terminalId} /> : null}
+      </span>
+    );
+  }
+  const offer = updateOffer(machine, run);
+  const failed = run !== undefined && outcome === "failed";
+  const updated = run !== undefined && outcome === "updated" && offer === undefined && isUpdateShown(run, seen);
+  if (updated) return <span role="status">Updated</span>;
+  if (!failed && (offer === undefined || machine.machine === undefined)) return null;
+  const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
+  const reason = failed ? updateReason(run, machine.updateCommand !== undefined) : undefined;
+  return (
+    <div className="inline-flex flex-wrap items-center gap-2">
+      {failed ? <span role="status" className="text-caution">{updateLine(run)}</span> : null}
+      {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
+      {machine.updateBlocked === "mac-password" ? <span>Needs the Mac password</span> : null}
+      {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
+        ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
+      {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failed)
+        ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
+      {failed && run.state === "exited" ? <UpdateOutput run={run} /> : null}
+    </div>
+  );
+}
+
+/** One line for each machine with an update to tell about, for a list of agents that has no machine lines. */
+export function MachineUpdateLines({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
+  const shown = useShownUpdates();
+  const listed = feeds.filter(({ machine }) => shown.has(machine));
+  if (listed.length === 0) return null;
+  return (
+    <ul className="m-0 grid list-none gap-2 p-0 py-2 text-step--1" aria-label="Machine updates">
+      {listed.map((feed) => (
+        <li key={feed.machine} className="flex flex-wrap items-center gap-2">
+          <strong>{feed.machineName ?? feed.machine}</strong>
+          <UpdateCairn machine={feed} />
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -653,6 +653,7 @@ export type MachineUpdateRunMessage = {
   requestId: string;
   nodeId: string;
   runId: string;
+  build: string;
   endedRunId?: string | undefined;
 };
 
@@ -2282,6 +2283,8 @@ export type AgentFeedStatusMessage = {
     };
   } | undefined;
   updateCommand?: string | undefined;
+  updateBuild?: string | undefined;
+  updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;
   fleetDefaultsSource?: {
     state: "ready" | "missing" | "unreadable" | "malformed";
     version: string | null;

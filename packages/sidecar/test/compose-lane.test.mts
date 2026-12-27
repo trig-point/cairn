@@ -2429,13 +2429,17 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   const click = async (runId: string, endedRunId?: string) => {
-    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId }));
+    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId, build }));
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
   };
   const heartbeat = (release: string, generation: number) =>
     old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
   const failedRun = randomUUID();
   await click(failedRun);
+  await waitFor(() => status()?.updateBlocked === "updating", "the machine reads as updating");
+  operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "early-close", id: run()!.terminalId }));
+  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early-close" && message.message === "Update is running"),
+    "a close refused while the update goes");
   const typed = sent.filter((request) => request.action === "terminal.run").map(({ payload }) => payload);
   assert.deepEqual(typed.map(({ folder, command }) => ({ folder, command })), [{ folder: "/machine-root", command: updateCommand }]);
   // The installer put the new release in place and then failed: the old connector still runs.

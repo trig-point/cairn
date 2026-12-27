@@ -36,6 +36,8 @@ export type AskRunOptions = CommandRunOptions & Readonly<{
 type RunKind<Run extends CommandRun> = Readonly<{
   /** The log's word for this kind, and its name for one run. */
   label: string;
+  /** Names the run's terminal in the list; without it the folder does. */
+  terminalLabel?: string;
   nameOf: (run: Run) => string;
   terminalRun: (db: DatabaseSync, terminalId: string) => Run | undefined;
   unfinishedRuns: (db: DatabaseSync) => readonly Run[];
@@ -244,7 +246,8 @@ export function createCommandRuns<Run extends CommandRun>(options: CommandRunOpt
   async function launch(run: Run, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
     /** For a send this sidecar refused itself. */
     const refusedHere = (reason: unknown, fallback: string) => OPERATOR_REFUSALS.has(reason) && !live(context) ? SIGNED_OUT : fallback;
-    const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId }, context);
+    const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId,
+      label: kind.terminalLabel }, context);
     if ("code" in opened) return notStarted(run, opened.message);
     const { paneId, terminalId } = opened;
     if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");

@@ -222,7 +222,7 @@ export async function selectCheckout(runtime: CheckoutRuntime, options: Bootstra
       const unpack = await runtime.run("tar", ["-xzf", archive, "-C", stage], false, 300_000);
       if (unpack.code !== 0) throw new Error("Cannot unpack the Cairn archive.");
     });
-    await checkoutStage(runtime, "build verification", "Checking the build.", async () => {
+    await checkoutStage(runtime, "build verification", "Checking the build. This takes about a minute.", async () => {
       if (readFileSync(join(unpacked, SOURCE_REVISION_INPUT_FILE_NAME), "utf8").trim() !== head) throw new Error("Cairn archive commit does not match.");
       await verifyBuild(runtime, unpacked, head);
     });

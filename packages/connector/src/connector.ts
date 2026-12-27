@@ -25,6 +25,7 @@ import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
+import { runsAsSystemService } from "./system-service.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
 import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
@@ -2162,6 +2163,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
+      ...(runsAsSystemService() ? { systemServices: true as const } : {}),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

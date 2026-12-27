@@ -1,16 +1,14 @@
 import { machineUpdateOutcome, type MachineUpdateRun } from "@cairn/contract";
-import { runLine } from "../pages/askCommandModel.ts";
 
-/** How a machine's update stands, in one line. `away` is a machine that is not connected, as while its connector restarts. */
-export function updateLine(run: MachineUpdateRun, away = false): string {
+/** How a machine's update stands, in a few words. */
+export function updateLine(run: MachineUpdateRun): string {
   switch (machineUpdateOutcome(run)) {
     case "unfinished":
-      if (away) return "Waiting for the machine to come back";
-      return run.state === "running" ? "Answer any question in the terminal" : runLine(run);
-    case "waiting": return "Waiting for the machine's report";
+    case "waiting": return "Updating";
     case "updated": return "Updated";
     case "failed":
-      if (run.state !== "exited" || run.exitCode === undefined) return runLine(run);
+      if (run.state === "not-started") return "Update did not start";
+      if (run.exitCode === undefined) return run.state === "ended" || run.state === "exited" ? "Terminal closed early" : "Update failed";
       return run.exitCode === 0 ? `Still on build ${run.reportedBuild?.slice(0, 7) ?? "unknown"}` : `Update failed (code ${String(run.exitCode)})`;
   }
 }

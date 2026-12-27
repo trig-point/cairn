@@ -5811,6 +5811,7 @@ function parseHelloFrame(
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
     ...reportedOs(record.os),
+    ...systemServicesField(record.systemServices),
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
@@ -5850,7 +5851,13 @@ function parentSetHelloFlag(value: unknown): true {
   return true;
 }
 
+/** A Mac whose Cairn runs as system services, so that an update there needs the Mac password. */
+function systemServicesField(value: unknown): Readonly<{ systemServices?: true }> {
+  return value === true ? { systemServices: true } : {};
+}
+
 export type ConnectorHelloVersion = Readonly<{
+  systemServices?: true;
   protocolVersion: number;
   build: string;
   os?: MachineOs;
@@ -5884,7 +5891,7 @@ export function readConnectorHelloVersion(text: string): ConnectorHelloVersion |
   const build = record.build === undefined
     ? RELEASE_BUILD_NOT_REPORTED
     : (isReleaseBuild(record.build) ? record.build : RELEASE_BUILD_UNREADABLE);
-  return { protocolVersion, build, ...reportedOs(record.os) };
+  return { protocolVersion, build, ...reportedOs(record.os), ...systemServicesField(record.systemServices) };
 }
 
 function heartbeatReviewFields(
