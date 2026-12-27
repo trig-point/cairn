@@ -80,7 +80,7 @@ void test("interactive gateway kinds default to the record and allow a fleet sup
   assert.deepEqual(await chooseGatewayKinds(["claude"], ["claude", "codex"]), ["claude", "codex"]);
   await assert.rejects(chooseGatewayKinds(["claude"], undefined, () => Promise.resolve("muse")), /model-gateway-kinds/u);
   assert.equal(questions[0], "Gateway gemini serves Gemini (agy) agents and small apps.\n"
-    + "Add gemini to the list to install it. To take it out, use --overwrite; its keys and Google account stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints.\n"
+    + "A first install includes it. Add gemini to the list to install it later. To take it out, use --overwrite; its keys and Google account stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints.\n"
     + "Fleet agent kinds (claude,codex,gemini) [claude]: ");
 });
 
