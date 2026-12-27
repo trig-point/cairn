@@ -1396,12 +1396,15 @@ void test("the connector finishes an unfinished move at start, follows the host'
   let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
   let socketSend: (modelGateway: ReturnType<typeof choice> & { gatewaysMoving?: true }) => void = () => undefined;
   const heartbeats: Readonly<Record<string, unknown>>[] = [];
+  let echo: (moving: boolean) => void = () => undefined;
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
     socketSend = ({ gatewaysMoving, ...modelGateway }) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway,
       ...(gatewaysMoving === true ? { gatewaysMoving } : {}) })); };
     answered = () => { socket.ping(); return once(socket, "pong"); };
+    echo = (moving) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
+      ...(moving ? { gatewaysMoving: true as const } : {}) })); };
     if (frame.type === "connector.hello") hello.resolve(frame);
     if (frame.type === "connector.heartbeat") { heartbeat.resolve(frame); heartbeats.push(frame); }
   }));
@@ -1441,6 +1444,12 @@ void test("the connector finishes an unfinished move at start, follows the host'
   };
   assert.deepEqual(await heard({ gatewaysMoving: true as const }), [true, true]);
   assert.deepEqual(await heard({}), [false, undefined]);
+  // A machine connected before the move hears it on a heartbeat's echo, and starts again after it.
+  for (const moving of [true, false]) {
+    echo(moving);
+    await uplink.waitFor(answered!());
+    assert.equal(connector.gatewaysMoving(), moving);
+  }
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

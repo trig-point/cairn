@@ -1,4 +1,4 @@
-import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -213,6 +213,9 @@ export class SwitchStarts {
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
+    // Left exactly as it is: nothing written or logged, and a person's Start stays good.
+    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
+    if (needsGateway && this.sweep.gatewaysMoving?.() === true) return;
     if (!await this.mark(saved, pane)) return this.pause(progress);
     // Nothing is typed after a changed connection.
     if (!this.sweep.current(epoch)) return await this.takeBack(saved);
@@ -243,9 +246,8 @@ export class SwitchStarts {
       }
       // Anything that may have reached the pane is looked for, never typed again.
       if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
-      // A move only delays: it never counts towards giving up.
-      if (error.refusalCause !== GATEWAYS_MOVING) progress.failures = (progress.failures ?? 0) + 1;
-      if (!this.sweep.passes(error) || (progress.failures ?? 0) >= REFUSALS_BEFORE_STOPPING) {
+      progress.failures = (progress.failures ?? 0) + 1;
+      if (!this.sweep.passes(error) || progress.failures >= REFUSALS_BEFORE_STOPPING) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
       }
       this.pause(progress);

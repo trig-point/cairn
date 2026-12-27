@@ -632,6 +632,7 @@ void test("a gateways move is said on every acknowledgment, and a connected mach
           (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
         return leg.received.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
       };
+      assert.deepEqual(server.machinesNotHeard().sort(), [CLIENT.nodeId, GATEWAY.nodeId], "before any feed frame");
       for (const [leg, nodeId] of [[before, GATEWAY.nodeId], [client, CLIENT.nodeId]] as const) await leg.exchange(feed, () => server.hasControlLeg(nodeId));
       assert.deepEqual(server.machinesNotHeard().sort(), [CLIENT.nodeId, GATEWAY.nodeId]);
       assert.equal((await heartbeat(before, "told")) && "gatewaysMoving" in (await heartbeat(before, "again"))!, true);

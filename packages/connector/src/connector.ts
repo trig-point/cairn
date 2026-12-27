@@ -819,6 +819,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
@@ -1151,6 +1152,7 @@ export class FleetConnector {
     return new RestartSweep({
       ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
       ...(switches === undefined ? {} : { switches }),
+      gatewaysMoving: () => this.gatewaysMoving(),
       takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
@@ -1765,6 +1767,8 @@ export class FleetConnector {
       try {
         const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
         if (frame.type !== "connector.heartbeat.ack") return;
+        // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
+        this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
@@ -2793,10 +2797,6 @@ export class FleetConnector {
       return;
     }
     switch (frame.type) {
-      case "connector.heartbeat.ack":
-        if (originatingLink === this.controlLink) this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
-        this.reconcileAgentProfile(originatingLink);
-        return;
       case "connector.agent.spawn.reply":
         this.spawnRelay.reply(frame, originatingLink);
         return;

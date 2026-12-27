@@ -31,6 +31,8 @@ export type RestartSweepOptions = Readonly<{
   /** Absent where this machine restarts nothing after Herdr: then only saved switches are started. */
   gate?: Pick<HerdrRestoreGate, "generationChanged" | "verify" | "detail"> | undefined;
   switches?: SwitchStartOptions;
+  /** While true, a saved switch that needs a gateway is not tried. */
+  gatewaysMoving?: (() => boolean) | undefined;
   /** The lock an install takes before it stops Herdr; undefined while one holds it. */
   takeUpgradeLock(): Promise<RunLock | undefined>;
   herdrSession: string;

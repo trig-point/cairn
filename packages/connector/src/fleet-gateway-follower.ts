@@ -101,11 +101,28 @@ export class FleetGatewayFollower {
     return this.#hostMove && this.#starting === 0;
   }
 
-  /** A start this connector makes by itself, which the host can't count. */
+  /** Every start on this machine, whoever ordered it: "heard" waits until none is left. */
   public async starting<Result>(start: () => Promise<Result>): Promise<Result> {
     this.#starting += 1;
     try { return await start(); }
     finally { this.#starting -= 1; }
+  }
+
+  /** A judge's route, counted from opening it until it is released. */
+  public async countedRoute<Route extends object>(open: () => Promise<Route>): Promise<Route | Readonly<{ refusal: string }>> {
+    if (this.gatewaysMoving()) return { refusal: GATEWAYS_MOVING };
+    let over = false;
+    const end = (): void => { if (!over) this.#starting -= 1; over = true; };
+    this.#starting += 1;
+    try {
+      const route = await open();
+      if (!("release" in route) || typeof route.release !== "function") { end(); return route; }
+      const release = route.release as () => void;
+      return { ...route, release: () => { try { release(); } finally { end(); } } };
+    } catch (error: unknown) {
+      end();
+      throw error;
+    }
   }
 
   /** The one answer for a new Gemini start: the start itself and what the page is told both take it. */

@@ -490,6 +490,9 @@ export class AgentRestartHandler {
         // Asked again after the wrap-up: a row removed meanwhile would stop an agent that cannot come back.
         const removed = await this.#paidRowRefusal(target);
         if (removed !== undefined) return this.#unavailable(message, removed);
+        // A move can open during the wrap-up, and this agent could not be started again.
+        const moving = this.#options.gatewayStartRefusal?.(message.nodeId, target.kind, target.snapshot.paid_key !== undefined);
+        if (moving !== undefined) return this.#unavailable(message, moving);
         releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
         const stopped = await this.#stop(target, watch, admission, prior, progress);
         if (stopped.kind === "reply") return stopped.reply;

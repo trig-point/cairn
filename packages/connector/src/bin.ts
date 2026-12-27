@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
@@ -654,8 +653,8 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...reviewJudge(async (options) => fleetGateway.gatewaysMoving() ? { refusal: GATEWAYS_MOVING } : await openReviewCodexRoute(connectorConfig, options),
-      async (options) => fleetGateway.gatewaysMoving() ? { refusal: GATEWAYS_MOVING } : await openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
+    ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
+      async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),

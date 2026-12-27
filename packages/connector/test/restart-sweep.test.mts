@@ -2108,19 +2108,26 @@ void test("a person's Start types nothing after a reading that failed and then s
   assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
 });
 
-void test("a gateways move only delays a saved switch: more than five refusals don't stop it", async (context) => {
-  const made = await switchRig(context);
-  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, false, "Gateways are moving"));
+void test("a saved switch that needs a gateway isn't tried while the gateways move, and its Start stays good", async (context) => {
+  let moving = true;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => moving });
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
-  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [8, "waiting"]);
-  made.state.answer = () => Promise.resolve(undefined);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0], (await made.stored()).switch?.byPerson], [0, "waiting", true]);
+  assert.equal(made.state.lines.some((line) => line.includes("switch")), false);
+  moving = false;
   await made.list([shellPane()]);
-  assert.equal((await made.standing())[0], "starting");
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a saved switch on its own sign-in goes on while the gateways move", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { gatewaysMoving: () => true });
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
 });
 
 void test("a restore the move refuses is tried again until it works", async (context) => {
   const made = await rig(context, [record(1)]);
-  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, false, "Gateway unavailable."));
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, false, "Gateways are moving"));
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 3_600_000) await made.list([pane(1)]);
   assert.equal(made.state.started.length, 8);
   made.state.answer = () => Promise.resolve(undefined);

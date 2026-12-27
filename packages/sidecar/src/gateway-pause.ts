@@ -55,12 +55,6 @@ export class GatewayPause {
     };
   }
 
-  /** A start the host lets through: nothing says when it has ended, so it is held for all the time it may take. */
-  public holdStart(startMilliseconds: number): void {
-    this.#dropEnded();
-    this.#held.add({ name: "start", until: this.#now() + startMilliseconds + this.#transit });
-  }
-
   #dropEnded(): void {
     const now = this.#now();
     for (const held of this.#held) if (now >= held.until) this.#held.delete(held);

@@ -712,3 +712,19 @@ void test("an agent on its own sign-in starts while the gateways move", () => sc
   const { launch } = launcher(follower);
   assert.deepEqual(await launch(), accepted);
 }));
+
+void test("a judge's route holds \"heard\" back until it is released, and is refused while the gateways move", () => scratch(async (directory) => {
+  const follower = follow(directory, undefined);
+  let released = 0;
+  const route = await follower.countedRoute(async () => ({ env: {}, release: () => { released += 1; } }));
+  follower.hostMove(true);
+  assert.equal(follower.moveHeard(), false);
+  assert.ok("release" in route);
+  route.release();
+  assert.deepEqual([follower.moveHeard(), released], [true, 1]);
+  assert.deepEqual(await follower.countedRoute(() => Promise.reject(new Error("never opened"))), { refusal: "Gateways are moving" });
+  follower.hostMove(false);
+  assert.deepEqual(await follower.countedRoute(async () => ({ refusal: "no route" })), { refusal: "no route" });
+  follower.hostMove(true);
+  assert.equal(follower.moveHeard(), true, "a refused route holds nothing");
+}));

@@ -1036,8 +1036,7 @@ async function composeStartedSidecar(
   const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
     (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
     transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs, unheard: () => uplink?.machinesNotHeard() ?? [] });
-  const gatewayStartRefusal = createGatewayStartRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), pause: gatewayPause,
-    startMilliseconds: config.spawn.startTimeoutMilliseconds + DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
+  const gatewayStartRefusal = createGatewayStartRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId),
     moving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env, (error) => diagnostics(new Error("The host record can't be read", { cause: error }))) });
   const providerAccountsDispatch = createProviderAccountsDispatch({
     pause: gatewayPause,

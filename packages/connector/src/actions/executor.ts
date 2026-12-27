@@ -337,6 +337,8 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** Every agent start runs inside this, from its request until it is settled, whatever its route. */
+  countStart?: ((start: () => Promise<void>) => Promise<void>) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
   readGithubWithoutRepository?: (() => Promise<string | undefined>) | undefined;
   /** The refusal for a gh or git that the lane command install did not find. */
@@ -999,7 +1001,7 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
-  if ("cause" in reason && reason.cause === SWITCH_WORDS.open) return reason.cause;
+  if ("cause" in reason && (reason.cause === SWITCH_WORDS.open || reason.cause === GATEWAYS_MOVING)) return reason.cause;
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
@@ -1066,6 +1068,7 @@ export class ActionExecutor {
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
+  private readonly countStart: ActionExecutorOptions["countStart"];
   private readonly readGithubWithoutRepository: ActionExecutorOptions["readGithubWithoutRepository"];
   private readonly githubCommandMissing: string | undefined;
   private readonly verifySpawnProfile: ActionExecutorOptions["verifySpawnProfile"];
@@ -1168,6 +1171,7 @@ export class ActionExecutor {
     this.workspaceEnvironment = options.workspaceEnvironment ?? prepareWindowsLaneEnvironment;
     this.githubLaneCommands = options.githubLaneCommands;
     this.githubLaneReady = options.githubLaneReady;
+    this.countStart = options.countStart;
     this.readGithubWithoutRepository = options.readGithubWithoutRepository;
     this.githubCommandMissing = options.githubCommandMissing;
     this.verifySpawnProfile = options.verifySpawnProfile;
@@ -1522,7 +1526,8 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const release = request.action === "agent.start" ? this.restoredWorkspaces?.hold(request.payload.paneId) : undefined;
-    const running = this.run(entry);
+    const running = request.action === "agent.start" && this.countStart !== undefined
+      ? this.countStart(async () => { await this.run(entry); }) : this.run(entry);
     if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => {
       this.runningStarts.delete(entry);
       release?.();

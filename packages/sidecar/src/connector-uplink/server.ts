@@ -1730,9 +1730,14 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return moving ? { gatewaysMoving: true } : {};
   }
 
-  /** The connected machines that have not said they heard the move. A dropped one leaves, and is told at its next hello. */
+  /**
+   * The connected machines that have not said they heard the move, one that has sent no feed frame yet included. A
+   * dropped one leaves, and is told at its next hello.
+   */
   public machinesNotHeard(): string[] {
-    return [...this.connections].filter(([, { leg }]) => leg !== undefined && leg.gatewaysMovingHeard !== true).map(([nodeId]) => nodeId);
+    const waiting = [...this.legs].filter((leg) => leg.helloAccepted && !leg.closed && leg.role !== "session"
+      && (leg.role === "unassigned" || this.connections.get(leg.nodeId)?.leg === leg) && leg.gatewaysMovingHeard !== true);
+    return [...new Set(waiting.map((leg) => leg.nodeId))];
   }
 
   private sendHelloAck(leg: AdmittedLeg): void {
