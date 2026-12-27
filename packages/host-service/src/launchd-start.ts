@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { resolveFleetStatePath } from "@cairn/contract/config";
 import { trustedPath } from "./antigravity-service.ts";
 import type { ServiceToolRunner } from "./command-policy.ts";
@@ -10,9 +10,11 @@ import { serviceProgramArguments } from "./service-log.ts";
 // packages/cli/src/release-link.ts names this folder and these files too: it runs before the build.
 const SERVICES_FOLDER = "services";
 const LINK = "current";
-const START_FILE = "start";
 const DEFINITION_FILE = "service.plist";
 const SERVICE_FILE_KEYS = ["Label", "UserName", "GroupName", "RunAtLoad", "KeepAlive", "ThrottleInterval"];
+
+/** macOS shows this file's name under Login Items, so it names the service: `cairn-connector`. */
+const startFile = (root: string) => basename(root).replaceAll(".", "-");
 
 /** Where one service's start folders are, the fixed program launchd starts, and the service file that names it. */
 export type LaunchdStart = Readonly<{ root: string; program: string; file: string }>;
@@ -23,7 +25,7 @@ export function launchdStart(label: string, definition: string): LaunchdStart {
   const environment = textEntries(plist?.get("EnvironmentVariables"));
   const state = dirname(resolveFleetStatePath(undefined, Object.fromEntries(environment)));
   const root = join(state, SERVICES_FOLDER, label);
-  const program = join(root, LINK, START_FILE);
+  const program = join(root, LINK, startFile(root));
   const entries = SERVICE_FILE_KEYS.flatMap(key => {
     const value = plist?.get(key);
     return value === undefined ? [] : [`<key>${key}</key>${scalarText(value)}`];
@@ -33,7 +35,7 @@ export function launchdStart(label: string, definition: string): LaunchdStart {
 }
 
 export function isStartProgram(program: string | undefined, label: string): program is string {
-  return program?.endsWith(`/${SERVICES_FOLDER}/${label}/${LINK}/${START_FILE}`) === true;
+  return program?.endsWith(`/${SERVICES_FOLDER}/${label}/${LINK}/${startFile(label)}`) === true;
 }
 
 export type InstalledStart = Readonly<{ definition: string; root: string; folder: string }>;
@@ -57,9 +59,9 @@ export async function writeStartFolder(root: string, definition: string, runTool
   await mkdir(next, { recursive: true, mode: 0o700 });
   try {
     await writeFile(join(next, DEFINITION_FILE), definition, { mode: 0o600 });
-    await writeFile(join(next, START_FILE), startScript(definition), { mode: 0o700 });
-    await tryStart(join(next, START_FILE), definition, runTool);
-    if (!await sameFolder(join(root, name), next)) {
+    await writeFile(join(next, startFile(root)), startScript(definition), { mode: 0o700 });
+    await tryStart(join(next, startFile(root)), definition, runTool);
+    if (!await sameFolder(join(root, name), next, startFile(root))) {
       await rm(join(root, name), { recursive: true, force: true });
       await rename(next, join(root, name));
     }
@@ -71,7 +73,7 @@ export async function writeStartFolder(root: string, definition: string, runTool
 export async function moveStartLink(root: string, name: string): Promise<void> {
   const user = process.getuid?.();
   if (user === undefined) throw new Error("The start link needs a POSIX user");
-  await trustedPath(join(root, name, START_FILE), user, "The service's start program");
+  await trustedPath(join(root, name, startFile(root)), user, "The service's start program");
   const next = join(root, `.link-${randomUUID()}`);
   await symlink(name, next);
   try { await rename(next, join(root, LINK)); }
@@ -135,13 +137,13 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-async function sameFolder(existing: string, next: string): Promise<boolean> {
+async function sameFolder(existing: string, next: string, program: string): Promise<boolean> {
   const present = await lstat(existing).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
   if (present === undefined) return false;
-  const texts = await Promise.all([existing, next].flatMap(folder => [DEFINITION_FILE, START_FILE].map(name => readFile(join(folder, name), "utf8").catch((error: NodeJS.ErrnoException) => {
+  const texts = await Promise.all([existing, next].flatMap(folder => [DEFINITION_FILE, program].map(name => readFile(join(folder, name), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   }))));

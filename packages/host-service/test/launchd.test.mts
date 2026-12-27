@@ -70,7 +70,7 @@ function scopedJob(path: string, pid: number, definition: string): FakeJob {
 function jobBehind(path: string): string {
   const text = readFileSync(path, "utf8");
   const program = scopedJob(path, 0, text).program;
-  return program?.endsWith("/current/start") === true ? readFileSync(join(dirname(program), "service.plist"), "utf8") : text;
+  return program !== undefined && dirname(program).endsWith("/current") ? readFileSync(join(dirname(program), "service.plist"), "utf8") : text;
 }
 
 function scopedJobReading(target: string, job: FakeJob): string {
@@ -122,7 +122,7 @@ function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui = false): Fak
         }
         return state.lintFails ? { exitCode: 1, stdout: `${String(operand)}: Encountered unknown tag`, stderr: "" } : ok(`${String(operand)}: OK`);
       }
-      if (basename(executable) === "start") return checkedStart(executable);
+      if (basename(executable) === "cairn-connector" || basename(executable) === "cairn-herdr") return checkedStart(executable);
       if (executable === "/bin/ps") return fakeProcess(argumentList.at(-1), scopedJobs);
       if (verb === "print") {
         const reading = fakeLaunchdPrint(operand, state.loaded, scopedJobs, missingGui);
@@ -422,7 +422,7 @@ void test("a start program that fails its check never gets the link", { skip: pr
   const { root, bootOptions, connector, prior, jobs, path } = await installedConnector(context, true);
   const options = bootOptions();
   const manager = createLaunchdServiceManager({ ...options, runTool(program, args, signal, input) {
-    if (basename(program) !== "start") return options.runTool(program, args, signal, input);
+    if (basename(program) !== "cairn-connector") return options.runTool(program, args, signal, input);
     return runToolProcess(program, args, signal, input);
   } });
   const apply = { expectedDefinitions: prior.definitions };
