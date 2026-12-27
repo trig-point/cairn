@@ -405,8 +405,12 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens
 `/corpus/inbox`, which lists documents agents have staged, with `N staged · review then promote or
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
-**Require my approval before agent docs are published** is on in Settings, new agent documents wait
-here. The inbox is open only to an operator signed in through Cloudflare Access.
+**Require my approval before agent docs are published** is on in Settings, new agent documents and
+agents' changes to live documents wait here. When it is off, both are live as soon as the agent's
+write answers, from any machine. A change that proposes a new topic still waits. An agent's change is refused if the document changed since the agent
+read it, or if it would remove more than half of a longer document without saying so. An older copy
+that was already waiting stays in the inbox and can no longer be promoted. The inbox is open only to
+an operator signed in through Cloudflare Access.
 
 A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
 If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
