@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { rmSync } from "node:fs";
 import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
@@ -107,8 +108,10 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
   const pool = login.kind === "pool" ? login.connector : undefined;
   const geminiRefusal = neonHostRefusal();
   // The panel doesn't hear the host; its connector does. No answer starts as before.
+  // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
+  let asked: ReturnType<typeof askGatewaysMoving> | undefined;
   const unlessMoving = async <Route,>(connector: Parameters<typeof askGatewaysMoving>[0], open: () => Promise<Route>) =>
-    await askGatewaysMoving(connector, signal) === "moving" ? { refusal: "Gateways are moving" as const } : await open();
+    await (asked ??= askGatewaysMoving(connector, signal)) === "moving" ? { refusal: GATEWAYS_MOVING } : await open();
   const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
   const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;

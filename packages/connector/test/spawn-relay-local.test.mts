@@ -275,6 +275,25 @@ void privateFixtureTest("key loading refuses a redirected ancestor while accepti
     await assert.rejects(loadSpawnRelayKey(join(root, "alias", "private", "key.json"), join(root, "alias", "private")), /spawn-relay-private-path-required/);
     await writeFile(join(root, "private", "key.json"), "PRIVATE-CANARY-invalid-json");
     await assert.rejects(loadSpawnRelayKey(join(root, "private", "key.json"), join(root, "private")), /spawn-relay-credential-invalid/);
+    // What a program outside the connector is told about a gateways move, with the same private key.
+    const { askGatewaysMoving } = await import("../src/gateway-move.ts");
+    const stateRoot = join(root, "private");
+    await writeFile(join(stateRoot, "key.json"), JSON.stringify({ nodeId: "machine", secret }));
+    const connector = { uplink: { credentialPath: join(stateRoot, "key.json") }, paths: { stateRoot } } as unknown as Parameters<typeof askGatewaysMoving>[0];
+    const failures: unknown[] = [];
+    const ask = (signal?: AbortSignal) => askGatewaysMoving(connector, signal, (error) => failures.push(error));
+    assert.equal(await ask(), "no answer", "no connector running");
+    let moving = true;
+    const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), key: deriveLaneStartKey(secret),
+      relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving });
+    try {
+      assert.equal(await ask(), "moving");
+      moving = false;
+      assert.equal(await ask(), "not moving");
+      const reason = new Error("over");
+      assert.equal(await ask(AbortSignal.abort(reason)), "no answer");
+      assert.equal(failures.at(-1), reason, "the limit ends the whole question");
+    } finally { await listener.close(); }
   } finally { await rm(root, { recursive: true }); }
 });
 void test("a lost reply after a request reports uncertainty without resending", options, async () => {
@@ -326,28 +345,5 @@ void test("an installer can tell an answer, still waiting and no answer apart", 
       agentRestarts: () => Promise.reject(new Error("store unread")) });
     try { assert.match(JSON.stringify(await askAgentRestarts(path, key, signal)), /not-back list unread.*store unread/u); }
     finally { await unread.close(); }
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-void privateFixtureTest("a program outside the connector gets moving, not moving and no answer apart", options, async () => {
-  const { askGatewaysMoving } = await import("../src/gateway-move.ts");
-  const root = await makePrivateFixtureDirectory("c7407-");
-  const credentialPath = join(root, "credential.json");
-  await writeFile(credentialPath, JSON.stringify({ nodeId: "machine", secret }), { mode: 0o600 });
-  await setFixturePrivacy(credentialPath, "file", true);
-  const connector = { uplink: { credentialPath }, paths: { stateRoot: root } } as unknown as Parameters<typeof askGatewaysMoving>[0];
-  let moving = true;
-  const failures: unknown[] = [];
-  const ask = () => askGatewaysMoving(connector, undefined, (error) => failures.push(error));
-  try {
-    assert.equal(await ask(), "no answer", "no connector running");
-    const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey(secret),
-      relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving });
-    try {
-      assert.equal(await ask(), "moving");
-      moving = false;
-      assert.equal(await ask(), "not moving");
-    } finally { await listener.close(); }
-    assert.equal(failures.length, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

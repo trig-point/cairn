@@ -1372,49 +1372,6 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-void test("the host's move flag reaches the connector, which says it heard on its next heartbeat", async (context) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
-  const nodeId = "moving-member";
-  const credentialPath = join(root, "machine.json");
-  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "moving-member-test-secret" }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
-  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
-  const port = await listenWebSocketServer(server);
-  const greeted = Promise.withResolvers<void>();
-  const heartbeats: Readonly<Record<string, unknown>>[] = [];
-  let greet: (moving: object) => void = () => undefined, answered = () => Promise.resolve([] as unknown[]);
-  server.on("connection", (socket) => socket.on("message", (data) => {
-    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
-    greet = (moving) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, ...moving })); };
-    answered = () => { socket.ping(); return once(socket, "pong"); };
-    if (frame.type === "connector.hello") greeted.resolve();
-    if (frame.type === "connector.heartbeat") heartbeats.push(frame);
-  }));
-  const input = connectorConfigInput(port, credentialPath, 22, undefined, join(root, "connector"));
-  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl } });
-  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
-  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
-    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
-  context.after(async () => {
-    await connector.stop();
-    closeOperationStore(connector);
-    await closeWebSocketServer(server);
-    await rm(root, { recursive: true, force: true });
-  });
-  connector.start();
-  await uplink.waitFor(greeted.promise);
-  const heard = async (moving: object) => {
-    greet(moving);
-    await uplink.waitFor(answered());
-    const before = heartbeats.length;
-    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
-    await uplink.until(() => heartbeats.length > before);
-    return [connector.gatewaysMoving(), heartbeats.at(-1)!.gatewaysMovingHeard];
-  };
-  assert.deepEqual(await heard({ gatewaysMoving: true }), [true, true]);
-  assert.deepEqual(await heard({}), [false, undefined]);
-});
-
 void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
@@ -1437,12 +1394,16 @@ void test("the connector finishes an unfinished move at start, follows the host'
   const port = await listenWebSocketServer(server);
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>(), heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
+  let socketSend: (modelGateway: ReturnType<typeof choice> & { gatewaysMoving?: true }) => void = () => undefined;
+  const heartbeats: Readonly<Record<string, unknown>>[] = [];
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
+    socketSend = ({ gatewaysMoving, ...modelGateway }) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway,
+      ...(gatewaysMoving === true ? { gatewaysMoving } : {}) })); };
     answered = () => { socket.ping(); return once(socket, "pong"); };
     if (frame.type === "connector.hello") hello.resolve(frame);
-    if (frame.type === "connector.heartbeat") heartbeat.resolve(frame);
+    if (frame.type === "connector.heartbeat") { heartbeat.resolve(frame); heartbeats.push(frame); }
   }));
   const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
   const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
@@ -1469,6 +1430,17 @@ void test("the connector finishes an unfinished move at start, follows the host'
   timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
   const [answer] = (await uplink.waitFor(heartbeat.promise)).roles as [{ refused?: unknown }];
   assert.deepEqual(answer, { role: "gateways", number: 4, machine: "gateway-a", refused: { number: 3, machine: "gateway-b", reason: "older" } });
+  // The host's word on a move under way reaches the connector, which says it heard on its next heartbeat.
+  const heard = async (moving: object) => {
+    socketSend({ ...choice("gateway-a", 4, caA), ...moving });
+    await uplink.waitFor(answered!());
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    return [connector.gatewaysMoving(), heartbeats.at(-1)!.gatewaysMovingHeard];
+  };
+  assert.deepEqual(await heard({ gatewaysMoving: true as const }), [true, true]);
+  assert.deepEqual(await heard({}), [false, undefined]);
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

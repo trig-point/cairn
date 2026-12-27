@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -43,7 +44,6 @@ export type FleetGatewayFollowerOptions = Readonly<{
   recordedMove?: () => boolean;
 }>;
 
-export const GATEWAYS_MOVING = "Gateways are moving";
 
 const NO_ROUTE = "no gateway route on this machine; rerun its install";
 const ROUTE_MISMATCH = "this machine's route does not match its fleet mode; rerun its install";

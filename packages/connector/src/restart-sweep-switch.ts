@@ -1,4 +1,4 @@
-import { GATEWAYS_MOVING } from "./fleet-gateway-follower.ts";
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 

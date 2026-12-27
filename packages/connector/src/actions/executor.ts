@@ -1,4 +1,4 @@
-import { GATEWAYS_MOVING } from "../fleet-gateway-follower.ts";
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
@@ -1817,7 +1817,7 @@ export class ActionExecutor {
     }
     // Storing writes this machine's own key file, not a gateway.
     if (request.action !== "gateway.key.store" && await this.gatewaysMoving?.()) {
-      throw new ActionRefusalError("busy", "Gateways are moving");
+      throw new ActionRefusalError("busy", GATEWAYS_MOVING);
     }
     switch (request.action) {
       case "gateway.key.issue": {

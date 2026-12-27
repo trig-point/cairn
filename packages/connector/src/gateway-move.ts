@@ -20,7 +20,11 @@ export async function askGatewaysMoving(
 ): Promise<GatewaysMovingAnswer> {
   const timeout = AbortSignal.timeout(ANSWER_MILLISECONDS);
   const limit = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  try {
+  const ended = new Promise<never>((_, reject) => {
+    const end = (): void => reject(limit.reason as Error);
+    if (limit.aborted) end(); else limit.addEventListener("abort", end, { once: true });
+  });
+  const ask = async (): Promise<GatewaysMovingAnswer> => {
     const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
     return await withSpawnRelayConnection(resolveSpawnRelaySocketPath(connector.paths.stateRoot), key, limit, async (socket) => {
       socket.write(`${JSON.stringify({ type: GATEWAYS_MOVING_REQUEST })}\n`);
@@ -28,6 +32,10 @@ export async function askGatewaysMoving(
       const moving = typeof reply === "object" && reply !== null && "moving" in reply ? reply.moving : undefined;
       return moving === true ? "moving" : moving === false ? "not moving" : "no answer";
     });
+  };
+  try {
+    // Loading the key takes no signal, so the whole question is raced against the limit.
+    return await Promise.race([ended, ask()]);
   } catch (error: unknown) {
     onError(error);
     return "no answer";

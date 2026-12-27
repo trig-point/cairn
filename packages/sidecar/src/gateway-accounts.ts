@@ -1,6 +1,6 @@
 import { PAID_KEY_PREFIX, type ProviderAccountsResult } from "@cairn/contract";
 import type { GatewayPause } from "./gateway-pause.ts";
-import { GATEWAY_ROUTE_LABEL, type LaunchRoutes, type UsageProvider } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, GATEWAYS_MOVING, type LaunchRoutes, type UsageProvider } from "@cairn/contract/fleet";
 
 const names: Record<UsageProvider, string> = { claude: "Claude", codex: "Codex" };
 
@@ -37,14 +37,13 @@ export function createGatewayStartRefusal({ launchRoutesFor, moving, pause, star
 }>): (nodeId: string, kind: string, paid: boolean) => string | undefined {
   return (nodeId, kind, paid) => {
     const route = kind === "claude" || kind === "codex" || kind === "gemini" ? launchRoutesFor(nodeId)?.[kind] : undefined;
-    if (!paid && (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL)) return undefined;
+    // Only "none" proves a start goes past the gateways; no report and another label are held too. Muse has none.
+    if (!paid && (kind === "muse" || route?.route === "none")) return undefined;
     if (moving()) return GATEWAYS_MOVING;
     pause.holdStart(startMilliseconds);
     return undefined;
   };
 }
-
-const GATEWAYS_MOVING = "Gateways are moving";
 
 /** The one paid refusal that is about the machine asked, not about the key. */
 export const NO_PAID_GATEWAY = "This machine has no gateway for a paid key.";

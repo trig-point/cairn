@@ -579,6 +579,9 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
+/** Why a start or a write through the gateways is refused while they move: one wording for the host and every machine. */
+export const GATEWAYS_MOVING = "Gateways are moving";
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 const START_REFUSAL_CAUSES = Object.freeze([
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
@@ -594,7 +597,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
-  "Gateways are moving",
+  GATEWAYS_MOVING,
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
   ...UPLINK_REFUSAL_CODES,

@@ -399,7 +399,7 @@ async function withComposedGateway(run: (config: ReturnType<typeof configSchema.
   process.env.XDG_STATE_HOME = directory;
   try {
     const cairnState = dirname(resolveFleetStatePath(undefined));
-    await mkdir(cairnState, { recursive: true });
+    await mkdir(cairnState, { recursive: true, mode: 0o700 });
     await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
     const credentialPath = join(directory, "gateway-credential.json");
     const clientPath = join(directory, "client-credential.json");
