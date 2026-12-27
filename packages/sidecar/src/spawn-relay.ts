@@ -57,6 +57,7 @@ const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestra
 
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
+  if (request.orchestrator !== true) return undefined;
   if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
   if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
   if (request.kind === "muse") return "Muse cannot be an orchestrator";
@@ -278,16 +279,20 @@ export class SpawnRelay {
   public async relayForHost(source: string, request: ManagedRelayFrame, host: HostStart, signal: AbortSignal): Promise<SpawnRelayReply> {
     return await this.startAndBrief(source, request, signal, host);
   }
+  private recordDirectorStart(request: Pick<PromptRelayFrame, "orchestrator" | "resumeSessionId">, spawned: AgentSpawnedMessage,
+    director: ReturnType<DirectorStarts["check"]> | undefined): { orchestratorRole?: "set" | "not-set" } {
+    if (director === undefined || "refused" in director || request.resumeSessionId !== undefined) return {};
+    const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
+    return orchestratorRole === undefined ? {} : { orchestratorRole };
+  }
   private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
     const { senderPane, ...request } = named;
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
     const startedBy = host === undefined ? this.startedBy(source, senderPane) : undefined;
     const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
-    if (request.orchestrator === true) {
-      const refusal = orchestratorRefusal(request, director);
-      if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
-    }
+    const refusal = orchestratorRefusal(request, director);
+    if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
@@ -302,9 +307,7 @@ export class SpawnRelay {
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     // Written before the brief, so the new agent has its role when it first acts.
-    const orchestratorRole = director === undefined || "refused" in director || request.resumeSessionId !== undefined ? undefined
-      : this.#options.director?.record(spawned, director, request.orchestrator === true);
-    const facts = { ...spawnFacts(spawned), ...(orchestratorRole === undefined ? {} : { orchestratorRole }) };
+    const facts = { ...spawnFacts(spawned), ...this.recordDirectorStart(request, spawned, director) };
     let epoch: number | undefined;
     let sessionId: string | undefined;
     let sent = false;
