@@ -570,6 +570,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [x] 12.94 CAI-7156 On Windows a saved permission switch ends Claude cleanly and starts it again by itself in a PowerShell pane, once the shell stands at its prompt (depends on: 12.93) (merged: #1087)
 - [ ] 12.95 CAI-7279 A saved permission switch keeps its own login, its own mark and its true end before the page saves one (depends on: 12.93, 12.94)
 - [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
+- [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 
 ## Keel
 
@@ -833,7 +834,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.93", "ticket": "CAI-7069", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" },
     { "task": "12.94", "ticket": "CAI-7156", "noPr": null, "dependsOn": ["12.93"], "complexity": "judgment", "gate": "none" },
     { "task": "12.95", "ticket": "CAI-7279", "noPr": null, "dependsOn": ["12.93", "12.94"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.96", "ticket": "CAI-7364", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.96", "ticket": "CAI-7364", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.97", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
