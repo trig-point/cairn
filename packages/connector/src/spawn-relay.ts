@@ -76,6 +76,12 @@ function bareRequestType(value: unknown): unknown {
   return typeof value === "object" && value !== null && "type" in value && Object.keys(value).length === 1 ? value.type : undefined;
 }
 
+function replyToStateQuestion(type: unknown,
+  options: Readonly<{ resumeReady?: () => boolean; gatewaysMoving?: () => boolean }>, resumes: boolean): { ready: boolean } | { moving: boolean } | { error: string } {
+  if (type === LOCAL_RESUME_READY) return { ready: resumes && options.resumeReady?.() === true };
+  return options.gatewaysMoving === undefined ? { error: "Not supported" } : { moving: options.gatewaysMoving() };
+}
+
 export async function startSpawnRelayListener(options: Readonly<{
   socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
   resumeInPane?: ResumeInPane;
@@ -111,10 +117,8 @@ export async function startSpawnRelayListener(options: Readonly<{
       let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | { moving: boolean } | SpawnReadiness | ResumeReply | { error: string };
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
-      } else if (bareRequestType(value) === LOCAL_RESUME_READY) {
-        reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
-      } else if (bareRequestType(value) === GATEWAYS_MOVING_REQUEST && options.gatewaysMoving !== undefined) {
-        reply = { moving: options.gatewaysMoving() };
+      } else if (bareRequestType(value) === LOCAL_RESUME_READY || bareRequestType(value) === GATEWAYS_MOVING_REQUEST) {
+        reply = replyToStateQuestion(bareRequestType(value), options, resumeInPane !== undefined);
       } else if (bareRequestType(value) === SPAWN_READINESS_REQUEST) {
         reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest.success) {

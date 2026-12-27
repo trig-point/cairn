@@ -1241,6 +1241,10 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
+  private moveHeardField(currentControl: boolean): { gatewaysMovingHeard?: true } {
+    return currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {};
+  }
+
   public gatewaysMoving(): boolean {
     return this.options.gatewayMove?.gatewaysMoving() === true;
   }
@@ -1680,7 +1684,7 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
-          ...(currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true as const } : {}),
+          ...this.moveHeardField(currentControl),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),

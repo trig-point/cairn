@@ -4190,7 +4190,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
-    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
+    ...gatewaysMoveField(record, "gatewaysMoving"),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -6004,6 +6004,11 @@ function launchModelFields(record: Record<string, unknown>, onDropped: LaunchMod
   return launchModels === undefined ? {} : { launchModels };
 }
 
+function gatewaysMoveField<Name extends "gatewaysMoving" | "gatewaysMovingHeard">(record: Readonly<Record<string, unknown>>,
+  name: Name): Partial<Record<Name, true>> {
+  return record[name] === true ? { [name]: true } as Partial<Record<Name, true>> : {};
+}
+
 function parseHeartbeatFrame(
   record: Record<string, unknown>,
   options: ParseConnectorFrameOptions,
@@ -6052,7 +6057,7 @@ function parseHeartbeatFrame(
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
-    ...(record.gatewaysMovingHeard === true ? { gatewaysMovingHeard: true as const } : {}),
+    ...gatewaysMoveField(record, "gatewaysMovingHeard"),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;
