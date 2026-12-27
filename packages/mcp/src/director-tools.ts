@@ -63,7 +63,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
 	"not-signed-in-as-lane": "The host no longer accepts this machine's credential.",
-	"invalid-project-address": "Give the full Linear address of a project.",
+	"invalid-project-address": "Give the full Linear address of a project or initiative.",
 	"workspace-not-connected": "That Linear workspace is not connected to Cairn.",
 	"invalid-name": "That is not a valid agent name.",
 	"project-not-found": "No tracked project has that item ID.",
@@ -98,6 +98,8 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 	switch (result.kind) {
 		case "added": return line(`Added as item ${result.itemId}; Linear is not read yet.`);
 		case "already-tracked": return line(`Already on the board as item ${result.itemId}.`);
+		case "initiative-added": return line(`Added initiative ${result.initiativeId}; Linear is not read yet.`);
+		case "initiative-already-tracked": return line(`Initiative already on the board as ${result.initiativeId}.`);
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
@@ -508,9 +510,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
-		title: "Add a project to the Tracked work board",
-		description: `Adds a Linear project to the Tracked work board. ${FOR_WHOM} ` +
-			"url is the project's full Linear address. The answer gives the item ID. Adding a tracked project again changes nothing.",
+		title: "Add a project or initiative to the Tracked work board",
+		description: `Adds a Linear project or initiative to the Tracked work board. ${FOR_WHOM} ` +
+			"url is its full Linear address. The answer gives the item ID, or the initiative ID; an initiative brings its unfinished projects. Adding a tracked one again changes nothing.",
 		inputSchema: add.omit({action: true}),
 	}, ({url}) => askHost({action: "add", url}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_set_orchestrator", {
