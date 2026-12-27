@@ -2,7 +2,7 @@ import type { AgentStateMessage } from "@cairn/contract";
 import type { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
-import { judgeReadiness, type DescriptionWait, type OpenBlockers } from "./tracked-work-readiness.ts";
+import { judgeReadiness, type DescriptionWait, type OpenBlockers, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
 /** Each step with what its answer never looked at. */
@@ -285,18 +285,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
       descriptionWait,
       blockers: blockedBy,
     });
-    if (verdict.kind === "held") {
-      switch (verdict.by) {
-        case "plan-task": return stop("waits-for-task", { task: verdict.task, ticket: verdict.ticket });
-        case "plan-event": return stop("waits-for-event", { event: verdict.event });
-        case "description": return stop("waits-for-description", { wait: verdict.wait });
-        case "blocker": return stop("waits-for-blocker", { blockers: verdict.blockers });
-      }
-    }
-    if (verdict.kind === "not-read") {
-      return verdict.missing === "earlier-task" ? stop("earlier-task-not-read")
-        : stop("tickets-not-read", {}, { doubt: verdict.missing === "description" ? "description-not-read" : "blockers-not-read" });
-    }
+    if (verdict.kind !== "ready") return readinessStop(verdict);
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
@@ -307,6 +296,19 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if (classLabels.length + planned.length === 0) return stop("no-class");
     if (classLabels.includes("judgment")) return approachOf(tasks);
     return planned.includes("judgment") ? stop("class-label-differs", { labels: classLabels, plan: "judgment" }) : build(tasks);
+  }
+
+  function readinessStop(verdict: Exclude<ReadinessVerdict, Readonly<{ kind: "ready" }>>): Judged {
+    if (verdict.kind === "not-read") {
+      return verdict.missing === "earlier-task" ? stop("earlier-task-not-read")
+        : stop("tickets-not-read", {}, { doubt: verdict.missing === "description" ? "description-not-read" : "blockers-not-read" });
+    }
+    switch (verdict.by) {
+      case "plan-task": return stop("waits-for-task", { task: verdict.task, ticket: verdict.ticket });
+      case "plan-event": return stop("waits-for-event", { event: verdict.event });
+      case "description": return stop("waits-for-description", { wait: verdict.wait });
+      case "blocker": return stop("waits-for-blocker", { blockers: verdict.blockers });
+    }
   }
 
   function approachOf(tasks: readonly PlanTask[] | null): Judged {
