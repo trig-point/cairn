@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText, machineSubprotocols, parseRoleFaultReply, roleFaultTarget, type MachineCredential, type RoleFaultReport } from "@cairn/contract/fleet";
-import { readHostStanding, saveFaultTaker } from "@cairn/contract/host-record";
+import { hostStandingProblem, readHostStanding, saveFaultTaker } from "@cairn/contract/host-record";
 import WebSocket from "ws";
 
 const LOOK_MILLISECONDS = 30_000;
@@ -56,29 +56,35 @@ export function roleFaultSender(origin: string, credential: MachineCredential, c
 
 type Outcome = Readonly<{ line?: string; next: "look" | "repeat" | "rest" }>;
 
-async function reportFault({ environment, nodeId, send, signal }: RoleFaultReporterOptions, saved: Set<string>): Promise<Outcome> {
+/** `noted.last` is the stop and the host in the saved note, so only a change is written. */
+async function reportFault({ environment, nodeId, send, signal }: RoleFaultReporterOptions, noted: { last?: string }): Promise<Outcome> {
   const standing = await readHostStanding(environment, nodeId);
+  if (standing.kind === "unreadable") return { next: "look", line: `can't tell whether this machine stopped as host: ${hostStandingProblem(standing)}` };
   if (standing.kind !== "fault" || signal.aborted) return { next: "look" };
   const { machine, number, at } = standing;
   const answer = await send({ role: "host", machine, number, at }, signal);
   if ("problem" in answer) return { next: "repeat", line: `the host hasn't taken the report that this machine stopped as host: ${answer.problem}` };
   const { takenBy } = answer;
   const key = JSON.stringify([at, takenBy]);
-  if (!saved.has(key) && !signal.aborted) {
+  const line = `told ${takenBy} that this machine stopped as host`;
+  if (noted.last === key || signal.aborted) return { next: "rest", line };
+  try {
     await saveFaultTaker(standing, takenBy, environment);
-    saved.add(key);
+    noted.last = key;
+    return { next: "rest", line };
+  } catch (error: unknown) {
+    return { next: "rest", line: `${line}, but couldn't note it: ${error instanceof Error ? error.message : String(error)}` };
   }
-  return { next: "rest", line: `told ${takenBy} that this machine stopped as host` };
 }
 
 /** Tells the host that this machine stopped as host, for as long as that holds: another host may answer by now. */
 export async function reportHostFaults(options: RoleFaultReporterOptions): Promise<void> {
   const { signal, log, clock = systemRetryClock } = options;
-  const saved = new Set<string>();
+  const noted: { last?: string } = {};
   let logged: string | undefined;
   let repeat = FIRST_REPEAT_MILLISECONDS;
   while (!signal.aborted) {
-    const { line, next } = await reportFault(options, saved).catch((error: unknown): Outcome =>
+    const { line, next } = await reportFault(options, noted).catch((error: unknown): Outcome =>
       ({ next: "look", line: `the report of this machine's host fault failed: ${error instanceof Error ? error.message : String(error)}` }));
     // A stop cuts the question short, which says nothing about the host.
     if (signal.aborted) return;

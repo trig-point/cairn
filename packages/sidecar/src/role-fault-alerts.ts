@@ -43,7 +43,7 @@ export class RoleFaultAlerts {
     const id = caseId(sender, report, host);
     const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
       timeZoneName: "short", timeZone: this.options.timeZone });
-    const refusal = asks.postRoleFaultAsk({ id, machine: sender, owner: admitted.owner, title: `${nameOf(sender)} stopped as host`,
+    const refusal = asks.postRoleFaultAsk({ id, machine: sender, owner: admitted.owner, hostNumber: host.number, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
     if (refusal !== undefined) {
       this.options.onError(new Error(`Stopped host ask not posted: ${refusal}`));
@@ -62,10 +62,9 @@ export class RoleFaultAlerts {
     });
   }
 
-  /** Withdraws what was asked before this machine became host. A machine that is still stopped reports again. */
+  /** Withdraws what was asked under another host number. A machine that is still stopped reports again. */
   public dropEarlierHosts(): void {
-    const since = Date.parse(this.options.host.since);
-    this.withdrawOrReport(({ createdAt }) => Date.parse(createdAt) < since);
+    this.withdrawOrReport(({ hostNumber }) => hostNumber !== this.options.host.number);
   }
 
   private withdrawOrReport(over: (ask: RoleFaultAsk) => boolean): void {

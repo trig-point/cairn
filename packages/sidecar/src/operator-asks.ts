@@ -32,6 +32,8 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   reviewOwner: askSchema.shape.machine.optional(),
   /** The credential a stopped machine reported its fault with; only such an ask has one. */
   roleFaultOwner: askSchema.shape.machine.optional(),
+  /** The number in the host record of the host that took that report. */
+  roleFaultHostNumber: askSchema.shape.reviewRound.unwrap().shape.pr.optional(),
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -42,8 +44,8 @@ export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<Operato
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
-export type RoleFaultAsk = Readonly<{ id: string; machine: string; owner: string; createdAt: string }>;
-export type RoleFaultAskPost = Omit<RoleFaultAsk, "createdAt"> & Readonly<{ title: string; body: string }>;
+export type RoleFaultAsk = Readonly<{ id: string; machine: string; owner: string; hostNumber: number | undefined }>;
+export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string }>;
 export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
@@ -664,13 +666,13 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, post.command === undefined ? {} : { command: post.command });
   }
 
-  function postRoleFaultAsk({ owner, ...post }: RoleFaultAskPost): string | undefined {
+  function postRoleFaultAsk({ owner, hostNumber, ...post }: RoleFaultAskPost): string | undefined {
     if (closed) return "Operator asks unavailable";
-    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { roleFaultOwner: owner });
+    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { roleFaultOwner: owner, roleFaultHostNumber: hostNumber });
   }
 
   function openRoleFaultAsks(): RoleFaultAsk[] {
-    return closed ? [] : readOpenRecords(store(), "$.roleFaultOwner").map(({ id, machine, createdAt, roleFaultOwner }) => ({ id, machine, createdAt, owner: roleFaultOwner! }));
+    return closed ? [] : readOpenRecords(store(), "$.roleFaultOwner").map(({ id, machine, roleFaultOwner, roleFaultHostNumber }) => ({ id, machine, owner: roleFaultOwner!, hostNumber: roleFaultHostNumber }));
   }
 
   function openAskIds(): string[] {
@@ -771,7 +773,7 @@ function changeCommandAsk(db: DatabaseSync, id: string): void {
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultHostNumber">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();

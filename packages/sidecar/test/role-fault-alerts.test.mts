@@ -69,11 +69,13 @@ void test("one case is one ask through repeats, a restart and the operator closi
   assert.deepEqual(open(), []);
 });
 
-void test("a new host drops the asks from before its yes, and a machine that is still stopped raises its own there", async (context) => {
+void test("a new host drops the asks of the one before it, whatever the clocks say, and a machine that is still stopped raises its own there", async (context) => {
   const { alerts, open, restart } = await host(context);
   alerts().take("old", report);
   const [before] = open();
-  restart({ nodeId: "newer", number: 5, since: "2100-01-15T18:30:00.000Z" });
+  restart({ ...HOST, since: "2100-01-15T18:30:00.000Z" });
+  assert.deepEqual(open(), [before], "a time typed wrong into the record drops nothing");
+  restart({ nodeId: "newer", number: 5, since: "2026-01-15T18:30:00.000Z" });
   assert.deepEqual(open(), []);
   assert.deepEqual(alerts().take("old", report), { taken: true, machine: "newer" });
   const [after] = open();
