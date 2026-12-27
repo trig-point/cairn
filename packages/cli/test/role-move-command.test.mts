@@ -16,10 +16,12 @@ const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOStrin
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
   modelCalls: "stop", agents: [], leftovers: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
-const LEFT_BACK = ["If host-record.json on old still says open, change it to went-back. Check that new doesn't run, then start old if it isn't running.",
-  "The record on new may still say open. It can't start then. The next move corrects that."];
+const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
+  `The record on ${next} may still say open. It can't start then. The next move corrects that.`];
+const LEFT_BACK = leftBack("old", "new");
 const LEFT_DONE = ["The record on new may still say started. It runs with that. The next move corrects that.",
   "The record on old may still say open. It can't start then. The next move corrects that."];
+const step = (name: string, state: ProgramRun["steps"][number]["state"], rest: Partial<ProgramRun["steps"][number]> = {}) => ({ name, state, at: at(60), reason: null, ...rest });
 
 /** A machine with an open run and its files. */
 async function machine(context: TestContext) {
@@ -136,13 +138,12 @@ void test("role-move end changes nothing while the record has a running move, ca
 });
 
 void test("role-move end refuses while a move still goes back or finishes, names who it waits for, and gives it up only by its name", async (context) => {
-  const step = (name: string, state: ProgramRun["steps"][number]["state"], reason: string | null = null) => ({ name, state, at: at(60), reason });
   const waits = "Waiting for old: old not reached";
   for (const { name, does, outcomes, direction, steps, after, says } of [
-    { name: "went back on the host, old is away", does: "goes back", outcomes: ["went-back"], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
-    { name: "still open, a record can't be read", does: "goes back", outcomes: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
-    { name: "stuck before started, a record can't be read", does: "waits", outcomes: [], direction: "forward", steps: [step("open", "finished"), step("copy", "begun", waits), step("started", "waiting")], after: "went-back", says: LEFT_BACK },
-    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("open", "finished"), step("started", "finished"), step("done", "begun", waits)], after: "done", says: LEFT_DONE },
+    { name: "went back on the host, old is away", does: "goes back", outcomes: ["went-back"], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: waits })], after: "went-back", says: LEFT_BACK },
+    { name: "still open, a record can't be read", does: "goes back", outcomes: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: waits })], after: "went-back", says: LEFT_BACK },
+    { name: "stuck before started, a record can't be read", does: "waits", outcomes: [], direction: "forward", steps: [step("open", "finished"), step("copy", "begun", { reason: waits }), step("started", "waiting")], after: "went-back", says: LEFT_BACK },
+    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("open", "finished"), step("started", "finished"), step("done", "begun", { reason: waits })], after: "done", says: LEFT_DONE },
   ] as const) {
     const { environment, run, lines, warnings, command, left, programSeen } = await machine(context);
     await recordOpenMove(MOVE, environment);
@@ -171,7 +172,6 @@ void test("role-move end refuses while a move still goes back or finishes, names
 });
 
 void test("role-move end clears away a move that a person or a newer move closed in the record, and says what is left", async (context) => {
-  const step = (name: string, state: ProgramRun["steps"][number]["state"], rest: Partial<ProgramRun["steps"][number]> = {}) => ({ name, state, at: at(60), reason: null, ...rest });
   const waits = step("copy", "begun", { reason: "The host's record has a newer gateways entry (number 8).", ahead: { machine: "new", role: "gateways", runsOn: "new" } });
   const newer = { ...MOVE, number: 8, machine: "third", at: at(0), outcome: "done" } as const;
   const own = { ...MOVE, at: at(60) };
@@ -186,9 +186,7 @@ void test("role-move end clears away a move that a person or a newer move closed
     { name: "the new machine is this host, went back", entries: [{ ...own, outcome: "went-back" }, isHost("new")], steps: [step("open", "finished"), step("copy", "begun")], says: [LEFT_BACK[0]!] },
     { name: "the old machine is this host, done", entries: [{ ...own, outcome: "done" }, isHost("old")], steps: [step("open", "finished"), step("done", "waiting")], says: [LEFT_DONE[0]!] },
     { name: "a move of the host, went back", entries: [{ ...own, role: "host", outcome: "went-back" }], steps: [step("open", "finished"), step("copy", "begun")], says: [startOld, LEFT_BACK[1]!] },
-    { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")],
-      says: ["If host-record.json on the old machine still says open, change it to went-back. Check that the new machine doesn't run, then start the old machine if it isn't running.",
-        "The record on the new machine may still say open. It can't start then. The next move corrects that."] },
+    { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")], says: leftBack("the old machine", "the new machine") },
     { name: "a machine was away before anything opened", entries: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: "Waiting for old: old not reached" })], says: [] },
     { name: "a newer entry", entries: [{ ...own, outcome: "went-back" }, newer], steps: [step("open", "finished"), waits], says: [] },
   ] as ReadonlyArray<{ name: string; entries: HostRecordEntry[]; direction?: "back"; steps: ProgramRun["steps"]; says: readonly string[] }>) {

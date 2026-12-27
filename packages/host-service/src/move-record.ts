@@ -107,18 +107,10 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   });
 
   const openEverywhere: ProgramStep = {
-    name: "open",
-    async isDone() {
-      const agreed = await entry();
-      for (const copy of once([host, copies.old, copies.new])) {
-        if (!(await ask(copy, copy.read)).some((found) => isSameMove(found, agreed) && found.outcome === "open")) return false;
-      }
-      return true;
-    },
-    async run() {
+    ...repeatable("open", async () => {
       const open = await target("open");
       for (const copy of await askAll(parts, open, "forward")) await follow(copy, open);
-    },
+    }),
     async undo() {
       const back = await target("went-back");
       for (const copy of await askAll(parts, back, "back")) await follow(copy, back);
