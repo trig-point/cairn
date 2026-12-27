@@ -68,7 +68,7 @@ await test("Access takes over our application under either name without writing"
   }
 });
 await test("Access runs its settings and policy checks under either name", timeout, async (context) => {
-  const otherEmail = { ...fixture.policy, include: [{ email: { email: "other@example.test" } }] };
+  const otherEmail = { ...fixture.policy, include: [{ email: { email: `other@${fixture.zone.name}` } }] };
   for (const name of bothNames) {
     for (const [change, policy, reason] of [
       [{ allowed_idps: ["f".repeat(32)] }, fixture.policy, "The Access application settings differ."],
