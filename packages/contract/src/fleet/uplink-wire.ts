@@ -518,6 +518,15 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
   unreadable: "Git could not read this folder.",
 } as const;
 
+/** Why an agent without a repository can't start on Cairn's GitHub token. */
+export const GITHUB_WITHOUT_REPOSITORY_REFUSALS = {
+  settingUnknown: 'connector.githubForAgentsWithoutRepository must be "machine" or "cairn".',
+  settingUnreadable: "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+  relayUnavailable: "GitHub Git relay unavailable.",
+  cliMissing: "GitHub CLI not found on this machine",
+  gitMissing: "Git not found on this machine",
+} as const;
+
 const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
 
 /** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
@@ -614,6 +623,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "Herdr refused the launch.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
   ...Object.values(AGENT_SWITCH_REFUSALS),
+  ...Object.values(GITHUB_WITHOUT_REPOSITORY_REFUSALS),
 ] as const);
 
 /** The one cause with a name in it: the paid key a resume has to be given. */
