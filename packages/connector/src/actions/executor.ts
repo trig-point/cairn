@@ -5411,14 +5411,12 @@ export class ActionExecutor {
   private async resolveHiddenSkills(entry: PendingAction, kind: string, resume: ResumeTarget | undefined,
     github: GitHubLaneDecision): Promise<readonly string[] | undefined> {
     if (entry.startRole !== "lane" || (kind !== "claude" && kind !== "codex")) return undefined;
-    if (resume !== undefined && this.identities !== undefined) {
+    if (resume !== undefined) {
+      if (this.identities === undefined) return [];
       const stored = await this.identities.read();
-      if (stored.kind === "ok") {
-        const [record, ...others] = sessionRecords(stored.records, resume);
-        if (record !== undefined && others.length === 0 && record.hiddenSkills !== undefined) {
-          return record.hiddenSkills;
-        }
-      }
+      if (stored.kind !== "ok") return [];
+      const [record, ...others] = sessionRecords(stored.records, resume);
+      return record !== undefined && others.length === 0 && record.hiddenSkills !== undefined ? record.hiddenSkills : [];
     }
     return resolveLaneHiddenSkills(this.laneHiddenSkills, entry.startRole, kind, githubRepoForLaunch(github));
   }

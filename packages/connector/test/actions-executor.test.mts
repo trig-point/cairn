@@ -6946,22 +6946,104 @@ void test("resuming a lane keeps the hidden skills from its start even when mach
   assert.equal(resumedMissingRole.some((arg) => arg.includes("skills.config")), false);
 });
 
+void test("resuming a lane without saved hiddenSkills ignores current machine settings for Claude and Codex", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-resume-no-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const setting = { skills: ["alpha-skill"], keepInRepositories: [] };
+  const codexSession = "55555555-5555-4555-8555-555555555555";
+  const claudeSession = "66666666-6666-4666-8666-666666666666";
+  const codexUnrecorded = "77777777-7777-4777-8777-777777777777";
+  const identitiesPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", herdrSession: "default", agentKind: "codex",
+    tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: codexSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: claudeSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+
+  const runResume = async (input: Readonly<{
+    id: string; kind: "claude" | "codex"; sessionId: string; cairnAgentId?: string; unreadable?: true;
+  }>) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    if (input.cairnAgentId !== undefined) {
+      client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+      client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.sessionId } } } });
+    }
+    const routeCalls: unknown[] = [];
+    const files = new ClaudeSettingsFiles({ routeDirectory: join(root, `claude-${input.id}`) });
+    const table = new LaunchRouteTable(undefined);
+    const base = fileIdentities(identitiesPath);
+    const world = actionWorld(client, {
+      platform: "darwin",
+      laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: input.unreadable === true ? { ...base, read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }) } : base,
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
+        routeCalls.push(extraSettings);
+        return launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings);
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: input.kind, args: [], workingDirectory: root,
+      resumeSessionId: input.sessionId, agentRole: "lane",
+      ...(input.cairnAgentId === undefined ? {} : { cairnAgentId: input.cairnAgentId }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { args, settings, routeCalls };
+  };
+
+  const codexResumed = await runResume({ id: "codex-legacy", kind: "codex", sessionId: codexSession, cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" });
+  assert.equal(codexResumed.args.some((arg) => arg.includes("skills.config")), false);
+
+  const claudeResumed = await runResume({ id: "claude-legacy", kind: "claude", sessionId: claudeSession, cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" });
+  assert.equal(claudeResumed.settings?.skillOverrides, undefined);
+  assert.deepEqual(claudeResumed.routeCalls, [undefined]);
+
+  const codexMissing = await runResume({ id: "codex-unrecorded", kind: "codex", sessionId: codexUnrecorded });
+  assert.equal(codexMissing.args.some((arg) => arg.includes("skills.config")), false);
+
+  const codexUnreadable = await runResume({ id: "codex-unreadable", kind: "codex", sessionId: codexSession, unreadable: true });
+  assert.equal(codexUnreadable.args.some((arg) => arg.includes("skills.config")), false);
+});
+
 void test("pinned Claude resume for a lane includes skillOverrides in its verified settings", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async (context) => {
   const cwd = mkdtempSync(join(tmpdir(), "cairn-pinned-lane-skills-"));
   context.after(() => rmSync(cwd, { recursive: true, force: true }));
   const sessionId = "44444444-4444-4444-8444-444444444444";
+  const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
   const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
   const pane = { pane_id: "pane-a", terminal_id: "term-a" };
   const client = new FakeDaemonClient();
   client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-a" }, root_pane: pane } });
   client.enqueue("pane.get", { result: { pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { ...pane, agent_session: { value: sessionId } } } });
   const observedOverrides: unknown[] = [];
   const world = actionWorld(client, {
     platform: "darwin",
-    laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+    identities: fileIdentities(identitiesPath),
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
     claudeResume: {
       verify: () => Promise.resolve(identity),
       launch: async ({ flags, skillOverrides, invoke, signal }) => {
@@ -6977,7 +7059,7 @@ void test("pinned Claude resume for a lane includes skillOverrides in its verifi
   await until(() => replies(world.link).length === 1);
   world.executor.receive(actionRequest("agent.start", {
     paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: cwd,
-    resumeSessionId: sessionId, agentRole: "lane",
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", JSON.stringify(replies(world.link)[1]));
