@@ -33,6 +33,7 @@ import { ManualSourceTimer } from "./support/manual-source-timer.mts";
 import { ACCEPTED_GAP_NOTICE } from "../src/agent-profile.ts";
 
 const LANE_NODE_ID = "lane-member";
+const LANE_BUILD = "c".repeat(40);
 const LANE_SECRET = "lane-member-secret-value";
 const OTHER_NODE_ID = "other-member";
 const OTHER_SECRET = "other-member-secret-value";
@@ -293,7 +294,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     });
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
-      daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+      build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
@@ -1026,7 +1027,7 @@ void test("the operator answer to an inbox escalation is sent to the director's 
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
   const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
   assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
-  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true }]);
+  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });

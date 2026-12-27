@@ -13,8 +13,8 @@ export function directorMachines(statuses: readonly AttributedAgentFeedStatusMes
   return statuses.map(status => {
     const { nodeId, message } = status;
     const name = nameOf(status);
-    const cairn = message.harness?.report?.cairn;
-    // A machine that is off since the host started has no live report, only the saved one.
+    // After a disconnect the last live report stays, marked stale, while a newer hello may have been saved.
+    const cairn = message.harness?.freshness === "current" ? message.harness.report?.cairn : undefined;
     const saved = savedBuild(nodeId);
     const build = cairn?.status === "read" ? cairn.value.build : saved === RELEASE_BUILD_NOT_REPORTED ? undefined : saved;
     const update = machineUpdateLine(message, runs.find(run => run.nodeId === nodeId));

@@ -1134,7 +1134,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   /** The statuses for a reader that is not the page. */
   public readFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
-    return Array.from(this.machines.values(), (machine) => this.statusMessage(machine, this.options.harnessReadFor));
+    return Array.from(this.machines.values(), (machine) => this.statusMessage(machine, this.options.harnessReadFor ?? (() => undefined)));
   }
 
   public latestFeedObservation(nodeId: string): number | undefined {

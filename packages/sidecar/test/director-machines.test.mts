@@ -37,10 +37,11 @@ void test("each machine's update line is the one its status and latest run stand
 });
 
 void test("each machine has its own build, connection and run, and a shared name carries the node ID", () => {
-  const live = { harness: { report: { cairn: { status: "read", value: { build: "live" } } } } };
+  const report = { cairn: { status: "read", value: { build: "live" } } };
+  const live = { harness: { freshness: "current", report } };
   const saved = new Map([["on", "older"], ["off", "saved"], ["silent", RELEASE_BUILD_NOT_REPORTED]]);
   assert.deepEqual(directorMachines(
-    [status("on", live), status("off", { status: "feed-unavailable" }), status("silent", { machineName: "laptop" })],
+    [status("on", live), status("off", { status: "feed-unavailable", harness: { freshness: "stale", report } }), status("silent", { machineName: "laptop" })],
     [run({ nodeId: "off" })], nodeId => saved.get(nodeId)), [
     { name: "desk", nodeId: "on", connected: true, build: "live" },
     { name: "desk", nodeId: "off", connected: false, build: "saved", update: "Updating" },
