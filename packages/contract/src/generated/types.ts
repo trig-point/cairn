@@ -268,6 +268,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     };
   } | {
     kind: "unread";
@@ -287,6 +289,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     }>;
     hasMore: boolean;
   } | {
