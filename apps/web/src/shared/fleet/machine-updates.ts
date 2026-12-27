@@ -11,7 +11,7 @@ export interface MachineUpdateClient {
   subscribe: (listener: () => void) => () => void;
   view: () => MachineUpdateView;
   /** `endedRunId` names the ended run that the page showed at the click; without it an earlier run is answered. */
-  run: (nodeId: string, endedRunId: string | undefined) => Promise<MachineUpdateRun | string>;
+  run: (nodeId: string, build: string, endedRunId: string | undefined) => Promise<MachineUpdateRun | string>;
   output: (nodeId: string) => Promise<Readonly<{ runId: string; output: string }> | string>;
 }
 
@@ -29,68 +29,59 @@ export function useMachineUpdateView(): MachineUpdateView {
 }
 
 export type UpdatableMachine = Readonly<{
-  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand"]?: MachineFeed[Key] | undefined;
+  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"]?: MachineFeed[Key] | undefined;
 }>;
 
-/** What one machine offers now. The host alone decides whether there is a command at all. */
+/** What one machine offers now. The host alone decides, and names why there is no Update. */
 export function updateOffer(feed: UpdatableMachine | undefined, run: MachineUpdateRun | undefined): "run" | "copy" | undefined {
-  if (feed?.updateCommand === undefined) return undefined;
-  const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
-  if (outcome === "unfinished") return undefined;
-  // A refused machine sends no report, so its update would wait forever.
-  if (outcome === "waiting" && feed.unavailable !== "version-mismatch") return undefined;
-  return feed.feed === "live" && feed.actionCapabilities?.includes("terminal.run") === true ? "run" : "copy";
+  if (feed?.updateCommand === undefined || feed.updateBlocked === "updating") return undefined;
+  // This page's own list can be ahead of the machine's status.
+  if (run !== undefined && machineUpdateOutcome(run) === "unfinished") return undefined;
+  return feed.feed === "live" && feed.updateBlocked === undefined && feed.actionCapabilities?.includes("terminal.run") === true ? "run" : "copy";
 }
 
-/** What a dismissal hid: a row that waited for the machine's report, or an ended one. False for a row only seen. */
-type Dismissed = false | "waiting" | "ended";
-type Mark = Readonly<{ runId: string; dismissed: Dismissed }>;
-type Marks = Readonly<Record<string, Mark>>;
-const MARKS_KEY = "cairn.machine-updates";
+type Seen = Readonly<Record<string, string>>;
+const SEEN_KEY = "cairn.machine-updates-seen";
 
-function savedMarks(): Marks {
+function savedSeen(): Seen {
   if (typeof window === "undefined") return {};
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(MARKS_KEY) ?? "{}");
-    return typeof saved === "object" && saved !== null ? saved as Marks : {};
+    const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
+    return typeof saved === "object" && saved !== null ? saved as Seen : {};
   } catch (error: unknown) {
-    console.warn("Saved update rows could not be read", error);
+    console.warn("Saved updates could not be read", error);
     return {};
   }
 }
 
-/** Per browser: which update rows were seen or dismissed, and which terminal is open in the panel. */
-export const useUpdatePanel = create<Readonly<{
-  marks: Marks;
-  openRunId: string | undefined;
-  open: (runId: string | undefined) => void;
-  mark: (nodeId: string, runId: string, dismissed: Dismissed) => void;
-}>>()((set, get) => ({
-  marks: savedMarks(),
-  openRunId: undefined,
-  open: (openRunId) => set({ openRunId }),
-  mark(nodeId, runId, dismissed) {
-    // Another tab may have dismissed a row since this one read them.
-    const saved = savedMarks();
-    const earlier = saved[nodeId];
-    // Seeing a run never takes back its dismissal in another tab.
-    const kept = dismissed === false && earlier?.runId === runId ? earlier : { runId, dismissed };
-    const marks = { ...get().marks, ...saved, [nodeId]: kept };
-    set({ marks });
+/** Per browser: the run of each machine that was seen going. */
+export const useSeenUpdates = create<Readonly<{ seen: Seen; see: (nodeId: string, runId: string) => void }>>()((set, get) => ({
+  seen: savedSeen(),
+  see(nodeId, runId) {
+    // Another tab may have written since this one read.
+    const seen = { ...get().seen, ...savedSeen(), [nodeId]: runId };
+    set({ seen });
     try {
-      localStorage.setItem(MARKS_KEY, JSON.stringify(marks));
+      localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
     } catch (error: unknown) {
-      console.warn("Update rows could not be saved", error);
+      console.warn("Seen updates could not be saved", error);
     }
   },
 }));
 
-/** A finished update shows only where it was seen going, so a new browser does not list every old one. */
-export function isUpdateShown(run: MachineUpdateRun, mark: Mark | undefined): boolean {
-  const outcome = machineUpdateOutcome(run);
-  if (outcome === "unfinished") return true;
-  const own = mark?.runId === run.id ? mark : undefined;
-  // A failure that comes after its waiting row was dismissed is news.
-  if (outcome === "failed") return own?.dismissed !== "ended";
-  return own === undefined ? outcome === "waiting" : own.dismissed === false;
+/** A finished update reads "Updated" only where it was seen going, so a new browser does not list every old one. */
+export function isUpdateShown(run: MachineUpdateRun, seenRunId: string | undefined): boolean {
+  return machineUpdateOutcome(run) !== "updated" || seenRunId === run.id;
+}
+
+/** A failure goes once the host has no update for its machine, as after an update by the copied command. */
+export function isFailureOver(run: MachineUpdateRun, feed: UpdatableMachine | undefined): boolean {
+  return machineUpdateOutcome(run) === "failed" && feed?.updateCommand === undefined;
+}
+
+/** The machines whose line says how an update stands. */
+export function useShownUpdates(feeds: readonly MachineFeed[]): ReadonlySet<string> {
+  const view = useMachineUpdateView();
+  const seen = useSeenUpdates((state) => state.seen);
+  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId]) && !isFailureOver(run, feeds.find((feed) => feed.machine === run.nodeId))).map(({ nodeId }) => nodeId));
 }

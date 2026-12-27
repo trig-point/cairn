@@ -229,7 +229,7 @@ void test("the host keeps the system and build of a live, an offline and a refus
     live.send(hello(CONNECTOR_PROTOCOL_VERSION, { build: CONNECTOR_BUILD, os: "linux" }));
     live.send({ type: "connector.feed.status", status: "feed-available" });
     await waitForUplinkCondition(() => fleet.server.hasControlLeg(CREDENTIAL.nodeId), "the machine's control leg");
-    const first = { os: "linux", build: CONNECTOR_BUILD } as const;
+    const first = { os: "linux", build: CONNECTOR_BUILD, connectorProtocol: CONNECTOR_PROTOCOL_VERSION } as const;
     assert.deepEqual(await fleet.reported(), { now: first, afterRestart: first }, "live");
 
     live.drop();
@@ -237,7 +237,7 @@ void test("the host keeps the system and build of a live, an offline and a refus
     assert.deepEqual(await fleet.reported(), { now: first, afterRestart: first }, "offline");
 
     await refusedDial(fleet, hello(OTHER_VERSION, { build: PLANE_BUILD, os: "darwin" }));
-    const second = { os: "darwin", build: PLANE_BUILD } as const;
+    const second = { os: "darwin", build: PLANE_BUILD, connectorProtocol: OTHER_VERSION } as const;
     assert.deepEqual(await fleet.reported(), { now: second, afterRestart: second }, "refused");
   });
 });
@@ -254,7 +254,7 @@ void test("a mismatch is not recorded over a machine whose accepted leg is still
 
     const closed = await refusedDial(fleet, hello(OTHER_VERSION, { build: PLANE_BUILD, os: "darwin" }));
     assert.equal(closed.code, 1002);
-    assert.deepEqual((await fleet.reported()).now, { build: CONNECTOR_BUILD });
+    assert.deepEqual((await fleet.reported()).now, { build: CONNECTOR_BUILD, connectorProtocol: CONNECTOR_PROTOCOL_VERSION });
     assert.equal(lastStatus(fleet)?.status, "feed-available");
     assert.equal(fleet.server.hasControlLeg(CREDENTIAL.nodeId), true);
   });

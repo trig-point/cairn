@@ -27,6 +27,7 @@ import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyT
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
+import { KEEL_BEHIND_MEMBERSHIP_MS } from "./tracked-work-keel-notes.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
@@ -181,6 +182,8 @@ export class TrackedWorkRefresher {
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #waits: ReadyWaits | undefined;
+  /** The items whose plan is being read after a read of their tickets alone. */
+  readonly #catchingUp = new Set<string>();
   /** The last pass started by a list of lanes; the next one runs after it. */
   #lanePass: Promise<void> = Promise.resolve();
   #lanePassQueued = false;
@@ -500,7 +503,7 @@ export class TrackedWorkRefresher {
         this.#diagnostics(`Tracked initiative ${initiative.initiativeId} ${read.outcome === "failed" ? `read failed: ${read.failure}` : "was not found"} (${describeCost(read.cost)}); its projects stay.`);
         continue;
       }
-      const synced = this.#store.syncInitiative(initiative.initiativeId, { name: read.name, projectIds: read.projectIds });
+      const synced = this.#store.syncInitiative(initiative.initiativeId, { name: read.name, projects: read.projects });
       if (synced.kind !== "synced") {
         this.#diagnostics(`Tracked initiative ${initiative.initiativeId} was not updated: ${synced.kind}.`);
         continue;
@@ -686,6 +689,7 @@ export class TrackedWorkRefresher {
         const read = await this.#readMembership(item, signal, this.#quota?.headroom() ?? undefined);
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
         if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
+        if (read?.stored) this.#catchUpPlan(item);
       });
       // One batch is one budgeted read; only its keys are charged, so members past one batch wait for the next follow-up.
       const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LIGHT_BATCH);
@@ -748,6 +752,7 @@ export class TrackedWorkRefresher {
       } finally {
         this.#signalAfter = this.#now().getTime() + cost.requests * SIGNAL_REQUEST_PACE_MS;
       }
+      this.#catchUpPlan(item);
       this.#evaluate(item.itemId);
     });
   }
@@ -916,6 +921,28 @@ export class TrackedWorkRefresher {
       }
     }
     return spent;
+  }
+
+  /**
+   * Tickets read long after the plan make the whole plan unusable until the next poll, so a read of the tickets alone
+   * asks for the plan too. It runs beside the item's reads, so GitHub's queue holds up no signal.
+   */
+  #catchUpPlan(item: TrackedItem): void {
+    const { itemId } = item;
+    if (this.#catchingUp.has(itemId) || !this.#keelBehind(item)) return;
+    this.#catchingUp.add(itemId);
+    this.#spawn(this.#readKeel(item, this.#shutdown.signal).then(() => this.#evaluate(itemId)).finally(() => this.#catchingUp.delete(itemId)));
+  }
+
+  /** Whether the last accepted plan is now too far behind the tickets for `currentKeelReads`. */
+  #keelBehind(item: TrackedItem): boolean {
+    const project = this.#store.readObservation(item.projectRef, { role: "project" });
+    const source = keelSourceOf(item, "confirmed" in project ? project.confirmed : null);
+    if (!source) return false;
+    const keel = this.#store.readObservation(item.projectRef, { role: "keel", ...source });
+    const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
+    return "confirmed" in keel && keel.confirmed !== null && "confirmed" in membership && membership.confirmed !== null
+      && Date.parse(membership.confirmed.readAt) - Date.parse(keel.confirmed.readAt) > KEEL_BEHIND_MEMBERSHIP_MS;
   }
 
   /** One read of the item's keel source on every membership interval; a failed attempt leaves the last accepted keel. */

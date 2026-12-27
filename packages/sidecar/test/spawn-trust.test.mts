@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentSpawnMessage } from "@cairn/contract";
+import { GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
 import {
   SpawnHandler,
   type CreatedPane,
@@ -126,5 +127,7 @@ void test("a sent Gemini start that outlives its deadline reads as unconfirmed",
       clock: () => now, timer: (callback) => { expire = callback; return () => undefined; } });
     const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, kind }, { ownerId: "spawn-owner", profile: null, profileException: "gemini" });
     assert.match(response?.type === "error" ? response.message : String(response?.type), line, `${kind} ${String(sent)}`);
+    assert.equal(response?.type === "error" ? response.daemonCode : undefined,
+      kind === "gemini" && sent ? GEMINI_UNCONFIRMED_FAILURE : undefined, `${kind} ${String(sent)}`);
   }
 });

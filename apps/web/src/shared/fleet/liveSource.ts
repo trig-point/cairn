@@ -543,6 +543,7 @@ function withdrawnConnectionReadings(machineFeed: MachineFeed): MachineFeed {
     return machineFeed;
   }
   const withdrawn = { ...machineFeed };
+  if (withdrawn.promptAttachments === true) withdrawn.promptAttachmentsAwaited = true;
   delete withdrawn.promptAttachments;
   delete withdrawn.guardedStop;
   delete withdrawn.clearLine;

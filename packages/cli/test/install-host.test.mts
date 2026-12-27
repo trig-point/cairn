@@ -14,6 +14,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES }
 import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { readHostStanding, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
@@ -504,6 +505,16 @@ async function gatewayHost(fixture: Fixture): Promise<{ request: HostInstallRequ
     modelGatewayMachine: "gateway-node", relayHostname: `relay.${DOMAIN}`, modelGatewayKinds: ["claude", "codex"] } };
 }
 
+void test("CAI-7190 a first install without --model-gateway-kinds takes all three gateways, and a rerun keeps the saved ones", () => sandbox(async fixture => {
+  const { context, request: { modelGatewayKinds: saved = [], ...unnamed } } = await gatewayHost(fixture);
+  const kinds = async () => (JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as import("@cairn/contract/config").CairnConfigInput).modelRelay?.balancers;
+  await installed({ ...fixture, context }, unnamed);
+  assert.deepEqual(await kinds(), ["claude", "codex", "gemini"]);
+  await installed({ ...fixture, context }, { ...unnamed, modelGatewayKinds: saved, overwrite: true });
+  await installed({ ...fixture, context }, unnamed);
+  assert.deepEqual(await kinds(), saved);
+}));
+
 async function installedGatewayHost(fixture: Fixture): Promise<InstallContext> {
   const { context, request } = await gatewayHost(fixture);
   await installed({ ...fixture, context }, request);
@@ -558,6 +569,45 @@ void test("a host replacement that rolls back to a config without the switch giv
   assert.equal(result.status, "refused");
   assert.equal(atOldStart, original, "back before old start");
   assert.equal(await readFile(config, "utf8"), original);
+}));
+
+void test("an update of a host without a record writes entry 1 before the new sidecar starts, and only once", () => sandbox(async fixture => {
+  await installed(fixture);
+  const { recordPath } = resolveHostRecordPaths(fixture.context.environment);
+  await unlink(recordPath);
+  const atSidecarStart: string[] = [];
+  fixture.launchctl.control.afterBootstrap = async name => {
+    if (name === fixture.service("sidecar")) atSidecarStart.push((await readHostStanding(fixture.context.environment, request.nodeId)).kind);
+  };
+  await installed(fixture, { ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) });
+  assert.deepEqual(atSidecarStart, ["host"]);
+  const record = await readFile(recordPath, "utf8");
+  assert.partialDeepStrictEqual(JSON.parse(record), { version: 1, entries: [{ role: "host", number: 1, machine: request.nodeId, how: "setup", outcome: "done" }] });
+  await installed(fixture, rerun);
+  assert.equal(await readFile(recordPath, "utf8"), record);
+}));
+
+void test("an install that cannot save the first host entry says why and leaves the sidecar alone", () => sandbox(async fixture => {
+  await installed(fixture);
+  await unlink(resolveHostRecordPaths(fixture.context.environment).recordPath);
+  const booted: string[] = [];
+  fixture.launchctl.control.afterBootstrap = name => { booted.push(name); return Promise.resolve(); };
+  const outcome = await runInstall({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) }, { ...fixture.context, writeOperations: {
+    ...nodeConfigWriteOperations,
+    writeNewFile: (path, text) => path.includes("host-record.json") ? Promise.reject(new Error("no space left on device")) : nodeConfigWriteOperations.writeNewFile(path, text),
+  } });
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^host install failed during host record write: no space left on device; rerun/u);
+  assert.deepEqual(booted, []);
+}));
+
+void test("an install refuses before writing when the record or a fault names another machine", () => sandbox(async fixture => {
+  await installed(fixture);
+  await writeHostFault("other-node", 1, fixture.context.environment);
+  const before = await treeBytes(fixture.root);
+  const outcome = await runInstall(rerun, fixture.context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^Stopped: other-node answers as host .*nothing was written$/u);
+  assert.deepEqual(await treeBytes(fixture.root), before);
 }));
 
 void test("a configuration-only host run writes the switch and leaves Herdr restoring", () => sandbox(async fixture => {

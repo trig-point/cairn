@@ -53,7 +53,7 @@ const REQUIREMENTS_HEADING = /^Approach requirements, run ([^\s:]+):?$/u;
 const plain = (line: string): string => line.replace(/\\(?=\p{P})/gu, "").replace(/\*\*|`|~~/gu, "").replace(/^\s*\[[ xX]\]\s*/u, "").trim();
 
 /** An entry's emphasis marks; an underscore or star inside a word stays. */
-const unmarked = (entry: string): string => plain(entry).replace(/(?<![\p{L}\p{N}])[*_]+|[*_]+(?![\p{L}\p{N}])/gu, "");
+export const unmarked = (entry: string): string => plain(entry).replace(/(?<![\p{L}\p{N}])[*_]+|[*_]+(?![\p{L}\p{N}])/gu, "");
 
 /** The run a heading names. Only marks around the whole heading go, because a run ID may hold underscores. */
 function headingRun(text: string): string | undefined {

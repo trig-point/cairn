@@ -443,23 +443,22 @@ export async function unpublishedBuildFile(downloads: string, build: string, sig
 }
 
 const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
-const api: typeof github = (args, budget) => github(args[0] === "api" ? ["api", "--hostname", githubHost, ...args.slice(1)] : args, budget);
-const githubWatcher = (downloads: string, token: string, step: Watcher["step"]): Watcher => ({
+const githubWatcher = (downloads: string, step: Watcher["step"], command: typeof github = github): Watcher => ({
   ...(step && { step }),
-  head: start => findSlotBuild(api, start),
+  head: start => findSlotBuild(command, start),
   published: async (build, deadline) => {
     const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
     const missing = await unpublishedBuildFile(downloads, build, signal, String(Date.now()));
-    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
-      url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)));
+    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, downloads }, signal, fetch,
+      url => readPublisherListing(args => command(args, Math.max(1, until - Date.now())), url, deadline)));
   },
   earlier: async (build, start) => {
-    const builds = await findSlotBuilds(api, start, newestBuildsLimit);
+    const builds = await findSlotBuilds(command, start, newestBuildsLimit);
     return builds.slice(builds.indexOf(build) + 1);
   },
   dispatch: async (date, build, budget) => {
     try {
-      await api(["api", "--include", "--method", "POST", `repos/${runRepository}/actions/workflows/${workflow}/dispatches`,
+      await command(["api", "--include", "--method", "POST", `repos/${runRepository}/actions/workflows/${workflow}/dispatches`,
         "-f", "ref=main", "-f", `inputs[slot]=${date}`, "-f", `inputs[install-build]=${build}`], Math.min(budget, 30_000));
     } catch (error) {
       const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
@@ -469,10 +468,10 @@ const githubWatcher = (downloads: string, token: string, step: Watcher["step"]):
     }
     return undefined;
   },
-  findRun: (date, deadline) => findInstallRun(api, date, deadline),
+  findRun: (date, deadline) => findInstallRun(command, date, deadline),
   readRun: async run => {
-    const artifacts = await listInstallArtifacts(api, run);
-    const download = (name: string, file: string) => downloadInstallJson(github, run, name, file, `${githubHost}/${runRepository}`);
+    const artifacts = await listInstallArtifacts(command, run);
+    const download = (name: string, file: string) => downloadInstallJson(command, run, name, file, `${githubHost}/${runRepository}`);
     return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
   },
   sendAlert: sendPhoneAlert,
@@ -496,6 +495,22 @@ export async function runInstallTick(directory: string, io: Watcher, clock = Dat
   }
 }
 
+export async function runWatcherEntry(
+  environment: NodeJS.ProcessEnv = process.env,
+  step?: Watcher["step"],
+  run = runInstallTick,
+  command = github,
+): Promise<number> {
+  const { CAIRN_INSTALL_WATCH_STATE: directory, CAIRN_INSTALL_DOWNLOADS: downloads } = environment;
+  if (!directory || !downloads) throw new Error("WATCH_CONFIG_MISSING");
+  const url = new URL(downloads);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("WATCH_CONFIG_MISSING");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const state = await lstat(directory);
+  if (!state.isDirectory() || !await privateMode(directory, "directory", state.mode)) throw new Error("SLOT_DIRECTORY_INVALID");
+  return run(directory, githubWatcher(downloads, step, command));
+}
+
 if (import.meta.main) {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -503,14 +518,7 @@ if (import.meta.main) {
   let step = "Read configuration";
   const progress = setInterval(() => console.error(`${step} (${elapsed()}s)`), 2_000).unref();
   try {
-    const { CAIRN_INSTALL_WATCH_STATE: directory, CAIRN_INSTALL_DOWNLOADS: downloads, GH_TOKEN: token } = process.env;
-    if (!directory || !downloads || !token?.trim()) throw new Error("WATCH_CONFIG_MISSING");
-    const url = new URL(downloads);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("WATCH_CONFIG_MISSING");
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const state = await lstat(directory);
-    if (!state.isDirectory() || !await privateMode(directory, "directory", state.mode)) throw new Error("SLOT_DIRECTORY_INVALID");
-    exitCode = await runInstallTick(directory, githubWatcher(downloads, token, name => { step = name; }));
+    exitCode = await runWatcherEntry(process.env, name => { step = name; });
   } catch (error) {
     console.error(watchErrorCode(error));
   } finally {

@@ -26,7 +26,7 @@ import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, UplinkActionName } from "@cairn/contract/fleet";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
-import type { MachineUpdate } from "../update-command.ts";
+import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
 import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
   NOT_READ,
@@ -103,6 +103,8 @@ export type FeedConsumerOptions = Readonly<{
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
+  updateBlockedFor?: (nodeId: string) => UpdateBlock | undefined;
+  hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
   onAvailabilityChange?: (nodeId: string) => void;
   fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
@@ -303,6 +305,7 @@ type MachineState = {
   inventoryAgents: readonly AgentStateMessage[] | undefined;
   inventoryAt: number | undefined;
   inventoryPanes: ReadonlySet<string>;
+  openSwitches?: NonNullable<Extract<RawFeedEvent, { event: "agent.list" }>["open_switches"]>;
   inventoryActivity: Map<string, InventoryActivity>;
   retainedInventory: readonly AgentStateMessage[] | undefined;
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
@@ -1346,6 +1349,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         }
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
+        machine.openSwitches = event.open_switches ?? [];
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
         if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
@@ -1506,7 +1510,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }]);
     const keys = new Set(listed.map(({ record }) => agentKey(record)));
     for (const listener of [...this.listListeners.values()]) {
-      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete });
+      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete,
+        openSwitches: new Set(machine.openSwitches?.map(({ id }) => id)) });
     }
   }
 
@@ -2280,11 +2285,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand"> {
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = this.options.harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
+    const blocked = update === undefined ? undefined : this.options.updateBlockedFor?.(machine.source.nodeId);
+    const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2293,7 +2300,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(fleetDefaultsSource === undefined ? {} : { fleetDefaultsSource: { ...fleetDefaultsSource } }),
       ...(harness === undefined ? {} : { harness }),
       ...(slashCommands === undefined ? {} : { slashCommands }),
-      ...(update === undefined ? {} : { updateCommand: update.command }),
+      ...(update === undefined ? {} : { updateCommand: update.command, updateBuild: update.build }),
+      ...(blocked === undefined ? {} : { updateBlocked: blocked }),
+      ...(hostUpdate === undefined ? {} : { hostUpdate }),
     };
   }
 

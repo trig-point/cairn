@@ -2,7 +2,8 @@ export { resolveCodexHome } from "./transcript/codex/app-server.ts";
 export { readComposer, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
-export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewClaudeRoute, type ReviewCodexRoute } from "./model-gateway/launch-route.ts";
+export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute, type ReviewClaudeRoute, type ReviewCodexRoute,
+  type ReviewGeminiRoute } from "./model-gateway/launch-route.ts";
 export { configureDurability, syncDirectory } from "./sqlite-durability.ts";
 export { manageCodexProfile, type CodexProfileOptions } from "./codex-profile.ts";
 export { readVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
@@ -14,6 +15,7 @@ export {
   FleetConnector,
   connectorFramePayload,
 } from "./connector.ts";
+export { roleFaultSender } from "./role-fault-reporter.ts";
 export type { ReviewCapacityPublisher } from "./uplink/review-capacity.ts";
 export {
   ClaudeSessionStatusReader,
@@ -226,7 +228,8 @@ export {
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";
 export type { DurableWrite } from "./durable-write.ts";
-export { fleetModeRecordPath, readFleetModeRecord, removeFleetModeRecord, writeFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
+export { fleetGatewayChangePath, installFleetModeRecord } from "./fleet-gateway-change.ts";
+export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecord, removeFleetModeRecord, writeFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 
 export { PublicationJobReader } from "./corpus/publication-job.ts";
 
@@ -235,6 +238,7 @@ export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BU
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
 export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 export { askAgentRestarts, type LocalAgentRestarts } from "./spawn-relay-client.ts";
+export { laneGitHubCli, readGitHubTokenKind } from "./github-token-kind.ts";
 export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-restore-gate.ts";
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";

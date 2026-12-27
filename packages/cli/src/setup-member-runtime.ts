@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { configSchema, parseExistingConfig, readReleaseBuild, resolveConfigFilePath } from "@cairn/contract/config";
 import { effectiveMemberConfigText, parseEffectiveMemberConfigText } from "./member-config-render.ts";
 import { parseMachineCredential } from "@cairn/contract/fleet";
-import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile } from "@cairn/sidecar/registry-install";
+import { fleetGatewayCaPath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord, readGatewayCaFile } from "@cairn/sidecar/registry-install";
 import { windowsTaskAssetHealthy } from "@cairn/host-service";
 import { takeSetupAdmissionWait, waitForAdmissionLock } from "./member-handoff-guard.ts";
 import { readProtectedText } from "./admission-files.ts";
@@ -14,7 +14,7 @@ import { canonicalMemberUplink, planMemberConfig, preflightMemberPrograms, type 
 import { antigravityRecordMatches } from "./install-antigravity.ts";
 import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
 import { resolveMemberRegistryHelper, runMemberInstall, resolveMemberContext } from "./install-member.ts";
-import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
+import { decideRecordedGateway, fleetModeFor, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { digest, type ServicePlan } from "./host-install-record.ts";
 import { checkMemberCodexDefault } from "./member-codex-default.ts";
 import type { MemberInstallContext, MemberInstallOptions, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
@@ -143,7 +143,7 @@ async function memberAdmission(plan: MemberConfigPlan, context: ResolvedMemberCo
   if (admitted.kind === "denied") return { state: "absent" };
   if (admitted.kind !== "admitted") return admissionOnly ? { state: "absent" } : unknown();
   if (admitted.nodeId !== plan.nodeId) return conflict();
-  const gateway = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, plan.nodeId);
+  const gateway = decideRecordedGateway(readFleetModeRecord(fleetModeRecordPath(connector.paths.stateRoot)), admitted.modelGateway, request.modelGateway === true, plan.nodeId);
   if (gateway.kind === "refuse") return { state: "conflicting", reason: gateway.reason };
   return admissionOnly ? { state: "done-and-ours" } : checkAppliedMember(plan, admitted, gateway, request.gatewayClientPorts);
 }
@@ -174,9 +174,7 @@ function checkAppliedMember(plan: MemberConfigPlan, admitted: Extract<AdmissionR
     return { state: "absent" };
   }
   if (gateway.kind === "keep") return checkKeptRoute(connector.modelGateway, ports);
-  const record = gateway.kind === "own-logins" ? { mode: "own-logins" }
-    : { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : plan.nodeId, relayUrl: gateway.relayUrl };
-  if (mode.kind !== "record" || !isDeepStrictEqual(mode.record, record)) return { state: "absent" };
+  if (mode.kind !== "record" || !isDeepStrictEqual(mode.record, keepingRecorded(fleetModeFor(gateway, plan.nodeId), mode))) return { state: "absent" };
   if (!isDeepStrictEqual(connector.modelGateway, memberGatewayBlock(gateway, plan.paths.cairnState, { ...gatewayClientPorts(plan.config.connector?.modelGateway), ...ports },
     plan.config.connector?.modelGateway?.dockerHost))) return { state: "absent" };
   if (gateway.kind === "client" && gateway.claudeCa !== undefined) {

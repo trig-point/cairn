@@ -15,6 +15,9 @@ export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
 /** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
 export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
+export const ADD_GEMINI_KEY_WITH = "Add a Gemini key with: ";
+/** The pause between two asks while the host is still reading the gateway's accounts. */
+export const GEMINI_ACCOUNT_POLL_MILLISECONDS = 1_000;
 
 const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NOT_CHECKED = ". Not checked: ";
@@ -79,6 +82,26 @@ export function openGatewayMove(gateway: ModelGatewayInstallRecord | undefined):
   return gateway?.move?.step === "accepted" ? undefined : gateway?.move;
 }
 
+/** A gateway this machine handed over: what it recorded, on the Docker it recorded it on. */
+export type MovedGateway = Readonly<{ resources: readonly ModelGatewayResourceRecord[]; dockerHost?: string }>;
+
+const sameResource = (one: ModelGatewayResourceRecord, other: ModelGatewayResourceRecord) => one.kind === other.kind && one.name === other.name;
+
+export const resourcesBeyond = (entries: readonly ModelGatewayResourceRecord[], taken: readonly ModelGatewayResourceRecord[]) =>
+  entries.filter((entry) => !taken.some((other) => sameResource(entry, other)));
+
+/** Two records of one Docker: the later entries and the rest of the earlier. An entry either calls not Cairn's stays so. */
+export function mergedResources(earlier: readonly ModelGatewayResourceRecord[], later: readonly ModelGatewayResourceRecord[]): ModelGatewayResourceRecord[] {
+  return [...resourcesBeyond(earlier, later), ...later.map((entry) => earlier.some((other) => sameResource(entry, other) && !other.created) ? { ...entry, created: false } : entry)];
+}
+
+export function carryingCreated(entries: readonly ModelGatewayResourceRecord[], earlier: readonly ModelGatewayResourceRecord[]): ModelGatewayResourceRecord[] {
+  return entries.map((entry) => {
+    const known = earlier.find((other) => sameResource(entry, other));
+    return known === undefined ? entry : { ...entry, created: known.created };
+  });
+}
+
 export type ModelGatewayInstallRecord = Readonly<{
   move?: GatewayMove;
   resources: readonly ModelGatewayResourceRecord[];
@@ -109,8 +132,15 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
   if (!isRecord(value) || !Array.isArray(value.resources) || !absolutePath(value.publicCaPath)) return false;
   if (value.unfinished === undefined ? value.resources.length === 0 : !validGatewayBalancers(value.unfinished)) return false;
   if (value.balancers !== undefined && !validGatewayBalancers(value.balancers)) return false;
+  if (!validGatewayResources(value.resources)) return false;
+  if (!validOptionalFields(value)) return false;
+  return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
+}
+
+export function validGatewayResources(value: unknown): value is ModelGatewayResourceRecord[] {
+  if (!Array.isArray(value)) return false;
   const resourceKeys = new Set<string>();
-  for (const resource of value.resources) {
+  for (const resource of value as unknown[]) {
     if (!isRecord(resource) || typeof resource.name !== "string" || !validName(resource.name) || typeof resource.created !== "boolean") return false;
     if (resource.kind !== "volume" && resource.kind !== "container") return false;
     const resourceKind = resource.kind;
@@ -123,8 +153,7 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
       || !resource.ports.every(validPort)
       || resource.containerId !== undefined && (typeof resource.containerId !== "string" || !validContainerId(resource.containerId))) return false;
   }
-  if (!validOptionalFields(value)) return false;
-  return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
+  return true;
 }
 
 function validOptionalFields({ move, missingImages, removingGemini }: Record<string, unknown>): boolean {

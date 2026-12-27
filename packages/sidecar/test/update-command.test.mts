@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { updateCommands, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
+import { hostUpdate, updateCommands, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
 
 const BUILD = "a".repeat(40);
 const OLD_BUILD = "b".repeat(40);
@@ -32,6 +32,7 @@ type Machine = Readonly<{
   refusedAt?: number;
   failed?: boolean;
   release?: Pick<MachineUpdateOptions, "build" | "bootstrapUrl">;
+  updateNeedsPassword?: true;
 }>;
 
 const behind = { drift: { state: "behind" } } as const;
@@ -41,12 +42,13 @@ const unordered = { drift: { state: "unknown", reason: "not-reported" } } as con
 function updateOf(machine: Machine) {
   const { nodeId = "member", savedBuild = OLD_BUILD, refusedAt } = machine;
   const os = "os" in machine ? machine.os : "win32";
+  const services = machine.updateNeedsPassword === true ? { updateNeedsPassword: true as const } : {};
   return updateCommands({
     hostNodeId: "host",
     build: BUILD,
     bootstrapUrl: URL,
     ...machine.release,
-    reportFor: () => ({ ...(os === undefined ? {} : { os }), build: savedBuild }),
+    reportFor: () => ({ ...(os === undefined ? {} : { os }), build: savedBuild, ...services }),
     cairnDriftFor: () => machine.drift ?? { state: "current" },
     feed: () => ({
       versionMismatchOf: () => refusedAt === undefined ? undefined
@@ -86,4 +88,18 @@ void test("a machine gets a command only while it is behind or its update failed
   for (const [name, machine, os] of cases) {
     assert.deepEqual(updateOf(machine), os === undefined ? undefined : { command: updateCommandText(os, URL), build: BUILD }, name);
   }
+});
+
+void test("CAI-7312: a Mac with system services is told to give its password before the installer", () => {
+  assert.deepEqual(updateOf({ ...behind, os: "darwin", updateNeedsPassword: true }),
+    { command: `sudo -v && ${updateCommandText("darwin", URL)}`, build: BUILD, needsPassword: true });
+  assert.deepEqual(updateOf({ ...behind, updateNeedsPassword: true }), { command: updateCommandText("win32", URL), build: BUILD });
+});
+
+void test("the host's row names members below the build's protocol floor, and those that never reported one", () => {
+  const proof = { commit: "c".repeat(40), needs: { connectorProtocolMin: 60 } } as Parameters<typeof hostUpdate>[0];
+  const protocols = new Map([["host", 59], ["old", 59], ["fits", 60], ["as-host", 59]]);
+  const update = hostUpdate(proof, { hostNodeId: "host", build: BUILD }, ["host", "old", "fits", "retired", "as-host"],
+    (nodeId) => protocols.has(nodeId) ? { build: nodeId === "as-host" ? BUILD : OLD_BUILD, connectorProtocol: protocols.get(nodeId) } : undefined, (nodeId) => nodeId);
+  assert.deepEqual(update, { build: "c".repeat(40), updateFirst: ["old"], unchecked: ["retired"] });
 });

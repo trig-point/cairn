@@ -3,10 +3,12 @@ import { writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
+import { readAnnouncedRole } from "@cairn/contract/host-record";
+import { requireHostStart } from "./host-start.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
 function describeError(error: unknown): string {
@@ -40,8 +42,10 @@ async function main(): Promise<void> {
   let shutdownRequested = false;
   let shutdownMessageSent = false;
   let stopPipe: WindowsStopListener | undefined;
+  const shutdown = new AbortController();
   const close = (): void => {
     stopPipe?.close();
+    shutdown.abort();
     if (!shutdownRequested) {
       // Written synchronously: process.exit would drop a line still queued for a piped stderr.
       armShutdownDeadline((code) => process.exit(code), (line) => { writeSync(2, line); });
@@ -90,6 +94,9 @@ async function main(): Promise<void> {
         'cairn-sidecar: warning: config key "feed.reconnectAttempts" has no effect; remove it because the herdr feed retries for the process lifetime with capped exponential backoff\n',
       );
     }
+    // Before the import that opens stores: a machine that is not the host opens none.
+    const hostStart = await requireHostStart({ nodeId: config.daemon.nodeId, uplinkHostname: config.tunnel.uplinkHostname, environment: process.env,
+      signal: shutdown.signal, report: (line) => { process.stderr.write(`cairn-sidecar: ${line}\n`); } });
     const { composeSidecar } = await import("./compose.ts");
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
@@ -102,8 +109,12 @@ async function main(): Promise<void> {
     }
     const { readLocalPushChecks } = await import("@cairn/connector");
     const sidecar = await composeSidecar(config, {
+      hostNumber: hostStart.number,
+      hostSince: hostStart.since,
+      announcedGateways: await readAnnouncedRole("gateways"),
       releaseBuild,
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
+      commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
       readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal),
     });
@@ -168,6 +179,12 @@ async function main(): Promise<void> {
     if (shutdownRequested) {
       close();
     }
+    const stopAsFault = (error: unknown): void => {
+      process.stderr.write(`${describeError(error)}\n`);
+      process.exitCode = 1;
+      close();
+    };
+    void hostStart.untilAnswered().then((fault) => { if (fault !== undefined) stopAsFault(fault); }, stopAsFault);
   }
   await stopped;
   await closePromise;

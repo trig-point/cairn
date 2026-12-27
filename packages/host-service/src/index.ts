@@ -22,6 +22,7 @@ export type {
   ServiceTarget,
   VerifiedAntigravityPaths,
 } from "./service.ts";
+export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";
 export { AGY_ACP_FOLDER_NAME, AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, agyAcpFolder, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";
 export { parseWindowsTaskName, windowsTaskHostPath, windowsTaskLauncherPath, type WindowsTaskName } from "./windows-task-name.ts";
@@ -36,8 +37,9 @@ export { MANAGED_HERDR_DIRECTORY, MANAGED_HERDR_RELEASE, isWindowsDrivePath, win
 export { darwinProcessProbeArguments, parseDarwinProcessProbe } from "./darwin-process-evidence.ts";
 export type { LaunchdServiceOptions, ToolRun, ToolRunner } from "./launchd.ts";
 export { createLaunchdServiceManager, launchdDaemonRestartInvocation, launchdServiceEnvironment, LAUNCHD_SYSTEM_PATH, SERVICE_ENVIRONMENT_KEYS } from "./launchd.ts";
-export { LAUNCH_DAEMONS_DIRECTORY } from "./launchd-daemon.ts";
+export { LAUNCH_DAEMONS_DIRECTORY, type LaunchdStartChoice } from "./launchd-daemon.ts";
 export { connectorAgentKinds, keepAgentWinners, launchdPathStillServes, launchdPriorAgents, launchdRecordedEnvironment, priorPathLookups, type PriorAgents } from "./launchd-agent-winners.ts";
+export { launchdStartMissing, readInstalledStart } from "./launchd-start.ts";
 export { launchdPlistDifferences, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
 export { resolveDarwinExecutable } from "./darwin-executable.ts";
 export { programPastLaunchShim } from "./agent-launch-shim.ts";
@@ -94,6 +96,7 @@ export { createProfileStoragePrivacy, type ProfileStoragePrivacyCheck } from "./
 export { createDockerBackendSelector } from "./docker-backend.ts";
 export type { DockerBackendSelection, DockerProbeResult } from "./docker-backend.ts";
 export { assertRunLockHeld, describeLockRefusal, protectInstallLock, readRunLockHolder, tryTakeRunLock, type LockAttempt, type LockRefusal, type RunLock } from "./run-lock.ts";
+export { readReportedMachines, SERVER_LOCK_COMMAND, type ReportedMachines } from "./reported-machines.ts";
 export { removeMachineConfigRow } from "./revoke-config.ts";
 export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
 export { windowsAtomicAsset, type WindowsAtomicAsset } from "./windows-atomic-asset.ts";
@@ -113,6 +116,6 @@ export { withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity,
 
 export { ProfileConfirmations } from "./profile-confirmation.ts";
 
-export { windowsUserData } from "./windows-powershell.ts";
+export { readTaskXml, windowsUserData } from "./windows-powershell.ts";
 export { readConsoleMode, CONSOLE_MODE_LIMIT_MS } from "./windows-console-mode.ts";
 export { deliverChildInput } from "./child-input.ts";

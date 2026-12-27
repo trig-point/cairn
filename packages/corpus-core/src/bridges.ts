@@ -101,7 +101,7 @@ interface ChunkedIndex {
 
 const indexCache = new WeakMap<Corpus["bodies"], Promise<ChunkedIndex | null>>();
 
-// Persist eight model batches at a time so interrupted builds retain completed work.
+// Persist in groups so interrupted builds retain completed work.
 const BRIDGE_EMBED_SAVE_BATCH = 256;
 
 /** Build-or-reuse the chunked dense index for a Corpus (memoized; the build

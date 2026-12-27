@@ -6,6 +6,7 @@ import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
 import { SendStateStore } from "../../send/index.ts";
+import { Toaster } from "../../../shared/ui/index.ts";
 
 /**
  * The composer's drafts across agent switches and feed events, with the app's own draft releaser
@@ -195,10 +196,14 @@ function ComposerDraftsPage(): React.JSX.Element {
   const sessionRecords = useSyncExternalStore(subscribeSends, readRecords, readRecords);
   const [asked, setAsked] = useState(false);
   const [cleared, setCleared] = useState<readonly (readonly string[])[]>([]);
+  const holdClear = useRef(false);
+  const answerHeldClear = useRef<(rows: readonly string[]) => void>(() => undefined);
+  const [answered, setAnswered] = useState(false);
   const waitingFromA = (): string[] => sentFromA.current.filter((requestId) => sendStore.get(requestId)?.status === "sent");
   return (
     <FleetSourceProvider source={source}>
       <ComposerDraftReleaser />
+      <Toaster />
       <div className="grid h-screen min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
         <nav className="flex flex-wrap gap-2 p-2">
           {snapshot.agents.map((agent) => (
@@ -218,6 +223,10 @@ function ComposerDraftsPage(): React.JSX.Element {
             message: "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: Input line has text",
             inputLine: { rows: ["half a draft"] } }))} type="button">Hold back A's send over line text</button>
         </nav>
+        <button onClick={() => { holdClear.current = true; }} type="button">Hold the next clear reply</button>
+        <button onClick={() => answerHeldClear.current(["typed since"])} type="button">Answer the held clear</button>
+        <button onClick={() => answerHeldClear.current([])} type="button">Answer the held clear empty</button>
+        {answered ? <output data-story-answered /> : null}
         <output className="p-2" data-story-sends>{sends.join("|")}</output>
         <output className="p-2" data-story-clears>{cleared.map((rows) => rows.join("/")).join("|")}</output>
         {openAgent === undefined ? <p data-fixture-home>Home</p> : (
@@ -237,6 +246,11 @@ function ComposerDraftsPage(): React.JSX.Element {
             // The first press finds other rows, the second fails, the third empties the line.
             onClearLine={(rows) => {
               setCleared((previous) => [...previous, rows]);
+              if (holdClear.current) {
+                holdClear.current = false;
+                // The next frame comes after the notice has handled the answer.
+                return new Promise((resolve) => { answerHeldClear.current = (rows) => { resolve({ rows }); requestAnimationFrame(() => setAnswered(true)); }; });
+              }
               return cleared.length === 1 ? Promise.reject(new Error("socket gone")) : Promise.resolve(cleared.length === 0 ? { rows: ["typed since"] } : { rows: [] });
             }}
             question={asked && openAgent.id === agentA.id ? { id: "fixture-question", acceptsText: true } : null}

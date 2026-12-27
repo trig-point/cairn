@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The gateway is chosen at install for the whole fleet
-The user SHALL choose at install, once for the whole fleet, whether the fleet uses the model gateway. With the gateway, every requirement below SHALL apply. Without a gateway, install SHALL create no balancer containers. Connectors SHALL open no gateway ports, keep no relay streams and run no gateway probes. Claude Code and Codex launches SHALL use the target machine's own login for that CLI. The install-wide routing choice SHALL continue to apply to Claude and Codex. After Migration M, Gemini CLI mode SHALL use the target machine's own qualified Google sign-in, including on members without a Gemini gateway route. Gemini API mode SHALL refuse when the target has no usable Gemini gateway route. Before the user chooses, the runbook SHALL state the cost of each mode: the gateway needs Docker on the gateway machine and a gateway machine that stays awake; own logins need a login on every machine (design decision 17, operator re-ruling 2026-10-09).
+The user SHALL choose at install, once for the whole fleet, whether the fleet uses the model gateway. With the gateway, every requirement below SHALL apply. Without a gateway, install SHALL create no balancer containers. Connectors SHALL open no gateway ports, keep no relay streams and run no gateway probes. Claude Code and Codex launches SHALL use the target machine's own login for that CLI. The install-wide routing choice SHALL continue to apply to Claude and Codex. After Migration M, a new Gemini lane SHALL use the gateway if the gateway serves Gemini for the target machine, use the target's own Google sign-in if it does not, and be refused if the route is missing or uncertain while gateway service is expected. Before the user chooses, the runbook SHALL state the cost of each mode: the gateway needs Docker on the gateway machine and a gateway machine that stays awake; own logins need a login on every machine (design decision 17, operator re-ruling 2026-10-09).
 
 #### Scenario: A fleet installed with the gateway
 - **WHEN** the user chooses the gateway at install and later spawns an agent on any fleet machine
@@ -76,9 +76,9 @@ Cairn's own management SHALL run only through a digest-pinned helper sharing the
 - **THEN** it cannot read or change the pool
 - **AND** a Claude stream that names the balancer's address, by CONNECT or by plain HTTP, is refused before TeamClaude sees it
 
-### Requirement: Gemini is opt-in and leaves cleanly before a rollback
+### Requirement: A new install includes Gemini, and it leaves cleanly before a rollback
 
-No default SHALL include the Gemini balancer; an install adds it only when the operator names it. Before switching any node to a build without the Gemini parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
+A new install SHALL default to the Claude, Codex and Gemini balancers. An update or a rerun SHALL NOT add a balancer the operator did not name, and a saved config that names none SHALL mean Claude and Codex. Before switching any node to a build without the Gemini parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
 
 Live Gemini Docker, config and service changes SHALL wait for Migration M. Each live Gemini probe before Migration M SHALL use an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. It SHALL leave the live install, relay config and the Claude and Codex containers untouched.
 

@@ -6,11 +6,12 @@ export {SERVER_VERSION} from "./write.ts";
 export {isKnowledgePath} from "./inbox/knowledge-path.ts";
 export type {CorpusWriteToolName, ForwardOutcome, ForwardWrite, ForwardedWrite} from "./write-forwarding.ts";
 export { createBootstrapTemplate, assertBootstrapFiles, type BootstrapFile, type BootstrapTemplate } from "./bootstrap-template.ts";
+export { SNAPSHOT_MARKER_FILENAME } from "./corpus-freshness.ts";
 export { assertCorpusHost, assertCorpusRootIdentity } from "./corpus-write-guard.ts";
 export { chunkForSearch, renderChunkHeader, SEARCH_CHUNKER_VERSION, type CharRange, type SearchChunk, type SearchChunkInput, type SearchChunkResult, type TokenCounter } from "./search-chunks.ts";
 export { hashRenderedChunk, openSearchStoreReader, openSearchStoreWriter, searchIndexIdentityDigest, GenerationBuild, SEARCH_STORE_SCHEMA_VERSION, SearchStoreError, SearchStoreReader, SearchStoreWriter, type CleanupResult, type GenerationInfo, type KeywordRow, type PublishedState, type PublishResult, type PutVectorsResult, type SearchDocumentFields, type SearchDocumentInput, type SearchIndexIdentity, type SearchStoreErrorCode, type SearchVectorAdapter, type VectorCoverage, type VectorEntry } from "./search-store.ts";
 export { DEFAULT_KEYWORD_SETTINGS, KEYWORD_INDEX_VERSION, buildMatchExpressions, isIdentifierShaped, type KeywordColumnWeights, type KeywordHit, type KeywordSearchSettings, type MatchExpressions } from "./search-keyword.ts";
 export { KEYWORD_FRONTMATTER_POLICY_VERSION, keywordDocumentFields, type FrontmatterFieldsResult } from "./search-keyword-fields.ts";
 
-export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, publishFileIdentity, readPrivatePublishFile, type PublishPolicyBinding, type StoredPublishPolicy} from "./publish-policy.ts";
+export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, publishFileIdentity, readPrivatePublishFile, type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy} from "./publish-policy.ts";
 export {redactSecrets} from "./redact.ts";

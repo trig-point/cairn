@@ -825,14 +825,16 @@ export const configSchemaForHome = (home?: string) => zod
         // the whole file unreadable. Add it only once every binary on the machine that reads this
         // strict config (connector, sidecar, installer) runs a release that knows the key (CAI-2048).
         agentRoutes: zod.record(zod.string(), zod.record(zod.string(), zod.string())).optional(),
+        // "machine" (also when absent) or "cairn". Any text, so a typing error refuses starts, not the whole file.
+        githubForAgentsWithoutRepository: zod.string().optional(),
         modelGateway: modelGatewaySchema,
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(
           "Claude and Codex reviewers of pull requests and approach rounds use the gateway account pool for every repository on this machine."),
         reviewPanelSlots: zod.number().int().min(1).max(8).optional().describe(
           "How many review panels may run at once on this machine while no capacity measurement is valid. Without the key, 1."),
-        reviewNeonSignInFolder: zod.string().min(1).optional().describe(
-          "The absolute folder agy uses as its home for the Neon review seat, holding that account's sign-in: a subscription sign-in and no API key. Without it the seat is unavailable."),
+        // Retired with the Neon seat's own sign-in; kept so a config that still has it is read.
+        reviewNeonSignInFolder: zod.unknown().optional(),
         yoAdapter: reviewGatewaySchema,
         reviewGateway: reviewGatewaySchema,
         providerUsage: localProviderUsageSchema.optional(),

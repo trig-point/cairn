@@ -60,6 +60,8 @@ export type AgentIdentityRecord = Readonly<{
   launchedAtMs?: number;
   /** Present only for a bypass launch; the feed marks the agent from it. */
   permissionMode?: "bypass";
+  /** The conversation a finished switch set to default: Cairn's own starts of it name the mode. */
+  defaultModeSession?: string;
   codexProfileDigest?: string;
   githubRepo?: string;
   /** The current launch checked githubRepo; if absent, only the resume check reads it. */
@@ -521,11 +523,20 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   hadRecord: boolean): SaveSwitchOutcome | readonly [string, StoredRecord] {
   const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
   if (same?.switch !== undefined) return { kind: "saved", switch: same.switch };
+  // The start after the end would be refused over another switch's pane, so this one is not saved.
+  const { herdrSession, switch: { home } } = candidate;
+  if ([...records.values()].some((record) => record.herdrSession === herdrSession && record.switch !== undefined
+    && switchOpen(record.switch) && record.switch.home.paneId === home.paneId)) return { kind: "another-open" };
   const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;
   if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
   return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
+}
+
+/** Not yet over: a stopped one still holds its pane and conversation until a person decides. */
+export function switchOpen(saved: SavedSwitch): boolean {
+  return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
 /** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
@@ -601,10 +612,11 @@ export async function completeAgentSwitch(path: string, switchId: string): Promi
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
-    const record = without(found[1], "switch", "permissionMode");
+    const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
+    const chosen = permissionMode === "bypass" ? { permissionMode } : { defaultModeSession: found[1].switch.sessionId };
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...(permissionMode === "bypass" ? { permissionMode } : {}) });
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen });
     return true;
   });
 }
@@ -805,8 +817,8 @@ function storedLaunchSettings(value: Record<string, unknown>, kind: string): Pic
   return settings !== undefined && settings.permissionMode === (value.permissionMode ?? "default") ? { launchSettings: settings } : {};
 }
 
-function savedSessionFields(value: Record<string, unknown>, agent: string): Pick<AgentIdentityRecord, "codexProfileDigest" | "githubRepo"> | undefined {
-  const { codexProfileDigest, githubRepo } = value;
+function savedSessionFields(value: Record<string, unknown>, agent: string): Pick<AgentIdentityRecord, "codexProfileDigest" | "githubRepo" | "defaultModeSession"> | undefined {
+  const { codexProfileDigest, githubRepo, defaultModeSession } = value;
   if (codexProfileDigest !== undefined && (agent !== "codex" || typeof codexProfileDigest !== "string"
     || !/^[a-f0-9]{64}$/u.test(codexProfileDigest))) return undefined;
   if (githubRepo !== undefined && (typeof githubRepo !== "string" || githubRepo !== githubRepo.trim()
@@ -814,6 +826,7 @@ function savedSessionFields(value: Record<string, unknown>, agent: string): Pick
   return {
     ...(codexProfileDigest === undefined ? {} : { codexProfileDigest }),
     ...(githubRepo === undefined ? {} : { githubRepo }),
+    ...(isText(defaultModeSession) ? { defaultModeSession } : {}),
   };
 }
 

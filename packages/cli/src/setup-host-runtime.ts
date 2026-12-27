@@ -17,7 +17,7 @@ import { requiredHostServices } from "./host-install-services.ts";
 import { checkHostReadiness } from "./host-install-readiness.ts";
 import { inspectGatewayContainers } from "./model-gateway-install.ts";
 import { checkLocalGatewayKey, checkSetupGateway, localSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
-import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH } from "./model-gateway-record.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
@@ -266,7 +266,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   hostCheck?: typeof checkSetupHost; clock?: AdmissionClock;
 } = {}, legacySetup?: LegacySetup): SetupHostRuntime {
   const printInstall = (line: string): void => {
-    if (!line.includes(ADD_ACCOUNTS_WITH) && !line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
+    if (!line.includes(ADD_ACCOUNTS_WITH) && !line.startsWith(ADD_GEMINI_KEY_WITH) && !line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
   };
   const installContext = setupInstallContext(context, printInstall, legacySetup);
   const commandOptions = (signal: AbortSignal): Pick<HostInstallContext, "host" | "hostAdmission"> => {

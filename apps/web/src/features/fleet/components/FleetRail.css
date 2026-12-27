@@ -20,7 +20,8 @@
   --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
 }
 
-.fleet-rail .name {
+/* .fleet-rail-scope gives a group head drawn outside the fleet rail the same text and sizes. */
+:is(.fleet-rail, .fleet-rail-scope) .name {
   font-weight: 600;
 }
 
@@ -66,8 +67,8 @@
 /* The dot carries the status colour when the narrow band has no room for the word. */
 .fleet-rail__state-dot {
   display: inline-block;
-  width: var(--spacing-2);
-  height: var(--spacing-2);
+  width: var(--fleet-rail-dot-size);
+  height: var(--fleet-rail-dot-size);
   flex: none;
   border-radius: 50%;
   background: currentColor;
@@ -92,24 +93,35 @@
 }
 
 .fleet-rail .tag--stale,
-.fleet-rail .tag--frozen,
-.fleet-rail .tag--starting,
 .fleet-rail .caution {
   color: var(--color-caution);
 }
 
-.fleet-rail .tag--frozen {
-  border-style: dashed;
+:is(.fleet-rail, .fleet-rail-scope) .sel .name {
+  color: var(--color-accent);
 }
 
-.fleet-rail .sel .name {
-  color: var(--color-accent);
+/* The gap before a name holds the dot and the role's symbol; the arrow's button gives up the room. */
+.fleet-rail,
+.fleet-rail-scope {
+  --fleet-rail-dot-size: var(--spacing-2);
+  --fleet-rail-mark-space: 1px;
+  --fleet-rail-selection-bar: 2px;
+  --fleet-rail-mark-gap: calc(var(--fleet-rail-dot-size) + var(--step--1) + var(--fleet-rail-mark-space) * 2);
+  --fleet-rail-toggle-size: 20px;
+  --fleet-rail-name-shift: max(0px, var(--fleet-rail-mark-gap) - var(--fleet-rail-control-size) - var(--spacing-2) * 2 + var(--fleet-rail-toggle-size) + var(--fleet-rail-selection-bar));
+}
+
+@media (pointer: coarse) {
+  .fleet-rail,
+  .fleet-rail-scope {
+    --fleet-rail-toggle-size: var(--fleet-rail-control-size);
+  }
 }
 
 .fleet-rail__group-header,
 .fleet-rail__row-primary,
 .fleet-rail__row-meta,
-.fleet-rail__summary,
 .fleet-rail__foot-line {
   display: flex;
   align-items: baseline;
@@ -189,7 +201,7 @@
 
 .fleet-rail__row.sel {
   background: var(--color-surface);
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  box-shadow: inset var(--fleet-rail-selection-bar) 0 0 var(--color-accent);
 }
 
 /* A hairline between agents in a box; the box itself frames its head. */
@@ -200,7 +212,7 @@
 .fleet-rail__group-row,
 .fleet-rail__lane-row {
   padding: calc(var(--spacing-1) / 2) var(--spacing-2);
-  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)));
+  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)) + var(--fleet-rail-name-shift));
 }
 
 .fleet-rail__lane-tree--unparented {
@@ -256,15 +268,13 @@
   flex-basis: 100%;
 }
 
+/* Only a name ends in dots. A status, a count, a time or a mark is whole, or has left the line. */
 .fleet-rail__row-meta {
   overflow: hidden;
   white-space: nowrap;
 }
 
-.fleet-rail__row-name,
-.fleet-rail__row-status,
-.fleet-rail__summary,
-.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
+.fleet-rail__row-name {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -272,9 +282,9 @@
   white-space: nowrap;
 }
 
-.fleet-rail__row-status {
-  flex: 0 0 auto;
-  max-inline-size: 100%;
+.fleet-rail__row-status,
+.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
+  flex: none;
 }
 
 .fleet-rail__bypass-mark {
@@ -325,15 +335,100 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__summary {
+.fleet-rail__lane-line {
+  display: flex;
   flex: 1 1 0;
+  align-items: baseline;
+  column-gap: 0.5ch;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  /* As high as a status line, so a card with lanes is no higher than one without. */
+  line-height: calc(var(--step-0) * 1.45);
+}
+
+.fleet-rail__line-part {
+  flex: none;
+}
+
+/* "shared" and a status word share a narrow line only with the small gap. */
+.fleet-rail__row-meta:has(> .fleet-rail__mark) {
+  column-gap: var(--spacing-1);
+}
+
+/* A fitted part sits at the line's start, so it cannot add width of its own. */
+.fleet-rail [data-fit-hidden] {
+  inset-inline-start: 0;
+}
+
+/* The last resort: what must stay goes on in another row, broken between words. */
+.fleet-rail__row-meta[data-wrap],
+.fleet-rail__lane-line[data-wrap] {
+  row-gap: 0;
+  flex-wrap: wrap;
+  white-space: normal;
+  /* A single word wider than its line wraps to the next row. */
+  overflow-wrap: anywhere;
+}
+
+.fleet-rail [data-wrap] :not(.fleet-rail__hidden-text, .fleet-rail__hidden-text *) {
+  white-space: normal;
+}
+
+.fleet-rail [data-wrap] > :not(.fleet-rail__hidden-text),
+.fleet-rail [data-wrap] .fleet-rail__line-part:not(.fleet-rail__hidden-text) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The dot closes the part before it, so a wrapped row never begins with one. */
+.fleet-rail__line-part:not([data-part="lanes"], .fleet-rail__hidden-text):has(~ .fleet-rail__line-part:not(.fleet-rail__hidden-text))::after {
   color: var(--color-ink-3);
+  content: "\a0·";
+}
+
+.fleet-rail__mark {
+  flex: none;
   font-size: var(--step--1);
 }
 
-.fleet-rail__summary-part + .fleet-rail__summary-part::before {
-  content: " ·";
-  margin-right: var(--spacing-2);
+/* A card's first line holds one line: the name gives way, after the permission has left. */
+.fleet-rail__card-head {
+  position: relative;
+  flex-wrap: nowrap;
+}
+
+.fleet-rail__card-head > .fleet-rail__row-name {
+  flex: 0 1 auto;
+}
+
+.fleet-rail__card-head > :not(.fleet-rail__row-name, .fleet-rail__hidden-text) {
+  flex: none;
+}
+
+/* The dot hangs in the gap before the name, so every name stays in one column. */
+.fleet-rail__card-head > .fleet-rail__card-dot {
+  position: absolute;
+  display: flex;
+  align-self: center;
+  inset-inline-end: calc(100% + var(--spacing-1));
+}
+
+/* The role's symbol hangs in the gap too, and the dot moves left of it. */
+.fleet-rail__card-head > .role-mark {
+  position: absolute;
+  align-self: center;
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-space));
+}
+
+.fleet-rail__card-head:has(> .role-mark) > .fleet-rail__card-dot {
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap) - var(--fleet-rail-dot-size));
+}
+
+.fleet-rail__card-head:not(:has(> .state[data-fit-hidden])) > .fleet-rail__card-dot--spare {
+  display: none;
 }
 
 .fleet-rail__group-disclosure {
@@ -344,11 +439,11 @@
 }
 
 .fleet-rail__group-toggle {
-  inline-size: var(--fleet-rail-control-size);
-  block-size: var(--fleet-rail-control-size);
+  inline-size: var(--fleet-rail-toggle-size);
   order: -1;
   flex: none;
-  align-self: flex-start;
+  align-self: stretch;
+  block-size: auto;
   border: 0;
   border-radius: var(--radius);
   padding: var(--spacing-1);
@@ -412,6 +507,15 @@
 
 .fleet-rail__unit[data-rail-drop="after"]::after {
   bottom: -1px;
+}
+
+/* The row starts at the arrow's edge, so the dot sits inside the card and clear of the selection mark. */
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) {
+  gap: 0;
+}
+
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) .fleet-rail__group-row {
+  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--fleet-rail-toggle-size) + var(--fleet-rail-name-shift));
 }
 
 .fleet-rail__lane-row {
@@ -482,8 +586,8 @@
 
 .fleet-rail__row-primary > .fleet-rail__group-disclosure {
   position: absolute;
-  inset-inline-end: calc(100% + var(--spacing-2));
-  inline-size: var(--fleet-rail-control-size);
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap) + var(--fleet-rail-selection-bar));
+  inline-size: var(--fleet-rail-toggle-size);
   align-self: center;
   text-align: center;
 }
@@ -596,4 +700,20 @@
 
 .fleet-rail__overview-row:hover {
   color: var(--color-accent);
+}
+
+/* Lanes under a card start in their orchestrator's name column, with the guide line in the arrow's. */
+.fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) {
+  --group-box-guide-x: calc(var(--fleet-rail-toggle-size) / 2);
+  --group-box-lanes-start: calc(var(--fleet-rail-toggle-size) / 2 + 1px);
+}
+
+.fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) .fleet-rail__lane-row {
+  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--group-box-lanes-start) + var(--fleet-rail-name-shift));
+}
+
+/* The menu button sits beside line 1 only, so line 2 may run under its place. */
+.rail-row-menu__anchor .fleet-rail__row > .fleet-rail__row-meta {
+  flex-basis: calc(100% + var(--fleet-rail-control-size) - var(--spacing-2));
+  margin-inline-end: calc(var(--spacing-2) - var(--fleet-rail-control-size));
 }

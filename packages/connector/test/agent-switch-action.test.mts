@@ -297,7 +297,7 @@ void test("lists within a minute read the checked process's start time once, and
 /** A connector that reads one agent, with the process read held where `held` is set. */
 async function wired(t: test.TestContext, over?: {
   agentSession?: string; paneSession?: string; paneAgent?: "codex"; screen?: string;
-  infoPid?: number; refusedTrust?: boolean; argv?: readonly string[];
+  infoPid?: number; refusedTrust?: boolean; argv?: readonly string[]; githubWithoutRepository?: string;
 }) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
   const path = join(directory, "agent-identities.json");
@@ -334,6 +334,7 @@ async function wired(t: test.TestContext, over?: {
         isAlive: () => true,
       } }),
       ownSignIn: () => true,
+      readGithubWithoutRepository: () => Promise.resolve(over.githubWithoutRepository),
       agentCliPresence: () => ({ claude: "present" as const }),
     }),
     daemonClient: { request: (_node, method) => {
@@ -402,6 +403,18 @@ void test("end refuses a changed pane conversation, a draft or unconfirmed trust
     assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
     assert.deepEqual(await made.stored(), before);
   }
+  assert.deepEqual(signal.mock.calls, []);
+});
+
+void test("end refuses before the session ends when Cairn's GitHub commands cannot serve its restart", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  const made = await wired(context, { agentSession: switchSession, githubWithoutRepository: "cairn" });
+  assert.equal((await made.ask({ ...save, sessionId: switchSession })).outcome, "ok");
+  const before = await made.stored();
+  const reply = await made.ask(end);
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: "GitHub lanes are not set up on this machine." });
+  assert.deepEqual(await made.stored(), before);
   assert.deepEqual(signal.mock.calls, []);
 });
 
@@ -584,7 +597,9 @@ void test("a failed write settles nothing, and one switch that cannot be read do
   }
 
   const two = await switchedStore(t, [{ ...SAVED, sessionId: "session-1", deadlineAtMs: 1 },
-    { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1 }]);
+    // Test contract corrected because: CAI-7280 two open switches can no longer hold one pane.
+    { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1,
+      home: { ...SAVED.home, paneId: "w1:p2", terminalId: "term-2" } }]);
   const errors: unknown[] = [];
   await settleAgentSwitches({ identities: { herdrSession: "default", read: async () => await readAgentIdentities(two.path),
     updateSwitch: async (id, change) => await updateAgentSwitch(two.path, id, change) }, ...listsOf(), processExists: () => true, nowMs: () => 5, onError: (message) => errors.push(message),

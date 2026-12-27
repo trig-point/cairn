@@ -83,6 +83,20 @@ void test("lineage shows the name of the remote parent's machine", () => {
   assert.match(markup, /data-agent-lineage=""[^>]*>under parent-orch \(Parent host\)/u);
 });
 
+void test("the agent page puts a role's symbol before the name, and a lane has none", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const unparented = { ...props.agent };
+  delete unparented.parentRef;
+  const page = (role: "director" | "orchestrator" | "lane") =>
+    renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...unparented, role, parentId: null } }));
+  const afterName = (word: string, icon: string) => new RegExp(`data-agent-heading=""[\\s\\S]*?</h1>[\\s\\S]*?<span class="order-first[^"]*"><span class="role-mark" title="${word}"><svg[^>]*lucide-${icon}[\\s\\S]*?<span class="sr-only">${word}</span>`, "u");
+  assert.match(page("director"), afterName("Director", "crown"));
+  assert.match(page("orchestrator"), afterName("Orchestrator", "shield"));
+  assert.doesNotMatch(page("director"), /data-agent-lineage/u);
+  assert.doesNotMatch(page("lane"), /role-mark/u);
+  assert.match(page("lane"), /data-agent-lineage=""[^>]*>no orchestrator<\/p>/u);
+});
+
 void test("the degraded feed tooltip shows the machine name", () => {
   const props = surfaceStories.LeaseYours.args;
   const machineFeed = { ...props.machineFeed, feed: "dropped" as const };

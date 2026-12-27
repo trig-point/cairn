@@ -163,19 +163,21 @@ void test("a lane that finished during a disconnect is excluded from the reconne
   source.registerPendingAgent(agentSpawned(member, "term_spawned", "occurrence-spawned"));
 
   const railMarkup = () => renderRail(source.snapshot(), []);
-  assert.match(railMarkup(), />1 lane working</u);
+  // Test contract corrected because: CAI-7167 counts lanes by their row's word on the card's second line.
+  assert.match(railMarkup(), />1 live</u);
   source.markTransportUnavailable();
   source.beginTransportRecovery();
   source.setTransportState("live");
   source.receive(agentState(member, "term_kept", "occurrence-kept", { sessionId: "session-kept", name: "kept" }));
   source.receive(agentState(mac, "term_mac", "occurrence-mac", { sessionId: "session-mac", name: "on-mac" }));
-  assert.doesNotMatch(railMarkup(), />1 lane working</u);
+  // Test contract corrected because: CAI-7167 counts what a lane's row says, and an unconfirmed lane still reads working.
+  assert.match(railMarkup(), />1 live</u);
   source.receive(feedStatus(member, "feed-available"));
 
   // The mac status has not arrived yet, so the member's reconciliation must leave its rows alone.
   assert.deepEqual(rowKeys(source.snapshot(), mac), ["mac/term_mac/occurrence-mac"]);
   source.receive(feedStatus(mac, "feed-available"));
-  assert.doesNotMatch(railMarkup(), />1 lane working</u);
+  assert.doesNotMatch(railMarkup(), />1 live</u);
 
   assert.deepEqual(rowKeys(source.snapshot()), [
     "member/term_kept/occurrence-kept",

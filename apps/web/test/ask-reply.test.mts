@@ -725,3 +725,15 @@ for (const [holds, offered] of [["the same conversation", true], ["another conve
     });
   });
 }
+
+void test("the director panel shows who added a crew and takes it off, and offers the known repositories", () => {
+  const sent: unknown[] = [];
+  const row = renderDirector({ director: { kind: "director", state: "Not set", designation: null, canSet: true, candidates: [], directed: ["new-orch"],
+    crewAdds: [{ crew: "new-orch", by: "maple", at: "2026-12-27T18:06:00.000Z" }], crewRepositories: [], knownRepositories: ["trig-point/cairn"] },
+  changingFrom: undefined, change: () => undefined, submit: operation => sent.push(operation), pending: false });
+  const markup = renderToStaticMarkup(row);
+  assert.match(markup, /new-orch · added by maple · .*1:06.*ET/);
+  assert.match(markup, /aria-label="Take off new-orch"/);
+  assert.match(markup, /trig-point\/cairn/);
+  assert.match(markup, />Add all</);
+});

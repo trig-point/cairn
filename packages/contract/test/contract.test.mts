@@ -88,6 +88,8 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "director.inbox.request",
   "director.startup-asks.request",
   "director.gateway.request", // The gateway machine is set in config.
+  "director.role.request", // The target machine is inside the operation.
+  "director.crew.request", // A crew is a name, on whichever machine it runs.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.

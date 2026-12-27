@@ -39,6 +39,8 @@ const payloadSchema = agentSpawnSchema.omit({ type: true, requestId: true, paren
   parentNode: identifier.refine(value => value.trim().length > 0).optional(),
   ticket: schema.string().refine(isLaneTicketKey).optional(),
   oneShot: schema.boolean(),
+  /** The director starts an orchestrator. The host takes it only from the named director's pane. */
+  orchestrator: schema.literal(true).optional(),
   profile: spawnProfileSchema.optional(),
   /** The pane the start was run in, on the requesting machine. An unusable value is dropped, never refused. */
   senderPane: identifier.optional().catch(undefined),
@@ -123,7 +125,7 @@ const promptRelaySchema = schema.union([
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
 const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
-  model: identifier.optional(), effort: identifier.optional() }).strict();
+  model: identifier.optional(), effort: identifier.optional(), orchestratorRole: schema.enum(["set", "not-set"]).optional() }).strict();
 const replySchema = schema.union([
   schema.strictObject({
     relay: schema.literal(1), outcome: schema.literal("start-only"), ok: schema.boolean(), closed: schema.boolean(),

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { BOOTSTRAP_URL_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
+import { BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
 import {
   RELEASE_BUILD_UNKNOWN,
   RELEASE_BUILD_UNREADABLE,
@@ -11,8 +11,6 @@ const WORKSPACE_ROOT_MARKER = "pnpm-workspace.yaml";
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 // The address goes into shell commands as it stands, so it holds no character a shell reads.
 const BUNDLE_URL = /^https:\/\/[A-Za-z0-9._~:/-]+\.tar\.gz$/u;
-
-export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
 
 export function releaseReadsRegistryV2(root: string, scope: "relay" | "host"): boolean {
   try {
@@ -65,6 +63,25 @@ export function readBootstrapUrl(root: string, build: string, onWarning: (messag
   if (BUNDLE_URL.test(url) && file.includes(`-${build}.`)) return url;
   onWarning(`${path} does not hold the download address of ${build}`);
   return undefined;
+}
+
+/** The commit count the release was packed with, which orders main's builds; null when the stamp has none for `build`. */
+export function commitCountOf(capabilities: string, build: string): number | null {
+  const stamp = JSON.parse(capabilities) as { build?: unknown; commitCount?: unknown } | null;
+  const count = stamp?.commitCount;
+  return stamp?.build === build && typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+
+/** This release's own commit count; null for a checkout, or a stamp that cannot be read. */
+export function readCommitCount(root: string, build: string, onWarning: (message: string) => void): number | null {
+  const path = join(root, BUILD_CAPABILITIES_FILE);
+  if (!existsSync(path)) return null;
+  try {
+    return commitCountOf(readFileSync(path, "utf8"), build);
+  } catch (error: unknown) {
+    onWarning(`${path} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 }
 
 function releaseBuildFrom(revisionPath: string, onWarning: (message: string) => void): string {

@@ -133,6 +133,7 @@ export {
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
   EXPECTED_REPOSITORY_REFUSALS,
+  GITHUB_WITHOUT_REPOSITORY_REFUSALS,
   type HelloBypass,
   RELEASE_BUILD_NOT_REPORTED,
   RELEASE_BUILD_UNKNOWN,
@@ -309,6 +310,7 @@ export {
   isFleetRelayUrl,
   isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
+export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
   MEMBER_QUALIFICATION_PATH, MEMBER_QUALIFICATION_REPLY, memberQualificationUrl, readMemberQualificationTarget, type MemberLaunchExpectation,
 } from "./fleet/member-qualification.ts";
@@ -328,7 +330,11 @@ export {
   type HarnessReading,
   type HarnessRelease,
   type HarnessReport,
-  type HarnessRevision,
+  type HarnessAgentConfig,
+  type AgentConfigHead,
+  AGENT_CONFIG_REASON_MAX,
+  classifyAgentConfig,
+  parseHarnessAgentConfig,
   type HarnessRoute,
   type HarnessVersion,
 } from "./fleet/harness.ts";
@@ -348,6 +354,7 @@ export {
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
+export { compareRoleNumber, machineRoleSchema, recordedRolesOf, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,

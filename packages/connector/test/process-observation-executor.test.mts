@@ -27,10 +27,11 @@ import {
   type ActionTimer,
   type ProcessTablePort,
 } from "../src/actions/executor.ts";
+import { SWITCH_STOP_DEADLINE_MS } from "../src/agent-switch-action.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { readAgentIdentities } from "../src/agent-identities.ts";
+import { readAgentIdentities, saveAgentSwitch, updateAgentSwitch } from "../src/agent-identities.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -211,19 +212,32 @@ function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed
   return Promise.resolve({ read: { text: `──────────────\n❯${keys > 0 ? typed ?? "" : ""}\n──────────────${hint}` } });
 }
 
+/** The offered route under a revision of its own, as after the connector started again. */
+function offeredRoute(label: string | undefined) {
+  if (label === undefined) return {};
+  return { switchRoute: () => ({ managed: { label, revision: "f".repeat(64) }, current: { route: "configured" as const, label } }) };
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
+  /** Another Claude stands in the pane once the switch is saved. */
+  replaced?: boolean;
+  /** The route the switch was saved on, and the label the connector offers at the End. */
+  offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
   after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
+  /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
+  held?: "before the save" | "after the save";
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
   const clock = new StepClock();
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
-  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default" } as const;
+  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default",
+    ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } };
@@ -233,6 +247,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     const frame = parseConnectorFrame(text);
     if (frame.type === "connector.action.reply") reply.resolve(frame);
   } };
+  let claudePid = 11;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
@@ -264,7 +279,8 @@ async function switchEndFixture(context: test.TestContext, options: {
         return Promise.resolve({});
       }
       assert.equal(method, "pane.process_info");
-      return Promise.resolve({ process_info: info });
+      return Promise.resolve({ process_info: claudePid === 11 ? info
+        : { ...info, foreground_process_group_id: claudePid, foreground_processes: [{ pid: claudePid, argv: ["claude.exe"] }] } });
     } },
     identities: createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
@@ -273,9 +289,9 @@ async function switchEndFixture(context: test.TestContext, options: {
     switchClaudeSessions: () => Promise.resolve(new Map([[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
-    ownSignIn: () => true, agentCliPresence: () => ({ claude: "present" }),
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
-      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(11, 10, "claude"), row(12, 11, "helper"), ...(options.extraRows ?? [])])) },
+      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
       calls.push(targets.map(({ pid }) => pid));
       if (options.answer !== undefined) return options.answer(targets, bounds);
@@ -297,15 +313,89 @@ async function switchEndFixture(context: test.TestContext, options: {
     executor.receive(request("agent.switch", payload, 60_000), link);
     return reply.promise;
   };
-  assert.equal((await ask(wish)).outcome, "ok");
+  const hold = async () => {
+    const other = "0f7f3b54-5a52-4d4e-9d0e-3a1f6f0f2b11";
+    const path = join(folder, "identities.json");
+    const outcome = await saveAgentSwitch(path, { cairnAgentId: "9b0c3c3e-6c1f-4f43-9a0e-2d8a1d2f7a10", herdrSession: "default", agentKind: "claude",
+      tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: other },
+      switch: { id: "switch-a", permissionMode: "default", state: "stopped", reason: "start-refused", sessionId: other, goneAtMs: 1,
+        process: { pid: 99, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w9:p9", terminalId: "term-9", cwd: folder } } });
+    assert.equal(outcome.kind, "saved");
+    await updateAgentSwitch(path, "switch-a", (saved) => ({ ...saved, home: { ...saved.home, paneId: wish.paneId, terminalId: wish.terminalId } }));
+  };
+  if (options.held === "before the save") await hold();
+  const first = await ask(wish);
+  if (options.held !== "before the save") assert.equal(first.outcome, "ok");
+  if (options.held === "after the save") await hold();
+  if (options.replaced === true) claudePid = 14;
   const saved = async () => {
     const stored = await readAgentIdentities(join(folder, "identities.json"));
     assert.ok(stored.kind === "ok");
     return stored.records.find((record) => record.switch !== undefined)?.switch;
   };
-  return { executor, saved, end: () => ask({ step: "end", switchId: wish.switchId }),
-    cancel: () => ask({ step: "cancel", switchId: wish.switchId }), calls, diagnostics, reads, keys, clock };
+  return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
+    cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
+    calls, diagnostics, reads, keys, clock };
 }
+
+// From the first key on the answer is never a refusal, and the mark keeps Cancel off until the process has had its time.
+// The sweep's one start of a switch found gone is proved in restart-sweep.test.mts.
+void test("an end that did not finish after a key answers unknown, and the switch then follows the process", async (context) => {
+  const nothingEnded = () => Promise.resolve({ ended: [], failures: ["11: Kill failed"] });
+  let alive = true;
+  // Settling asks the system itself whether the process is there.
+  context.mock.method(process, "kill", () => {
+    if (!alive) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    return true;
+  });
+  for (const [failure, leaves] of [[{ lookTakesMs: 6_000 }, true], [{ lookTakesMs: 6_000 }, false],
+    [{ after: "read fails" }, true], [{ answer: nothingEnded }, false]] as const) {
+    alive = true;
+    const made = await switchEndFixture(context, { ...failure, stepped: true, alive: () => alive });
+    assert.equal((await made.end()).outcome, "unknown");
+    assert.equal(made.keys.length, 2);
+    const marked = await made.saved();
+    assert.deepEqual([marked?.state, typeof marked?.endSentAtMs], ["waiting", "number"]);
+    assert.equal((await made.cancel()).outcome, "refused");
+    const killed = made.calls.length;
+    alive = !leaves;
+    if (!leaves) made.clock.advance(SWITCH_STOP_DEADLINE_MS);
+    await made.executor.settleSwitches(1, () => 1);
+    await made.executor.settleSwitches(2, () => 2);
+    const now = await made.saved();
+    assert.deepEqual([now?.state, now?.reason, typeof now?.goneAtMs], leaves ? ["waiting", undefined, "number"] : ["closed", "not-stopped", "undefined"]);
+    assert.deepEqual([made.keys.length, made.calls.length], [2, killed], "settling touches nothing");
+  }
+});
+
+void test("a Mac end whose SIGTERM went out as the action's time ran out is unconfirmed, and keeps its mark", async (context) => {
+  let advance = () => {};
+  const signal = context.mock.method(process, "kill", () => { advance(); return true; });
+  const made = await switchEndFixture(context, { platform: "darwin" });
+  advance = () => made.clock.advance(120_000);
+  assert.equal((await made.end()).outcome, "unknown");
+  assert.equal(signal.mock.calls.length, 1);
+  assert.equal(typeof (await made.saved())?.endSentAtMs, "number");
+});
+
+void test("a switch is neither saved nor ended where another open switch holds the pane", async (context) => {
+  const words = { code: "launch-precondition-failed", cause: "A switch is already open" };
+  const before = await switchEndFixture(context, { held: "before the save" });
+  assert.deepEqual(before.first.outcome === "refused" && before.first.reason, { code: "busy", cause: "A switch is already open" });
+  assert.equal((await before.end()).outcome, "refused");
+  const after = await switchEndFixture(context, { held: "after the save" });
+  const refused = await after.end();
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { ...words, code: "source-held" });
+  assert.deepEqual([before.keys, before.calls, after.keys, after.calls], [[], [], [], []]);
+});
+
+void test("an end refused before any key is cancelled at once, and the next save is taken", async (context) => {
+  const made = await switchEndFixture(context, { extraRows: [row(13, 10, "editor")] });
+  assert.equal((await made.end()).outcome, "refused");
+  assert.equal((await made.cancel()).outcome, "ok");
+  assert.deepEqual([made.keys, made.calls], [[], []]);
+  assert.equal((await made.saveAgain()).outcome, "ok");
+});
 
 void test("a Windows end refuses another child of the shell before dispatching any signal", async (context) => {
   const { end, calls } = await switchEndFixture(context, { extraRows: [row(13, 10, "editor")] });
@@ -314,6 +404,20 @@ void test("a Windows end refuses another child of the shell before dispatching a
     code: "launch-precondition-failed", cause: "Shell has another child",
   });
   assert.deepEqual(calls, []);
+});
+
+void test("a Windows end says that the process changed when Claude was replaced in the pane", async (context) => {
+  const { end, calls } = await switchEndFixture(context, { replaced: true });
+  const reply = await end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process changed" });
+  assert.deepEqual(calls, []);
+});
+
+void test("a switch ends on its route under a new revision, and not on another route", async (context) => {
+  for (const [offered, outcome] of [["Work route", "ok"], ["Another route", "refused"]] as const) {
+    const { end } = await switchEndFixture(context, { offered, leaves: true });
+    assert.equal((await end()).outcome, outcome, offered);
+  }
 });
 
 void test("a Windows end asks an idle Claude to leave after the last look and ends only what is left of its tree", async (context) => {
@@ -325,16 +429,16 @@ void test("a Windows end asks an idle Claude to leave after the last look and en
 
 void test("a Windows end does not kill a Claude that stayed and holds typed text", async (context) => {
   const { end, calls, keys } = await switchEndFixture(context, { typed: "\u00a0hello" });
-  const refused = await end();
-  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "Could not end Claude" });
+  // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
+  assert.equal((await end()).outcome, "unknown");
   assert.deepEqual([keys.length, calls], [2, []]);
 });
 
 void test("a Windows end kills nothing when its look after the keys fails or shows anything but this idle Claude", async (context) => {
   for (const after of ["read fails", "fence up", "menu open", "other conversation"] as const) {
     const { end, calls, keys } = await switchEndFixture(context, { after });
-    const refused = await end();
-    assert.equal(refused.outcome, "refused", after);
+    // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
+    assert.equal((await end()).outcome, "unknown", after);
     assert.deepEqual([keys.length, calls], [2, []], after);
   }
 });
@@ -347,21 +451,21 @@ void test("a Windows end presses no second key once Claude died of the first", a
 
 void test("a Windows end kills nothing when its look after the keys took longer than the screen may be old", async (context) => {
   const { end, calls } = await switchEndFixture(context, { lookTakesMs: 6_000 });
-  const refused = await end();
-  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
+  // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
+  assert.equal((await end()).outcome, "unknown");
   assert.deepEqual(calls, []);
 });
 
-void test("a Windows end counts a Claude that left during the hard end as ended, and refuses one still alive", async (context) => {
+void test("a Windows end counts a Claude that left during the hard end as ended, and leaves one still alive unconfirmed", async (context) => {
   for (const [ended, leaves, outcome, calls] of [[[], true, "ok", [[11, 12], [12]]], [[12], true, "ok", [[11, 12]]],
-    [[], false, "refused", [[11, 12]]], [[12], false, "refused", [[11, 12]]]] as const) {
+    [[], false, "unknown", [[11, 12]]], [[12], false, "unknown", [[11, 12]]]] as const) {
     let gone = false;
     const made = await switchEndFixture(context, { stepped: true, alive: () => !gone, answer: (targets) => {
       if (targets.some((target) => target.pid === 11)) gone = leaves;
       return Promise.resolve({ ended: [...ended], failures: [] });
     } });
     const reply = await made.end();
-    assert.deepEqual([reply.outcome === "ok" ? "ok" : "refused", made.calls], [outcome, calls], `${ended.join()} ${leaves}`);
+    assert.deepEqual([reply.outcome, made.calls], [outcome, calls], `${ended.join()} ${leaves}`);
   }
 });
 
@@ -414,28 +518,34 @@ void test("a POSIX end reads the screen last and sends one SIGTERM to Claude", a
   assert.deepEqual(signal.mock.calls.map(({ arguments: args }) => args), [[11, "SIGTERM"]]);
 });
 
-void test("a Windows end whose helper ended nothing releases the saved reservation", async (context) => {
-  let attempts = 0;
-  const { end, cancel, calls } = await switchEndFixture(context, { answer: () => Promise.resolve(
-    attempts++ === 0 ? { ended: [], failures: ["11: Kill failed"] } : { ended: [11], failures: [] },
-  ) });
-  const refused = await end();
-  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "Could not end Claude" });
-  assert.equal((await end()).outcome, "ok");
-  assert.deepEqual(calls, [[11, 12], [11, 12]]);
+void test("a Windows end whose helper ended nothing keeps the saved reservation until a list after its time", async (context) => {
+  context.mock.method(process, "kill", () => true);
+  // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
+  const { executor, clock, end, cancel, calls } = await switchEndFixture(context,
+    { answer: () => Promise.resolve({ ended: [], failures: ["11: Kill failed"] }) });
+  assert.equal((await end()).outcome, "unknown");
+  await end();
+  assert.deepEqual(calls, [[11, 12]], "nothing is pressed or ended twice");
   assert.equal((await cancel()).outcome, "refused");
+  clock.advance(120_000);
+  await executor.settleSwitches(1, () => 1);
+  assert.equal((await cancel()).outcome, "ok");
 });
 
-void test("a Windows end that starts after the screen deadline releases Cancel", async (context) => {
+void test("a Windows end that starts after the screen deadline keeps Cancel off until a list after its time", async (context) => {
+  context.mock.method(process, "kill", () => true);
   let deadline: number | undefined;
-  const { end, cancel, clock, reads } = await switchEndFixture(context, { answer: (_targets, bounds) => {
+  const { executor, end, cancel, clock, reads } = await switchEndFixture(context, { answer: (_targets, bounds) => {
     deadline = bounds?.deadlineAtMs;
     clock.advance(5_000);
     return Promise.resolve({ ended: [], failures: [], late: true as const });
   } });
-  const refused = await end();
+  // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
+  assert.equal((await end()).outcome, "unknown");
   assert.deepEqual([deadline, reads.slice(-2)], [39_000, ["agent.get", "pane.read"]]);
-  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
+  assert.equal((await cancel()).outcome, "refused");
+  clock.advance(120_000);
+  await executor.settleSwitches(1, () => 1);
   assert.equal((await cancel()).outcome, "ok");
 });
 

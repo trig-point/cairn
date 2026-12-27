@@ -2,19 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clientMessageSchema, parseServerMessage, type ClientMessage, type MachineUpdateRun } from "@cairn/contract";
 import type { Page } from "playwright";
-import { updateLine, updateReason } from "../src/app/components/machineUpdateText.ts";
+import { updateLine, updateReason } from "../src/shared/fleet/machineUpdateText.ts";
 import { createMachineUpdateTransport } from "../src/features/transport/machine-updates.ts";
 import { isUpdateShown, updateOffer, type UpdatableMachine } from "../src/shared/fleet/machine-updates.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames } from "./support/ask-page.mts";
 import type { HarnessReport } from "@cairn/contract/fleet";
-import type { AgentRow, FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
+import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 
 launchBrowser();
 
 const NODE = "mac";
-const [FIRST, SECOND, THIRD, TERMINAL] = ["1", "2", "4", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`) as [string, string, string, string];
+const [FIRST, SECOND, TERMINAL] = ["1", "2", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`) as [string, string, string];
 const [WANTED, OLD] = ["a".repeat(40), "b".repeat(40)] as [string, string];
 const ran = (state: MachineUpdateRun["state"], rest: Partial<MachineUpdateRun> = {}): MachineUpdateRun =>
   ({ id: FIRST, nodeId: NODE, state, terminalId: TERMINAL, wantedBuild: WANTED, ...rest });
@@ -42,13 +42,13 @@ const turn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 void test("a click reads the list first, then names the ended run it saw, and answers the started run", async () => {
   const { sent, client, receive, list, lastId } = connected();
   list(ran("ended"));
-  const click = client.run(NODE, FIRST);
+  const click = client.run(NODE, WANTED, FIRST);
   assert.deepEqual(sent.map(({ type }) => type), ["machine.update.subscribe", "machine.update.subscribe"]);
   list(ran("ended"));
   await turn();
   const run = sent[2];
   assert.equal(run?.type, "machine.update.run");
-  assert.deepEqual([run.nodeId, run.endedRunId, run.runId === FIRST], [NODE, FIRST, false]);
+  assert.deepEqual([run.nodeId, run.build, run.endedRunId, run.runId === FIRST], [NODE, WANTED, FIRST, false]);
   const started = ran("opening", { id: run.runId });
   receive({ type: "machine.update.result", requestId: lastId(), result: { kind: "run", run: started } });
   assert.deepEqual(await click, started);
@@ -58,7 +58,7 @@ void test("a click reads the list first, then names the ended run it saw, and an
 void test("a click on a connection that takes the frame and answers nothing sends no run, and a refusal answers its words", async () => {
   const dead = connected();
   dead.list();
-  const held = dead.client.run(NODE, undefined);
+  const held = dead.client.run(NODE, WANTED, undefined);
   await turn();
   dead.transport.disconnect();
   assert.equal(await held, "Not confirmed");
@@ -66,7 +66,7 @@ void test("a click on a connection that takes the frame and answers nothing send
   for (const [code, message, shown] of [["machine-not-connected", "Machine cannot open a terminal", "Machine cannot open a terminal"],
     ["unauthorized", "Operator sign-in required", "Sign in again"]]) {
     const { client, list, receive, lastId } = connected();
-    const click = client.run(NODE, undefined);
+    const click = client.run(NODE, WANTED, undefined);
     list();
     await turn();
     receive({ type: "error", requestId: lastId(), code, message });
@@ -76,7 +76,7 @@ void test("a click on a connection that takes the frame and answers nothing send
 
 void test("a lost connection and an ended sign-in keep the going run in view, and a late reply never sets it back", async () => {
   const { transport, client, receive, list, lastId } = connected();
-  const click = client.run(NODE, undefined);
+  const click = client.run(NODE, WANTED, undefined);
   const listRequest = lastId();
   list();
   await turn();
@@ -93,59 +93,46 @@ void test("a lost connection and an ended sign-in keep the going run in view, an
   assert.deepEqual(client.view()?.runs, [ran("running")]);
 });
 
-void test("each state of an update has its own short line, and an unusable folder says what to do", () => {
+void test("each state of an update reads in a few words, and an unusable folder says what to do", () => {
   const lines: [string, MachineUpdateRun, string, string?][] = [
-    ["opening", ran("opening"), "Opening a terminal"],
-    ["sending", ran("sending"), "Sending"],
-    ["running, also after Ctrl-C", ran("running"), "Answer any question in the terminal"],
-    ["exit code 0 before the report", ran("exited", { exitCode: 0 }), "Waiting for the machine's report"],
+    ["opening", ran("opening"), "Updating"],
+    ["running", ran("running"), "Updating"],
+    ["exit code 0 before the report", ran("exited", { exitCode: 0 }), "Updating"],
     ["the wanted build reported", ran("exited", { exitCode: 0, reportedBuild: WANTED }), "Updated"],
     ["the old build reported", ran("exited", { exitCode: 0, reportedBuild: OLD }), "Still on build bbbbbbb"],
     ["the installer failed", ran("exited", { exitCode: 7 }), "Update failed (code 7)"],
-    ["the terminal was closed", ran("ended", { note: "Terminal closed" }), "Ended with no exit code", "Terminal closed"],
-    ["no folder for terminals", ran("not-started", { note: "Folder is invalid" }), "Not run", "Copy the command and run it on that machine"],
+    ["the terminal was lost", ran("ended"), "Terminal closed early"],
+    ["no exit code", ran("exited"), "Terminal closed early"],
+    ["no folder for terminals", ran("not-started", { note: "Folder is invalid" }), "Update did not start", "Copy the command and run it on that machine"],
   ];
   for (const [name, run, line, reason] of lines) assert.deepEqual([updateLine(run), updateReason(run, true)], [line, reason], name);
   assert.equal(updateReason(ran("not-started", { note: "Folder is invalid" }), false), undefined, "no command to copy");
-  assert.equal(updateLine(ran("running"), true), "Waiting for the machine to come back");
-  assert.equal(updateLine(ran("exited", { exitCode: 7 }), true), "Update failed (code 7)", "an ended update keeps its result");
-  assert.equal(updateReason(ran("exited", { exitCode: 7, reportedBuild: WANTED }), true), "Machine is on the new build", "installed by hand");
+  assert.equal(updateLine(ran("exited", { exitCode: 7, reportedBuild: WANTED })), "Updated", "installed by hand");
 });
 
-void test("the host's command alone decides an offer, and a going update takes it away", () => {
+void test("the host's command and block decide an offer, and a going update takes it away", () => {
   const offers: [string, UpdatableMachine | undefined, MachineUpdateRun | undefined, "run" | "copy" | undefined][] = [
     ["behind and connected", behind, undefined, "run"],
     ["no command: newer, unknown order, Linux", { ...behind, updateCommand: undefined }, undefined, undefined],
     ["offline", { ...behind, feed: "unreachable" }, undefined, "copy"],
-    ["refused", { ...behind, feed: "unreachable", unavailable: "version-mismatch" }, undefined, "copy"],
-    ["cannot run a command in a terminal", { ...behind, actionCapabilities: ["terminal.open"] }, undefined, "copy"],
-    ["going", behind, ran("running"), undefined],
-    ["waiting for the report", behind, ran("exited", { exitCode: 0 }), undefined],
-    ["refused after exit code 0", { ...behind, feed: "unreachable", unavailable: "version-mismatch" }, ran("exited", { exitCode: 0 }), "copy"],
+    ["cannot open a terminal", { ...behind, updateBlocked: "no-terminal" }, undefined, "copy"],
+    ["needs the Mac password", { ...behind, updateBlocked: "mac-password" }, undefined, "copy"],
+    ["the host says it is updating", { ...behind, updateBlocked: "updating" }, undefined, undefined],
+    ["going, ahead of the status", behind, ran("running"), undefined],
     ["failed", behind, ran("exited", { exitCode: 7 }), "run"],
   ];
   for (const [name, machine, run, offer] of offers) assert.equal(updateOffer(machine, run), offer, name);
 });
 
-void test("a dismissed row stays away, a going one always shows, and an old finished one never appears", () => {
-  const [failed, updated] = [ran("ended"), ran("exited", { exitCode: 0, reportedBuild: WANTED })];
-  const waiting = ran("exited", { exitCode: 0 });
-  type Mark = NonNullable<Parameters<typeof isUpdateShown>[1]>;
-  const seen: Mark = { runId: FIRST, dismissed: false }, dismissed: Mark = { runId: FIRST, dismissed: "ended" };
-  const whileWaiting: Mark = { runId: FIRST, dismissed: "waiting" }, earlier: Mark = { runId: SECOND, dismissed: "ended" };
-  const rows: [string, MachineUpdateRun, Mark | undefined, boolean][] = [
-    ["going", ran("running"), undefined, true], ["going, even if dismissed", ran("running"), dismissed, true],
-    ["waiting for the report", waiting, seen, true], ["waiting in a new browser", waiting, undefined, true], ["waiting and dismissed", waiting, whileWaiting, false],
-    ["failed after its waiting row was dismissed", failed, whileWaiting, true], ["updated after its waiting row was dismissed", updated, whileWaiting, false],
-    ["failed", failed, undefined, true], ["failed after an earlier dismissed one", failed, earlier, true], ["failed and dismissed", failed, dismissed, false],
-    ["updated and seen going", updated, seen, true], ["updated and dismissed", updated, dismissed, false], ["updated before this browser", updated, undefined, false],
-  ];
-  for (const [name, run, mark, shown] of rows) assert.equal(isUpdateShown(run, mark), shown, name);
+void test("a finished update reads Updated only where it was seen going", () => {
+  const updated = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+  assert.deepEqual([isUpdateShown(updated, FIRST), isUpdateShown(updated, SECOND), isUpdateShown(updated, undefined)], [true, false, false]);
+  assert.equal(isUpdateShown(ran("ended"), undefined), true, "a failure is news in any browser");
 });
 
 const report: HarnessReport = {
-  cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, claudeConfig: { status: "read", value: { commit: OLD, generation: 1, dirty: false } },
-  claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } }, codexConfig: { status: "read", value: { commit: OLD, generation: 1, dirty: false } },
+  cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, agentConfig: { status: "read", value: { result: "success", commit: OLD, time: "2026-12-26T21:00:00.000Z", reason: "" } },
+  claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
 };
 const OTHER = "jetliner";
@@ -154,13 +141,36 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
   const current = { state: "current" } as const;
   const snapshot = storyFleet((rows) => rows);
   return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.machine !== NODE && feed.machine !== OTHER ? feed : { ...feed, feed: "live", since: null,
-    actionCapabilities: ["terminal.run"], terminals: true, updateCommand: COMMAND,
-    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
+    actionCapabilities: ["terminal.run"], terminals: true, updateCommand: COMMAND, updateBuild: WANTED,
+    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, agentConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: string }>, size = { width: 1280, height: 800 }): Promise<void> {
-  const page = await openDashboardPage(browser, size, { route: "/settings", asks: 0, snapshot: fleet(),
-    ...(marks === undefined ? {} : { prepare: async (context) => { await context.addInitScript((saved) => { localStorage.setItem("cairn.machine-updates", saved); }, JSON.stringify(marks)); } }) });
+const SEEN_KEY = "cairn.machine-updates-seen";
+
+type Load = Readonly<{ saved?: string; readOnly?: true; snapshot?: FleetSnapshot; route?: string; width?: number }>;
+/** `saved` is what an earlier load of the same browser left in storage; `readOnly` storage counts and refuses writes. */
+/** The same fleet with nothing behind, so only the update itself keeps a machine's line. */
+function notBehind(): FleetSnapshot {
+  const snapshot = fleet();
+  const current = { state: "current" } as const;
+  return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.harness === undefined ? feed
+    : { ...feed, harness: { ...feed.harness, drift: { ...feed.harness.drift, cairn: current } } }) };
+}
+
+async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
+  const page = await openDashboardPage(browser, { width, height: 800 }, { route, asks: 0, snapshot,
+    ...(saved === undefined ? {} : { prepare: async (context) => {
+      await context.addInitScript(([key, value, refuses]) => {
+        localStorage.setItem(key!, value!);
+        if (refuses === undefined) return;
+        const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
+        Storage.prototype.setItem = function (name: string, text: string): void {
+          if (name !== key) return write.call(this, name, text);
+          document.documentElement.dataset.refusedWrites = String(Number(document.documentElement.dataset.refusedWrites ?? 0) + 1);
+          throw new Error("Storage is full");
+        };
+      }, [SEEN_KEY, saved, readOnly === true ? "yes" : undefined]);
+    } }) });
   try {
     await body(page);
   } finally {
@@ -172,143 +182,140 @@ const listed = async (page: Page, ...runs: MachineUpdateRun[]) => {
   const { requestId } = (await sentFrames(page, "machine.update.subscribe")).at(-1)!;
   await receive(page, { type: "machine.update.list", requestId, runs });
 };
-const line = (page: Page) => page.locator('footer[aria-label="Machine feeds"] p').filter({ hasText: NODE });
-const row = (page: Page) => page.getByRole("region", { name: "Machine updates" }).getByRole("listitem");
+const line = (page: Page) => page.locator('footer[aria-label="Machine feeds"] .fleet-rail__foot-line').filter({ hasText: NODE });
 const push = (page: Page, change: Partial<MachineFeed>) => page.evaluate((next) => window.storyFleet!.push(next), fleet(change));
 
-void test("a click opens the terminal in the panel, which stays while the machine is away and offers the update again after a failure", () =>
+void test("an update stands on the machine's line, with a link to its terminal and no Close, and a lost terminal offers it again", () =>
   withFleet(async (page) => {
     await listed(page);
     await line(page).getByRole("button", { name: "Update", exact: true }).click();
     await nextFrame(page, "machine.update.subscribe", 1);
     await listed(page);
     const run = await nextFrame(page, "machine.update.run");
-    assert.equal(run.nodeId, NODE);
-    await receive(page, { type: "machine.update.result", requestId: run.requestId, result: { kind: "run", run: ran("opening") } });
-    await row(page).getByText("Opening a terminal").waitFor();
-    await listed(page, ran("running"));
-    await row(page).getByText("Answer any question in the terminal").waitFor();
-    await page.locator("[data-ask-terminal]").waitFor();
-    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
-    assert.equal(await row(page).getByRole("button", { name: "Dismiss" }).count(), 0);
-    await push(page, { feed: "unreachable", since: "2026-12-25T12:00:00.000Z" });
-    await row(page).getByText("Waiting for the machine to come back").waitFor();
-    await row(page).getByRole("button", { name: "Hide terminal" }).click();
-    await row(page).getByRole("button", { name: "Open terminal" }).waitFor();
-    assert.equal(await page.locator("[data-ask-terminal]").count(), 0);
-    assert.equal(await page.getByRole("button", { name: "Copy update command" }).count(), 0);
-    await push(page, {});
-    await row(page).getByText("Answer any question in the terminal").waitFor();
-    await row(page).getByRole("button", { name: "Close" }).click();
-    assert.equal((await nextFrame(page, "terminal.close")).id, TERMINAL);
+    assert.deepEqual([run.nodeId, run.build], [NODE, WANTED]);
+    await receive(page, { type: "machine.update.result", requestId: run.requestId, result: { kind: "run", run: ran("running") } });
+    await line(page).getByText("Updating").waitFor();
+    assert.equal(await line(page).getByRole("link", { name: "Open terminal" }).getAttribute("href"), `/terminals/${TERMINAL}`);
+    assert.equal(await line(page).getByRole("button").count(), 0);
+    assert.equal(await page.locator("[data-ask-terminal]").count(), 0, "nothing opens by itself");
+    await listed(page, ran("ended"));
+    await line(page).getByText("Terminal closed early").waitFor();
+    await line(page).getByRole("button", { name: "Update", exact: true }).click();
+    await nextFrame(page, "machine.update.subscribe", 2);
+    await listed(page, ran("ended"));
+    const again = await nextFrame(page, "machine.update.run", 1);
+    assert.equal(again.endedRunId, FIRST);
+    await receive(page, { type: "error", requestId: again.requestId, code: "validation-failed", message: "New build. Click Update again" });
+    await line(page).getByRole("alert").getByText("New build. Click Update again").waitFor();
+  }));
+
+void test("a failed installer's output is read again after a lost connection", () =>
+  withFleet(async (page) => {
     await listed(page, ran("exited", { exitCode: 7 }));
-    await row(page).getByText("Update failed (code 7)").waitFor();
+    await line(page).getByText("Update failed (code 7)").waitFor();
     await nextFrame(page, "machine.update.output");
-    // The connection drops before the reply, so the page reads the output again after it is back.
     await page.evaluate(() => window.storyAsks!.reconnectUpdates());
     await listed(page, ran("exited", { exitCode: 7 }));
     const output = await nextFrame(page, "machine.update.output", 1);
     await receive(page, { type: "machine.update.result", requestId: output.requestId, result: { kind: "output", nodeId: NODE, runId: FIRST, output: "no space left" } });
-    await row(page).getByText("Output (code 7)").click();
-    assert.equal(await row(page).locator("pre").innerText(), "no space left");
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, "clipboard", { value: { writeText: (text: string) => { document.title = text; return Promise.resolve(); } } });
-    });
-    await row(page).getByRole("button", { name: "Copy update command" }).click();
-    await row(page).getByRole("button", { name: "Copied" }).waitFor();
-    assert.equal(await page.title(), COMMAND);
-    await push(page, { updateCommand: `${COMMAND} again` });
-    await row(page).getByRole("button", { name: "Copy update command" }).click();
-    await row(page).getByRole("button", { name: "Copied" }).waitFor();
-    assert.equal(await page.title(), `${COMMAND} again`);
-    await row(page).getByRole("button", { name: "Update", exact: true }).click();
-    await nextFrame(page, "machine.update.subscribe", 3);
-    await listed(page, ran("exited", { exitCode: 7 }));
-    assert.equal((await nextFrame(page, "machine.update.run", 1)).endedRunId, FIRST);
+    await line(page).getByText("Output (code 7)").click();
+    assert.equal(await line(page).locator("pre").innerText(), "no space left");
   }));
 
-void test("Dismiss is remembered after a reload, and hides only the run it was clicked on", async () => {
+void test("a Mac with system services shows why and the command, on its line and in Settings", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    await push(page, { updateBlocked: "mac-password" });
+    await line(page).getByText("Needs the Mac password").waitFor();
+    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
+    await line(page).getByRole("button", { name: "Copy update command" }).waitFor();
+    await page.getByRole("tab", { name: NODE }).click();
+    await page.getByRole("tabpanel").getByText("Needs the Mac password").waitFor();
+  }));
+
+void test("Updated survives a reload in the browser that saw the update going", async () => {
+  let saved: string | null = null;
   await withFleet(async (page) => {
-    await listed(page, ran("exited", { exitCode: 0 }));
-    await row(page).getByText("Waiting for the machine's report").waitFor();
-    await row(page).getByRole("button", { name: "Dismiss" }).click();
-    await row(page).waitFor({ state: "detached" });
-    await listed(page, ran("ended"));
-    await row(page).getByText("Ended with no exit code").waitFor();
-    // Another tab dismissed another machine's row after this page read the saved ones.
-    await page.evaluate((mark) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(mark)); }, { [OTHER]: { runId: SECOND, dismissed: "ended" } });
-    await row(page).getByRole("button", { name: "Dismiss" }).click();
-    await row(page).waitFor({ state: "detached" });
-    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""), 
-      { [NODE]: { runId: FIRST, dismissed: "ended" }, [OTHER]: { runId: SECOND, dismissed: "ended" } });
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    saved = await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY);
   });
+  assert.ok(saved, "the going run is kept in the browser");
+  // The machine is on the new build by then, so the host offers it nothing.
+  const current = fleet();
+  const reloaded = { ...current, feeds: current.feeds.map((feed) => {
+    const offered = { ...feed };
+    delete offered.updateCommand;
+    delete offered.updateBuild;
+    return offered;
+  }) };
   await withFleet(async (page) => {
-    await listed(page, ran("ended"));
-    // The line's button works once the list was read, so an absent row is an answer.
-    await line(page).getByRole("button", { name: "Update", exact: true, disabled: false }).waitFor();
-    assert.equal(await row(page).count(), 0);
-    await listed(page, ran("ended", { id: SECOND }));
-    await row(page).getByText("Ended with no exit code").waitFor();
-  }, { [NODE]: { runId: FIRST, dismissed: "ended" } });
+    await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED }));
+    await line(page).getByText("Updated").waitFor();
+    assert.equal(await line(page).getByRole("button").count(), 0);
+  }, { saved, snapshot: reloaded });
 });
 
-void test("an update seen going shows that it is done, and seeing one never takes back its dismissal in another tab", () =>
+/** How many update lines the home page lists at this width, once the first one reads Updating. */
+async function homeLines(width: number): Promise<number> {
+  let lines = 0;
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    const list = page.getByRole("list", { name: "Machine updates" });
+    await list.getByText("Updating").waitFor();
+    lines = await list.getByRole("listitem").count();
+  }, { route: "/", width });
+  return lines;
+}
+
+void test("the home page shows each update's line on a desktop and on a phone", async () => {
+  assert.deepEqual([await homeLines(1280), await homeLines(390)], [1, 1]);
+});
+
+void test("a machine that is not behind keeps its line while it updates, and a list that cannot be read says so there", () =>
   withFleet(async (page) => {
-    await listed(page, ran("running", { id: SECOND }));
-    await row(page).getByText("Answer any question in the terminal").waitFor();
-    await listed(page, ran("exited", { id: SECOND, exitCode: 0, reportedBuild: WANTED }));
-    await row(page).getByText("Updated").waitFor();
-    // Another tab dismissed the next update while it waited, before this page heard of it.
-    const saved = { [NODE]: { runId: FIRST, dismissed: "waiting" } };
-    await page.evaluate((marks) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(marks)); }, saved);
-    await listed(page, ran("exited", { exitCode: 0 }), ran("running", { id: THIRD, nodeId: OTHER }));
-    // The other machine's mark is written after this one's, so its presence shows that both were written.
-    await page.waitForFunction((id) => localStorage.getItem("cairn.machine-updates")?.includes(id), THIRD);
-    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""),
-      { ...saved, [OTHER]: { runId: THIRD, dismissed: false } });
-    assert.equal(await row(page).count(), 1);
-    await listed(page, ran("ended"));
-    await row(page).getByText("Ended with no exit code").waitFor();
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await page.evaluate(() => window.storyAsks!.reconnectUpdates());
+    const { requestId } = (await sentFrames(page, "machine.update.subscribe")).at(-1)!;
+    await receive(page, { type: "error", requestId, code: "internal", message: "Machine updates unavailable" });
+    await line(page).getByText("Machine updates unavailable").waitFor();
+    assert.equal(await line(page).getByText("Updating").count(), 0);
+  }, { snapshot: notBehind() }));
+
+void test("a host that stops saying updating gives the Update button back", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    await push(page, { updateBlocked: "updating" });
+    await line(page).getByText("Updating").waitFor();
+    await push(page, {});
+    await line(page).getByRole("button", { name: "Update", exact: true }).waitFor();
+    assert.equal(await line(page).getByText("Updating").count(), 0);
   }));
 
-void test("on a phone with agents waiting, an open installer output leaves the page below in reach", () =>
+void test("two updates at once in a browser that cannot save settle their marks", () =>
   withFleet(async (page) => {
-    const waiting = fleet();
-    await page.evaluate((next) => window.storyFleet!.push(next), { ...waiting,
-      agents: waiting.agents.map((agent): AgentRow => ({ ...agent, liveness: "unknown", assignment: "question", questionId: `question-${agent.name}` })) });
-    await listed(page, ran("exited", { exitCode: 7 }));
-    const { requestId } = await nextFrame(page, "machine.update.output");
-    await receive(page, { type: "machine.update.result", requestId, result: { kind: "output", nodeId: NODE, runId: FIRST, output: "installer line\n".repeat(80) } });
-    await row(page).getByText("Output (code 7)").click();
-    await row(page).locator("pre").waitFor();
-    const updates = await page.getByRole("region", { name: "Machine updates" }).evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-      return { share: element.getBoundingClientRect().height / window.innerHeight, scrolled: element.scrollTop > 0 };
-    });
-    assert.ok(updates.share <= 0.25, `the row takes ${String(updates.share)} of the height`);
-    assert.equal(updates.scrolled, true);
-    assert.ok((await page.locator("main").boundingBox())!.height > 0, "the page below is not squeezed out");
-  }, undefined, { width: 360, height: 640 }));
-
-void test("a refused click stays with its machine in the settings, and the row shows in the corpus pages too", () =>
-  withFleet(async (page) => {
-    await listed(page);
-    const settings = page.getByRole("tabpanel");
-    await page.getByRole("tab", { name: NODE }).click();
-    await settings.getByRole("button", { name: "Update", exact: true }).click();
-    await nextFrame(page, "machine.update.subscribe", 1);
-    await listed(page);
-    const run = await nextFrame(page, "machine.update.run");
-    await receive(page, { type: "error", requestId: run.requestId, code: "machine-not-connected", message: "Machine cannot open a terminal" });
-    await settings.getByText("Machine cannot open a terminal").waitFor();
-    await page.getByRole("tab", { name: OTHER }).click();
-    await settings.getByText(OTHER).first().waitFor();
-    assert.equal(await settings.getByRole("button", { name: "Update", exact: true }).count(), 1);
-    assert.equal(await settings.getByText("Machine cannot open a terminal").count(), 0);
+    // One after the other: marks written in the same render cannot chase each other.
     await listed(page, ran("running"));
-    for (const path of ["/corpus", "/corpus/inbox"]) {
-      await page.evaluate((next) => { window.dashboardHistory!.push(next); }, path);
-      await page.locator(`[data-walk="${path === "/corpus" ? "corpus" : "inbox"}-machine-badge"]`).waitFor();
-      await row(page).getByText("Answer any question in the terminal").waitFor();
-    }
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, ran("running"), ran("running", { id: SECOND, nodeId: OTHER }));
+    await page.locator('footer[aria-label="Machine feeds"] .fleet-rail__foot-line').filter({ hasText: OTHER }).getByText("Updating").waitFor();
+    const writes = Number(await page.evaluate(() => document.documentElement.dataset.refusedWrites));
+    // Each place that shows a line marks its run once. Marks that undo each other never stop.
+    assert.ok(writes >= 2 && writes < 10, `refused writes: ${String(writes)}`);
+  }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true }));
+
+void test("a failed line goes once the host has no update for that machine", () =>
+  withFleet(async (page) => {
+    await listed(page, ran("exited", { exitCode: 7 }));
+    await line(page).getByText("Update failed (code 7)").waitFor();
+    const current = notBehind();
+    await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
+      const offered = { ...feed };
+      delete offered.updateCommand;
+      delete offered.updateBuild;
+      return offered;
+    }) });
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));

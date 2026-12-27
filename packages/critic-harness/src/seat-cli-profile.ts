@@ -30,6 +30,9 @@ export type CodexGatewayRoute = Readonly<{ flags: readonly string[] }>;
 /** What a Claude seat adds to its environment to reach the model through the account pool. */
 export type ClaudeGatewayRoute = Readonly<{ env: Readonly<Record<string, string>> }>;
 
+/** The variables that send agy to the round's loopback listener; the key among them is a placeholder. */
+export type GeminiGatewayRoute = Readonly<{ env: Readonly<Record<string, string>> }>;
+
 export class SeatUnavailable extends Error {
   public readonly axis: "policy" | "login" | undefined;
   public constructor(message: string, axis?: "policy" | "login") {

@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, useMemo } from "react";
 
 import type { LinearTeamKeysResponse } from "@cairn/contract";
 
@@ -316,6 +316,7 @@ function PromptRow({
         <PromptContent item={item} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
+        {item.canceled === true ? <span className="text-step--1 text-ink-2" data-chat-canceled>Canceled</span> : null}
       </div>
     </article>
   );
@@ -439,7 +440,7 @@ function rowPlace(log: HTMLElement, row: HTMLElement): MeasuredRow {
 }
 
 /** The items and gap markers above a row across every segment; null when the row is gone. A filling marker is lower. */
-function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): string | null {
+function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace, hidden: ReadonlySet<TranscriptItem>): string | null {
   let items = 0;
   const markers: string[] = [];
   for (const segment of segments) {
@@ -448,7 +449,7 @@ function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): st
       if (holdsRow && item.itemId === place.itemId) {
         return `${String(items)} items, markers ${markers.join(" ")}`;
       }
-      items += 1;
+      if (!hidden.has(item)) items += 1;
       if (segment.state.gapsAfter.includes(item.itemId)) {
         markers.push(segment.state.fillingGaps ? "filling" : "waiting");
       }
@@ -461,7 +462,7 @@ function contentAbove(segments: readonly ChatSegmentView[], place: RowPlace): st
  * The first message whose bottom is below the log's top edge: the one the reader is looking at. The rows
  * are in order from top to bottom, so halving the search measures only a few of them.
  */
-function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[]): SeenRow | null {
+function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[], hidden: ReadonlySet<TranscriptItem>): SeenRow | null {
   const logTop = log.getBoundingClientRect().top;
   const rows = log.querySelectorAll<HTMLElement>("[data-chat-item]");
   let first = 0;
@@ -474,12 +475,21 @@ function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[])
       first = middle + 1;
     }
   }
-  const row = rows[first];
+  let row = rows[first];
   if (row === undefined) {
     return null;
   }
+  // A receipt can take a canceled row away, so a row that stays holds the place while one is on screen.
+  const logBottom = log.getBoundingClientRect().bottom;
+  for (let next = first; next < rows.length && (rows[next] as HTMLElement).getBoundingClientRect().top < logBottom; next += 1) {
+    const candidate = rows[next] as HTMLElement;
+    if (candidate.querySelector("[data-chat-canceled]") === null) {
+      row = candidate;
+      break;
+    }
+  }
   const place = rowPlace(log, row);
-  return { ...place, above: contentAbove(segments, place) };
+  return { ...place, above: contentAbove(segments, place, hidden) };
 }
 
 /** Scrolls the log, noting where it went so the scroll event that follows is not mistaken for the reader's. */
@@ -560,7 +570,7 @@ type ThreadRow =
   | { readonly kind: "missing"; readonly afterItemId: string };
 
 /** With the toggle off, each run of tool calls not broken by a message, divider or gap becomes one marker. */
-function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string[], toolCalls: boolean): ThreadRow[] {
+function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string[], toolCalls: boolean, hidden: ReadonlySet<TranscriptItem>): ThreadRow[] {
   const rows: ThreadRow[] = [];
   let hiddenRun: Extract<TranscriptItem, { kind: "tool" }>[] = [];
   const closeRun = (): void => {
@@ -578,7 +588,7 @@ function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string
   for (const item of items) {
     if (item.kind === "tool" && !toolCalls) {
       hiddenRun.push(item);
-    } else {
+    } else if (!hidden.has(item)) {
       closeRun();
       rows.push({ kind: "item", item });
     }
@@ -589,6 +599,20 @@ function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string
   }
   closeRun();
   return rows;
+}
+
+/** One send never has two rows: its newest canceled item stays, and none once it was received. */
+function hiddenCanceled(segments: readonly ChatSegmentView[]): ReadonlySet<TranscriptItem> {
+  // A session shown twice holds the same objects in both parts; a second visit would hide its own row.
+  const items = [...new Set(segments.flatMap((segment) => segment.state.items))];
+  const shown = new Set(items.flatMap((item) => (item.kind === "you" && item.canceled !== true ? item.sends ?? [] : [])));
+  const hidden = new Set<TranscriptItem>();
+  for (const item of items.toReversed()) {
+    if (item.kind !== "you" || item.canceled !== true || item.sends === undefined) continue;
+    if (item.sends.every((id) => shown.has(id))) hidden.add(item);
+    for (const id of item.sends) shown.add(id);
+  }
+  return hidden;
 }
 
 // Memoized because the page around it re-renders on every feed update and clock tick, and a
@@ -639,6 +663,7 @@ const ChatThread = memo(function ChatThread({
     ? `echo\u0000${tailEcho.sendId}`
     : tailItem === undefined ? null : `${lastSegment?.sessionId ?? ""}\u0000${tailItem.itemId}`;
   const loadingOlder = firstSegment?.state.loadingOlder === true;
+  const hidden = useMemo(() => hiddenCanceled(segments), [segments]);
 
   useLayoutEffect(() => {
     const log = logRef.current;
@@ -660,13 +685,13 @@ const ChatThread = memo(function ChatThread({
       scrollLog(log, log.scrollHeight, ownScrollTopRef);
     } else {
       const seen = seenRef.current;
-      const place = shownCalls ?? (seen !== null && contentAbove(segments, seen) !== seen.above ? seen : null);
+      const place = shownCalls ?? (seen !== null && contentAbove(segments, seen, hidden) !== seen.above ? seen : null);
       if (place !== null) {
         putRowBack(log, place, ownScrollTopRef);
       }
     }
-    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments);
-  }, [segments, echoes, tailKey, toolCalls, githubRepo, teamKeys]);
+    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments, hidden);
+  }, [segments, hidden, echoes, tailKey, toolCalls, githubRepo, teamKeys]);
 
   // Any row growing below the log (status line, attachments, a taller composer) shrinks it without a
   // scroll event, so a follower is pinned on the log's own size change rather than on each cause. For any
@@ -713,7 +738,7 @@ const ChatThread = memo(function ChatThread({
     if (followRef.current) {
       setJumpVisible(false);
     }
-    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments);
+    seenRef.current = followRef.current ? null : firstVisibleRow(log, segments, hidden);
     const canLoadOlder = firstSegment !== undefined
       && !firstSegment.state.reachedStart
       && !firstSegment.state.loadingOlder
@@ -767,7 +792,7 @@ const ChatThread = memo(function ChatThread({
             {segmentIndex === 0 ? null : (
               <CentredEvent tone="caution">Session changed · now {segment.sessionId}</CentredEvent>
             )}
-            {threadRows(segment.state.items, segment.state.gapsAfter, toolCalls).map((row) => {
+            {threadRows(segment.state.items, segment.state.gapsAfter, toolCalls, hidden).map((row) => {
               if (row.kind === "item") {
                 return (
                   <ChatItemRow

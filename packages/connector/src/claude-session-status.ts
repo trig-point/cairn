@@ -141,7 +141,7 @@ export class ClaudeSessionStatusReader {
     this.#inFlight ??= this.#read().finally(() => {
       this.#inFlight = undefined;
     });
-    return { event: "agent.list", agents: event.agents.map((snapshot) => this.#stamped(snapshot)) };
+    return { ...event, agents: event.agents.map((snapshot) => this.#stamped(snapshot)) };
   }
 
   /** The session of each live process whose file, ID and start time check out; empty where that cannot be read. */

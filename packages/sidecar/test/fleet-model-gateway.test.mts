@@ -27,11 +27,14 @@ import { FleetConnector, gatewayCaFingerprint, gatewayHealthBinding, readGateway
 import { composeFleetModelGateway, FleetGatewayCa, fleetGatewayCaPath, fleetModelGatewayAck, readLocalGatewayCa, secureFleetGatewayCaDirectory } from "../src/fleet-model-gateway.ts";
 import { fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { composeSidecar } from "../src/compose.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createFleetHealthReader } from "../src/fleet-health.ts";
-import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
+import { configSchema, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
+import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
-import { buildInstallConfig } from "@cairn/contract/install-config";
+import { buildInstallConfig, installLockDiagnosticPaths } from "@cairn/contract/install-config";
+import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -88,6 +91,33 @@ void test("only the gateway machine's CA is kept, it survives a restart, and gar
     assert.equal(restarted.current(), bundle);
     assert.ok(diagnostics.some((line) => line.includes(gatewayCaFingerprint(bundle))));
     assert.equal(diagnostics.some((line) => line.includes(["BEGIN", "CERTIFICATE"].join(" "))), false, "a diagnostic carried the certificate itself");
+  } finally { await close(); }
+});
+
+void test("the host announces the machine and number of its record, and exactly today's choice while the record names no gateways", async () => {
+  const { directory, close } = await scratch();
+  try {
+    await writeFile(join(directory, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+    const said: string[] = [];
+    const announce = (announced?: AnnouncedRole) => {
+      const gateway = composeFleetModelGateway({ cairnState: directory, localNodeId: "host-node", gatewayNodeId: GATEWAY.nodeId, relayHostname: RELAY_HOSTNAME,
+        onDiagnostic: (line) => said.push(line), announced });
+      gateway.onGatewayCa(GATEWAY.nodeId, CA);
+      return gateway;
+    };
+    const today = { ...GATEWAY_FLEET, claudeCa: normalizedCaBundle(CA) };
+    assert.deepEqual(announce().modelGatewayFor(), today);
+    const recorded = { role: "gateways", number: 3 } as const;
+    assert.deepEqual(announce({ ...recorded, machine: GATEWAY.nodeId }).modelGatewayFor(), { ...today, recorded });
+    assert.equal(said.some((line) => line.includes("without a number")), false);
+    const elsewhere = announce({ ...recorded, machine: "other-node" });
+    assert.deepEqual(elsewhere.modelGatewayFor(), today, "members were sent to a machine the relay does not send to");
+    assert.equal(said.filter((line) => line.includes("the record names other-node (number 3)")).length, 1);
+    const refused = [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: "other-node", reason: "older" } }] as const;
+    said.length = 0;
+    const nextHello = [{ role: "gateways", number: 4, machine: "newest-node" }] as const;
+    for (const reports of [refused, refused, nextHello, refused]) elsewhere.onRoleReports(CLIENT.nodeId, reports);
+    assert.deepEqual(said, ["model gateway: client-node did not follow other-node (number 3): older"]);
   } finally { await close(); }
 });
 
@@ -417,6 +447,102 @@ void test("composed gateway acknowledgments carry the whole list to every member
       assert.deepEqual(gatewayLeg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
     } finally { await composed.close(); }
+  }));
+
+void test("the composed host announces its record's number and logs a member's refusal", () =>
+  withComposedGateway(async config => {
+    const said: string[] = [];
+    const options = { localClaudeSessionStatus: "none", onDiagnostic: (line: unknown) => { said.push(String(line)); },
+      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } } as const;
+    const asked = () => {
+      const asks = operatorAskDisposition(`${config.sidecar.fleet!.statePath!}.operator-asks`, undefined, true);
+      try { return asks.openRoleFaultAsks().map(({ role, machine }) => [role, machine]); } finally { asks.close(); }
+    };
+    const composed = await composeSidecar(config, options);
+    try {
+      const leg = await openRawLeg(composed.connectorUplink!.address().port, CLIENT, baseHello);
+      assert.deepEqual(leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
+        { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"], recorded: { role: "gateways", number: 3 } });
+      await leg.exchange({ type: "connector.heartbeat", nonce: "refusal", sentAtMilliseconds: 1,
+        roles: [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: GATEWAY.nodeId, reason: "older" } }] },
+      (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "refusal");
+      assert.equal(said.filter((line) => line.includes("client-node did not follow gateway-node (number 3): older")).length, 1);
+    } finally { await composed.close(); }
+    assert.deepEqual(asked(), [["gateways", CLIENT.nodeId]]);
+
+    const later = await composeSidecar(config, options);
+    try {
+      const leg = await openRawLeg(later.connectorUplink!.address().port, CLIENT, { ...baseHello, roles: [{ role: "gateways", number: 3, machine: GATEWAY.nodeId }] });
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+    } finally { await later.close(); }
+    assert.deepEqual(asked(), []);
+  }));
+
+void test("a host behind its members says so once, and again after a restart with the member away", () =>
+  withComposedGateway(async config => {
+    const statePath = config.sidecar.fleet!.statePath!;
+    const refusal = (number: number) => `client-node knows newest-node for gateways (number ${number}); this host's record has no entry.`;
+    const said: string[] = [];
+    const start = () => composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
+    const count = (number: number) => said.filter((line) => line.includes(refusal(number))).length;
+    const roles = (number: number) => [{ role: "gateways", number, machine: "newest-node" }];
+    const first = await start();
+    try {
+      const leg = await openRawLeg(first.connectorUplink!.address().port, CLIENT, { ...baseHello, roles: roles(4) });
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+      await waitForUplinkCondition(() => count(4) > 0, "the host takes the number from the first hello");
+      for (const nonce of ["one", "two"]) {
+        await leg.exchange({ type: "connector.heartbeat", nonce, sentAtMilliseconds: 1, roles: roles(5) },
+          (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
+      }
+      await waitForUplinkCondition(() => count(5) > 0, "the host takes a higher number from a heartbeat");
+      // A number for the other role makes the host check again, with the same refusal.
+      await leg.exchange({ type: "connector.heartbeat", nonce: "three", sentAtMilliseconds: 1, roles: [...roles(5), { role: "host", number: 1, machine: "host-node" }] },
+        (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "three");
+    } finally { await first.close(); }
+    assert.deepEqual([count(4), count(5)], [1, 1]);
+    assert.equal(await readMoveRefusal("gateways", statePath), refusal(5));
+    const second = await start();
+    try { await waitForUplinkCondition(() => count(5) === 2, "the restarted host says it again"); } finally { await second.close(); }
+  }));
+
+void test("after a restart of the host nobody has reported until a machine connects again, and an unsaved start is said", () =>
+  withComposedGateway(async config => {
+    const statePath = config.sidecar.fleet!.statePath!;
+    const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
+    const said: string[] = [];
+    const start = () => composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
+    const reported = async () => {
+      const reading = await readReportedMachines(statePath);
+      return reading.kind === "unreadable" ? reading.reason : Object.fromEntries(reading.machines.map(({ nodeId, hasReported }) => [nodeId, hasReported]));
+    };
+    const connect = async (host: Awaited<ReturnType<typeof start>>, machine: typeof CLIENT, roles: readonly object[]) => {
+      const leg = await openRawLeg(host.connectorUplink!.address().port, machine, { ...baseHello, roles });
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+      await waitForUplinkCondition(async () => { const now = await reported(); return typeof now === "object" && now[machine.nodeId] === true; }, `${machine.nodeId} counts as reported`);
+    };
+    const first = await start();
+    try {
+      assert.deepEqual(await reported(), { "gateway-node": false, "client-node": false });
+      await connect(first, CLIENT, [{ role: "gateways", number: 4, machine: "gateway-node" }]);
+      await connect(first, GATEWAY, []);
+      assert.deepEqual(await reported(), { "gateway-node": true, "client-node": true });
+    } finally { await first.close(); }
+    const second = await start();
+    try {
+      assert.deepEqual(await reported(), { "gateway-node": false, "client-node": false });
+      await connect(second, GATEWAY, []);
+      assert.deepEqual(await reported(), { "gateway-node": true, "client-node": false });
+    } finally { await second.close(); }
+    assert.ok(!said.some((line) => line.includes(holderPath)));
+    // A folder in the file's place fails the save on every system.
+    await mkdir(holderPath);
+    const third = await start();
+    try {
+      assert.equal(said.filter((line) => line.startsWith(`This start could not be saved in ${holderPath}`)).length, 1);
+      const reading = await reported();
+      assert.ok(typeof reading === "string" && reading.startsWith(`Can't read ${resolveFleetStateLockPaths(statePath).runLockPath}: `));
+    } finally { await third.close(); }
   }));
 
 void test("qualification carries Gemini for a member without a control leg", () =>

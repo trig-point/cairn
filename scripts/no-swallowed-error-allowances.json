@@ -81,7 +81,7 @@
   },
   "apps/web/src/features/transport/hello.ts": {
     "count": 2,
-    "reason": "probeSidecarReachability: catch without a binding; recordOpaqueFailure: silent rejection handler."
+    "reason": "read: catch without a binding; recordOpaqueFailure: silent rejection handler."
   },
   "apps/web/src/features/transport/loginProbe.ts": {
     "count": 1,
@@ -932,16 +932,16 @@
     "reason": "findLaneExecutable: catch without a binding."
   },
   "packages/connector/src/harness-git.ts": {
-    "count": 3,
-    "reason": "signal: catch without a binding; exists: catch without a binding; normalise: catch without a binding."
+    "count": 1,
+    "reason": "signal: catch without a binding."
   },
   "packages/connector/src/harness-routing.ts": {
     "count": 2,
     "reason": "parseCodexRoute: catch without a binding; parseClaudeRoute: catch without a binding."
   },
   "packages/connector/src/harness-versions.ts": {
-    "count": 4,
-    "reason": "exists: catch without a binding; readCairn: catch without a binding; readCodexConfig: caught error not rethrown, returned or recorded; readOptional: caught error not rethrown, returned or recorded."
+    "count": 3,
+    "reason": "exists: catch without a binding; readCairn: catch without a binding; readOptional: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/lane-attempts.ts": {
     "count": 2,
@@ -1420,8 +1420,8 @@
     "reason": "parsePublicationReport: catch without a binding; readCanonicalPublication: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/corpus-core/src/publish-policy.ts": {
-    "count": 3,
-    "reason": "hasInterruptedInstallLink: silent rejection handler; readBoundPublishPolicy: catch without a binding; readDirectPublishAdmission: catch without a binding."
+    "count": 2,
+    "reason": "hasInterruptedInstallLink: silent rejection handler; readDirectPublishAdmission: catch without a binding."
   },
   "packages/corpus-core/src/read-provenance.ts": {
     "count": 1,
@@ -1444,8 +1444,8 @@
     "reason": "safeUnlink: catch without a binding."
   },
   "packages/corpus-core/src/write.ts": {
-    "count": 3,
-    "reason": "safeAudit: catch without a binding; prepareDirectContent: caught error not rethrown, returned or recorded; applyDirectTopics: catch without a binding."
+    "count": 2,
+    "reason": "safeAudit: catch without a binding; prepareDirectContent: caught error not rethrown, returned or recorded."
   },
   "packages/critic-harness/src/approach-seat.ts": {
     "count": 4,
@@ -1649,7 +1649,7 @@
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
-    "reason": "volumeCommand: silent rejection handler; verifyConfig: catch without a binding; verifyConfig: silent rejection handler."
+    "reason": "volumeCommand: silent rejection handler; configOfKey: catch without a binding; configOfKey: silent rejection handler."
   },
   "packages/host-service/src/cliproxy-management.ts": {
     "count": 3,
@@ -1825,7 +1825,7 @@
   },
   "packages/review-store/src/query-review.ts": {
     "count": 1,
-    "reason": "prMatch: catch without a binding."
+    "reason": "roundKeyPrNumbers: catch without a binding."
   },
   "packages/review-store/src/review-tools.ts": {
     "count": 1,
@@ -2085,7 +2085,7 @@
   },
   "scripts/bootstrap-tools.mts": {
     "count": 3,
-    "reason": "snapshot: catch without a binding; force: caught error not rethrown, returned or recorded; bootstrapTools: catch without a binding."
+    "reason": "snapshot: catch without a binding; force: caught error not rethrown, returned or recorded; recordBootstrapAnswers: catch without a binding."
   },
   "scripts/check-config-guard.mts": {
     "count": 2,

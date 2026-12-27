@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 import { readOptionalText } from "./optional-text.ts";
 import { isDeepStrictEqual } from "node:util";
-import { parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
+import { parseExistingConfig, resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { claudeTarget, configFile, readRegistrationRecord, registeredEntry } from "./mcp-registration-record.ts";
@@ -22,7 +22,7 @@ import { bindInstallProgress, installWait, type InstallProgress } from "./instal
 
 type Agent = "claude" | "codex";
 type McpContext = SetupContext<Pick<SetupAnswers, "nodeId">>;
-/** Where a registration's `XDG_CONFIG_HOME` is judged: the agent's environment and its platform's path rules. */
+/** Where a registration's `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are judged: the agent's environment and its platform's path rules. */
 export type ConfigScope = Readonly<{ environment: ConfigEnvironment; platform: NodeJS.Platform }>;
 export type SetupMcpInvocation = { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
 type Execute = (context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal) => Promise<ToolProcessResult>;
@@ -92,8 +92,8 @@ async function desired(context: McpContext, agent: Agent, keepSpelling = false):
   const launch = config.connector?.corpusMcpHost;
   const paths = context.platform === "win32" ? win32 : posix;
   if (launch === undefined || !paths.isAbsolute(launch.nodePath) || !paths.isAbsolute(launch.serverPath)) throw new Error("Corpus MCP launch missing");
-  const env = context.environment.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: context.environment.XDG_CONFIG_HOME };
-  return { command: launch.nodePath, args: [launch.serverPath], env: keepSpelling ? env : withoutDefaultConfigHome(env, context) };
+  const env = pinnedFolders(context.environment);
+  return { command: launch.nodePath, args: [launch.serverPath], env: withoutDefaultFolders(env, context, keepSpelling ? ["XDG_STATE_HOME"] : undefined) };
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -112,22 +112,35 @@ function plainStdio(actual: Record<string, unknown>): boolean {
   return (actual.type === undefined || actual.type === "stdio") && (actual.cwd === undefined || actual.cwd === null)
     && (actual.env_vars === undefined || isDeepStrictEqual(actual.env_vars, []));
 }
-/** Drops an `XDG_CONFIG_HOME` that names the same config file the omitted variable resolves to. */
-function withoutDefaultConfigHome<Env>(env: Env, context: ConfigScope): Env {
-  if (typeof env !== "object" || env === null || !("XDG_CONFIG_HOME" in env)) return env;
-  const { XDG_CONFIG_HOME: configured, ...rest } = env as Record<string, unknown>;
-  if (typeof configured !== "string") return env;
-  try {
-    // The resolver reads an empty XDG_CONFIG_HOME as unset.
-    const [explicit, omitted] = [configured, ""].map(XDG_CONFIG_HOME => resolveConfigFilePath({ ...context.environment, XDG_CONFIG_HOME }));
-    return explicit === omitted ? rest as Env : env;
-  } catch { return env; }
+const FOLDER_FILES = {
+  XDG_CONFIG_HOME: resolveConfigFilePath,
+  XDG_STATE_HOME: (environment: ConfigEnvironment) => resolveFleetStatePath(undefined, environment),
+};
+const FOLDERS = ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+/** The folders the MCP server must share with this machine's Cairn; an agent CLI does not pass its own environment on. */
+export function pinnedFolders(environment: ConfigEnvironment): Record<string, string> {
+  return Object.fromEntries(FOLDERS.flatMap(name => environment[name] === undefined ? [] : [[name, environment[name]]]));
+}
+/** Drops each folder variable that names the same file the omitted variable resolves to. */
+function withoutDefaultFolders<Env>(env: Env, context: ConfigScope, folders: readonly (keyof typeof FOLDER_FILES)[] = FOLDERS): Env {
+  if (typeof env !== "object" || env === null) return env;
+  const kept = { ...env } as Record<string, unknown>;
+  for (const name of folders) {
+    const configured = kept[name];
+    if (typeof configured !== "string") continue;
+    try {
+      // The resolvers read an empty variable as unset.
+      const [explicit, omitted] = [configured, ""].map(value => FOLDER_FILES[name]({ ...context.environment, [name]: value }));
+      if (explicit === omitted) delete kept[name];
+    } catch { return env; }
+  }
+  return kept as Env;
 }
 function sameEnv(actual: unknown, expected: SetupMcpInvocation["env"], context?: ConfigScope): boolean {
   // TOML tables have null prototypes; ownership depends on their environment entries.
   const plain = typeof actual === "object" && actual !== null && Object.getPrototypeOf(actual) === null ? { ...actual } : actual;
   return context === undefined ? isDeepStrictEqual(plain, expected)
-    : isDeepStrictEqual(withoutDefaultConfigHome(plain, context), withoutDefaultConfigHome(expected, context));
+    : isDeepStrictEqual(withoutDefaultFolders(plain, context), withoutDefaultFolders(expected, context));
 }
 function matches(value: unknown, expected: SetupMcpInvocation, context?: ConfigScope): boolean {
   const actual = record(value);
@@ -139,10 +152,12 @@ function cairnLaunch(command: unknown, args: unknown, paths: PathRules): boolean
   return typeof command === "string" && paths.isAbsolute(command) && /^node(?:\.exe)?$/iu.test(paths.basename(command))
     && Array.isArray(args) && args.length === 1 && typeof args[0] === "string" && rootBefore(args[0], SERVER_BUNDLE, paths) !== undefined;
 }
-/** Cairn's node-and-bundle registration with `env`, whichever release its node and server paths name; throws on a non-object. With `context`, a default `XDG_CONFIG_HOME` equals an omitted one. */
+/** Cairn's node-and-bundle registration with `env`, whichever release its node and server paths name; throws on a non-object. With `context`, a default folder variable equals an omitted one. */
 export function cairnShaped(value: unknown, env: SetupMcpInvocation["env"], paths: PathRules, context?: ConfigScope): boolean {
   const actual = record(value);
-  return plainStdio(actual) && sameEnv(actual.env ?? {}, env, context) && cairnLaunch(actual.command, actual.args, paths);
+  // An earlier Cairn left XDG_STATE_HOME out.
+  const earlier = Object.fromEntries(Object.entries(env).filter(([name]) => name !== "XDG_STATE_HOME"));
+  return plainStdio(actual) && [env, earlier].some(expected => sameEnv(actual.env ?? {}, expected, context)) && cairnLaunch(actual.command, actual.args, paths);
 }
 /** Cairn's node-and-bundle registration pointing to an earlier release's node or server path. */
 function stale(value: unknown, expected: SetupMcpInvocation, context: McpContext): boolean {

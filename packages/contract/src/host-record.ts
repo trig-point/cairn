@@ -1,0 +1,270 @@
+import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
+import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
+import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
+import { compareRoleNumber, machineRoleSchema, recordedRolesSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
+
+/** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
+export const HOST_RECORD_FILE_NAME = "host-record.json";
+export const HOST_FAULT_FILE_NAME = "host-fault.json";
+/** The last fault of this machine that a host took a report of, and which host. */
+export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
+const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
+
+const machineSchema = z.string().min(1);
+const entrySchema = z.strictObject({
+  role: machineRoleSchema,
+  number: recordNumberSchema,
+  machine: machineSchema,
+  previousMachine: machineSchema.nullable(),
+  at: z.iso.datetime(),
+  by: z.string().min(1),
+  how: z.enum(["button", "terminal", "setup"]),
+  /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
+  outcome: z.enum(["open", "started", "done", "went-back"]),
+}).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
+  .refine(({ entries }) => entries.every((entry, index) => {
+    const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
+    return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
+  }), "each role's numbers rise, and only its last entry may be open");
+/** What each admitted machine knows about the roles. A row the host's own reader would call damaged is damaged here too. */
+const knownRolesSchema = z.object({ machines: z.array(z.object({ nodeId: machineSchema, credentialGeneration: z.number(), build: z.string(), roles: recordedRolesSchema.optional(),
+  reportedStart: z.string().optional() })) });
+const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: recordNumberSchema, at: z.iso.datetime() });
+const reportedSchema = faultSchema.extend({ takenBy: machineSchema });
+
+export type HostRecordEntry = z.infer<typeof entrySchema>;
+type HostRecord = z.infer<typeof recordSchema>;
+type HostFault = Readonly<z.infer<typeof faultSchema>>;
+
+export type HostStanding =
+  | Readonly<{ kind: "host"; number: number; at: string }>
+  | Readonly<{ kind: "no-entry" }>
+  | Readonly<{ kind: "went-back" }>
+  | Readonly<{ kind: "moving" | "other-machine"; machine: string; number: number }>
+  | Readonly<{ kind: "fault"; machine: string; number: number; at: string; path: string }>
+  | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
+
+export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string; reportedPath: string }> {
+  const folder = dirname(resolveFleetStatePath(undefined, environment));
+  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
+}
+
+export class UnreadableHostFile extends Error {
+  public readonly path: string;
+  public readonly reason: string;
+  public constructor(path: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`Can't read ${path}: ${reason}`, { cause });
+    this.path = path;
+    this.reason = reason;
+  }
+}
+
+/** Whether the file was there. */
+export async function removeHostFile(path: string): Promise<boolean> {
+  try { await rm(path); return true; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+async function absent(path: string): Promise<boolean> {
+  try { await lstat(path); return false; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw new UnreadableHostFile(path, error);
+  }
+}
+
+export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
+  if (await absent(path)) return undefined;
+  let cause: unknown = "not a private file";
+  const folder = dirname(path);
+  // A home folder may sit behind a link; the state folder itself and the file may not be one.
+  const parent = await realpath(dirname(folder)).catch((error: unknown) => { throw new UnreadableHostFile(path, error); });
+  const read = await readOwnerOnlyText(join(parent, basename(folder), basename(path)), process.platform, (error) => { cause = error; });
+  if (read.kind !== "present") throw new UnreadableHostFile(path, cause);
+  try {
+    const parsed = schema.safeParse(JSON.parse(read.text));
+    if (parsed.success) return parsed.data;
+    cause = parsed.error.issues[0]?.message;
+  } catch (error) { cause = error; }
+  throw new UnreadableHostFile(path, cause);
+}
+
+async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+  const path = resolveConfigFilePath(environment);
+  try {
+    return z.object({ daemon: z.object({ nodeId: machineSchema }) }).parse(JSON.parse(await readFile(path, "utf8"))).daemon.nodeId;
+  } catch (error) { throw new UnreadableHostFile(path, error); }
+}
+
+/** Whether this machine may act as host. Without `nodeId`, the Cairn config names this machine. */
+export async function readHostStanding(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<HostStanding> {
+  const { recordPath, faultPath } = resolveHostRecordPaths(environment);
+  try {
+    const entries = (await readHostFile(recordPath, recordSchema))?.entries.filter(({ role }) => role === "host") ?? [];
+    const fault = await readHostFile(faultPath, faultSchema);
+    if (fault === undefined && entries.length === 0) return { kind: "no-entry" };
+    const deciding = entries.findLast(({ outcome }) => outcome !== "went-back");
+    const stopped = fault === undefined ? undefined : { kind: "fault", machine: fault.machine, number: fault.number, at: fault.at, path: faultPath } as const;
+    // Only a newer yes for this machine ends a fault. The config is read last, so a damaged one can't hide the fault.
+    if (stopped !== undefined && (deciding === undefined || deciding.outcome === "open" || deciding.number <= stopped.number)) return stopped;
+    if (deciding === undefined) return { kind: "went-back" };
+    const { machine, number } = deciding;
+    if (deciding.outcome === "open") return { kind: "moving", machine, number };
+    const own = machine === (nodeId ?? await configuredNodeId(environment));
+    if (!own && stopped !== undefined) return stopped;
+    return own ? { kind: "host", number, at: deciding.at } : { kind: "other-machine", machine, number };
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return { kind: "unreadable", path: error.path, cause: error.reason };
+  }
+}
+
+export type AnnouncedRole = RoleNumber & Readonly<{ machine: string }>;
+
+/** The machine to announce for a role: the newest yes whose move started. Undefined when the record names none. */
+export async function readAnnouncedRole(role: RoleNumber["role"], environment: ConfigEnvironment = process.env): Promise<AnnouncedRole | undefined> {
+  const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
+  const newest = record?.entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"));
+  return newest === undefined ? undefined : { role, number: newest.number, machine: newest.machine };
+}
+
+/** What the host saved of each machine; `reportedStart` is the server start in which it last reported its roles. */
+export async function readKnownRoles(statePath: string) {
+  return (await readHostFile(resolveMachineReportsPath(statePath), knownRolesSchema))?.machines ?? [];
+}
+
+/**
+ * Why no move of a role may start on this host, in one sentence, or undefined. A machine that knows a newer yes than the
+ * host's own record means that the host was restored from an old copy. `statePath` is the fleet state file, whose place
+ * the Cairn config can set.
+ */
+export async function readMoveRefusal(role: RoleNumber["role"], statePath: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  try {
+    const own = await readAnnouncedRole(role, environment);
+    const known = (await readKnownRoles(statePath)).flatMap(({ nodeId, roles = [] }) => roles.filter((one) => one.role === role).map((one) => ({ ...one, nodeId })));
+    const ahead = known.sort((one, other) => other.number - one.number).find((one) => ["newer", "same-number"].includes(compareRoleNumber(own, one)));
+    if (ahead === undefined) return undefined;
+    const here = own === undefined ? "has no entry" : `has ${own.machine} (number ${own.number})`;
+    return `${ahead.nodeId} knows ${ahead.machine} for ${role} (number ${ahead.number}); this host's record ${here}.`;
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return error.message;
+  }
+}
+
+/** Why this machine may not act as host, in one sentence. */
+export function hostStandingProblem(standing: Exclude<HostStanding, { kind: "host" }>): string {
+  switch (standing.kind) {
+    case "no-entry": return "No record names this machine as host; run cairn setup install.";
+    case "went-back": return "The move to this machine was undone.";
+    case "moving": return `Moving host to ${standing.machine} (number ${standing.number}).`;
+    case "other-machine": return `${standing.machine} is host (number ${standing.number}).`;
+    case "fault": return `Stopped: ${standing.machine} answers as host (number ${standing.number}). Fault file: ${standing.path}. See ${STOPPED_HOST_GUIDE}`;
+    case "unreadable": return `Can't read ${standing.path}: ${standing.cause}`;
+  }
+}
+
+/** Why a write or install must not proceed here, or undefined. No entry means no refusal: setup and an update write the first one. */
+export async function readHostRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
+  const standing = await readHostStanding(environment, nodeId);
+  return standing.kind === "host" || standing.kind === "no-entry" ? undefined : hostStandingProblem(standing);
+}
+
+/** Checks the entries, saves them and reads them back, so a caller goes on only from what the next start will find. */
+async function saveEntries(recordPath: string, previous: HostRecord | undefined, entries: readonly HostRecordEntry[],
+  options: Readonly<{ flushFolder?: true }>, operations?: ConfigWriteOperations): Promise<void> {
+  const { data: next, error } = recordSchema.safeParse({ version: 1, entries });
+  if (error !== undefined) throw new Error(`This entry can't be recorded: ${error.issues[0]?.path.at(-1)?.toString() ?? "entries"}: ${error.issues[0]?.message ?? ""}`, { cause: error });
+  await writeConfigFileAtomically(recordPath, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: previous !== undefined, ...options }, operations);
+  if (!isDeepStrictEqual(await readHostFile(recordPath, recordSchema), next)) throw new Error(`${recordPath} did not read back as written.`);
+}
+
+/** The first yes of a host, given by running setup or an update. A machine with any host entry keeps its record. */
+export async function recordFirstHost(nodeId: string, environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<void> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  if (record?.entries.some(({ role }) => role === "host") !== true) {
+    const entry: HostRecordEntry = { role: "host", number: 1, machine: nodeId, previousMachine: null, at: new Date().toISOString(),
+      by: userInfo().username, how: "setup", outcome: "done" };
+    await saveEntries(recordPath, record, [...record?.entries ?? [], entry], {}, operations);
+  }
+  // Read back as the host will read it, so a record it would refuse stops the install, not the host.
+  const standing = await readHostStanding(environment, nodeId);
+  if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
+}
+
+const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
+
+/** The move of either role that is open or started on this machine. A damaged record throws. */
+export async function readRunningMove(environment: ConfigEnvironment = process.env): Promise<HostRecordEntry | undefined> {
+  return runningMove((await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? []);
+}
+
+export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>
+  & Readonly<{ previousMachine: string; how: "button" | "terminal" }>;
+
+/**
+ * The operator's yes to one move, as an open entry. Without `number` it takes the role's next one; another machine's
+ * copy passes `number` and `at`. Repeating a move changes nothing and returns its entry as it is now: by its number at any
+ * time, without one only while it is running. After "done" or "went-back" the same call without a number is a new move.
+ */
+export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<HostRecordEntry> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  const entries = record?.entries ?? [];
+  const last = entries.findLast(({ role }) => role === move.role)?.number ?? 0;
+  const running = runningMove(entries);
+  const recorded = move.number === undefined ? running : entries.find(({ role, number }) => role === move.role && number === move.number);
+  if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) {
+    // The earlier write may have ended "unconfirmed".
+    await confirmConfigFileSurvives(recordPath, operations);
+    return recorded;
+  }
+  const entry: HostRecordEntry = { number: last + 1, at: new Date().toISOString(), ...move, outcome: "open" };
+  if (running !== undefined) throw new Error(`Moving ${running.role} to ${running.machine} (number ${running.number}).`);
+  if (entry.number <= last) throw new Error(`The last ${entry.role} entry is number ${last}, so number ${entry.number} can't be added.`);
+  await saveEntries(recordPath, record, [...entries, entry], { flushFolder: true }, operations);
+  return entry;
+}
+
+/** Each outcome and the only one it may follow. From "started" on the new machine may hold newer data, so nothing goes back. */
+const OUTCOME_BEFORE = { started: "open", done: "started", "went-back": "open" } as const;
+
+/** Changes what became of a move. Repeating an outcome changes nothing. */
+export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, "role" | "number">, outcome: keyof typeof OUTCOME_BEFORE,
+  environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  const entry = record?.entries.find((candidate) => candidate.role === role && candidate.number === number);
+  if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
+  if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
+  if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
+  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
+}
+
+export async function writeHostFault(machine: string, number: number, environment: ConfigEnvironment = process.env): Promise<HostStanding & { kind: "fault" }> {
+  const { faultPath } = resolveHostRecordPaths(environment);
+  const fault: HostFault = { version: 1, machine, number, at: new Date().toISOString() };
+  await writeConfigFileAtomically(faultPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
+  return { kind: "fault", machine, number, at: fault.at, path: faultPath };
+}
+
+/** The host that took the report of this fault, or undefined. Throws for a file that exists and can't be read. */
+export async function readFaultTaker({ number, at }: Pick<HostFault, "number" | "at">, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const reported = await readHostFile(resolveHostRecordPaths(environment).reportedPath, reportedSchema);
+  return reported?.at === at && reported.number === number ? reported.takenBy : undefined;
+}
+
+export async function saveFaultTaker({ machine, number, at }: Omit<HostFault, "version">, takenBy: string, environment: ConfigEnvironment = process.env): Promise<void> {
+  const reported: z.infer<typeof reportedSchema> = { version: 1, machine, number, at, takenBy };
+  await writeConfigFileAtomically(resolveHostRecordPaths(environment).reportedPath, `${JSON.stringify(reported, null, 2)}\n`, { replaceExisting: true });
+}
