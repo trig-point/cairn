@@ -19,7 +19,7 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { openSeatLogins, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
@@ -2691,7 +2691,10 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
     { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },
     { name: "the config cannot be read for codex", kind: "codex", absent: false, login: unreadable },
     { name: "no gateway setting", kind: "gateway", absent: true },
-    { name: "the config cannot be read for a gateway", kind: "gateway", absent: false, login: unreadable },
+    { name: "the config cannot be read for a gateway", kind: "gateway", absent: false,
+      login: readSeatLogin([{ kind: "gateway" }], { unreadable: "fixture" }) },
+    { name: "the config has a review gateway and the environment has nothing", kind: "gateway", absent: false,
+      login: readSeatLogin([{ kind: "gateway" }], { connector: { yoAdapter: {} } as NonNullable<CairnConfig["connector"]> }) },
     { name: "a gateway set up and down", kind: "gateway", absent: false,
       env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "header") } },
     { name: "one bad gateway setting", kind: "gateway", absent: false, env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "not a url" } },

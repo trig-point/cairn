@@ -8,8 +8,8 @@ import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
 export type SeatLogin =
-  | Readonly<{ kind: "own"; gemini?: NonNullable<CairnConfig["connector"]> }>
-  | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]>; gemini?: NonNullable<CairnConfig["connector"]> }>
+  | Readonly<{ kind: "own"; gemini?: NonNullable<CairnConfig["connector"]>; reviewGateway?: true }>
+  | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]>; gemini?: NonNullable<CairnConfig["connector"]>; reviewGateway?: true }>
   | Readonly<{ kind: "unreadable"; reason: string }>;
 
 export function usesClaude(seat: Readonly<{ kind: string }>): boolean {
@@ -90,6 +90,8 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, 
   // A Windows host can never run Neon, whatever the config says.
   if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
   if (login.kind === "unreadable") return undefined;
+  // A review gateway in the config is set up, even when this run was given none of its settings.
+  if (seat.kind === "gateway" && login.reviewGateway) return undefined;
   if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
   if (seat.kind === "neon") {
     if (login.gemini === undefined) return "This machine's config has no Gemini gateway route";
@@ -125,11 +127,13 @@ export function reviewPanelSlots(config: ReviewConfig): number {
 }
 
 export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], config?: ReviewConfig): SeatLogin {
-  if (!seats.some(usesLogin)) return { kind: "own" };
+  const signsIn = seats.some(usesLogin);
+  if (!signsIn && !seats.some(seat => seat.kind === "gateway")) return { kind: "own" };
   const { connector, unreadable } = config ?? readReviewConfig();
   if (unreadable !== undefined) return { kind: "unreadable", reason: unreadable };
   const gemini = seats.some(usesGemini) && connector?.modelGateway?.gemini ? { gemini: connector } : {};
-  return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini } : { kind: "own", ...gemini };
+  const gateway = connector?.yoAdapter ? { reviewGateway: true as const } : {};
+  return signsIn && connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini, ...gateway } : { kind: "own", ...gemini, ...gateway };
 }
 
 export type SeatLoginRoute = Readonly<{ refusal?: string; cannotRunHere?: true; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute;
