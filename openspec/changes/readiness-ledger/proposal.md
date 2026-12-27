@@ -4,15 +4,18 @@ Most of the proof that a change is ready exists today, and none of it stops a me
 
 The operator wants 1.0.0 to wait for it, and wants it "as small as 'really stops work when a proof is missing' allows".
 
+It has to be worth something for one person with one computer and one Claude login: no gateway, no Codex, no Gemini, no second machine. More models and machines make it stronger; the first green check doesn't need them.
+
 ## What Changes
 
 - The review panel's own command stores each reviewer's answer on the host, and the host counts the result. **BREAKING** for scripts: at the end, `review_record` refuses a typed verdict or result.
 - The host knows which checks a branch requires and judges each one by name, on its newest run for the exact commit. It can read one pull request fresh when asked.
 - The host asks "may this ticket start?" at every start, from the command line or the web, and at first only records what it would have refused.
 - One answer to "may this merge?", for one commit. It stops for three things: a required check that isn't green or can't be read, code without the review it needs, and a serious finding nobody has answered.
-- Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. The merge script our agents use asks once more right before it merges.
+- Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. Cairn's own merge command asks once more right before it merges.
 - Only the operator lifts a stop, for one pull request at one commit, with a reason. A setting can give one named agent that right for 1, 3, 7 or 14 days.
-- While the ledger can't be read, no commit gets a new yes, and the merge script stops. GitHub's own merge button still works for a commit that already had one; no check on GitHub can take that back.
+- On one Claude login a review counts with two different Claude models, and the answer says that all reviewers came from one company. Setup leaves the computer ready to review, and Cairn brings the instructions an agent needs.
+- While the ledger can't be read, no commit gets a new yes, and the merge command stops. GitHub's own merge button still works for a commit that already had one; no check on GitHub can take that back.
 
 Two questions are open: what a merge needs after a repaired review, and when the ledger starts to stop work. The tasks that depend on them name them as a wait. Everything else can start.
 
@@ -28,4 +31,4 @@ _none_ (the board's rule about a repaired review changes in `tracked-work-items`
 
 ## Impact
 
-Code: `packages/review-store`, `packages/contract`, `packages/cli` (review panel, tracked-work command), `packages/sidecar` (GitHub reader, board, starts, a new answer and its store), `packages/mcp`, `apps/web` (start form, stops, one setting), and agent-config (review scripts, merge script, lane check). Operations: one GitHub app and one changed rule per repository. It uses the review level from `move-pr-review-service` (CAI-5069) and needs the no-admin logins from `director-tier` (CAI-4804) before anything is stopped.
+Code: `packages/review-store`, `packages/contract`, `packages/cli` (review panel, tracked-work command), `packages/sidecar` (GitHub reader, board, starts, a new answer and its store), `packages/mcp`, `apps/web` (start form, stops, one setting), and agent-config (review scripts, lane check, and the merge script, which then calls Cairn's command). Operations: one GitHub app and one changed rule per repository. It uses the review level from `move-pr-review-service` (CAI-5069) and needs the no-admin logins from `director-tier` (CAI-4804) before anything is stopped.
