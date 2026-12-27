@@ -312,6 +312,13 @@ for (const [title, folder, stays] of [["a checkout", "repo", true], ["a folder i
   }));
 }
 
+void sharedTest("a start folder spelled in another letter case does not list the check folder twice on Windows", { skip: process.platform === "linux" ? "Needs a file system that ignores letter case" : false }, async () => sandbox(async (fixture) => {
+  const { home } = fixture.paths;
+  await put(join(home, ".cairn", "setup-check", "probe.txt"), "{}");
+  const layout = await stateLayout(fixture.paths, { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local") }, "win32", [], process.execPath, [], false, [], { spawnRoot: home.toUpperCase() });
+  assert.equal(layout.entries.filter(({ path }) => path.toLowerCase() === join(home, ".cairn", "setup-check").toLowerCase()).length, 1);
+}));
+
 for (const platform of ["darwin", "win32"] as const) void sharedTest(`archive uninstall ${platform} removes the installed tree and a killed bootstrap's partial stage`, async () => sandbox(async (fixture) => {
   const local = join(fixture.root, "local");
   const windows = platform === "win32" ? await windowsServices(fixture) : undefined;

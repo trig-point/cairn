@@ -9,7 +9,7 @@ import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
 import { ProtectedFileError, qualifyProtectedDirectory } from "./admission-files.ts";
-import { withoutLinks } from "./uninstall-files.ts";
+import { pathErrorReason, plainRealpath, resolvedPath } from "./uninstall-files.ts";
 import { SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import { installHome, markInstallReceipt, receiptSite, recordNewFolders } from "./install-receipt-writes.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -38,8 +38,11 @@ async function configuredSpawnRoot(environment: SetupContext["environment"]): Pr
 }
 
 /** Names the folder, so the person knows which one setup stopped at. */
-const cannotUse = (folder: string, error: unknown): SetupStepFailed => error instanceof SetupStepFailed ? error
-  : new SetupStepFailed(`Cannot use ${folder}${error instanceof ProtectedFileError ? `: ${error.message}` : ""}`, { cause: error });
+function cannotUse(folder: string, error: unknown): SetupStepFailed {
+  if (error instanceof SetupStepFailed) return error;
+  const own = error instanceof ProtectedFileError || (error as NodeJS.ErrnoException).code !== undefined;
+  return new SetupStepFailed(`Cannot use ${folder}${own ? `: ${pathErrorReason(error)}` : ""}`, { cause: error });
+}
 
 export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFolderAccess = {}): SetupStep<Answers> {
   const inspect = access.inspect ?? inspectNativeFile;
@@ -49,10 +52,11 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
     if (home === undefined || !isAbsolute(home)) throw new SetupStepFailed("Home directory missing.");
     const root = await configuredSpawnRoot(context.environment);
     if (root === undefined) return join(home, SETUP_PROBE_DIRECTORY);
+    if (!isAbsolute(root)) throw new SetupStepFailed(`connector.paths.spawnRoot is not an absolute path: ${root}`);
     // The configured folder is the person's, so it is never made here.
-    const present = await stat(root).then(found => found.isDirectory(), (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
+    const present = await stat(root).then(found => found.isDirectory(), (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw cannotUse(root, error); });
     if (!present) throw new SetupStepFailed(`connector.paths.spawnRoot is not a folder: ${root}`);
-    return join(await withoutLinks(root), SETUP_PROBE_DIRECTORY);
+    return join(await resolvedPath(root, plainRealpath).catch((error: unknown) => { throw cannotUse(root, error); }), SETUP_PROBE_DIRECTORY);
   };
   const protect = access.protect ?? protectPrivateDirectory;
   const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> => {

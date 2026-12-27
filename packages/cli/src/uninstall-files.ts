@@ -21,10 +21,23 @@ export async function entryAt(path: string) {
   }
 }
 
-/** `path` with the links above and at it resolved as far as it exists. The native call would also turn a mapped Windows drive into its server path. */
-export async function withoutLinks(path: string): Promise<string> {
-  const parent = dirname(path);
-  return promisify(realpath)(path).catch(async () => parent === path ? path : join(await withoutLinks(parent), basename(path)));
+/** Resolves links but keeps a mapped Windows drive's letter, which the native call can turn into its server path. */
+export const plainRealpath = promisify(realpath);
+
+/** `path` with its links resolved as far as it exists, by the native or the plain realpath. */
+export async function resolvedPath(path: string, resolveLinks: (path: string) => Promise<string>): Promise<string> {
+  try { return await resolveLinks(path); }
+  catch (error) {
+    if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    const parent = dirname(path);
+    return parent === path ? path : join(await resolvedPath(parent, resolveLinks), basename(path));
+  }
+}
+
+/** Why a path could not be used, in the words of a line to the person. */
+export function pathErrorReason(error: unknown): string {
+  if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return "no permission";
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function qualifyPath(path: string, protectedRoots: readonly string[], pointerRoot?: string): Promise<void> {

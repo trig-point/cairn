@@ -15,9 +15,9 @@ import { CAIRN_CREATED_LABEL } from "./model-gateway-install.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { launcherKey } from "./launcher-source.ts";
 import type { GitGlobalConfig, UserPath } from "./uninstall-bootstrap.ts";
-import { contains, directoryNames, entryAt, qualifyPath, withoutLinks } from "./uninstall-files.ts";
+import { contains, directoryNames, entryAt, plainRealpath, qualifyPath, resolvedPath } from "./uninstall-files.ts";
 import { removeLineInPlace, withoutLastCopy } from "./uninstall-lines.ts";
-import { applyState, keptLine, planState, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
+import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -306,24 +306,28 @@ type PathOutcome = "plan" | "skip" | Readonly<{ named: string; kept: readonly Ke
 
 /** "skip" when today's uninstall already decides it; a launcher it keeps by its digest also stays out of a folder removed whole. */
 async function pathOutcome(entry: Entry<"folder" | "file">, base: ReplayBase, platform: NodeJS.Platform): Promise<PathOutcome> {
-  const planned = (path: string) => base.planned.some((removed) => contains(removed, path));
-  if (planned(entry.path)) return "skip";
-  const real = await withoutLinks(entry.path);
-  const named = planned(real) || base.kept.some((kept) => kept.path === entry.path || kept.path === real);
+  if (base.planned.some((path) => contains(path, entry.path))) return "skip";
+  const key = (path: string) => launcherKey(platform, path);
+  // An unreadable path keeps its spelling here and is named below.
+  const real = await resolvedPath(entry.path, plainRealpath).catch(() => entry.path);
+  const named = base.planned.some((path) => contains(path, real)) || base.kept.some((kept) => [key(entry.path), key(real)].includes(key(kept.path)));
   if (!base.roots.some((root) => root !== entry.path && contains(root, entry.path))) return named ? "skip" : { named: `Left ${entry.path}: the install receipt names it, but it is outside the folders Cairn writes to.`, kept: [] };
-  try { await qualifyPath(dirname(entry.path), []); }
-  catch (error) {
-    // Setup records a folder before it makes it, so one behind a link may be missing, or be the one already decided at its real path.
-    if (entry.ownership === "shared" || await entryAt(entry.path) === undefined || named) return "skip";
-    const kept: KeptPath = { path: entry.path, reason: error instanceof Error ? error.message : String(error), removable: true };
+  if (entry.kind === "file" && base.launchers !== undefined && key(entry.path) !== key(base.launchers.folder) && contains(base.launchers.folder, entry.path)) {
+    const owned = base.launchers.owned.some(path => key(path) === key(entry.path));
+    if (!owned) return { named: `Kept ${entry.path}: it is not the launcher Cairn wrote.`, kept: [{ path: entry.path, reason: "it is not the launcher Cairn wrote" }] };
+    if (!base.receiptOnly) return "skip";
+  }
+  let found: Awaited<ReturnType<typeof entryAt>> | "unread" = "unread";
+  try {
+    found = await entryAt(entry.path);
+    if (entry.kind === "file" && found?.isDirectory() === true) return { named: `Left ${entry.path}: the install receipt names a file, but it is now a folder.`, kept: [] };
+    await qualifyPath(dirname(entry.path), []);
+  } catch (error) {
+    // Setup records a folder before it makes it, so one behind a link may be missing.
+    if (named || found === undefined || entry.ownership === "shared") return "skip";
+    const kept = refusedPath(entry.path, error);
     return { named: keptLine(kept, platform), kept: [kept] };
   }
-  const key = (path: string) => launcherKey(platform, path);
-  if (entry.kind === "file" && base.launchers !== undefined && key(entry.path) !== key(base.launchers.folder) && contains(base.launchers.folder, entry.path)) {
-    return base.launchers.owned.some(path => key(path) === key(entry.path)) ? base.receiptOnly ? "plan" : "skip"
-      : { named: `Kept ${entry.path}: it is not the launcher Cairn wrote.`, kept: [{ path: entry.path, reason: "it is not the launcher Cairn wrote" }] };
-  }
-  if (entry.kind === "file" && (await entryAt(entry.path))?.isDirectory() === true) return { named: `Left ${entry.path}: the install receipt names a file, but it is now a folder.`, kept: [] };
   return "plan";
 }
 

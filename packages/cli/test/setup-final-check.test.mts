@@ -338,7 +338,25 @@ await test("setup names the check folder it cannot make", { ...TEST, skip: proce
   await mkdir(machine.root!);
   await chmod(machine.root!, 0o777);
   await machine.install();
-  assert.deepEqual(machine.warned, [`Setup check folder not made: Cannot use ${join(machine.root!, ".cairn", "setup-check")}: unsafe protected directory`]);
+  const folder = join(machine.root!, ".cairn", "setup-check");
+  assert.deepEqual(machine.warned, [`Setup check folder not made: Cannot use ${folder}: unsafe protected directory`]);
+  await mkdir(folder, { recursive: true });
+  const given = { ...machine.machine, answers: {} as SetupAnswers };
+  assert.deepEqual(await setupProbeDirectoryStep().check(given, new AbortController().signal), { state: "unknown", reason: `Cannot use ${folder}: unsafe protected directory` });
+});
+
+await test("setup says that it has no permission for the check folder", { ...TEST, skip: process.platform === "win32" || process.getuid?.() === 0 }, async context => {
+  const machine = await installedMachine(context, home => join(home, "agents"));
+  await mkdir(machine.root!);
+  await chmod(machine.root!, 0o500);
+  await machine.install();
+  assert.deepEqual(machine.warned, [`Setup check folder not made: Cannot use ${join(machine.root!, ".cairn", "setup-check")}: no permission`]);
+});
+
+await test("setup refuses a start folder that is not an absolute path", TEST, async context => {
+  const machine = await installedMachine(context, () => ".");
+  await machine.install();
+  assert.deepEqual(machine.warned, ["Setup check folder left as it is: connector.paths.spawnRoot is not an absolute path: ."]);
 });
 
 await test("an unreadable config leaves setup's folder step on the home folder", TEST, async context => {
