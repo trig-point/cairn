@@ -3,8 +3,10 @@ import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  normalizeRepositoryKey,
   SUPPORTED_AGENT_KINDS,
   type AgentEffortLevel,
+  type AgentRole,
   type SupportedAgentKind,
 } from "@cairn/contract";
 
@@ -123,6 +125,46 @@ export function geminiSettingsFlags(kind: string, stateRoot: string | undefined,
     if (!written.written) return { accepted: false, reason: `could not write ${settingsPath}: ${written.error}` };
   }
   return { accepted: true, flags: ["--settings", settingsPath] };
+}
+
+export type LaneHiddenSkillsConfig = Readonly<{
+  skills: readonly string[];
+  keepInRepositories: readonly string[];
+}>;
+
+/**
+ * Only "lane" sessions on Claude or Codex hide skills, and only when the lane's repository is
+ * unknown or not in `keepInRepositories`. Unknown or leader roles and Gemini keep the full list.
+ */
+export function resolveLaneHiddenSkills(
+  config: LaneHiddenSkillsConfig | undefined,
+  role: AgentRole | null | undefined,
+  kind: string,
+  repo: string | undefined,
+): readonly string[] {
+  if (role !== "lane" || (kind !== "claude" && kind !== "codex") || config === undefined || config.skills.length === 0) {
+    return [];
+  }
+  const normalized = repo === undefined ? undefined : normalizeRepositoryKey(repo);
+  if (normalized !== undefined && config.keepInRepositories.some((kept) => normalizeRepositoryKey(kept) === normalized)) {
+    return [];
+  }
+  return [...new Set(config.skills)];
+}
+
+export function claudeSkillOverrideSettings(skills: readonly string[]): Readonly<{ skillOverrides: Readonly<Record<string, "off">> }> | undefined {
+  if (skills.length === 0) return undefined;
+  return { skillOverrides: Object.fromEntries(skills.map((skill) => [skill, "off" as const])) };
+}
+
+/**
+ * Uses TOML single-quoted literal strings because Windows Codex launches pass through PowerShell 5.1,
+ * which strips embedded double quotes from native arguments.
+ */
+export function codexHiddenSkillFlags(skills: readonly string[]): readonly string[] {
+  const safe = skills.filter((skill) => skill.length > 0 && !/[\0\r\n'"]/u.test(skill));
+  if (safe.length === 0) return [];
+  return ["-c", `skills.config=[${safe.map((skill) => `{name='${skill}',enabled=false}`).join(",")}]`];
 }
 
 /**

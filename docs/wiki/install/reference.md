@@ -139,6 +139,18 @@ permission prompts unless someone picks bypass for it. Install or rerun with `--
 to take it off a machine, and with `--allow-bypass` to put it back. A machine with no saved bypass choice stays protected until you rerun it with `--allow-bypass`. A rerun with
 neither flag keeps what the machine has.
 
+## Lane hidden skills
+
+By default, every lane sees all skills installed on its machine. To hide selected skills from
+coding lanes on a machine, set `connector.laneHiddenSkills` in its config (empty by default):
+
+- `skills`: list of skill names to hide for Claude Code and Codex `lane` sessions.
+- `keepInRepositories`: list of GitHub repositories (`owner/repo`) where those skills stay listed.
+
+A lane that starts outside a repository gets the short list. Resuming a lane keeps the list it
+started with, while orchestrators, directors, unknown-role sessions and Gemini lanes always keep
+the full list. Restart the connector after editing the config.
+
 ## Admission from a macOS host
 
 The member asks for browser approval by default. Open the host's Cairn web app and approve the

@@ -736,6 +736,22 @@ export const configSchemaForHome = (home?: string) => zod
         ),
         // Missing fields default to false for legacy configs; new installs write true unless --no-allow-bypass is given.
         allowBypass: zod.boolean().default(false),
+        // Skills hidden from "lane" sessions unless the lane starts in a listed repository; absent or empty keeps all skills.
+        laneHiddenSkills: zod
+          .object({
+            skills: zod
+              .array(
+                zod
+                  .string()
+                  .trim()
+                  .min(1)
+                  .refine((name) => !/[\0\r\n'"]/u.test(name), "Skill names cannot contain quotes or line breaks"),
+              )
+              .default([]),
+            keepInRepositories: zod.array(scheduledReviewRepositorySchema).default([]),
+          })
+          .strict()
+          .optional(),
         // Written by an install to turn on starting agents again after a Herdr restart; absent is off.
         restartResume: zod
           .object({

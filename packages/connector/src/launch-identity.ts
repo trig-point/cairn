@@ -69,6 +69,7 @@ export type LaunchIdentityRequest = Readonly<{
   identities: LaunchIdentityStore | undefined;
   progress: LaunchProgress;
   githubRepo?: string;
+  hiddenSkills?: readonly string[];
   journalCodexProfile?: (sessionId: string) => string;
   /** Present when only a recorded session may launch: the refusal for every other outcome. */
   unrecordedRefusal?: () => Error;
@@ -213,6 +214,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       tuple,
       ...codexProfileFields(request, sessionValue),
       ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
+      ...(request.hiddenSkills === undefined ? {} : { hiddenSkills: request.hiddenSkills }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {
@@ -351,6 +353,7 @@ export type ResumeIdentityRequest = Readonly<{
   priorLaunch?: AgentIdentityRecord;
   /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
+  hiddenSkills?: readonly string[];
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -467,6 +470,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
     ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
+    ...(request.hiddenSkills === undefined ? {} : { hiddenSkills: request.hiddenSkills }),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {

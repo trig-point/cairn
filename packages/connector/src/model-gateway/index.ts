@@ -401,9 +401,11 @@ export function launchArgsWith(
   profileSettings?: Readonly<Record<string, unknown>>,
   managed?: boolean,
   requireGateway?: boolean,
+  extraSettings?: Readonly<Record<string, unknown>>,
+  onDiagnostic?: (message: string) => void,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
   const paid = account === null ? undefined
-    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings);
   if (paid !== undefined) return paid;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
@@ -411,37 +413,43 @@ export function launchArgsWith(
   }
   if (managed === true && (gateway === undefined || kind === "muse" || kind === "gemini")) {
     return launchManagedStatic(table, kind, paneId, settingsFiles, () =>
-      launchArgsWith(account, table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
+      launchArgsWith(account, table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings, undefined, undefined, extraSettings, onDiagnostic),
+    extraSettings);
   }
   if (gateway !== undefined && (kind === "claude" || kind === "codex")) {
     if (!gateway.route.covers(kind)) return { accepted: false, code: "gateway-unreachable",
       reason: missingGatewayBalancer(kind), gatewayFailure: "configuration" };
     if (kind === "claude" && workingDirectory === undefined && readPaneDirectory !== undefined) {
-      return readPaneDirectory().then((directory) => gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, directory, profileSettings, managed));
+      return readPaneDirectory().then((directory) => gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, directory, profileSettings, managed, extraSettings));
     }
-    return gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
+    return gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings);
   }
   const route = table.launchArgs(kind);
   if (kind !== "claude" || !route.accepted) return route;
   if (route.flags.includes("--settings")) {
-    return profileSettings === undefined ? route : { accepted: false, reason: "Claude route settings cannot be composed." };
+    if (profileSettings !== undefined) return { accepted: false, reason: "Claude route settings cannot be composed." };
+    if (extraSettings !== undefined) onDiagnostic?.("Claude static route brings its own --settings; starting lane without extra session settings.");
+    return route;
   }
   // A lane never inherits the user's fullscreen renderer, which leaves Herdr no scrollback (CAI-5695).
-  return settingsFiles.launch(paneId, { ...profileSettings, tui: "default" }, profileSettings !== undefined);
+  return settingsFiles.launch(paneId, { ...extraSettings, ...profileSettings, tui: "default" }, profileSettings !== undefined);
 }
 
 async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId: string,
-  files: ClaudeSettingsFiles, legacyLaunch: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>): Promise<LaunchRouteOutcome> {
+  files: ClaudeSettingsFiles, legacyLaunch: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>,
+  extraSettings?: Readonly<Record<string, unknown>>): Promise<LaunchRouteOutcome> {
   const selected = kind === "claude" || kind === "codex" || kind === "muse" || kind === "gemini" ? table.managedSelection(kind) : undefined;
   if (selected === undefined) return { accepted: false, reason: "Launch route cannot be confirmed" };
-  const outcome = selected.settings === undefined ? await legacyLaunch() : await files.launch(paneId, selected.settings);
+  const settings = selected.settings === undefined ? undefined
+    : extraSettings === undefined ? selected.settings : { ...extraSettings, ...selected.settings };
+  const outcome = settings === undefined ? await legacyLaunch() : await files.launch(paneId, settings);
   return outcome.accepted ? { ...outcome, managedRoute: selected.route } : outcome;
 }
 
 /** The refusal of a paid start, or a paid Codex launch; undefined lets a paid Claude start go on. */
 function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "probe"> | undefined, kind: string, paneId: string,
   waitMs: number, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>,
-  managed?: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> | undefined {
+  managed?: boolean, extraSettings?: Readonly<Record<string, unknown>>): LaunchRouteOutcome | Promise<LaunchRouteOutcome> | undefined {
   // A paid Codex key is in the Gemini balancer.
   const balancer = kind === "codex" ? "gemini" : kind;
   if (kind !== "claude" && kind !== "codex" || profileSettings !== undefined
@@ -450,7 +458,7 @@ function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "prob
       reason: kind === "codex" ? PAID_CODEX_ROUTE_REFUSAL : PAID_ROUTE_REFUSAL };
   }
   // Never the Codex route's own check, a configured route or the machine's login.
-  return kind === "codex" ? gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed) : undefined;
+  return kind === "codex" ? gatewayLaunchArgs(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings) : undefined;
 }
 
 type GeminiPortWait = Partial<Pick<ModelGateway, "waitForGeminiPort">>;
@@ -473,6 +481,7 @@ async function geminiGatewayLaunchArgs(
 async function gatewayLaunchArgs(
   account: LaunchAccount, gateway: Pick<ModelGateway, "route" | "probe"> & GeminiPortWait, kind: SupportedAgentKind, paneId: string, waitMs: number,
   workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+  extraSettings?: Readonly<Record<string, unknown>>,
 ): Promise<LaunchRouteOutcome> {
   const paidCodex = account !== null && kind === "codex";
   const startedAt = systemClock.now();
@@ -487,7 +496,7 @@ async function gatewayLaunchArgs(
     return { accepted: false, code: "gateway-unreachable", gatewayFailure: "unavailable",
       reason: `model gateway unreachable: ${reach.hop} (${reach.detail})` };
   }
-  const route = await gateway.route.launchArgs(account, kind, paneId, workingDirectory, profileSettings, managed);
+  const route = await gateway.route.launchArgs(account, kind, paneId, workingDirectory, profileSettings, managed, extraSettings);
   return route.accepted ? { ...route, gateway: true } : { ...route, code: "gateway-unreachable", gatewayFailure: "configuration" };
 }
 

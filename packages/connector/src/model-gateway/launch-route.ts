@@ -254,6 +254,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   public async launchArgs(
     account: LaunchAccount, kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs();
@@ -270,13 +271,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
-    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse, extraSettings);
     return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
   }
 
   private async claudeLaneLaunch(
     port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
     refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
@@ -292,7 +294,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
-    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
+    const settings = { ...extraSettings, ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {

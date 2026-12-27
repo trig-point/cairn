@@ -64,6 +64,8 @@ export type AgentIdentityRecord = Readonly<{
   githubRepo?: string;
   /** The current launch checked githubRepo; if absent, only the resume check reads it. */
   githubRepoVerified?: true;
+  /** Skills hidden at this lane's start, kept across resumes even if machine settings change. */
+  hiddenSkills?: readonly string[];
   /** The agent was running in this folder, and complete lists have not shown it gone since. */
   attached?: AttachedMark;
   /** The one open permission switch, or a closed one until it is dismissed. */
@@ -316,6 +318,7 @@ type LaunchFields = Readonly<{
   launchProcess?: ProcessIdentity;
   permissionMode?: "bypass";
   githubRepoVerified?: true;
+  hiddenSkills?: readonly string[];
 }>;
 
 export type RelaunchIdentityRequest = Readonly<{
@@ -332,7 +335,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified", "hiddenSkills"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -350,6 +353,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
+    ...(record.hiddenSkills === undefined ? {} : { hiddenSkills: record.hiddenSkills }),
   };
 }
 
@@ -836,6 +840,8 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
   }
   const sessionFields = savedSessionFields(value, tuple.agent);
   if (sessionFields === undefined) return undefined;
+  const hiddenSkills = storedHiddenSkills(value.hiddenSkills);
+  if (hiddenSkills === null) return undefined;
   const launchProcess = value.launchProcess === undefined ? undefined : parseProcessIdentity(value.launchProcess);
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
@@ -859,9 +865,18 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
+    ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
     ...storedAttached(value),
     ...saved,
   };
+}
+
+function storedHiddenSkills(value: unknown): readonly string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.every((skill) => typeof skill === "string" && skill.length > 0 && !/[\0\r\n'"]/u.test(skill))) {
+    return null;
+  }
+  return value as readonly string[];
 }
 
 /** Never dropped alone: a lost switch would leave its agent away with nothing said. */
