@@ -624,11 +624,14 @@ The restore names every Cairn program that still runs and changes nothing until 
 tasks off first and on again last. If it stops halfway, also through a restart of Windows, Cairn stays off: run the same
 restore again. It goes on where it stopped.
 
-If somebody used Cairn or installed a release in between, it changes nothing and names what changed. To start over,
-delete the file it names and run the restore again. It then compares everything anew: a changed file that an install
-writes goes back, and what somebody entered still stops it with `Restore blocked by changes in <store>.` In that case
-Cairn is off, but nothing is lost: the saved folder and the host's own files are both there. Delete neither, and open an
-issue in Cairn's GitHub repository with the line that the restore printed. Never attach files from those folders.
+If somebody changed a file or installed a release in between, it changes nothing, names what changed and prints the way on:
+the same command with `--replace-changed`. That puts the saved files back and keeps each changed file beside them as
+`<file>.changed-1`. A credential that was deleted in between comes back too, and the restore names it: remove it again if
+that machine must not connect. If a newer release was installed after all files were back, that release counts, and the
+restore only asks you to delete its plan.
+
+A restore that says `Restore blocked by changes in <store>.` before its first change leaves the new release as it is. Start
+Cairn's tasks again to stay on it.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside

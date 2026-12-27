@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -42,10 +45,27 @@ function leaveOutOfAsks(database: DatabaseSync): void {
   }
 }
 
-/** A start frees only launches that never got to their pane; a launch that was armed and lost its place was freed by a person. */
-const LAUNCHES = `
-  DELETE FROM saved.launches WHERE NOT (held = 1 AND armed = 1) OR id IN (SELECT id FROM main.launches WHERE held = 1);
-  DELETE FROM main.launches`;
+/** The generation of each machine at the save. A set of `cairn tracked-work backup` holds no registry. */
+function savedGenerations(folder: string): string {
+  const path = join(folder, "fleet-registry");
+  const admitted = existsSync(path) ? parseRevocationDocument(readFileSync(path, "utf8")).admitted : [];
+  return JSON.stringify(Object.fromEntries(admitted.map(({ nodeId, credentialGeneration }) => [nodeId, credentialGeneration])));
+}
+
+/**
+ * Of a launch only its Release counts. It ends one that held its place with an unconfirmed start, whether or not the place gets
+ * free; a pending one becomes unconfirmed at the next start. While a lane is open, its own row says so. It also frees the place
+ * of one that ended under an older generation of its machine, which the host never does.
+ */
+function leaveOutOfLaunches(database: DatabaseSync, folder: string): void {
+  database.prepare(`DELETE FROM saved.launches WHERE NOT (held = 1 AND (
+      ((phase = 'uncertain' OR (phase = 'pending' AND armed = 1))
+        AND id NOT IN (SELECT json_extract(state, '$.id') FROM saved.lane_attempts WHERE json_extract(state, '$.phase') <> 'done')
+        AND id NOT IN (SELECT id FROM main.launches WHERE phase <> 'ended'))
+      OR (phase = 'ended' AND generation <> (SELECT value FROM json_each(?) WHERE key = node_id)
+        AND id NOT IN (SELECT id FROM main.launches WHERE held = 1))))`).run(savedGenerations(folder));
+  database.exec("DELETE FROM main.launches");
+}
 
 /**
  * Each read of an initiative adds its projects and drops them again (syncInitiative in tracked-work-store.ts). One that a
@@ -61,8 +81,8 @@ const PROJECTS_OF_INITIATIVES = `
  * Takes out of two scratch copies, `main` (live) and `saved`, the rows and fields that the host writes by itself and that no
  * column name tells apart. What is left was entered by a person or an agent, and any difference in it stops the restore.
  */
-export const LEAVE_OUT: Readonly<Record<"operator-asks" | "lane-attempts" | "tracked-work", (copies: DatabaseSync) => void>> = {
+export const LEAVE_OUT: Readonly<Record<"operator-asks" | "lane-attempts" | "tracked-work", (copies: DatabaseSync, savedFolder: string) => void>> = {
   "operator-asks": leaveOutOfAsks,
-  "lane-attempts": (copies) => { copies.exec(LAUNCHES); },
+  "lane-attempts": leaveOutOfLaunches,
   "tracked-work": (copies) => { copies.exec(PROJECTS_OF_INITIATIVES); },
 };

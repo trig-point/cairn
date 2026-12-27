@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { openAsks, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { checkUnchanged } from "../src/tracked-work-rollback.ts";
 
@@ -30,6 +31,7 @@ function difference(name: Name, before: string, change: string): string {
   run(store(folder, name), before);
   mkdirSync(join(folder, "set"));
   copyFileSync(store(folder, name), join(folder, "set", name));
+  writeFileSync(join(folder, "set", "fleet-registry"), JSON.stringify({ version: 1, generation: 2, revokedHashes: [], admitted: [{ nodeId: "host-a", secretHash: machineSecretHash("host-a"), credentialGeneration: 2 }] }));
   run(store(folder, name), change);
   const add = (line: string): void => { lines.push(line); };
   const code = checkUnchanged([{ name, livePath: store(folder, name) }], join(folder, "set"), { print: add, warn: add });
@@ -49,8 +51,8 @@ const group = { id: "group", name: "Group", expanded: true, memberIds: ["old", "
 const followed = { ...group, memberIds: ["third", "other"], remembered: [remembered("third", "second", "old")] };
 const ran = (table: string, state: string): string => `INSERT INTO ${table} VALUES ('one', '${state}', '${state}', '{"state":"${state}"}');`;
 const lane = (more: object = {}): string => `INSERT OR REPLACE INTO lane_attempts VALUES ('lane', ${quoted({ request: { requestId: "lane", nodeId: "host-a", name: "lane", kind: "codex" }, principal: "one", digest: "one", id: "lane", onboarding: { repository: "owner/name", newestPullRequest: null }, phase: "start", ...more })});`;
-const launch = (id: string, held: number, armed: number, phase: string): string =>
-  `INSERT OR REPLACE INTO launches (id, node_id, generation, name, kind, launch, management, held, armed, phase) VALUES ('${id}', 'host-a', 1, 'name', 'claude', '{}', 1, ${String(held)}, ${String(armed)}, '${phase}');`;
+const launch = (id: string, held: number, armed: number, phase: string, generation = 1): string =>
+  `INSERT OR REPLACE INTO launches (id, node_id, generation, name, kind, launch, management, held, armed, phase) VALUES ('${id}', 'host-a', ${String(generation)}, 'name', 'claude', '{}', 1, ${String(held)}, ${String(armed)}, '${phase}');`;
 const item = (id: string, initiative: string | null, onOwn: 0 | 1, version = 1): string => `INSERT INTO tracked_items (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id, added_by, on_own)
   VALUES ('${id}', 'linear', '${id}', 'words', 'now', '{}', '1', ${String(version)}, ${initiative === null ? "NULL" : `'${initiative}'`}, '{"kind":"${initiative === null ? "host-command" : "initiative"}"}', ${String(onOwn)});`;
 
@@ -72,7 +74,11 @@ void test("what a person or an agent entered after the save stops the restore, i
     ["an onboarding briefed", "lane-attempts", lane(), lane({ briefed: true }), "lane_attempts."],
     ["a field that no list names", "lane-attempts", lane(), lane({ later: 1 }), "lane_attempts."],
     ["a new lane", "lane-attempts", "", lane(), "lane_attempts."],
-    ["a launch without a lane released", "lane-attempts", launch("launch", 1, 1, "uncertain"), launch("launch", 0, 1, "ended"), "launches."],
+    ["a launch without a lane released", "lane-attempts", launch("launch", 1, 1, "uncertain", 2), launch("launch", 0, 1, "ended", 2), "launches."],
+    ["a launch released while its pane cannot be checked", "lane-attempts", launch("launch", 1, 1, "uncertain", 2), launch("launch", 1, 1, "ended", 2), "launches."],
+    ["a launch of an older generation released", "lane-attempts", launch("launch", 1, 1, "ended", 1), launch("launch", 0, 1, "ended", 1), "launches."],
+    ["a launch released beside a lane that is done", "lane-attempts", lane({ phase: "done" }) + launch("lane", 1, 1, "uncertain", 2), launch("lane", 0, 1, "ended", 2), "launches."],
+    ["a launch released that was still pending at the save", "lane-attempts", launch("launch", 1, 1, "pending", 2), launch("launch", 0, 1, "ended", 2), "launches."],
     ["a project added", "tracked-work", "", item("own", null, 1), "tracked_items."],
     ["a project of an initiative tracked on its own", "tracked-work", item("listed", "initiative", 0), "UPDATE tracked_items SET on_own = 1", "tracked_items."],
     ["a project of an initiative edited", "tracked-work", item("listed", "initiative", 0), "UPDATE tracked_items SET words = 'other', version = 2", "tracked_items."],
@@ -92,7 +98,10 @@ void test("what the host writes by itself does not stop the restore", () => {
     ["runs that ended", "operator-asks", ran("ask_runs", "one") + ran("update_runs", "one"), `UPDATE ask_runs SET record = '{"state":"ended"}'; UPDATE update_runs SET record = '{"state":"ended","reportedBuild":"b"}'`],
     ["an agent that started again twice", "operator-asks", groups(group), groups(followed)],
     ["a lane found again", "lane-attempts", lane(), lane({ phase: "live", binding: {}, position: {}, live: {}, launchOccurrence: "two", liveAt: "2", refusal: "Gone" })],
-    ["launches that a start ends", "lane-attempts", launch("early", 1, 0, "pending") + launch("held", 1, 1, "uncertain"), launch("early", 0, 0, "ended") + launch("held", 1, 1, "ended") + launch("check", 0, 0, "ended")],
+    ["launches that a start ends", "lane-attempts", launch("early", 1, 0, "pending", 2) + launch("held", 1, 1, "uncertain", 2), launch("early", 0, 0, "ended", 2) + launch("check", 0, 0, "ended", 2)],
+    ["the start of an open lane that the host settles", "lane-attempts", lane() + launch("lane", 1, 1, "uncertain", 2), launch("lane", 0, 1, "ended", 2)],
+    ["the place of an ended launch that the host frees", "lane-attempts", launch("held", 1, 1, "ended", 2) + launch("old", 1, 1, "ended", 1), launch("held", 0, 1, "ended", 2)],
+    ["launches whose agent ended", "lane-attempts", launch("free", 1, 1, "live", 2) + launch("held", 1, 1, "live", 2), launch("free", 0, 1, "ended", 2) + launch("held", 1, 1, "ended", 2)],
     ["projects an initiative lists and drops", "tracked-work", item("dropped", "initiative", 0) + item("edited", "initiative", 0, 2),
       `DELETE FROM tracked_items WHERE item_id = 'dropped'; UPDATE tracked_items SET initiative_id = NULL, on_own = 1; ${item("listed", "initiative", 0)}`],
     ["what was written to Linear", "tracked-work", "", `INSERT INTO mirrors (item_id, version, step, desired, body, client_id, status_confirmed, update_confirmed, outcome, attempts) VALUES ('item', 1, 0, '{}', 'body', 'client', 0, 0, 'pending', 0)`],

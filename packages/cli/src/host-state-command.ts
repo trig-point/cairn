@@ -18,7 +18,8 @@ import { windowsUserEnvironment } from "./windows-user-environment.ts";
 
 export const HOST_STATE_USAGE = [
   "  cairn host-state save <new absolute folder>",
-  "  cairn host-state restore <saved folder>",
+  "  cairn host-state restore <saved folder> [--replace-changed]",
+  "  --replace-changed: go on after a stopped restore, also over files that were changed since. Each is kept beside the saved one.",
 ].join("\n");
 
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
@@ -27,16 +28,16 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    const [action, folder] = args;
-    if (args.length !== 2 || folder === undefined || (action !== "save" && action !== "restore")) {
+    const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
+    if (args.length !== (replaceChanged ? 3 : 2) || folder === undefined || (action !== "save" && action !== "restore")) {
       context.warn(HOST_STATE_USAGE);
       return exitCode = 64;
     }
-    const host = { system: windowsSystem(context, action), output: context };
+    const host = { system: windowsSystem(context, action), output: context, program: `${context.platform === "win32" ? "& " : ""}"${process.execPath}" "${process.argv[1] ?? "cairn"}"` };
     const computer = hostname();
     if (action === "restore") {
       const machine = { nodeId: liveNodeId(context), computer };
-      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder));
+      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged));
     }
     const config = await loadConfig({ environment: context.environment });
     const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context) };
@@ -112,12 +113,12 @@ function windowsSystem({ environment, platform, repositoryRoot, warn }: Context,
       try { requireReleaseLinkTarget(releases, release); return undefined; } catch (error) { return (error as Error).message; }
     },
     async registeredAgents() {
-      const found: string[] = [];
+      const found: string[] = [], unread: string[] = [];
       for (const agent of ["claude", "codex"] as const) {
         try { if (await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir())) !== undefined) found.push(agent); }
-        catch (error) { warn(`${agent}'s MCP servers cannot be read (${(error as Error).name}).`); }
+        catch (error) { unread.push(`${agent} (${(error as Error).name})`); }
       }
-      return found;
+      return { found, unread };
     },
     async switchRelease(release) { if (releases !== undefined) (await flipReleaseLink(releases, release)).warnings.forEach(warn); },
   };

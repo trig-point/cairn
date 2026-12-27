@@ -166,6 +166,9 @@ const plain = (path: string): string => path.replaceAll("\\", "/");
 const matcher = (path: string, end = ""): RegExp =>
   new RegExp(`^${path.split("*").map((part) => part.replace(/[.\\+?^${}()|[\]]/gu, "\\$&")).join("[^/]*")}${end}$`, "iu");
 
+/** What a restore that stopped left beside a listed file. */
+const LEFT_BY_A_RESTORE = "(?:\\.(?:original|restore))?";
+
 /** What Cairn's folders hold that is on neither list. `home` is read only when it is given. A folder is opened only on the way to a listed path. */
 export function unlistedHostState(roots: HostStateRoots, read: FolderReader = readFolder): string[] {
   const listed: RegExp[] = [], above = new Set<string>(), found: string[] = [], opened = new Set<string>();
@@ -176,7 +179,7 @@ export function unlistedHostState(roots: HostStateRoots, read: FolderReader = re
     listed.push(matcher(names, end));
     names.split("/").forEach((_name, index, all) => { above.add(all.slice(0, index).join("/")); });
   };
-  for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : "");
+  for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, `${kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : ""}${LEFT_BY_A_RESTORE}`);
   for (const { root, path } of HOST_STATE_LEFT_ALONE) add(root, path);
   const leads = [...above].map((path) => matcher(path));
   const open = (folder: string, prefix = ""): void => {

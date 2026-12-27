@@ -291,7 +291,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
     return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
-      store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : LEAVE_OUT[store.name]);
+      store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }
 }
 
