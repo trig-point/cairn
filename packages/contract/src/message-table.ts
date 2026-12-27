@@ -1813,6 +1813,25 @@ export const wireMessageTable = {
       },
     },
   },
+  "gateway.pause.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.request" },
+      requestId: usageRequestIdField,
+    },
+  },
+  "gateway.pause.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.result" },
+      requestId: usageRequestIdField,
+      // "none": no move is open. waitingOn names what has begun and not ended, and is empty when reached.
+      state: { kind: "enum", values: ["none", "waiting", "reached"] },
+      waitingOn: { kind: "array", items: { kind: "string" } },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",

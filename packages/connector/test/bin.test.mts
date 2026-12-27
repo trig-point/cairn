@@ -1,3 +1,4 @@
+import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -30,6 +31,7 @@ import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import {
   ConnectorStartupError,
   buildConnector,
+  gatewayOptions,
   createConnectorDirectoryListing,
   createModelGateway,
   createTrustSeeder,
@@ -2701,4 +2703,15 @@ void test("the approval switch is offered and built on every host system", async
   const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
   assert.ok(options.corpusApproval !== undefined && options.corpusApprovalVerifier !== undefined);
   assert.deepEqual(corpusApprovalHello(true, options as unknown as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
+});
+
+void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+  const moving = gatewayOptions(undefined, {}, environment, () => undefined).gatewaysMoving;
+  assert.equal(await moving(), false);
+  await recordOpenMove({ role: "gateways", machine: "other", previousMachine: "this", by: "test", how: "terminal" }, environment);
+  assert.equal(await moving(), true);
 });

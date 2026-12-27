@@ -540,6 +540,21 @@ void test("a started ticket's open pull request is judged against its head, a fi
     [{ name: "trig-point/cairn#1", reviewRound: "Round 2: SHIP, current commit unknown" }]);
 });
 
+const unrecorded = (commit?: string) => {
+  const last = lastRound(2, commit);
+  return reviews({ ...last, round: { ...last.round, result: "not-recorded" } });
+};
+
+void test("an open pull request with no recorded result and no known current commit shows no review round", () => {
+  assert.deepEqual(rounds(reviewInput(unrecorded())), ["Round 2: result not recorded", undefined]);
+  assert.deepEqual(rounds(reviewInput(lastReadFailed(unrecorded()))), ["Round 2: result not recorded (could not be read again)", undefined]);
+});
+
+void test("an open pull request with no recorded result keeps its review round when the current commit is known", () => {
+  assert.deepEqual([rounds(reviewInput(unrecorded()))[0], rounds(reviewInput(unrecorded("b".repeat(40))))[0]],
+    ["Round 2: result not recorded", "Round 2: result not recorded, not the current commit"]);
+});
+
 void test("a status read past its age limit no longer says which commit is current", () => {
   const stored = reviews(lastRound(2));
   const startedAt = (age: number) => rounds(reviewInput(stored, "open", T0 + age))[0];
