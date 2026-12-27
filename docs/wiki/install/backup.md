@@ -46,9 +46,13 @@ If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It k
 
 You need the backup of the corpus folder. On a new machine, leave the old configs and state in the backup, because setup makes new ones.
 
-1. On a new machine, [install the host](../onboarding.md#install-in-order). If the whole host is gone, give the new one the
-   old host's node ID and hostnames, and keep the old host off. If the old host ran the gateways, choose the same
-   gateways here and [add their accounts](reference.md#gateway-sign-in) again. Setup makes an empty corpus.
+1. On a new machine, [install the host](../onboarding.md#install-in-order). Setup makes an empty corpus. If the whole
+   host is gone, keep it off and answer setup's questions as you did on the old host:
+   - **Node ID:** the old host's. Setup then uses the old host's Cloudflare tunnel again.
+   - **Browser, uplink and relay hostnames:** the old ones. Setup may offer names such as `cairn-2`, because the old ones
+     still exist. Type the old ones.
+   - **Model gateways:** if they ran on the old host, choose the same ones on this machine, then
+     [add their accounts](reference.md#gateway-sign-in) again.
 2. Connect the drive with the backup, or copy the backup to this machine.
 3. Run this with the path to the backed-up corpus folder (the one containing `_global`):
 
@@ -70,9 +74,11 @@ You need the backup of the corpus folder. On a new machine, leave the old config
    again with `--join <uplink hostname>` and approve its code in the web app, as in the member steps for
    [macOS](macos.md#member) or [Windows](windows.md#member).
 
-A member can't change to a host with another node ID or hostname. If the new host has one,
+A member can't change to a host with another node ID or uplink hostname. If the new host has one,
 [uninstall](day-two.md#uninstall) Cairn on the member first, then add it again.
+
+Only the documents come back this way. Sign-ins, Cairn's settings and your agents' history on the old host don't.
 
 If you put the backup back at the corpus path yourself, run the command with that path. It copies nothing and accepts the folder as it is.
 
-The command never replaces documents. If it says the corpus folder already holds documents, move that folder somewhere else and run the command again. Add any documents you want to keep from it afterward.
+The command never replaces documents. If it says the corpus folder already holds documents, move that folder somewhere else and run the command again. Add any documents you want to keep from it afterward. If those are the documents you just restored, run the command with the path of the corpus folder instead.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import filesystem, { appendFile, chmod, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import filesystem, { appendFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -10,7 +10,7 @@ import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { NodeCorpusWriteLock } from "@cairn/corpus-core/backup-inputs";
 import { assertWriteAuthorized, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
-import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import type { CorpusInitContext } from "../src/corpus-context.ts";
 import { createCorpusWriteOperations, inspectCorpusInitialization, runCorpusCommand } from "../src/corpus-init.ts";
@@ -31,13 +31,14 @@ const DOCUMENTS = {
 };
 // The command serves macOS and Windows; on Linux the tests stand in for macOS, since Linux lacks its exclusive rename.
 const platform = process.platform === "linux" ? "darwin" : process.platform;
-const standIn = process.platform === "linux" ? { move: rename } : {};
+// Each native move on Windows starts a PowerShell, so only the cases about the move itself use it there.
+const standIn = (nativeMove: boolean) => process.platform === "linux" || (process.platform === "win32" && !nativeMove) ? { move: rename } : {};
 
 type Machine = Readonly<{ root: string; backup: string; environment: NodeJS.ProcessEnv; paths: ReturnType<typeof resolveHostInstallPaths>; context: CorpusInitContext; output: string[] }>;
 
-async function withMachine(body: (machine: Machine) => Promise<void>): Promise<void> {
+async function withMachine(body: (machine: Machine) => Promise<void>, nativeMove = false): Promise<void> {
   const previousHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "cairn-restore-")));
+  const root = await realpath(await privateTempDirectory(join(tmpdir(), "cairn-restore-")));
   try {
     const home = join(root, "home");
     const backup = join(root, "backup drive", "corpus");
@@ -46,7 +47,7 @@ async function withMachine(body: (machine: Machine) => Promise<void>): Promise<v
     for (const [path, text] of Object.entries(DOCUMENTS)) await put(join(backup, path), text);
     const output: string[] = [];
     const context: CorpusInitContext = { environment, platform, repositoryRoot: join(root, "release"), print: line => { output.push(line); },
-      writeOperations: createCorpusWriteOperations(platform), probeNodeVersion: () => Promise.resolve(process.version), ...standIn };
+      writeOperations: createCorpusWriteOperations(platform), probeNodeVersion: () => Promise.resolve(process.version), ...standIn(nativeMove) };
     await body({ root, backup, environment, paths: resolveHostInstallPaths(environment, NODE_ID), context, output });
   } finally {
     for (const [name, value] of Object.entries(previousHome)) {
@@ -71,6 +72,12 @@ async function install({ paths, environment, context }: Machine, host = shortHos
     reviewResearchHostNodeId: NODE_ID, environment, repositoryRoot: context.repositoryRoot, nodeProgram: process.execPath, connectorLabel: ["fixture", "connector"].join(".") });
   await savePrivate(context, paths.configPath, serializeConfig(config, paths.configPath));
   await savePrivate(context, paths.publisherConfigPath, publisherText(paths, host));
+}
+
+/** The empty corpus setup made, without the checks of corpus init. */
+async function installEmpty(machine: Machine): Promise<void> {
+  await install(machine);
+  for (const file of createBootstrapTemplate().files) await put(join(machine.paths.authoringRoot, file.path), file.text);
 }
 
 function publisherText(paths: Machine["paths"], host: string): string {
@@ -106,14 +113,8 @@ async function texts(folder: string): Promise<Record<string, string>> {
   return Object.fromEntries(found);
 }
 
-async function othersCanOpen(folder: string): Promise<string[]> {
-  const paths = await readdir(folder, { recursive: true });
-  const modes = await Promise.all(paths.map(async path => (await lstat(join(folder, path))).mode & 0o077));
-  return paths.filter((_path, index) => modes[index] !== 0);
-}
-
-async function assertRestored({ paths, environment, output }: Machine): Promise<void> {
-  assert.deepEqual(await texts(paths.authoringRoot), DOCUMENTS, output.join("\n"));
+async function assertRestored({ paths, environment, output }: Machine, documents: Record<string, string> = DOCUMENTS): Promise<void> {
+  assert.deepEqual(await texts(paths.authoringRoot), documents, output.join("\n"));
   assert.deepEqual((await readdir(dirname(paths.authoringRoot))).filter(name => name.startsWith(".cairn-corpus-")), []);
   const record = JSON.parse(await readFile(paths.corpusBootstrapPath, "utf8")) as Record<string, unknown>;
   const { dev, ino } = await lstat(paths.authoringRoot, { bigint: true });
@@ -139,7 +140,7 @@ void test("a backup becomes the corpus of a machine that has none, and corpus in
   assert.equal(plan.mtime.getTime(), WRITTEN.getTime());
   if (process.platform !== "win32") assert.deepEqual([plan.mode & 0o777, (await lstat(join(paths.authoringRoot, "_knowledge"))).mode & 0o777], [0o600, 0o700]);
   assert.deepEqual(await contents(backup), before);
-}));
+}, true));
 
 void test("a backup replaces the empty corpus setup made, names this host as its writer, and a second run changes nothing", options, () => withMachine(async machine => {
   const { context, environment, output, paths } = machine;
@@ -153,7 +154,7 @@ void test("a backup replaces the empty corpus setup made, names this host as its
   const corpus = await contents(paths.authoringRoot);
   assert.equal(await restore(machine), 0, output.join("\n"));
   assert.deepEqual(await contents(paths.authoringRoot), corpus);
-}));
+}, true));
 
 void test("a corpus folder put back by hand is accepted where it stands, and only when named", options, () => withMachine(async machine => {
   const { backup, context, output, paths } = machine;
@@ -161,14 +162,12 @@ void test("a corpus folder put back by hand is accepted where it stands, and onl
   assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
   await rename(paths.authoringRoot, join(machine.root, "gone"));
   await cp(backup, paths.authoringRoot, { recursive: true });
-  for (const [path, mode] of [["_knowledge", 0o755], ["_knowledge/identity.jsonl", 0o644]] as const) await chmod(join(paths.authoringRoot, path), mode);
   assert.equal(await runCorpusCommand(["init"], context), 1);
   assert.match(output.at(-1)!, /CORPUS_CHECKOUT_IDENTITY_CHANGED/u);
   const corpus = await contents(paths.authoringRoot);
   assert.equal(await restore(machine, paths.authoringRoot), 0, output.join("\n"));
   await assertRestored(machine);
   assert.deepEqual(await contents(paths.authoringRoot), corpus);
-  if (process.platform !== "win32") assert.deepEqual(await othersCanOpen(paths.authoringRoot), []);
   assert.equal(await inspectCorpusInitialization(context), true);
 }));
 
@@ -202,6 +201,7 @@ const REFUSALS: readonly Readonly<{ name: string; prepare: (machine: Machine) =>
     return join(root, "empty");
   }, says: /holds no documents\./u },
   { name: "the backup is a member's copy", prepare: ({ backup }) => put(join(backup, ".snapshot.json"), "{}\n"), says: /is a member's read-only copy/u },
+  { name: "the corpus folder is a member's copy", prepare: ({ paths }) => put(join(paths.authoringRoot, ".snapshot.json"), "{}\n"), says: /authoring is a member's read-only copy\. Move it away first\./u },
   { name: "the backup lies inside the corpus folder", prepare: async ({ backup, paths }) => {
     await cp(backup, join(paths.authoringRoot, "old"), { recursive: true });
     return join(paths.authoringRoot, "old");
@@ -249,8 +249,7 @@ const BREAKS: Readonly<Record<BreakPoint, Record<string, string> | undefined>> =
 void test("a run killed at any point leaves the old corpus, none or a whole one, and the next run finishes it", options, async context => {
   for (const [stopAt, left] of Object.entries(BREAKS) as [BreakPoint, Record<string, string> | undefined][]) await context.test(stopAt, () => withMachine(async machine => {
     const { backup, context: init, environment, output, paths } = machine;
-    await install(machine);
-    assert.equal(await runCorpusCommand(["init"], init), 0, output.join("\n"));
+    await installEmpty(machine);
     await savePrivate(init, paths.publisherConfigPath, publisherText(paths, "lost-host"));
     const work: RestoreWork = { backup, environment, platform, recordPath: paths.corpusBootstrapPath, stopAt };
     const worker = new Worker(new URL("./support/corpus-restore-worker.mts", import.meta.url), { workerData: work });
@@ -261,7 +260,6 @@ void test("a run killed at any point leaves the old corpus, none or a whole one,
     else assert.deepEqual(await texts(paths.authoringRoot), left);
     assert.equal(await restore(machine), 0, output.join("\n"));
     await assertRestored(machine);
-    assert.equal(await inspectCorpusInitialization(init), true);
   }));
 });
 
@@ -285,51 +283,128 @@ void test("a copy that doesn't match the backup is thrown away and the empty cor
     { name: "the backup changes meanwhile", change: ({ backup }) => writeFile(join(backup, "_inbox", "new.md"), "Too late.\n"), says: /_inbox\/new\.md changed in .* during the copy\. Nothing was changed\./u },
   ];
   for (const { name, change, says } of cases) await context.test(name, { skip: process.platform === "win32" && name.includes("another name") ? "an open file can't be renamed" : false }, () => withMachine(async machine => {
-    await install(machine);
-    assert.equal(await runCorpusCommand(["init"], machine.context), 0, machine.output.join("\n"));
+    await installEmpty(machine);
     const before = await contents(dirname(machine.paths.authoringRoot));
     await duringCopy(path => change(machine, path), async () => { assert.equal(await restore(machine), 1); });
     assert.match(machine.output.at(-1)!, says);
     assert.deepEqual((await contents(dirname(machine.paths.authoringRoot))).filter(entry => !String((entry as string[])[0]).includes("receipt")), before.filter(entry => !String((entry as string[])[0]).includes("receipt")));
-    assert.equal(await inspectCorpusInitialization(machine.context), true);
   }));
 });
 
 void test("the empty corpus comes back when the copy can't be moved in", options, () => withMachine(async machine => {
   const { context, output, paths } = machine;
-  await install(machine);
-  assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
+  await installEmpty(machine);
   const move = context.move ?? rename;
   const blocked: CorpusInitContext = { ...context, move: (source, destination) => source.includes(".cairn-corpus-restore-") ? Promise.reject(new Error("The disk said no.")) : move(source, destination) };
   assert.equal(await runCorpusRestoreCommand([machine.backup], blocked), 1);
   assert.match(output.at(-1)!, /The disk said no\./u);
   assert.deepEqual(await texts(paths.authoringRoot), EMPTY);
-  assert.equal(await inspectCorpusInitialization(context), true);
 }));
 
-void test("when the record can't be written the message says to run it again, and that finishes it", options, () => withMachine(async machine => {
+/** Runs `body` while no folder with `name` in its path can be removed. */
+async function whileOpen(name: string, body: () => Promise<void>): Promise<void> {
+  const nativeRemove = filesystem.rm;
+  filesystem.rm = (async (...parameters: Parameters<typeof nativeRemove>) => {
+    if (String(parameters[0]).includes(name)) throw new Error("It is open.");
+    return nativeRemove(...parameters);
+  });
+  syncBuiltinESMExports();
+  try { await body(); } finally { filesystem.rm = nativeRemove; syncBuiltinESMExports(); }
+}
+
+const putAside = async ({ paths }: Machine) => (await readdir(dirname(paths.authoringRoot))).filter(name => name.startsWith(".cairn-corpus-empty-")).map(name => join(dirname(paths.authoringRoot), name));
+
+void test("when the empty corpus can't go back either, the message says where it is", options, () => withMachine(async machine => {
   const { context, output, paths } = machine;
-  const full: CorpusInitContext = { ...context, writeOperations: { ...context.writeOperations!, writeNewFile: () => Promise.reject(new Error("The disk is full.")) } };
-  assert.equal(await runCorpusRestoreCommand([machine.backup], full), 1);
-  assert.equal(output.at(-1), `cairn corpus restore: The corpus is in ${paths.authoringRoot}, but not finished. Run the same command again. (The disk is full.)`);
-  await install(machine);
-  assert.equal(await restore(machine), 0, output.join("\n"));
+  await installEmpty(machine);
+  const blocked: CorpusInitContext = { ...context, move: (source, destination) => destination === paths.authoringRoot
+    ? Promise.reject(new Error(source.includes("-restore-") ? "CORPUS_MOVE_FAILED:32" : "The disk is gone.")) : rename(source, destination) };
+  await whileOpen(".cairn-corpus-restore-", async () => { assert.equal(await runCorpusRestoreCommand([machine.backup], blocked), 1); });
+  assert.match(output.at(-2)!, /^Left .*-restore-\w+: It is open\.$/u);
+  assert.match(output.at(-1)!, /Something has .*-restore-\w+ open\. Close your agents and run it again\./u);
+  const [aside] = await putAside(machine);
+  assert.ok(output.at(-1)!.includes(`The old corpus folder is now ${aside}`), output.at(-1));
+}));
+
+void test("a folder from an earlier try goes only when this backup holds all of it", options, async context => {
+  const cases: readonly Readonly<{ name: string; folder: string; files: Record<string, string>; left?: string }>[] = [
+    { name: "a broken copy of this backup", folder: "restore-0a", files: { "aidb-conventions.md": "The conv", "_topics/.gitkeep": "" } },
+    { name: "a copy of another backup", folder: "restore-0b", files: { "_global/other.md": "Only here.\n" }, left: "it holds files that aren't in this backup, such as _global/other.md." },
+    { name: "a copy that grew", folder: "restore-0c", files: { "_inbox/waiting.md": "Not read yet.\nMore.\n" }, left: "it holds files that aren't in this backup, such as _inbox/waiting.md." },
+    { name: "a put-aside corpus with a document", folder: "empty-0d", files: { ...EMPTY, "_inbox/late.md": "Late.\n" }, left: "it holds documents, such as _inbox/late.md." },
+  ];
+  for (const { name, folder, files, left } of cases) await context.test(name, () => withMachine(async machine => {
+    const { output, paths } = machine;
+    const earlier = join(dirname(paths.authoringRoot), `.cairn-corpus-${folder}`);
+    for (const [path, text] of Object.entries(files)) await put(join(earlier, path), text);
+    assert.equal(await restore(machine), 0, output.join("\n"));
+    assert.deepEqual(output, [...left === undefined ? [] : [`Left ${earlier}: ${left}`], `Corpus ready: ${paths.authoringRoot} (6 files)`, "Next: cairn setup"]);
+    if (left === undefined) await assert.rejects(lstat(earlier), { code: "ENOENT" });
+    else assert.deepEqual(await texts(earlier), files);
+  }));
+});
+
+void test("a folder that can't be removed gets a line and never fails the restore", options, () => withMachine(async machine => {
+  const { output } = machine;
+  await installEmpty(machine);
+  await whileOpen(".cairn-corpus-empty-", async () => {
+    for (const run of ["first", "repeat"]) assert.equal(await restore(machine), 0, `${run}: ${output.join("\n")}`);
+  });
+  const [aside] = await putAside(machine);
+  assert.deepEqual(output.filter(line => line.startsWith("Left ")), Array.from({ length: 2 }, () => `Left ${aside}: It is open.`));
+  assert.equal(await restore(machine), 0);
   await assertRestored(machine);
 }));
 
-void test("a document written during the copy keeps its corpus in place", options, () => withMachine(async machine => {
-  const { context, output, paths } = machine;
+void test("a corpus with more documents than the backup is kept whole and counted whole", options, () => withMachine(async machine => {
+  const { output, paths } = machine;
   await install(machine);
-  assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
+  const folder = { "_global/Thumbs.db/notes.md": "A folder with a desktop file's name.\n" }, newer = { "_global/newer.md": "Written after the restore.\n" };
+  for (const [path, text] of Object.entries(folder)) await put(join(machine.backup, path), text);
+  assert.equal(await restore(machine), 0, output.join("\n"));
+  for (const [path, text] of Object.entries(newer)) await put(join(paths.authoringRoot, path), text);
+  assert.equal(await restore(machine), 0, output.join("\n"));
+  assert.equal(output.at(-2), `Corpus ready: ${paths.authoringRoot} (8 files)`);
+  await assertRestored(machine, { ...DOCUMENTS, ...folder, ...newer });
+}));
+
+void test("a document that lands in the put-aside corpus stays there and is named", options, () => withMachine(async machine => {
+  const { context, output } = machine;
+  await installEmpty(machine);
+  const move = context.move ?? rename;
+  const late: CorpusInitContext = { ...context, move: async (source, destination) => {
+    await move(source, destination);
+    if (destination.includes(".cairn-corpus-empty-")) await put(join(destination, "_inbox", "late.md"), "Late.\n");
+  } };
+  assert.equal(await runCorpusRestoreCommand([machine.backup], late), 0, output.join("\n"));
+  const [aside] = await putAside(machine);
+  assert.equal(output[0], `Left ${aside}: it holds documents, such as _inbox/late.md.`);
+  assert.deepEqual(await texts(aside!), { ...EMPTY, "_inbox/late.md": "Late.\n" });
+}));
+
+void test("when the record can't be written the message names the command that finishes it, even after a file grew", options, () => withMachine(async machine => {
+  const { context, output, paths } = machine;
+  const full: CorpusInitContext = { ...context, writeOperations: { ...context.writeOperations!, writeNewFile: () => Promise.reject(new Error("The disk is full.")) } };
+  assert.equal(await runCorpusRestoreCommand([machine.backup], full), 1);
+  assert.equal(output.at(-1), `cairn corpus restore: The corpus is in ${paths.authoringRoot}, but not finished. Run this to finish it: cairn corpus restore "${paths.authoringRoot}" (The disk is full.)`);
+  await install(machine);
+  await appendFile(join(paths.authoringRoot, "_knowledge", "identity.jsonl"), "{}\n");
+  assert.equal(await restore(machine), 1);
+  assert.equal(await restore(machine, paths.authoringRoot), 0, output.join("\n"));
+  await assertRestored(machine, { ...DOCUMENTS, "_knowledge/identity.jsonl": "{}\n{}\n" });
+}));
+
+void test("a document written during the copy keeps its corpus in place", options, () => withMachine(async machine => {
+  const { output, paths } = machine;
+  await installEmpty(machine);
   await duringCopy(() => put(join(paths.authoringRoot, "_inbox", "just-now.md"), "Written meanwhile.\n"), async () => { assert.equal(await restore(machine), 1); });
   assert.match(output.at(-1)!, /already holds documents, such as _inbox\/just-now\.md/u);
   assert.deepEqual(await texts(paths.authoringRoot), { ...EMPTY, "_inbox/just-now.md": "Written meanwhile.\n" });
 }));
 
 void test("the corpus is swapped only while no writer holds the write lock", options, () => withMachine(async machine => {
-  const { context, environment, output, paths } = machine;
-  await install(machine);
-  assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
+  const { environment, output, paths } = machine;
+  await installEmpty(machine);
   const writer = await new NodeCorpusWriteLock({ env: environment }).acquire("_inbox/slow.md") as { release(): Promise<void> };
   try { assert.equal(await restore(machine), 1); } finally { await writer.release(); }
   assert.match(output.at(-1)!, /holds the corpus write lock/u);

@@ -541,11 +541,26 @@ If it can't, it says why and exits 1:
 | Message | What to do |
 | --- | --- |
 | `<folder> is not a corpus: it has no _global folder.` | Name the corpus folder itself, not the folder around it. |
+| `<folder> holds no documents.` | Name another backup. This one holds only the files Cairn makes. |
+| `<folder> is a member's read-only copy, not a backup of the corpus.` | Name a backup of the host's corpus folder. |
+| `<folder> can't be opened.` or `<folder> is not a folder.` | Check the path, and that the drive is connected. |
 | `<corpus folder> already holds documents, such as <file>. Nothing was changed.` | Move that folder somewhere else, then run the command again. |
+| `<corpus folder> is a member's read-only copy. Move it away first.` | This machine was a member. Move that folder somewhere else, then run the command again. |
+| `<corpus folder> can't hold the corpus: it is a file or a link.` | Move it somewhere else, then run the command again. |
+| `<folder> and <corpus folder> lie inside each other. Move the backup somewhere else first.` | Copy the backup to a folder outside the corpus folder. |
+| `<corpus config> names another corpus folder: <folder>.` | The Cairn config and the corpus config disagree. Correct the wrong one. |
+| `An older install left <file>. Move it away first.` or `<file> can't be read. Move it away first.` | Move the named file somewhere else, then run the command again. |
 | `<file> is a link, and a corpus can't hold one.` | Copy the backup, replace the link in the copy with the file it names, then restore the copy. |
 | `<file> didn't arrive whole in the copy. Nothing was changed.` | This disk may not accept the file's name. Rename the file in a copy of the backup, then restore the copy. |
+| `<file> changed in <folder> during the copy. Nothing was changed.` | Stop the program that writes to the backup, then run the command again. |
+| `Something has <folder> open. Close your agents and run it again.` | On Windows, also close editors and windows that show the folder. |
+| `The old corpus folder is now <folder>` | The empty corpus couldn't go back to its place. Run the command again. |
+| `Another Cairn setup or install is running.` | Wait for it to end, then run the command again. |
 | `This machine is a member. Run this on the host.` | Run it on the host. |
-| `The corpus is in <corpus folder>, but not finished. Run the same command again.` | Run the same command again. |
+| `The corpus is in <corpus folder>, but not finished.` | Run the command that the message names. |
+
+A line that starts with `Left <folder>:` names a folder from an earlier try that Cairn didn't delete, and why. It takes up
+disk space. Delete it yourself once you are sure you don't need its files.
 
 ## Knowledge read count
 

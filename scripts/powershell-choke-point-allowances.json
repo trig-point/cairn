@@ -3022,8 +3022,8 @@
       "reason": "moveWindowsCorpus in exclusiveCorpusMove; readWindowsKeyDescriptor in requirePrivateFile (2)"
     },
     "packages/cli/src/corpus-in-place.ts": {
-      "count": 6,
-      "reason": "exclusiveCorpusMove in swapIn; nativeDirectoryProtection in recordCorpus; recordCorpus in putCorpusInPlace (2); stagingFolder in putCorpusInPlace; swapIn in putCorpusInPlace"
+      "count": 10,
+      "reason": "exclusiveCorpusMove in move; move in swapIn (4); nativeDirectoryProtection in recordCorpus; recordCorpus in putCorpusInPlace (2); stagingFolder in putCorpusInPlace; swapIn in putCorpusInPlace"
     },
     "packages/cli/src/corpus-init.ts": {
       "count": 17,
