@@ -109,7 +109,7 @@ export {
 } from "./config-values.ts";
 export { describeHerdrSession, HERDR_DEFAULT_SESSION_LABEL, HERDR_SESSION_NAME_PATTERN } from "./herdr-session.ts";
 export { BUILD_CAPABILITIES_FILE } from "./config-values.ts";
-export { readBootstrapUrl, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
+export { commitCountOf, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
 export { isReleaseBuild } from "./fleet/uplink-wire.ts";
 export type { CairnConfig, CairnConfigInput, ModelBalancerId, NotificationConfig, NotificationConfigResult, NotificationSettings } from "./config-schema.ts";
 export type { LocalProviderUsage } from "./config-schema.ts";
@@ -351,6 +351,11 @@ export function resolveArchitectureStorePath(statePath: string): string {
 /** What the host remembers of each machine's operating system and Cairn build, beside the state document. */
 export function resolveMachineReportsPath(statePath: string): string {
   return `${statePath}.machine-reports.json`;
+}
+
+/** The host's last answer about newer builds, beside the state document. */
+export function resolveProvenBuildsPath(statePath: string): string {
+  return `${statePath}.proven-builds.json`;
 }
 
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {

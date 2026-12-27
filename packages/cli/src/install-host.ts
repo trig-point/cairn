@@ -82,7 +82,7 @@ export function hostServiceManager(context: HostInstallContext, paths: HostPaths
   const commandOptions = context.runTool === undefined ? {} : { runTool: context.runTool };
   return context.platform === "win32"
     ? createWindowsTaskServiceManager({ launcherDirectory: win32.join(paths.cairnState, "launchers"), resolveAgentCli: resolver, clock: context.clock ?? admissionClock, ...commandOptions })
-    : createCairnLaunchdManager({ resolveAgentCli: resolver, ...commandOptions }, context.servicePrefix, launchDaemon);
+    : createCairnLaunchdManager({ resolveAgentCli: resolver, ...commandOptions }, context.servicePrefix, launchDaemon === true ? "machine" : undefined);
 }
 
 type WriteStage = "configuration" | "services";

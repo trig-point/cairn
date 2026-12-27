@@ -583,10 +583,11 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
-function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand"> {
+function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand" | "hostUpdate"> {
   return {
     ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.updateCommand === undefined ? {} : { updateCommand: message.updateCommand }),
+    ...(message.hostUpdate === undefined ? {} : { hostUpdate: message.hostUpdate }),
   };
 }
 

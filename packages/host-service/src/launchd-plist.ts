@@ -73,6 +73,10 @@ function sameValue(left: PlistValue, right: PlistValue): boolean {
   return left.kind === right.kind && left.value === right.value;
 }
 
+export function escapeXml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+}
+
 type XmlElement = { name: string; children: XmlElement[]; text: string };
 
 function plistValue(element: XmlElement | undefined): PlistValue | undefined {

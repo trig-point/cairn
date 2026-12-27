@@ -146,6 +146,8 @@ void test("lane preparation repairs a primary Git checkout without changing its 
     await assert.rejects(probeGitHubWorktree(root, installed, context.signal, repo, laneEnv),
       { message: "GitHub Git relay unavailable." });
   }
+  await assert.rejects(probeGitHubWorktree(root, installed, context.signal, undefined, { ...laneEnv, PATH: installed }),
+    { message: "Git not found on this machine" });
   assert.equal(await git("config", "--worktree", "--get-all", "include.path"), userConfig);
   if (process.platform !== "win32") {
     assert.ok((await systemGitRunner(laneEnv, join(installed, "git"))(root, ["status", "--short"], context.signal)).ok);
