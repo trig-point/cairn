@@ -4,7 +4,7 @@ import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Page } from "playwright";
 
-import { clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
+import { UPDATE_RUNNING_CLOSE, clientMessageSchema, parseServerMessage, type ClientMessage } from "@cairn/contract";
 
 import { createTerminalTransport } from "../src/features/transport/terminals.ts";
 import type { TerminalClient } from "../src/shared/fleet/terminals.ts";
@@ -341,6 +341,23 @@ void test("a confirmation does not come back with the list after a reconnect", a
   await page.evaluate(() => window.terminalWire.reconnect());
   await showList(page, ROW);
   assert.equal(await rail.getByText("Close build?").count(), 0);
+  await page.close();
+});
+
+void test("a refused close of a going update offers Stop update, which sends the word to stop it", async () => {
+  const page = await mountSpawnPage();
+  await showList(page, ROW);
+  const rail = page.getByRole("complementary", { name: "Fleet" });
+  await rail.getByRole("button", { name: "Close build" }).click();
+  await rail.getByRole("button", { name: "Close", exact: true }).click();
+  await page.evaluate(async (message) => {
+    const asked = window.terminalWire.sent.findLast((frame) => frame.type === "terminal.close") as Readonly<{ requestId: string }>;
+    await window.terminalWire.receive({ type: "error", requestId: asked.requestId, code: "validation-failed", message });
+  }, UPDATE_RUNNING_CLOSE);
+  await rail.getByText(UPDATE_RUNNING_CLOSE).waitFor();
+  await rail.getByRole("button", { name: "Stop update" }).click();
+  const closes = await page.evaluate(() => window.terminalWire.sent.filter((frame) => frame.type === "terminal.close"));
+  assert.deepEqual(closes.map((frame) => "stopUpdate" in frame && frame.stopUpdate), [false, true]);
   await page.close();
 });
 

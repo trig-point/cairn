@@ -25,7 +25,7 @@ export interface StatusView {
 }
 
 const countWord = (count: number, singular: string, plural: string) => `${count} ${count === 1 ? singular : plural}`;
-const needYouText = (count: number) => (count > 0 ? countWord(count, "needs you", "need you") : null);
+export const needYouText = (count: number) => (count > 0 ? countWord(count, "needs you", "need you") : null);
 
 /** The wording for a stale project, or nothing for a fresh or unconfigured one. */
 const staleText = ({ status, anchorAt }: RailEntry["staleness"]) => (status === "stale" ? { stale: `· no progress since ${formatEasternDate(anchorAt)}` } : {});

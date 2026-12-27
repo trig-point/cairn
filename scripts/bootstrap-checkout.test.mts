@@ -438,12 +438,12 @@ void test("archive stages announce their start in order and log each duration", 
       run: async (...argumentsList: Parameters<typeof runtime.run>) => {
         const [program, commandArguments] = argumentsList;
         if (program === TAR) assert.equal(lines.at(-1), "Unpacking.");
-        if (commandArguments.includes("--help")) assert.equal(lines.at(-1), "Checking the build.");
+        if (commandArguments.includes("--help")) assert.equal(lines.at(-1), "Checking the build. This takes about a minute.");
         return runtime.run(...argumentsList);
       } },
       { setupArguments: [] });
     assert.deepEqual(lines.filter(line => !line.startsWith("[timing]")), [
-      `Downloading Cairn ${head.slice(0, 8)}.`, "Checking the download.", "Unpacking.", "Checking the build.", `Cairn commit: ${head}`,
+      `Downloading Cairn ${head.slice(0, 8)}.`, "Checking the download.", "Unpacking.", "Checking the build. This takes about a minute.", `Cairn commit: ${head}`,
     ]);
     assert.equal(lines.length, 9);
     for (const [index, label] of ["download", "checksum", "unpack", "build verification"].entries()) {
