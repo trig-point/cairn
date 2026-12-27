@@ -308,6 +308,14 @@ void test("CAI-5279: access, setup and capacity each give their own refusal befo
   assert.equal(sent[0]?.type === "error" && sent[0].configKey, LINEAR_CONFIG_KEY);
 });
 
+void test("a host whose tracked-work store did not open names the store, also while its Linear keys are unread", () => {
+  const routes = createTrackedWorkDispositions({ store: () => undefined, connections: [], connectionsUnread: true } as unknown as Parameters<typeof createTrackedWorkDispositions>[0]);
+  const sent: Reply[] = [];
+  const route = routes["tracked-work.page.get"];
+  if (route.kind === "handler") void route.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext);
+  assert.deepEqual(sent, [{ type: "error", requestId: "r1", code: "internal", message: "Tracked work store is unavailable" }]);
+});
+
 void test("CAI-5279: a page whose rail alone is over the size limit is refused as reply-over-cap", (t) => {
   const { store, read } = harness(t, SEEDED);
   for (let index = 0; index < 470; index += 1) store.register(JSON.parse(registration({ projectRef: { connectionId: "linear", externalId: `p-${index}` }, words: "w".repeat(4000) })));

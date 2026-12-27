@@ -911,7 +911,8 @@ const agentConfigHeadSource = (uplink: unknown, github: GitHubMergeReader | unde
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
-  const routes = new GitHubAccessRoutes(config.sidecar, vault);
+  const routes = new GitHubAccessRoutes(config.sidecar, vault, fetch,
+    configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
   uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
   return routes;
 }
