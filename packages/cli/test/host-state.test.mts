@@ -317,6 +317,11 @@ cases.push(suite.test("a restore that finds a held file, or a set with a part mi
   lines.length = 0;
   assert.equal(await restoreHostState({ ...saved, renamer }, folder), 1);
   assert.deepEqual(lines, ["config is held by another program.", ...afterwards]);
+  writeFileSync(setFile, JSON.stringify({ ...whole, version: 2 }));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 1);
+  assert.deepEqual(lines, ["The folder holds no complete saved set.", afterwards[0], `Keep "${folder}" as it is and get help.`]);
+  writeFileSync(setFile, JSON.stringify(whole));
   rmSync(live("credentials"));
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 2);
@@ -532,7 +537,8 @@ cases.push(suite.test("a restore whose files are back only switches the tasks on
   assert.equal(await restoreHostState(stopping(each, counted.done(), false).host, folder), 1);
   link.release = "cairn-third";
   assert.equal(await restoreHostState(saved, folder), 1);
-  assert.match(lines.at(-2)!, /^cairn-third was installed after this restore, and it counts\. Nothing was changed\. If Cairn is off, run that install again\. Then delete ".+restore-plan\.json"\.$/u);
+  assert.deepEqual(lines.slice(-3), ["cairn-third was installed after this restore, and it counts.", "An earlier run of this restore stopped. Nothing more was changed, and Cairn's tasks may be off.",
+    `If Cairn is off, run that install again. Then delete "${join(folder, "restore-plan.json")}"`]);
   assert.deepEqual([...off], ["cairn.sidecar"]);
   link.release = "cairn-old";
   const running = new DatabaseSync(live("tracked-work"));

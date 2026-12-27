@@ -568,7 +568,8 @@ async function putCommandsBack(plan: Plan, folder: string, { output, renamer = n
 export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
-  let tasks: "may be off" | "are off" | "are on again" | undefined, way: string | undefined = again;
+  let tasks: "may be off" | "are off" | "are on again" | undefined, wayOn = `Run it again: ${again}`;
+  const over = `To put the saved files back and keep the changed ones beside them, run: ${again} --replace-changed`;
   const finish = async (plan: Plan, set: SavedSet): Promise<number> => {
     tasks = "may be off";
     await system?.putTasks(Object.fromEntries(plan.tasks.put.map((name) => [name, set.tasks[name]!])), [], []);
@@ -582,13 +583,14 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     const set = readSet(folder, host.machine);
     if (typeof set === "string") {
       output.warn(set);
+      wayOn = `Keep "${folder}" as it is and get help.`;
       return 1;
     }
     if (earlier?.step === "files") {
       const release = system?.readRelease();
       if (release === undefined || set.release === null || release === set.release) return finish(earlier, set);
-      output.warn(`${basename(release)} was installed after this restore, and it counts. Nothing was changed. If Cairn is off, run that install again. Then delete "${planPath}".`);
-      way = undefined;
+      output.warn(`${basename(release)} was installed after this restore, and it counts.`);
+      wayOn = `If Cairn is off, run that install again. Then delete "${planPath}"`;
       return 1;
     }
     return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
@@ -596,14 +598,14 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
       if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
         const refused = changedSince(set, folder, output);
         if (refused !== 0) {
-          way = `${again} --replace-changed`;
+          wayOn = over;
           return refused;
         }
       } else if (!replaceChanged) {
         const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
         if (changed.length > 0) {
           output.warn(`Changed since this restore stopped: ${changed.join(", ")}`);
-          way = `${again} --replace-changed`;
+          wayOn = over;
           return 1;
         }
       }
@@ -618,9 +620,6 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
       return finish(await savePlan(folder, { ...plan, step: "files" }), set);
     });
   };
-  const onward = (): void => {
-    if (way !== undefined) output.warn(`${way === again ? "Run it again" : "To put the saved files back and keep the changed ones beside them, run"}: ${way}`);
-  };
   let code = 1;
   try { code = await restore(); }
   catch (error) {
@@ -631,6 +630,6 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
   if (tasks !== undefined) output.warn(`Cairn's tasks ${tasks}.`);
   else if (earlier !== undefined) output.warn("An earlier run of this restore stopped. Nothing more was changed, and Cairn's tasks may be off.");
   else if (code === RESTORE_CHANGED_EXIT_CODE) output.warn("Nothing was changed. To stay on this release, start Cairn's tasks.");
-  if (tasks !== undefined || earlier !== undefined) onward();
+  if (tasks !== undefined || earlier !== undefined) output.warn(wayOn);
   return code;
 }

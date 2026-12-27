@@ -630,6 +630,10 @@ the same command with `--replace-changed`. That puts the saved files back and ke
 that machine must not connect. If a newer release was installed after all files were back, that release counts, and the
 restore only asks you to delete its plan.
 
+If the saved folder itself was damaged after such a stop, Cairn stays off, but nothing is lost: the saved folder and the
+host's own files are both there. Delete neither, and open an issue in Cairn's GitHub repository with the lines that the
+restore printed. Never attach files from those folders.
+
 A restore that says `Restore blocked by changes in <store>.` before its first change leaves the new release as it is. Start
 Cairn's tasks again to stay on it.
 
