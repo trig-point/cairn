@@ -225,7 +225,8 @@ function resolveRegistration(items: readonly TrackedItem[], fields: Record<strin
   }
   const asked = typeof projectRef.externalId === "string" ? [projectRef.externalId] : [];
   const stored = items.filter((item) => sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], asked) && (!named || item.projectRef.connectionId === projectRef.connectionId));
-  if (stored.length > 1) return { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: tracked on more than one connection" };
+  // Two rows of one connection can be one project: stored once by slug ID and once by UUID.
+  if (new Set(stored.map((item) => item.projectRef.connectionId)).size > 1) return { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: tracked on more than one connection" };
   if (stored[0] === undefined) return withConnection(fields, workspace, access);
   return named ? { registration: fields } : { repeat: stored[0].itemId };
 }

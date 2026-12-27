@@ -599,9 +599,6 @@ When you roll the host back, stop the sidecar and delete every `<statePath>.turn
 If a member config contains `agentRuntimeCredentials`, leave it in place for rollback.
 Install preserves it and ignores its value; the release you roll back to may need it.
 
-A release from before tracked initiatives took in projects already on the board refuses
-the newer tracked work store in the same way.
-
 A release from before the version 2 tracked work store refuses it, so tracked work reads
 stay off. Before installing a newer release, stop the sidecar and run
 `cairn tracked-work backup <new absolute folder>`. It copies the tracked work store and the
@@ -622,6 +619,10 @@ A release that keeps a member's history after a cancellation stores it while the
 release still opens that store, but a read of any project that kept such history then fails, and the page shows
 `Could not read tracked work` until you restore the backup. Other projects still read. Take the backup above
 before upgrading.
+
+A release that lets a tracked initiative take in projects already on the board moves the store to version 17,
+and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
+tracked or changed on the board after the backup is lost.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with

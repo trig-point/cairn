@@ -103,7 +103,8 @@ export interface TrackedWorkReader {
    */
   register: (project: string) => Promise<TrackedWorkRegisterOutcome>;
   /** Removes a tracked project and reads the page again. Resolves false when it was refused, never sent or unanswered. */
-  remove: (itemId: string) => Promise<boolean>;
+  /** The item IDs the host deleted, or null when nothing was removed. */
+  remove: (itemId: string) => Promise<readonly string[] | null>;
   /** Names the project's orchestrator, or none with null, and reads the page again unless the save was refused. */
   setOrchestrator: (itemId: string, name: string | null) => Promise<OrchestratorSave>;
   /** One slice of a summary's Completed or PR list. Never rejects: no slice, however it was lost, is `failed`. */
@@ -191,7 +192,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     outcome: Promise<TrackedWorkRegisterOutcome>;
     resolve: (outcome: TrackedWorkRegisterOutcome) => void;
   } | undefined;
-  const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (removed: boolean) => void }>();
+  const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (deleted: readonly string[] | null) => void }>();
   const orchestratorSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (outcome: OrchestratorSave) => void }>();
   const listeners = new Set<() => void>();
 
@@ -396,7 +397,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     if (removal === undefined) return;
     clearTimeout(removal.timer);
     removals.delete(requestId);
-    removal.resolve(deleted !== null);
+    removal.resolve(deleted);
     if (deleted === null) return;
     dropFromCache(removal.itemId, deleted);
     if (lastPage()?.selection.kind === "none") showSelection();
@@ -555,7 +556,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     remove: (itemId) => {
       const requestId = createClientRequestId(removePrefix);
       const message: TrackedWorkRemoveMessage = { type: "tracked-work.remove", requestId, version: "1", itemId };
-      return new Promise<boolean>((resolve) => {
+      return new Promise<readonly string[] | null>((resolve) => {
         removals.set(requestId, { itemId, timer: setTimeout(() => settleRemove(requestId, null), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
         if (!trySend(message)) settleRemove(requestId, null);
       });

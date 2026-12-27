@@ -1875,7 +1875,7 @@ void test("CAI-5732: an initiative URL is sent as an initiative and the page is 
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
   const removal = tracked.reader.remove("launch");
   tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true, itemIds: [sample.rail[0]!.itemId] }));
-  assert.equal(await removal, true);
+  assert.deepEqual(await removal, [sample.rail[0]!.itemId]);
   const shown = tracked.reader.read();
   assert.deepEqual(shown.kind === "ready" && [shown.page.rail.map((entry) => [entry.itemId, entry.initiative]), shown.page.initiatives], [sample.rail.slice(1).map((entry) => [entry.itemId, undefined]), []]);
 });
@@ -2442,7 +2442,7 @@ void test("CAI-5522: a removal acknowledged, then a disconnect before the fresh 
   const removal = tracked.reader.remove(gone);
   const { requestId } = lastSent(tracked.sent, "tracked-work.remove");
   assert.equal(tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId, removed: true, itemIds: [gone] })), true);
-  assert.equal(await removal, true);
+  assert.deepEqual(await removal, [gone]);
   tracked.disconnect();
   const view = tracked.reader.read();
   assert.ok(view.kind === "disconnected" && view.last !== null);

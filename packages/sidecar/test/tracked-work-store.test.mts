@@ -1788,3 +1788,48 @@ void test("CAI-7358: an update from the store version before marks the projects 
   assert.deepEqual(upgraded.prepare("SELECT on_own FROM tracked_items").all().map((row) => row.on_own), [1]);
   upgraded.close();
 });
+
+void test("CAI-7358: the first added of two initiatives comes first, whatever their IDs", (context) => {
+  const ids = ["zzz", "aaa"];
+  let minute = 0;
+  const store = openStore(scratch(context), { newItemId: () => ids.shift()!, now: () => new Date(at((minute += 1))) });
+  const first = addInitiative(store);
+  const second = addInitiative(store, "0f0f0f0f0f0f");
+  assert.deepEqual(store.listInitiatives().map((initiative) => initiative.initiativeId), [first, second]);
+  store.close();
+});
+
+void test("CAI-7358: an initiative keeps a project stored by its UUID while it lists it, and drops it when it no longer does", (context) => {
+  const store = openStore(scratch(context));
+  const initiativeId = addInitiative(store);
+  const own = itemId(store.register(registration(LINEAR_UUID)));
+  const listed = listedProject(slug(0), { id: LINEAR_UUID });
+  sync(store, initiativeId, listed);
+  assert.deepEqual([sync(store, initiativeId, listed), store.item(own)?.initiative?.initiativeId], [{ kind: "synced", added: [], removed: [] }, initiativeId]);
+  sync(store, initiativeId);
+  assert.equal(store.item(own)?.initiative, undefined);
+  store.close();
+});
+
+void test("CAI-7358: a project an initiative added is found by its UUID before its first read", (context) => {
+  const store = openStore(scratch(context));
+  const added = sync(store, addInitiative(store), listedProject(slug(0), { id: LINEAR_UUID }));
+  const [addedId] = added.kind === "synced" ? added.added : assert.fail(added.kind);
+  assert.deepEqual(store.register(registration(LINEAR_UUID)), { kind: "registered", itemId: addedId, created: false });
+  store.close();
+});
+
+void test("CAI-7358: an unreadable board setting keeps the projects that leave, and a plan source by itself keeps one", (context) => {
+  for (const damage of ["UPDATE board_settings SET projects = 'not a list'", `UPDATE tracked_items SET keel_source = '${JSON.stringify(keelSource)}'`]) {
+    const path = scratch(context);
+    const store = openStore(path);
+    const initiativeId = addInitiative(store);
+    sync(store, initiativeId, slug(0));
+    assert.equal(store.changeBoardSetting({ limit: 2 }, { kind: "host-command" }).kind, "saved");
+    const raw = new DatabaseSync(path);
+    raw.exec(damage);
+    raw.close();
+    assert.deepEqual(sync(store, initiativeId), { kind: "synced", added: [], removed: [] }, damage);
+    store.close();
+  }
+});

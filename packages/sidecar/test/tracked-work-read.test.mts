@@ -1490,6 +1490,20 @@ void test("CAI-7358: a repeated registration with an unreadable keel source is r
   assert.equal(removal.kind === "removed" && removal.itemIds.length, 1, "still only the initiative's, so it goes with it");
 });
 
+void test("CAI-7358: two rows of one connection that are one project answer a repeat with one of them", (context) => {
+  const { register, store } = harness(context);
+  const uuid = "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70";
+  const bySlug = store.register({ projectRef: { connectionId: "linear", externalId: "8a3f2c1b9d0e" }, words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: uuid }, words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  assert.ok(bySlug.kind === "registered");
+  const begun = store.beginRefresh({ connectionId: "linear", externalId: "8a3f2c1b9d0e" }, { role: "project" }, at(0), bySlug.itemId);
+  assert.ok(begun.kind === "begun");
+  store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { name: "Ship", url: "https://localhost/project/ship" }, readAt: at(1), sourceChangedAt: at(1) }, { canonicalProjectId: uuid });
+  assert.equal(store.listItems().length, 2);
+  const reply = register(registration({ projectRef: { externalId: uuid } }));
+  assert.equal(reply.type === "tracked-work.registered" && !reply.created, true, JSON.stringify(reply));
+});
+
 void test("the director's repeated add writes nothing, so the project keeps its initiative, its plan and who added it", (context) => {
   for (const workspaces of [new Map([["linear", "home"]]), new Map<string, string>()]) {
     const { direct, register, store, refreshed } = harness(context, { workspaces, checkDirector: () => namedDirector });

@@ -77,6 +77,18 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   assert.deepEqual(live(), hashes);
 });
 
+void test("CAI-7358: between two version 16 stores a cleared group blocks an unchanged-only restore", async (context) => {
+  const { run, storePath, folder } = await fixture(context);
+  const migrated = TrackedWorkStore.open(storePath);
+  if (migrated.kind === "opened") migrated.store.close();
+  // The version before: no column for being tracked on its own.
+  withDatabase(storePath, (database) => database.exec(`ALTER TABLE tracked_items DROP COLUMN on_own; ALTER TABLE tracked_initiatives DROP COLUMN added_by;
+    UPDATE tracked_items SET initiative_id = 'initiative-1'; PRAGMA user_version = 16`));
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.exec("UPDATE tracked_items SET initiative_id = NULL"));
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."] });
+});
+
 void test("restoring asks from before image answers removes orphaned image files", async (context) => {
   const { run, statePath, folder } = await fixture(context);
   assert.equal((await run("backup", folder)).code, 0);

@@ -424,8 +424,8 @@ export class TrackedWorkStore {
       const added: string[] = [];
       const take = this.#database.prepare("UPDATE tracked_items SET initiative_id = ? WHERE item_id = ? AND initiative_id IS NULL");
       const insert = this.#database.prepare(`INSERT INTO tracked_items
-        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id, added_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id, added_by, canonical_project_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
       const registeredAt = this.#now().toISOString();
       for (const project of [...read.projects].sort((left, right) => (left.slugId < right.slugId ? -1 : 1))) {
         const tracked = rows.filter((row) => sameLinearProject(row.ids, [project.slugId, project.id]));
@@ -434,7 +434,7 @@ export class TrackedWorkStore {
           take.run(initiativeId, itemId);
         }
         if (tracked.length > 0 || project.finished) continue;
-        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, project.slugId, project.slugId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId, actorColumn({ kind: "initiative" }));
+        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, project.slugId, project.slugId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId, actorColumn({ kind: "initiative" }), linearUuid(project.id) ?? null);
         if (row !== undefined) added.push(text(row.item_id));
       }
       const dropped = rows.filter((row) => row.initiativeId === initiativeId && !listed.has(row.itemId)).map((row) => row.itemId);
