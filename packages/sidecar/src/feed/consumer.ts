@@ -305,6 +305,7 @@ type MachineState = {
   inventoryAgents: readonly AgentStateMessage[] | undefined;
   inventoryAt: number | undefined;
   inventoryPanes: ReadonlySet<string>;
+  openSwitches?: NonNullable<Extract<RawFeedEvent, { event: "agent.list" }>["open_switches"]>;
   inventoryActivity: Map<string, InventoryActivity>;
   retainedInventory: readonly AgentStateMessage[] | undefined;
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
@@ -1348,6 +1349,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         }
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
+        machine.openSwitches = event.open_switches ?? [];
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
         if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
@@ -1508,7 +1510,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }]);
     const keys = new Set(listed.map(({ record }) => agentKey(record)));
     for (const listener of [...this.listListeners.values()]) {
-      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete });
+      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete,
+        openSwitches: new Set(machine.openSwitches?.map(({ id }) => id)) });
     }
   }
 

@@ -1,6 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, type ProgramRun } from "@cairn/contract/program-run";
 
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
@@ -28,6 +29,8 @@ export type ProgramRunOptions = Readonly<{
   steps: readonly ProgramStep[];
   environment?: ConfigEnvironment;
   operations?: ConfigWriteOperations;
+  clock?: RetryClock;
+  report?: (line: string) => void;
 }>;
 
 type Direction = "on" | "back" | "again";
@@ -42,12 +45,31 @@ async function readStartedRun(run: string, steps: readonly ProgramStep[], enviro
   return reading.run;
 }
 
+/** Until the work ends, whatever step it is at. One missed sign is harmless, so a failure doesn't stop the work. */
+async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void): Promise<void> {
+  while (!signal.aborted) {
+    try { await showProgramRunAlive(run, environment); } catch (error) { report(`can't show that ${run} is running: ${text(error)}`); }
+    await clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
+  }
+}
+
 /** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
-export async function continueProgramRun({ run, steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
-  let journal = await readStartedRun(run, steps, environment);
+export async function continueProgramRun(options: ProgramRunOptions): Promise<ProgramRunResult> {
+  const { run, steps, environment = process.env, operations, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } } = options;
+  const started = await readStartedRun(run, steps, environment);
   // The write before the break may have ended "unconfirmed".
   await confirmConfigFileSurvives(resolveProgramRunPath(run, environment), operations);
-  if (journal.end !== null) return journal.end;
+  if (started.end !== null) return started.end;
+  const working = new AbortController();
+  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
+  try { return await workThrough(started, options); } finally {
+    working.abort();
+    await alive;
+  }
+}
+
+async function workThrough(started: ProgramRun, { steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
+  let journal = started;
 
   async function save(change: Partial<ProgramRun>): Promise<void> {
     const next = { ...journal, ...change };

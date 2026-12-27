@@ -124,7 +124,7 @@ export function mergeDispatchRoster(
     names: new Set(event.agents.flatMap((agent) => typeof agent.name === "string" ? [agent.name] : [])),
   };
   return {
-    event: "agent.list",
+    ...event,
     agents: event.agents.map((snapshot) => mergeSnapshot(
       snapshot,
       entries,

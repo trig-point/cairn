@@ -1,3 +1,6 @@
+import { stampAgentReadings } from "../src/agent-readings.ts";
+import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
+import { LaunchReadback } from "../src/launch-readback.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -5,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, parseRawFeedEvent, serializeFrame, type FeedEventListener, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { PaidPaneReader } from "../src/model-gateway/paid-panes.ts";
 import { paidConversationsPath } from "../src/paid-conversations.ts";
 
@@ -717,6 +720,37 @@ void test("a listed agent with a saved switch carries what a row may show of it"
   const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "ok", records }, "default");
   assert.ok(event.event === "agent.list");
   assert.deepEqual(event.agents[0]?.agent_switch, { id: "switch-1", permissionMode: "bypass", state: "waiting" });
+});
+
+void test("a list names each switch that is still open, its agent listed or away", () => {
+  const home = { paneId: "w1:p9", terminalId: "term-9", cwd: "/work" };
+  const saved = (id: string, state: "waiting" | "stopped" | "closed") => ({ id, permissionMode: "bypass", state, sessionId: CLAUDE_SESSION, home,
+    process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const);
+  for (const [state, named] of [["waiting", true], ["stopped", true], ["closed", false]] as const) {
+    const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved("switch-1", state) })];
+    const { event } = stampFeedEvent({ event: "agent.list", agents: [] }, { kind: "ok", records }, "default");
+    const read = parseRawFeedEvent(JSON.parse(JSON.stringify(event)));
+    assert.ok(read.event === "agent.list");
+    assert.deepEqual(read.open_switches, named ? [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }] : undefined, state);
+  }
+});
+
+void test("the names of open switches are still on the list after every reading has stamped it", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p9", terminalId: "term-9", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(undefined), onDiagnostic: () => undefined });
+  const status = new ClaudeSessionStatusReader({ source: { listFileNames: () => Promise.resolve([]), readFile: () => Promise.resolve(undefined),
+    readProcessStartTimes: () => Promise.resolve(undefined), isAlive: () => false } });
+  const event = stampAgentReadings(CLAUDE_LIST, {
+    identities: { apply: (list) => stampFeedEvent(list, { kind: "ok", records }, "default").event },
+    dispatchRoster: { apply: (list) => mergeDispatchRoster(list, new Map(), "node") },
+    launchReadback: readback, claudeSessionStatus: status,
+    unroutedGemini: undefined, laneTickets: undefined, paidPanes: undefined, parentLinks: undefined,
+    livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined,
+  });
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.open_switches, [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }]);
 });
 
 void test("a switch's home follows the list while its agent is listed there, and then stays", () => {
