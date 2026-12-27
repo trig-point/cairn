@@ -1909,7 +1909,6 @@ void test("a shell is at its prompt only in front of its terminal with canonical
     [front, "linux", tty(""), "unknown"],
     [front, "linux", () => Promise.reject(new Error("timed out")), "busy"],
     [{}, "linux", tty("-icanon -echo"), "unknown"],
-    [front, "win32", tty("-icanon -echo"), "unknown"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "/bin/bash" }] }, "linux", tty("-icanon -echo"), "prompt"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "fish" }] }, "linux", tty("-icanon -echo"), "unknown"],
   ] as const) assert.equal(await shellPrompt(info, platform, ask), expected, `${platform} ${expected}`);
@@ -1961,4 +1960,78 @@ void test("an agent named without a session right before a line counts as a busy
   made.state.fresh = () => shellPane({ agent: "claude" });
   await made.list([shellPane()]);
   assert.equal(asked, "busy");
+});
+
+void test("a person's Start types once where the prompt can't be told, without clearing, and Cairn's own start types nothing", async (context) => {
+  // The first reading decides whether a start is tried, the later ones whether the line is typed.
+  for (const [byPerson, prompt, asked, later = prompt, platform = "win32"] of [[true, "unknown", "unproved"], [true, "busy", undefined],
+    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined], [true, "unread", undefined], [true, "prompt", "busy", "unread"], [undefined, "prompt", "busy", "unread"],
+    [true, "unknown", undefined, "unknown", "linux"]] as const) {
+    let answer: string | undefined;
+    const made = await switchRig(context, goneSwitch(byPerson === undefined ? {} : { byPerson }),
+      { platform, resume: async (target) => { answer = await target.readyLine!(); } });
+    let readings = 0;
+    made.state.prompt = () => Promise.resolve(readings++ === 0 ? prompt : later);
+    await made.list([shellPane()]);
+    assert.equal(answer, asked, `${byPerson} ${prompt} ${later}`);
+    // The tap is spent with the start it allowed.
+    if (answer !== undefined) assert.equal((await made.stored()).switch?.byPerson, undefined);
+  }
+});
+
+void test("a Windows PowerShell's measured console modes say prompt or busy, and anything else can't tell", async () => {
+  const info = (name: string) => ({ shell_pid: 10, foreground_processes: [{ pid: 10, name }] });
+  for (const [shell, read, expected] of [
+    ["powershell.exe", () => Promise.resolve(0x1e4), "prompt"],
+    ["powershell.exe", () => Promise.resolve(0x1f7), "busy"],
+    ["powershell.exe", () => Promise.resolve(0x1e7), "busy"],
+    ["powershell.exe", () => Promise.resolve(0x208), "busy"],
+    ["powershell.exe", () => Promise.resolve(0x999), "unknown"],
+    ["powershell.exe", () => Promise.resolve(undefined), "unread"],
+    ["powershell.exe", () => Promise.reject(new Error("no helper")), "unread"],
+    ["pwsh.exe", () => Promise.resolve(0x1e4), "prompt"],
+    ["pwsh.exe", () => Promise.resolve(0x1f7), "busy"],
+    ["cmd.exe", () => Promise.resolve(0x1e7), "unknown"],
+    ["cmd.exe", () => Promise.resolve(0x1e4), "unknown"],
+    ["bash.exe", () => Promise.resolve(0x1e4), "unknown"],
+  ] as const) assert.equal(await shellPrompt(info(shell), "win32", undefined, undefined, read), expected, shell);
+});
+
+void test("a saved switch knows its folder in a restored Windows pane that names it with a closing backslash", async (context) => {
+  for (const [platform, stopped] of [["win32", undefined], ["linux", "another folder"]] as const) {
+    const made = await switchRig(context, goneSwitch(), { platform });
+    await made.list([shellPane({ cwd: `${FOLDER}\\` })]);
+    const saved = (await made.stored()).switch;
+    assert.equal(saved?.detail === "another folder" ? saved.detail : undefined, stopped, platform);
+  }
+});
+
+void test("Cairn's own start asks again after a reading that failed, where a number nobody measured ends it", async (context) => {
+  for (const [prompt, state] of [["unread", "waiting"], ["unknown", "stopped"]] as const) {
+    const made = await switchRig(context, goneSwitch(), { platform: "win32" });
+    made.state.prompt = () => Promise.resolve(prompt);
+    await made.list([shellPane()]);
+    assert.equal((await made.stored()).switch?.state, state, prompt);
+  }
+});
+
+void test("a line a person's Start typed is looked for and never typed again when its reply is lost", async (context) => {
+  const made = await switchRig(context, goneSwitch({ byPerson: true }), { platform: "win32",
+    resume: async (target) => { await target.readyLine!(); throw new Error("reply lost"); } });
+  made.state.prompt = () => Promise.resolve("unknown");
+  await made.list([shellPane()]);
+  assert.equal((await made.stored()).switch?.state, "starting");
+});
+
+void test("a person's Start types nothing after a reading that failed and then says busy", async (context) => {
+  let asked: string | undefined;
+  const made = await switchRig(context, goneSwitch({ byPerson: true }), { platform: "win32",
+    resume: async (target) => { asked = await target.readyLine!(); } });
+  let prompt: PromptState = "unread";
+  made.state.prompt = () => Promise.resolve(prompt);
+  await made.list([shellPane()]);
+  assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
+  prompt = "busy";
+  await made.list([shellPane()]);
+  assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
 });

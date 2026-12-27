@@ -26,6 +26,7 @@ import { gatewayCleanupStatus, publishGatewayCleanup } from "./gateway-cleanup-f
 import { serviceLogCommand, type ServiceDefinition, type ServiceTarget } from "@cairn/host-service";
 import { inspectOwnedSidecar } from "../src/admission-service.ts";
 import { launchdSidecarHost, runningLaunchdManager } from "./support/launchd-sidecar-host.mts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { refusePublication } from "./support/publication-refusal.mts";
 
 async function fixture() {
@@ -107,6 +108,43 @@ void test("foreground host revoke reports elapsed time and preserves committed t
   assert.equal(clock.pendingTimers(), 0);
   assert.ok(lines.includes("Registry revoked: member"));
   assert.ok(lines.includes("Live teardown confirmed"));
+}));
+
+/** Stops answering while the restart command runs, so the revoke sees it go and come back. */
+function recording(state: Fixture, recorded: number[][], returned: () => void = () => {}) {
+  let down = false, stopped = false;
+  const seenDown = Promise.withResolvers<void>(), seenBack = Promise.withResolvers<void>();
+  const restart = state.context.hostAdmission.command;
+  return { ...state.context,
+    revocation: { health: () => { if (down) seenDown.resolve(); else if (stopped) seenBack.resolve(); return Promise.resolve(!down); },
+      recordOutage: (startedAtMs: number, durationMs: number) => { recorded.push([startedAtMs, durationMs]); return Promise.resolve(); } },
+    hostAdmission: { ...state.context.hostAdmission, command: async () => {
+      down = stopped = true;
+      await seenDown.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      down = false;
+      await seenBack.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      returned();
+      return restart();
+    } } };
+}
+
+void test("a revoke that restarts the running sidecar records one host outage", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => sandbox(async (state) => {
+  let now = 2_000;
+  context.mock.method(Date, "now", () => now);
+  const recorded: number[][] = [];
+  // The first answer ends it; the revoke's own later check must not move the end.
+  assert.equal((await revokeMachine("member", recording(state, recorded, () => { now = 50_000; }))).complete, true);
+  assert.deepEqual(recorded, [[2_000, 0]]);
+}));
+
+void test("a revoke whose restart command fails records no host outage", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => sandbox(async (state) => {
+  const recorded: number[][] = [];
+  state.failRestart("command");
+  assert.equal((await revokeMachine("member", recording(state, recorded))).complete, false);
+  assert.equal(state.restarts(), 1);
+  assert.deepEqual(recorded, []);
 }));
 
 void test("every completion restarts and retains the current rows, credentials and real admission history", async () => sandbox(async (state) => {
