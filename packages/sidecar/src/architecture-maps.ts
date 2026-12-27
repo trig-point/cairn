@@ -1,7 +1,7 @@
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE, type OutdatedLink } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
-import { redactSecrets } from "@cairn/corpus-core";
+import { redactSecrets } from "@cairn/corpus-core/redact";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 
 export { REPOSITORY_MAP_FILE };

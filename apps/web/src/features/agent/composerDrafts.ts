@@ -5,14 +5,16 @@
  * roster after a replacement (packages/sidecar/src/feed/consumer.ts:1073). In that window both
  * rows show the same draft, and it belongs to whichever agent the operator last edited it under
  * (typed, added or removed an image, or sent); opening or rendering an agent never moves it.
- * Release follows that owner: only the owner's departure without a successor releases the draft,
- * and a draft nobody has edited is released by nothing. Any other case that needs two occupants
- * listed in one pane at once is out of scope.
+ * The owner is gone when a departure without a successor names it, or its machine's complete
+ * roster does not list its terminal in the pane; its draft is then released. A draft nobody has
+ * edited has no owner. Other cases that need two occupants listed in one pane are out of scope.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import type { InputLineRows } from "@cairn/contract";
 
+import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
 
@@ -26,6 +28,9 @@ export type HeldDraft = Readonly<{ requestId: string; text: string; route: strin
 export interface ComposerDraft {
   /** Changes only when a released pane starts a new draft, so the composer remounts empty. */
   readonly id: number;
+  readonly paneKey: string;
+  /** A photo was lost with the page; said until the draft is next edited. */
+  photoLost: boolean;
   text: string;
   /** The route the draft was last edited for; null while the draft is empty. */
   route: string | null;
@@ -37,7 +42,7 @@ export interface ComposerDraft {
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;
-type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined }>;
+export type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined }>;
 
 /**
  * The occupant a pane's draft was written for: its terminal, and every launch the feed named it
@@ -56,6 +61,21 @@ export function composerPaneKey(pane: PaneIdentity): string {
   return `${pane.machine}\u0000${pane.paneId}`;
 }
 
+/** The one answer to whether a pane's occupant has left. Until the roster is complete it is not known. */
+function occupantGone(snapshot: FleetSnapshot, paneKey: string, isOccupant: (agent: AgentRow) => boolean): boolean {
+  return machineRosterComplete(snapshot, paneKey.slice(0, paneKey.indexOf("\u0000")))
+    && !snapshot.agents.some((agent) => composerPaneKey(agent) === paneKey && isOccupant(agent));
+}
+
+/** A replacement's row arrives after the departure that names it, so it is waited for until reported missing. */
+function successorExpected(snapshot: FleetSnapshot, machine: string, owner: DraftOwner): boolean {
+  // Listed in another pane, the terminal has left this one.
+  return !snapshot.agents.some((agent) => agent.machine === machine && agent.id === owner.terminalId) && snapshot.departures.some((departure) => departure.replacedBy !== undefined
+    && departure.successorMissing !== true
+    && owner.occurrenceIds.has(departure.replacedBy.occurrenceId)
+    && !snapshot.departures.some((later) => later.occurrenceId === departure.replacedBy?.occurrenceId));
+}
+
 /** Unsent drafts by pane, held in memory for the life of the page. */
 class ComposerDrafts {
   readonly #drafts = new Map<string, ComposerDraft>();
@@ -64,6 +84,8 @@ class ComposerDrafts {
   readonly #listeners = new Set<() => void>();
   readonly #createImages: () => DraftImageList;
   #nextId = 1;
+  /** Waits for its owner's box, or for the roster to say the owner is gone. */
+  #lostPhoto: PhotoNote | null = takePhotoNote();
 
   public constructor(createImages: () => DraftImageList) {
     this.#createImages = createImages;
@@ -76,15 +98,31 @@ class ComposerDrafts {
     };
   };
 
-  public draftFor(paneKey: string): ComposerDraft {
+  public draftFor(occupant: PaneOccupant): ComposerDraft {
+    const paneKey = composerPaneKey(occupant);
+    const note = this.#lostPhoto;
+    const lost = note?.pane === paneKey && note.terminalId === occupant.id && note.occurrenceId === occupant.occurrenceId ? note : null;
     const existing = this.#drafts.get(paneKey);
-    if (existing !== undefined) {
+    // An unclaimed draft was opened under another agent, so the returning owner's text replaces it.
+    if (existing !== undefined && (lost === null || this.#owners.has(paneKey))) {
       return existing;
     }
-    const created: ComposerDraft = { id: this.#nextId, text: "", route: null, images: this.#createImages(), held: [] };
+    const created: ComposerDraft = {
+      id: this.#nextId, paneKey, photoLost: lost !== null,
+      text: lost?.text ?? "", route: lost?.route ?? null, images: this.#createImages(), held: [],
+    };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
+    if (lost !== null) {
+      this.#lostPhoto = null;
+      this.claim(occupant);
+    }
     return created;
+  }
+
+  /** True while this is still the pane's draft and its owner is the given terminal. */
+  public holds(draft: ComposerDraft, terminalId: string): boolean {
+    return this.#drafts.get(draft.paneKey) === draft && this.#owners.get(draft.paneKey)?.terminalId === terminalId;
   }
 
   /** An edit under an agent makes it the owner; an edit under another terminal takes it over. */
@@ -97,12 +135,20 @@ class ComposerDrafts {
     this.#noteLaunch(paneKey, occupant);
   }
 
+  /** A picker takes only a draft without an owner, so a look at another agent's changes nothing. */
+  public claimFree(occupant: PaneOccupant): void {
+    const owner = this.#owners.get(composerPaneKey(occupant));
+    if (owner === undefined || owner.terminalId === occupant.id) {
+      this.claim(occupant);
+    }
+  }
+
   /**
-   * Follows each owner through the feed, then releases a pane's draft when its owner is reported
+   * Follows each owner through the feed, then releases a pane's draft when its owner is
    * gone with no successor. A departure of any other occupant of the pane releases nothing, and
    * each departure is acted on once.
    */
-  public follow(snapshot: Pick<FleetSnapshot, "agents" | "departures">): void {
+  public follow(snapshot: FleetSnapshot): void {
     for (const agent of snapshot.agents) {
       this.#noteLaunch(composerPaneKey(agent), agent);
     }
@@ -123,6 +169,16 @@ class ComposerDrafts {
       } else {
         owner.occurrenceIds.add(departure.replacedBy.occurrenceId);
       }
+    }
+    for (const [paneKey, owner] of this.#owners) {
+      if (occupantGone(snapshot, paneKey, (agent) => agent.id === owner.terminalId) && !successorExpected(snapshot, paneKey.slice(0, paneKey.indexOf("\u0000")), owner)) {
+        released = this.#release(paneKey) || released;
+      }
+    }
+    const note = this.#lostPhoto;
+    if (note !== null && occupantGone(snapshot, note.pane, (agent) => agent.id === note.terminalId && agent.occurrenceId === note.occurrenceId)) {
+      this.#lostPhoto = null;
+      refusePhoto();
     }
     if (released) {
       for (const listener of this.#listeners) {
@@ -146,6 +202,10 @@ class ComposerDrafts {
       return false;
     }
     this.#drafts.delete(paneKey);
+    // A photo already on the draft goes with it, so say so.
+    if (draft.photoLost || draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading) {
+      refusePhoto();
+    }
     draft.images.dispose();
     for (const held of draft.held) {
       draft.images.discard(held.drafts);
@@ -163,15 +223,28 @@ const browserPreviews = {
 const pageComposerDrafts = new ComposerDrafts(() => new DraftImageList(browserPreviews));
 
 /** The pane's current draft; after a release it is a fresh one. Reading it never claims it. */
-export function useComposerDraft(pane: PaneIdentity): ComposerDraft {
-  const paneKey = composerPaneKey(pane);
-  const readDraft = (): ComposerDraft => pageComposerDrafts.draftFor(paneKey);
+export function useComposerDraft(occupant: PaneOccupant): ComposerDraft {
+  const readDraft = (): ComposerDraft => pageComposerDrafts.draftFor(occupant);
   return useSyncExternalStore(pageComposerDrafts.subscribe, readDraft, readDraft);
+}
+
+export function composerDraftHolds(draft: ComposerDraft, terminalId: string): boolean {
+  return pageComposerDrafts.holds(draft, terminalId);
+}
+
+/** The lost photo's words are done with, and so is any note of a picker that never answered. */
+export function settleLostPhoto(draft: ComposerDraft): void {
+  draft.photoLost = false;
+  clearPhotoNote(draft.paneKey);
 }
 
 /** Called on every edit of a pane's draft, so the agent it was edited under owns it. */
 export function claimComposerDraft(occupant: PaneOccupant): void {
   pageComposerDrafts.claim(occupant);
+}
+
+export function claimFreeComposerDraft(occupant: PaneOccupant): void {
+  pageComposerDrafts.claimFree(occupant);
 }
 
 /** Mounted once for the signed-in app, so an owner's exit releases its draft whatever page is open. */

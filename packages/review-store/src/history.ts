@@ -22,7 +22,7 @@ import { AmbiguousRepoError } from "./repo-key.ts";
 import type { LiveScorecard, ReconciledScorecard, ReviewScorecard, ScorecardFilters } from "./scorecard-types.ts";
 import type { BackfillInput, DispositionFilters, RecurrenceFilters, ReviewsInput, RoundFilters } from "@cairn/contract/review-history-tools";
 import type { SourceSnapshot } from "@cairn/contract/tracked-work";
-import { historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
+import { REVIEW_HISTORY_REVISION, historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
 import type { HistoryKeyPrefix, HistoryRead, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 
 function decodeRow(table: string, columns: Table["columns"], row: Record<string, SQLOutputValue>): void {
@@ -165,7 +165,7 @@ export function readScorecardSnapshot(options: ReviewHistoryOptions, filters: Sc
   try {
     const { database: opened, verify } = openReadOnlyHistory(options);
     database = opened;
-    return readWithin(opened, () => queryScorecard(opened, filters, verify() === "5"));
+    return readWithin(opened, () => queryScorecard(opened, filters, verify() === REVIEW_HISTORY_REVISION));
   } catch (cause) {
     if (cause instanceof ReviewHistoryError || cause instanceof AmbiguousRepoError) throw cause;
     throw new ReviewHistoryError("unreadable", "Review history cannot be opened read-only", { cause });
@@ -245,7 +245,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
   try {
     const { database: opened, path, verify } = openReadOnlyHistory(options);
     database = opened;
-    const revisionFive = readWithin(opened, verify) === "5";
+    const revisionFive = readWithin(opened, verify) === REVIEW_HISTORY_REVISION;
     const readTransaction: ReviewHistory["readTransaction"] = (read) => readWithin(opened, read, revisionFive);
     const readRows: HistoryRead["readRows"] = (table, prefix) => readTransaction((history) => history.readRows(table, prefix));
     return {

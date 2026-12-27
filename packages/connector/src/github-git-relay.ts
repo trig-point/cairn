@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer, type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request, type RequestOptions } from "node:https";
 import { GITHUB_HOST } from "@cairn/contract/config";
+import { AGENT_CONFIG_REPOSITORY } from "@cairn/contract/config-values";
 import { githubOwnerSchema, type GitHubTokenResult } from "@cairn/contract/fleet";
 import { forwardFiltered } from "./github-lane-output.ts";
 import { closeServer } from "./local-socket.ts";
@@ -12,7 +13,6 @@ export const GIT_RELAY_CHALLENGE = GIT_RELAY_PATH + "scheduler-proof/";
 export const GIT_RELAY_AUTH_REFUSAL = "GitHub relay authorization refused. Use lane Git or remove the Cairn include.";
 const services = new Set(["git-upload-pack", "git-receive-pack"]);
 const REQUEST_TIMEOUT_MS = 120_000;
-const agentConfigRepository = "trig-point/agent-config";
 
 function windowsGitRelayAccess(key: Buffer): string {
   return createHmac("sha256", key).update("cairn-windows-git-relay").digest("hex");
@@ -26,7 +26,7 @@ export function gitRelayAccess(key: Buffer): GitRelayAccess {
 }
 
 export function scheduledGitTarget(target: string, reviewRuntimeRepository: string | undefined) {
-  if (target === "agent-config") return { repository: agentConfigRepository, branch: "master" };
+  if (target === "agent-config") return { repository: AGENT_CONFIG_REPOSITORY, branch: "master" };
   if (target === "review-runtime" && reviewRuntimeRepository !== undefined) {
     return { repository: reviewRuntimeRepository, branch: "main" };
   }
@@ -35,7 +35,7 @@ export function scheduledGitTarget(target: string, reviewRuntimeRepository: stri
 
 function schedulerRepositoryAllowed(repository: string, reviewRuntimeRepository: string | undefined): boolean {
   const name = repository.replace(/\.git$/iu, "").toLowerCase();
-  return name === agentConfigRepository || name === reviewRuntimeRepository;
+  return name === AGENT_CONFIG_REPOSITORY || name === reviewRuntimeRepository;
 }
 
 export function schedulerRelayProof(access: string, port: number, challenge: string): string {
