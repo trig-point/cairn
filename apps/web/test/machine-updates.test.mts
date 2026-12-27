@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clientMessageSchema, parseServerMessage, type ClientMessage, type MachineUpdateRun } from "@cairn/contract";
 import type { Page } from "playwright";
-import { updateLine, updateReason } from "../src/shared/fleet/machineUpdateText.ts";
+import { updateLine, updateReason } from "@cairn/contract";
 import { createMachineUpdateTransport } from "../src/features/transport/machine-updates.ts";
 import { isUpdateShown, updateOffer, type UpdatableMachine } from "../src/shared/fleet/machine-updates.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
