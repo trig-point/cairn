@@ -148,6 +148,22 @@
       "arguments": "launch",
       "reason": "windowsSupervisorPorts: hands out a PowerShell value; a parameter reaches runJobScriptInvocation"
     },
+    "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runBotRoundSweepCommand: a parameter reaches sweepResult"
+    },
+    "packages/cli/src/bot-round-sweep/gh-access.ts#sweepGh": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sweepGh: a parameter reaches readGitHubTokenKind"
+    },
     "packages/cli/src/bot-round-sweep/store.ts#routeCall": {
       "value": [
         ""
@@ -196,6 +212,14 @@
       "arguments": "launch",
       "reason": "requirePrivateFile: a parameter reaches readWindowsKeyDescriptor"
     },
+    "packages/cli/src/corpus-in-place.ts#putCorpusInPlace": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "putCorpusInPlace: a parameter reaches recordCorpus"
+    },
     "packages/cli/src/corpus-init.ts#createCorpusWriteOperations": {
       "value": [
         ""
@@ -219,6 +243,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runCorpusCommand: a parameter reaches createCorpusWriteOperations"
+    },
+    "packages/cli/src/corpus-init.ts#stagingFolder": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "stagingFolder: a parameter reaches securePrivateDirectory"
     },
     "packages/cli/src/corpus-pending.ts#readCorpusPending": {
       "value": [
@@ -275,6 +307,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runRestartCorpus: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/corpus-restore-command.ts#runCorpusRestoreCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
     "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
       "value": [
@@ -1485,6 +1525,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "scheduledGitFetch: a parameter reaches loadSpawnRelayKey"
+    },
+    "packages/connector/src/github-token-kind.ts#readGitHubTokenKind": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readGitHubTokenKind: a parameter reaches loadSpawnRelayKey"
     },
     "packages/connector/src/launch-models.ts#AgentCliPresenceProbe": {
       "value": [
@@ -2714,9 +2762,6 @@
     "packages/cli/src/agent-report-command.ts#reportFromStdin": {
       "reason": "reportFromStdin starts PowerShell inside and hands callers data only"
     },
-    "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
-      "reason": "runBotRoundSweepCommand starts PowerShell inside and hands callers data only"
-    },
     "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
       "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
     },
@@ -2869,6 +2914,7 @@
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
+    "packages/connector/src/index.ts#readGitHubTokenKind": "packages/connector/src/github-token-kind.ts#readGitHubTokenKind",
     "packages/connector/src/index.ts#readPosixProcessStartedAtMs": "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs",
     "packages/connector/src/index.ts#readWindowsProcessStartedAtMs": "packages/connector/src/windows-process-end.ts#readWindowsProcessStartedAtMs",
     "packages/connector/src/index.ts#requestLocalReviewHistory": "packages/connector/src/local-review-history.ts#requestLocalReviewHistory",
@@ -2978,16 +3024,20 @@
       "reason": "runCliEntry in module scope"
     },
     "packages/cli/src/bot-round-sweep/command.ts": {
-      "count": 1,
-      "reason": "routeCall in sweepResult"
+      "count": 3,
+      "reason": "routeCall in sweepResult; sweepGh in sweepResult; sweepResult in runBotRoundSweepCommand"
+    },
+    "packages/cli/src/bot-round-sweep/gh-access.ts": {
+      "count": 3,
+      "reason": "holder in sweepGh; readGitHubTokenKind in holder; readGitHubTokenKind in sweepGh"
     },
     "packages/cli/src/bot-round-sweep/store.ts": {
       "count": 2,
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 39,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 42,
+      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2996,6 +3046,10 @@
     "packages/cli/src/corpus-files.ts": {
       "count": 3,
       "reason": "moveWindowsCorpus in exclusiveCorpusMove; readWindowsKeyDescriptor in requirePrivateFile (2)"
+    },
+    "packages/cli/src/corpus-in-place.ts": {
+      "count": 10,
+      "reason": "exclusiveCorpusMove in move; move in swapIn (4); nativeDirectoryProtection in recordCorpus; recordCorpus in putCorpusInPlace (2); stagingFolder in putCorpusInPlace; swapIn in putCorpusInPlace"
     },
     "packages/cli/src/corpus-init.ts": {
       "count": 17,
@@ -3020,6 +3074,10 @@
     "packages/cli/src/corpus-restart-command.ts": {
       "count": 1,
       "reason": "readInstalledCorpus in runRestartCorpus"
+    },
+    "packages/cli/src/corpus-restore-command.ts": {
+      "count": 1,
+      "reason": "putCorpusInPlace in runCorpusRestoreCommand"
     },
     "packages/cli/src/gateway-role-files.ts": {
       "count": 2,
@@ -3436,6 +3494,10 @@
     "packages/connector/src/github-scheduled-fetch.ts": {
       "count": 1,
       "reason": "loadSpawnRelayKey in scheduledGitFetch"
+    },
+    "packages/connector/src/github-token-kind.ts": {
+      "count": 1,
+      "reason": "loadSpawnRelayKey in readGitHubTokenKind"
     },
     "packages/connector/src/launch-models.ts": {
       "count": 12,
