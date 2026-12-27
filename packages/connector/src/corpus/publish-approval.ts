@@ -95,6 +95,7 @@ async function writeWindowsAudit(binding: ApprovalBinding, path: string, content
     });
     return { written: true };
   } catch (error) {
+    console.error("[cairn-connector] corpus approval audit write failed:", error);
     return { written: false, installed: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" };
   }
 }
@@ -297,6 +298,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         });
       return state(binding, approvalRequired);
     } catch (error) {
+      console.error("[cairn-connector] corpus approval save failed:", error);
       return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "unknown" : "refused" };
     }
   }

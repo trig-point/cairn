@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -11,11 +10,12 @@ import {
   bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
 } from "@cairn/corpus-core";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
-import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, quote, runScript, securePrivateDirectory } from "@cairn/host-service";
 import { withSharedPowerShell } from "@cairn/host-service/windows-powershell";
 import { CanonicalCorpusApproval } from "../src/corpus/publish-approval.ts";
 import { windowsPublishPrivacy } from "../src/corpus/windows-publish-privacy.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurablyExclusive } from "../src/durable-write.ts";
+import { makePrivateFixtureDirectory, profileScratchParent } from "./support/native-private-fixture.mts";
 
 const unsupported = process.platform === "win32";
 const caller = { accessIdentity: "operator@cairn.invalid" };
@@ -157,10 +157,16 @@ void test("a port that cannot prove privacy blocks approval off and leaves appro
 const windowsOnly = process.platform !== "win32";
 // No clock in a test: the rights check gets a signal that never fires.
 const unhurried = () => windowsPublishPrivacy(() => new AbortController().signal);
-const everyoneCanChange = (path: string) => { execFileSync("icacls", [path, "/grant", "*S-1-1-0:(M)"]); };
+async function everyoneCanChange(path: string) {
+  const outcome = await runScript(undefined, "grant-everyone", `& icacls.exe ${quote(path)} /grant '*S-1-1-0:(M)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'icacls could not add the grant' }
+Emit @{ status = 'ok' }`);
+  assert.ok(!("failure" in outcome), `grant on ${path}: ${JSON.stringify(outcome)}`);
+}
 
 async function windowsFixture(context: TestContext) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-windows-")));
+  // Folders under Temp can be changed by other accounts, so these live in the profile.
+  const directory = await makePrivateFixtureDirectory("cairn-approval-windows-", profileScratchParent());
   context.after(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "corpus");
   const above = join(directory, "above");
@@ -231,7 +237,7 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
   await suite.test("a Windows policy file another account can change means approval required", async (context) => {
     const { path, store, stored } = await windowsFixture(context);
     await store(false);
-    everyoneCanChange(path);
+    await everyoneCanChange(path);
     await assertUnproven(stored(), `The policy file is not private: ${path}`);
     await store(true);
     assert.equal((await stored()).kind, "valid", "rights are not asked about while approval is on");
@@ -239,7 +245,7 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
 
   await suite.test("a Windows folder above that another account can change means approval required", async (context) => {
     const { above, service, request, path, store, stored } = await windowsFixture(context);
-    everyoneCanChange(above);
+    await everyoneCanChange(above);
     assert.deepEqual(await service.save(request, admitted, admitted), { outcome: "refused" }, `save below ${above}`);
     await assert.rejects(readFile(path), { code: "ENOENT" });
     await store(false);
@@ -312,7 +318,8 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
         } });
       };
       const results = await Promise.all([together(), together()]
-        .map((service) => service.save({ ...request, saveId: randomUUID(), approvalRequired }, admitted, admitted)));
+        // A save that stops before its commit releases the other, so the case fails instead of hanging.
+      .map((service) => service.save({ ...request, saveId: randomUUID(), approvalRequired }, admitted, admitted).finally(release)));
       assert.deepEqual(results.map((result) => result.outcome).sort(), ["refused", "state"], `two saves of ${approvalRequired}`);
       assert.deepEqual(await healthy.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired });
     }

@@ -22,8 +22,8 @@ export function windowsPublishPrivacy(limit = () => AbortSignal.timeout(RIGHTS_C
       }
     },
 
-    async assertFile(path, info) {
-      if (info.nlink !== 1n) throw new Error(`The policy file has an unexpected hard link: ${path}`);
+    assertFile(path, info) {
+      return info.nlink === 1n ? Promise.resolve() : Promise.reject(new Error(`The policy file has an unexpected hard link: ${path}`));
     },
 
     async assertApprovalOff(directory, file) {
