@@ -96,6 +96,7 @@ export { createProfileStoragePrivacy, type ProfileStoragePrivacyCheck } from "./
 export { createDockerBackendSelector } from "./docker-backend.ts";
 export type { DockerBackendSelection, DockerProbeResult } from "./docker-backend.ts";
 export { assertRunLockHeld, describeLockRefusal, protectInstallLock, readRunLockHolder, tryTakeRunLock, type LockAttempt, type LockRefusal, type RunLock } from "./run-lock.ts";
+export { readReportedMachines, SERVER_LOCK_COMMAND, type ReportedMachines } from "./reported-machines.ts";
 export { removeMachineConfigRow } from "./revoke-config.ts";
 export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
 export { windowsAtomicAsset, type WindowsAtomicAsset } from "./windows-atomic-asset.ts";
@@ -115,6 +116,6 @@ export { withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity,
 
 export { ProfileConfirmations } from "./profile-confirmation.ts";
 
-export { readTaskXml, windowsUserData } from "./windows-powershell.ts";
+export { putTaskXml, readTaskXml, windowsUserData } from "./windows-powershell.ts";
 export { readConsoleMode, CONSOLE_MODE_LIMIT_MS } from "./windows-console-mode.ts";
 export { deliverChildInput } from "./child-input.ts";

@@ -25,7 +25,7 @@ export interface StatusView {
 }
 
 const countWord = (count: number, singular: string, plural: string) => `${count} ${count === 1 ? singular : plural}`;
-const needYouText = (count: number) => (count > 0 ? countWord(count, "needs you", "need you") : null);
+export const needYouText = (count: number) => (count > 0 ? countWord(count, "needs you", "need you") : null);
 
 /** The wording for a stale project, or nothing for a fresh or unconfigured one. */
 const staleText = ({ status, anchorAt }: RailEntry["staleness"]) => (status === "stale" ? { stale: `· no progress since ${formatEasternDate(anchorAt)}` } : {});
@@ -89,13 +89,15 @@ export function orchestratorText({ namedOrchestrator: named, orchestrator }: Pic
   return orchestrator === null ? "No orchestrator" : `${orchestrator.name}${named === undefined ? " (from lanes)" : ""} · ${orchestrator.node}`;
 }
 
-const actorText = (actor: PageActor | undefined): string =>
-  actor === undefined ? "not recorded" : actor.kind === "director" ? actor.name ?? "director" : actor.kind;
+const actorText = (actor: PageActor): string => actor.kind === "director" ? actor.name ?? "director" : actor.kind;
 
-/** Who added the project and who last set its orchestrator. A project with a recorded adder has a setter once somebody sets a name. */
-export function recordText({ addedBy, orchestratorSetBy }: Pick<ProjectDetail, "addedBy" | "orchestratorSetBy">): string {
-  const added = `Added by: ${actorText(addedBy)}`;
-  return addedBy !== undefined && orchestratorSetBy === undefined ? added : `${added} · Orchestrator set by: ${actorText(orchestratorSetBy)}`;
+/** Who added the project and who last set its orchestrator. A part that was never recorded is left out. */
+export function recordText({ addedBy, orchestratorSetBy }: Pick<ProjectDetail, "addedBy" | "orchestratorSetBy">): string | undefined {
+  const parts = [
+    ...(addedBy === undefined ? [] : [`Added by: ${actorText(addedBy)}`]),
+    ...(orchestratorSetBy === undefined ? [] : [`Orchestrator set by: ${actorText(orchestratorSetBy)}`]),
+  ];
+  return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
 /** The Linear workspace in a project's URL, or null if the project has not been read yet. */

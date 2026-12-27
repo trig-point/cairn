@@ -26,7 +26,7 @@ import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, UplinkActionName } from "@cairn/contract/fleet";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
-import type { MachineUpdate } from "../update-command.ts";
+import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
 import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
   NOT_READ,
@@ -101,8 +101,11 @@ export type FeedConsumerOptions = Readonly<{
   fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
   /** Absent leaves harness off the status. */
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
+  /** As `harnessFor`, without noting the field as sent to the page. */
+  harnessReadFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
+  updateBlockedFor?: (nodeId: string) => UpdateBlock | undefined;
   hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
   onAvailabilityChange?: (nodeId: string) => void;
@@ -1127,6 +1130,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   public getFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
     return Array.from(this.machines.values(), (machine) => this.statusMessage(machine));
+  }
+
+  /** The statuses for a reader that is not the page. */
+  public readFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
+    return Array.from(this.machines.values(), (machine) => this.statusMessage(machine, this.options.harnessReadFor ?? (() => undefined)));
   }
 
   public latestFeedObservation(nodeId: string): number | undefined {
@@ -2284,11 +2292,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "hostUpdate"> {
+  private fleetStatusFields(machine: MachineState, harnessFor = this.options.harnessFor): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
-    const harness = this.options.harnessFor?.(machine.source.nodeId);
+    const harness = harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
+    const blocked = update === undefined ? undefined : this.options.updateBlockedFor?.(machine.source.nodeId);
     const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
@@ -2298,7 +2307,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(fleetDefaultsSource === undefined ? {} : { fleetDefaultsSource: { ...fleetDefaultsSource } }),
       ...(harness === undefined ? {} : { harness }),
       ...(slashCommands === undefined ? {} : { slashCommands }),
-      ...(update === undefined ? {} : { updateCommand: update.command }),
+      ...(update === undefined ? {} : { updateCommand: update.command, updateBuild: update.build }),
+      ...(blocked === undefined ? {} : { updateBlocked: blocked }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
     };
   }
@@ -2328,12 +2338,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return reading === undefined ? {} : { corpusHelper: reading };
   }
 
-  private statusMessage(machine: MachineState): AttributedAgentFeedStatusMessage {
+  private statusMessage(machine: MachineState, harnessFor = this.options.harnessFor): AttributedAgentFeedStatusMessage {
     const launchModels = this.options.launchModelsFor?.(machine.source.nodeId);
     const agentCliPresence = this.options.agentCliPresenceFor?.(machine.source.nodeId);
     const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
     const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
-    const fleetFields = this.fleetStatusFields(machine);
+    const fleetFields = this.fleetStatusFields(machine, harnessFor);
     const message: ContractAgentFeedStatusMessage = machine.available
       ? {
           type: "agent.feed.status",

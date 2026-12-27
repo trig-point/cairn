@@ -259,7 +259,10 @@ connector reads that file before every spawn. On a member's first install, spawn
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
 keeps refusing spawns until a rerun writes the route. After that, a member changes the file by
 itself in one case: the host announces that the gateways have moved to another machine. The member
-then switches to that machine without a rerun.
+then switches to that machine without a rerun. If it can't, it keeps its old gateway, and the host's page shows an operator
+ask, `<machine> didn't follow the gateways to <gateway machine>`, with the reason. A missing certificate shows up only after
+10 minutes. The ask clears once the member has switched, or once the host announces what the member already uses. The old and
+the new gateway machine change only with their own install, so a move raises no ask for them.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
@@ -542,6 +545,42 @@ If the host refuses a browser join, the default path prints
 Corpus ready: <corpus folder>
 ```
 
+## Corpus restore output
+
+`cairn corpus restore <folder>` makes a [backed-up corpus folder](backup.md#restore) this host's
+corpus. It prints:
+
+```text
+Corpus ready: <corpus folder> (<number> files)
+Next: cairn setup
+```
+
+If it can't, it says why and exits 1:
+
+| Message | What to do |
+| --- | --- |
+| `<folder> is not a corpus: it has no _global folder.` | Name the corpus folder itself, not the folder around it. |
+| `<folder> holds no documents.` | Name another backup. This one holds only the files Cairn makes. |
+| `<folder> is a member's read-only copy, not a backup of the corpus.` | Name a backup of the host's corpus folder. |
+| `<folder> can't be opened.` or `<folder> is not a folder.` | Check the path, and that the drive is connected. |
+| `<corpus folder> already holds documents, such as <file>. Nothing was changed.` | Move that folder somewhere else, then run the command again. |
+| `<corpus folder> is a member's read-only copy. Move it away first.` | This machine was a member. Move that folder somewhere else, then run the command again. |
+| `<corpus folder> can't hold the corpus: it is a file or a link.` | Move it somewhere else, then run the command again. |
+| `<folder> and <corpus folder> lie inside each other. Move the backup somewhere else first.` | Copy the backup to a folder that isn't inside the corpus folder. |
+| `<corpus config> names another corpus folder: <folder>.` | The Cairn config and the corpus config disagree. Correct the wrong one. |
+| `An older install left <file>. Move it away first.` or `<file> can't be read. Move it away first.` | Move the named file somewhere else, then run the command again. |
+| `<file> is a link, and a corpus can't hold one.` | Copy the backup, replace the link in the copy with the file it names, then restore the copy. |
+| `<file> didn't arrive whole in the copy. Nothing was changed.` | This disk may not accept the file's name. Rename the file in a copy of the backup, then restore the copy. |
+| `<file> changed in <folder> during the copy. Nothing was changed.` | Stop the program that writes to the backup, then run the command again. |
+| `Something has <folder> open. Close your agents and run it again.` | On Windows, also close editors and windows that show the folder. |
+| `The old corpus folder is now <folder>` | The empty corpus stays there for now. Run the command again. |
+| `Another Cairn setup or install is running.` | Wait for it to end, then run the command again. |
+| `This machine is a member. Run this on the host.` | Run it on the host. |
+| `The corpus is in <corpus folder>, but not finished.` | Run the command that the message names. |
+
+A line that starts with `Left <folder>:` names a folder from an earlier try that Cairn didn't delete, and why. It takes up
+disk space. Delete it yourself once you are sure you don't need its files.
+
 ## Knowledge read count
 
 Agents read the knowledge log before they explain something to you. The corpus host records
@@ -625,6 +664,37 @@ store's version (the asks database has no version and shows `version 0`). If
 stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
 The backup holds no pictures, and restoring an older backup permanently removes pictures from later answers.
 Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
+
+On a host, `cairn host-state save <new absolute folder>` saves everything an update can change, and
+`cairn host-state restore <that folder>` undoes the update, release and tasks included. Run both while Cairn's tasks
+are stopped. The folder holds keys: delete it when you no longer need it.
+
+What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
+pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
+restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
+lane starts or the machine list changed after the save. What Cairn itself writes there does not count, and neither
+does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
+
+The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
+tasks off, puts everything back and registers the tasks as they were at the save. It starts none of them, and a task that
+was off at the save stays off. Its last line names what is not started and prints the command that starts Cairn.
+
+If it stops halfway, also through a restart of Windows, Cairn stays off: run the same restore again. It goes on where it
+stopped. If it stopped after the tasks were registered, they can start Cairn when you sign in. All your data is back by
+then, but the `cairn` commands may still be the newer ones, so run the restore again here too.
+
+If somebody changed a file or installed a release after it stopped, the next run changes nothing, names what changed
+and prints the way on: the same command with `--replace-changed`. That puts the saved files back and keeps each
+changed file beside them as `<file>.changed-1`. A credential that was deleted in between comes back too, and the
+restore names it: remove it again if that machine must not connect. If a newer release was installed after all files
+were back, that release counts, and the restore only asks you to delete its plan.
+
+If the saved folder itself was damaged after such a stop, Cairn stays off, but nothing is lost: the saved folder and the
+host's own files are both there. Delete neither, and open an issue in Cairn's GitHub repository with the lines that the
+restore printed. Never attach files from those folders.
+
+A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
+the new release. `--replace-changed` does not help there: it only goes on with a restore that stopped.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside

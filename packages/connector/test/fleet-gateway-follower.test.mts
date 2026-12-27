@@ -409,6 +409,22 @@ void test("a member follows only a higher number for the gateways' machine", asy
   });
 });
 
+void test("a machine that knows no number says so, and one that can't read its record says nothing", () => scratch(async (directory) => {
+  const recordPath = fleetModeRecordPath(directory);
+  const follower = follow(directory, clientRoute(join(directory, "ca.pem")), { nodeId: "member" });
+  const said = () => [follower.roles(false), follower.roles(true)];
+  assert.deepEqual(said(), [[], []], "no record");
+  for (const record of [gatewayRecord("gateway-a"), { mode: "own-logins" }, { mode: "pending" }]) {
+    await writeRecord(recordPath, record);
+    assert.deepEqual(said(), [[], []], record.mode);
+  }
+  await writeRecord(recordPath, { ...gatewayRecord("gateway-a"), recorded: [{}] });
+  assert.deepEqual(said(), [undefined, undefined], "damaged");
+  await rm(recordPath);
+  await mkdir(recordPath);
+  assert.deepEqual(said(), [undefined, undefined], "unreadable");
+}));
+
 void test("a member that waits for the new certificate follows as soon as the host has it", () => scratch(async (directory) => {
   const caPath = join(directory, "fleet-claude-ca.pem");
   writeGatewayCaFile(caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });

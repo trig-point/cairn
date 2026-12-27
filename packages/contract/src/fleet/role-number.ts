@@ -38,9 +38,9 @@ const roleReportsSchema = z.array(z.object({
     machine: machineSchema,
     reason: z.enum(["older", "same-number", "no-certificate", "relay-address", "not-saved"]),
   }).optional(),
-})).min(1).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
+})).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
 
-/** What a machine knows about who holds each role; its answer to the host's announcement. */
+/** What a machine knows about who holds each role; its answer to the host's announcement. None: it knows no number. */
 export type RoleReport = Readonly<z.infer<typeof roleReportsSchema>[number]>;
 
 export function roleReportsOf(value: unknown): readonly RoleReport[] | undefined {

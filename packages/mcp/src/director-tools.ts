@@ -5,7 +5,7 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -20,7 +20,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -48,6 +48,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
 	"asks-unavailable": "The host could not read its asks.",
+	"machines-unavailable": "The host could not read its machines.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
 	"command-unconfirmed": "Not confirmed; do not send it again.",
 	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
@@ -105,6 +106,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
+		case "machines": return line(JSON.stringify(result.machines));
 		case "error": return failure(result.code);
 	}
 }
@@ -151,9 +153,17 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = operation.action === "board-setting" || operation.action === "directed-crews" ? "no-answer" : "unconfirmed";
-	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), reply => answer(reply, lost), lost, change, options);
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const answerWith = operation.action === "machines" ? machinesAnswer : (reply: ServerMessage) => answer(reply, lost);
+	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answerWith, lost, change, options);
 };
+
+// "unavailable" is worded for Tracked work, which this read does not touch.
+function machinesAnswer(reply: ServerMessage) {
+	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
+	const {result} = reply;
+	return result.kind === "error" && result.code === "unavailable" ? failure("machines-unavailable") : answer(reply, "no-answer");
+}
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
 
@@ -166,7 +176,7 @@ function startupAsksAnswer(reply: ServerMessage) {
 	const {result} = reply;
 	// "unavailable" is worded for Tracked work, which this read does not touch.
 	if (result.kind === "error") return result.code === "unavailable" ? failure("asks-unavailable") : failure(result.code);
-	return line(result.asks.length === 0 ? "No start-up ask is open." : JSON.stringify(result.asks));
+	return line(result.asks.length === 0 ? "No start-up, stopped-host or gateway ask is open." : JSON.stringify(result.asks));
 }
 
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
@@ -247,6 +257,26 @@ async function setRole(options: SessionToolOptions, {agent, action, machine}: Re
 	return "content" in target ? target : await askAsSession(
 		paneId => ({type: "director.role.request", requestId: randomUUID(), paneId, operation: {action, ...target}}),
 		reply => roleAnswer(reply, action), "unconfirmed", {undoable: false}, options);
+}
+
+function crewAnswer(reply: ServerMessage, action: "add" | "remove") {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+	}
+	if (reply.type !== "director.crew.result") return failure("invalid-reply");
+	if (reply.outcome === "refused") return {...line(`refused: ${reply.reason ?? "no reason given"}`), isError: true as const};
+	// The host gives a reason with "done" only when nothing changed.
+	return line(reply.reason ?? (action === "add" ? "Crew added." : "Crew taken off."));
+}
+
+async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnType<typeof directorCrewToolInputSchema.parse>) {
+	// The shared server of a Mac host cannot prove which session asks.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		return {...line(`[pane-proof-needed] Run \`cairn director crew ${action} ${crew}\` instead.`), isError: true as const};
+	}
+	return askAsSession(paneId => ({type: "director.crew.request", requestId: randomUUID(), paneId, operation: {action, crew}}),
+		reply => crewAnswer(reply, action), "unconfirmed", {undoable: false}, options);
 }
 
 function usageAnswer(reply: ServerMessage) {
@@ -507,7 +537,7 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
-	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project or initiative to the Tracked work board",
@@ -543,7 +573,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Read the directed crews",
 		description: `Returns as JSON the names of the crews the director directs. ${FOR_WHOM} ` +
-			"Only the operator changes the list, on the Operator asks page.",
+			"The operator changes the list on the Operator asks page; the director adds or takes off its own crews with director_crew_set.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
 	registrar.registerTool("paid_agents_read", {
@@ -553,6 +583,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"An agent on a machine that is not connected is left out.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
+	registrar.registerTool("machines_read", {
+		roles: ROLES,
+		title: "Read the fleet's machines",
+		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, and update, how the machine's last update from the web app and its offer stand. ${FOR_WHOM} ` +
+			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
+			"nodeId is given where two machines share a name.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",
@@ -602,8 +640,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
 		roles: ROLES,
-		title: "Read the open start-up asks",
-		description: `Returns as JSON the open asks for agents stuck at a start-up screen, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
+		title: "Read the open start-up, stopped-host and gateway asks",
+		description: `Returns as JSON the open asks for agents stuck at a start-up screen, for a machine that stopped as host because another one is, and for a machine that did not follow a move of the gateways, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
 			OPERATORS,
 		annotations: {readOnlyHint: true},
 	}, () => readStartupAsks(options));
@@ -651,6 +689,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));
+	registrar.registerTool("director_crew_set", {
+		roles: ROLES,
+		title: "Add a crew to the ones you direct, or take it off",
+		description: `Adds or removes a directed crew, the same as cairn director crew. ${FOR_WHOM} ` +
+			"crew is the orchestrator's exact name. Add needs an orchestrator you started, in a repository on the operator's list. " +
+			"Being on the list lets you send commands to the crew and the agents under it, and get copies of the operator's answers to it " +
+			"and ticket notices about its projects. You can take off only a crew that the director added.",
+		inputSchema: directorCrewToolInputSchema,
+	}, input => changeCrew(options, input));
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",

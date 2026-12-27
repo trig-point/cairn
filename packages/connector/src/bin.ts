@@ -4,6 +4,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind } from "@cairn/contract";
 import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
+import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
@@ -22,6 +23,7 @@ import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
+import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
@@ -127,6 +129,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { updateNeedsPassword } from "./system-service.ts";
 import {
   clearDispatchRosterParent,
   forgetDispatchRosterAgent,
@@ -212,11 +215,14 @@ export function providerAccountOptions(
  * Endpoint work is offered only by a gateway machine with the Gemini balancer. Key work takes the Gemini store from the
  * gateway and the Claude one from the accounts it was built with, so both share one lock on TeamClaude's file.
  */
-function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
+export function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts },
+  environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
   const google = modelGateway?.googleAccounts;
   const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google };
   return {
+    // This machine's own record refuses a change that arrives after the host stopped sending them.
+    gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
@@ -655,6 +661,7 @@ export async function buildConnector(
       (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
+    updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,
     stopReviewGateway,
@@ -865,7 +872,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic), environment, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {
@@ -1244,6 +1251,12 @@ async function runConnector(
       await reviewGateway?.start(localStarting.signal);
       if (stopAnnounced) return;
       connector.start();
+      const { uplinkHostname } = config.tunnel;
+      // Only a host's config names its own public address.
+      if (uplinkHostname !== undefined) {
+        void reportHostFaults({ environment: process.env, nodeId: credential.nodeId, send: roleFaultSender(`wss://${uplinkHostname}`, credential),
+          signal: localStarting.signal, log: writeDiagnostic });
+      }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
@@ -1260,6 +1273,7 @@ async function runConnector(
     writeLine(process.stdout, "dialling the sidecar");
     await stopped;
   } finally {
+    localStarting.abort();
     await shutdown.run();
     stopPipe?.close();
     process.off("SIGINT", interrupt);

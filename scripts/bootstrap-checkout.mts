@@ -150,6 +150,9 @@ function digest(path: string): string { return createHash("sha256").update(readF
 function quoteShell(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 function quotePowerShell(value: string): string { return `'${value.replaceAll("'", "''")}'`; }
 
+// A GNU tar earlier on PATH reads "C:" in the archive's path as a host name.
+const TAR = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+
 // The bare name would run whichever powershell.exe comes first on PATH; without a system directory the step is unverified.
 function powerShell(): string {
   try { return systemPowerShell(); }
@@ -219,10 +222,10 @@ export async function selectCheckout(runtime: CheckoutRuntime, options: Bootstra
     await checkoutStage(runtime, "checksum", "Checking the download.", () => { verifyChecksum(archive, name); });
     const unpacked = join(stage, `cairn-${head}`);
     await checkoutStage(runtime, "unpack", "Unpacking.", async () => {
-      const unpack = await runtime.run("tar", ["-xzf", archive, "-C", stage], false, 300_000);
+      const unpack = await runtime.run(TAR, ["-xzf", archive, "-C", stage], false, 300_000);
       if (unpack.code !== 0) throw new Error("Cannot unpack the Cairn archive.");
     });
-    await checkoutStage(runtime, "build verification", "Checking the build.", async () => {
+    await checkoutStage(runtime, "build verification", "Checking the build. This takes about a minute.", async () => {
       if (readFileSync(join(unpacked, SOURCE_REVISION_INPUT_FILE_NAME), "utf8").trim() !== head) throw new Error("Cairn archive commit does not match.");
       await verifyBuild(runtime, unpacked, head);
     });
