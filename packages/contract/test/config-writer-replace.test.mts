@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -117,5 +117,33 @@ void test("a failed removal of the temporary file never replaces the rename's ow
     });
     assert.equal(waits.length, 6);
     assert.equal(await readFile(target, "utf8"), "old\n");
+  });
+});
+
+void test("only a write that asks for it flushes the folder, after the move, and a failed flush is unconfirmed with the new file in place", async () => {
+  await withDirectory(async (directory) => {
+    const target = join(directory, "record.json");
+    const seen: string[] = [];
+    const operations = { ...nodeConfigWriteOperations, async flushFolder(folder: string) { seen.push(`${folder}: ${await readFile(target, "utf8")}`); } };
+    await writeConfigFileAtomically(target, "first", { replaceExisting: false, flushFolder: true }, operations);
+    await writeConfigFileAtomically(target, "second", { replaceExisting: true, flushFolder: true }, operations);
+    assert.deepEqual(seen, [`${directory}: first`, `${directory}: second`]);
+    const failing = (code: string) => ({ ...nodeConfigWriteOperations, flushFolder: () => Promise.reject(refusal(code)) });
+    await writeConfigFileAtomically(target, "third", { replaceExisting: true }, failing("EIO"));
+    for (const code of ["EACCES", "EPERM", "EINVAL", "ENOTSUP"]) await writeConfigFileAtomically(target, code, { replaceExisting: true, flushFolder: true }, failing(code));
+    await assert.rejects(writeConfigFileAtomically(target, "fourth", { replaceExisting: true, flushFolder: true }, failing("EIO")), { outcome: "unconfirmed" });
+    assert.equal(await readFile(target, "utf8"), "fourth");
+    assert.deepEqual(await readdir(directory), ["record.json"]);
+  });
+});
+
+void test("the real flush syncs the folder, and a folder that is not there makes it fail", { skip: process.platform === "win32" && "Node can't flush a folder on Windows" }, async (context) => {
+  await withDirectory(async (directory) => {
+    const handle = await open(directory, "r");
+    const sync = context.mock.method(Object.getPrototypeOf(handle) as typeof handle, "sync");
+    await handle.close();
+    await nodeConfigWriteOperations.flushFolder!(directory);
+    assert.equal(sync.mock.callCount(), 1);
+    await assert.rejects(nodeConfigWriteOperations.flushFolder!(join(directory, "missing")), { code: "ENOENT" });
   });
 });

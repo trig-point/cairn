@@ -219,6 +219,9 @@ export const revision5Schema = defineTables({
   },
 });
 
+/** The revisions this build changes by itself when it opens the history. An update from one of them saves the history first. */
+export const REVIEW_HISTORY_CHANGED_FROM: readonly string[] = [];
+
 /** The newest revision this build reads and writes; revision 2 is still read. */
 export const REVIEW_HISTORY_REVISION = "5";
 
