@@ -692,3 +692,36 @@ void test("a pull request link in an ask shows the same hover", () => {
     await box.filter({ hasText: TITLE }).filter({ hasText: "Approved" }).filter({ hasText: "3 passed" }).waitFor();
   });
 });
+
+void test("an answer held back for text in the input line shows the rows and the agent beside Retry delivery, on a phone", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, status: "answered", answer: "Wait for CI", delivery: "not-delivered",
+    deliveryReason: "Input line has text", deliveryAgent: "claude-poster", deliveryPane: "w1:p1", deliveryInputLine: { rows: ["half a draft"] } }] }, async page => {
+    const notice = page.locator("[data-input-line]");
+    await notice.getByText("Input line has text · claude-poster", { exact: true }).waitFor();
+    assert.equal(await notice.locator("pre").textContent(), "half a draft");
+    await page.getByRole("button", { name: "Retry delivery" }).waitFor();
+    // No agent in this fleet offers Clear line, so there is no button that cannot work.
+    assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
+    await page.getByText("Wait for CI").waitFor();
+  }, { width: 390, height: 844 }));
+
+for (const [holds, offered] of [["the same conversation", true], ["another conversation", false]] as const) {
+  void test(`an old ask's rows offer Clear line while the pane holds ${holds}`, () => {
+    const snapshot = storyFleet((rows) => rows.map((row, index) => index === 0
+      ? { ...row, machine: "mac", paneId: "w1:p1", sessionId: offered ? "session-poster" : "session-after-clear", occurrenceId: "occurrence-poster" } : row));
+    return withPage({ route: "/operator-asks/ask_HOVER", snapshot, clearLineFinds: ["typed since"], askDetails: [{ ...storedAsk, status: "answered",
+      answer: "Wait for CI", delivery: "not-delivered", deliveryReason: "Input line has text", deliveryPane: "w1:p1",
+      deliveryInputLine: { rows: ["[Pasted text #1 +3 lines]"], sessionId: "session-poster", occurrenceId: "occurrence-poster" } }] }, async page => {
+      const notice = page.locator("[data-input-line]");
+      await notice.locator("pre").waitFor();
+      await page.getByRole("button", { name: "Retry delivery" }).waitFor();
+      if (!offered) {
+        assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
+        return;
+      }
+      await page.getByRole("button", { name: "Clear line" }).click();
+      await notice.getByText("typed since", { exact: true }).waitFor();
+      assert.equal(await page.locator("body").getAttribute("data-cleared"), "[Pasted text #1 +3 lines]");
+    });
+  });
+}

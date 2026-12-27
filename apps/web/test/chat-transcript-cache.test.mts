@@ -9,6 +9,7 @@ import {
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
 } from "../src/features/chat/controller.ts";
+import { COMPACT_LIMIT_MS, COMPACT_QUIET_WAIT_MS, startCompact, type CompactReply } from "../src/features/agent/compactRun.ts";
 import { chatSentPrompts } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
 import {
@@ -511,4 +512,175 @@ void test("a socket flap that withdraws every transcript capability keeps the ca
   const refresh = pending(harness, LANE);
   assert.deepEqual({ direction: refresh.request.direction, cursor: refresh.request.cursor }, { direction: "after", cursor: "lane-after-1" });
   reopened.release();
+});
+
+function compaction(position: number): TranscriptItem {
+  const { itemId, recordedAt } = message(position);
+  return { kind: "divider", reason: "compaction", itemId, revision: 0, recordedAt };
+}
+
+/** A Compact of the lane, over the real cache; the record already holds one older compaction. */
+function compactLane(reply: CompactReply = { outcome: "delivered" }, harness = createHarness()) {
+  const notices: [string, boolean][] = [];
+  const agent = { idle: true, maySend: true, asking: false };
+  let sends = 0;
+  const cancel = startCompact({
+    follow: () => harness.cache.follow(LANE),
+    now: harness.clock.now,
+    send: () => { sends += 1; return Promise.resolve(reply); },
+    maySend: () => agent.maySend,
+    idle: () => agent.idle,
+    asking: () => agent.asking,
+    onNotice: (notice, running) => notices.push([notice, running]),
+  });
+  /** Waits for the next read and answers it. */
+  const answer = async (items: readonly TranscriptItem[]): Promise<void> => {
+    harness.clock.advance(SETTING_MS);
+    pending(harness, LANE).settle(page(items, "tail"));
+    await Promise.resolve();
+  };
+  const open = async (): Promise<void> => {
+    answerOpening(harness, LANE, [compaction(1)], "tail");
+    await Promise.resolve();
+  };
+  return { ...harness, agent, answer, open, cancel, sends: () => sends, last: () => notices.at(-1), reads: () => readsFor(harness, LANE).length };
+}
+
+/** Lets time pass, answering nothing more, and counts the reads that were sent. */
+function readsAfter(run: ReturnType<typeof compactLane>): number {
+  const before = run.reads();
+  run.clock.advance(SETTING_MS * 10);
+  return run.reads() - before;
+}
+
+void test("Compact says Compacted only for a compaction later than the send, then stops reading", async () => {
+  const run = compactLane();
+  await run.open();
+  assert.equal(run.sends(), 1);
+  // An earlier compaction the thread has not held yet is still not this send's.
+  await run.answer([compaction(0)]);
+  assert.ok(run.cache.hold(LANE).controller.getState().items.some((item) => item.itemId === compaction(0).itemId));
+  assert.deepEqual(run.last(), ["Compacting", true]);
+  await run.answer([compaction(1), compaction(2)]);
+  assert.deepEqual(run.last(), ["Compacted", false]);
+  assert.equal(readsAfter(run), 0);
+});
+
+void test("Compact ends Not compacted once the agent stays idle with no new compaction", async () => {
+  const run = compactLane();
+  await run.open();
+  run.agent.idle = false;
+  for (let read = 0; read <= COMPACT_QUIET_WAIT_MS / SETTING_MS; read += 1) await run.answer([]);
+  assert.deepEqual(run.last(), ["Compacting", true]);
+  run.agent.idle = true;
+  for (let read = 0; read <= COMPACT_QUIET_WAIT_MS / SETTING_MS; read += 1) await run.answer([]);
+  assert.deepEqual(run.last(), ["Not compacted", false]);
+  assert.equal(readsAfter(run), 0);
+});
+
+void test("Compact names every other end and stops reading", async () => {
+  const ends: [CompactReply, string][] = [
+    [{ outcome: "menu-open", reason: "a menu opened" }, "Compact opened a menu"],
+    [{ outcome: "refused", reason: "the composer reads draft" }, "Compact refused: the composer reads draft"],
+    [{ outcome: "unknown", reason: "no answer" }, "Compact delivery unknown"],
+  ];
+  for (const [reply, notice] of ends) {
+    const run = compactLane(reply);
+    await run.open();
+    assert.deepEqual(run.last(), [notice, false]);
+    assert.equal(readsAfter(run), 0, notice);
+  }
+  const busy = compactLane();
+  busy.agent.maySend = false;
+  await busy.open();
+  assert.deepEqual([busy.sends(), busy.last()], [0, ["Compact not sent", false]]);
+  const unread = compactLane();
+  await unread.open();
+  for (let read = 0; unread.last()?.[1] !== false && read < 20; read += 1) {
+    unread.clock.advance(SETTING_MS);
+    pending(unread, LANE).settle({ kind: "no-answer", reason: "no answer" });
+  }
+  assert.deepEqual(unread.last(), ["Compaction not confirmed", false]);
+});
+
+void test("Compact and an open chat share one reader, and the chat keeps reading after either way out", async () => {
+  const run = compactLane();
+  const chat = run.cache.hold(LANE);
+  chat.controller.setActive(true);
+  await run.open();
+  run.clock.advance(SETTING_MS);
+  assert.equal(run.reads(), 3, "one poll for both");
+  pending(run, LANE).settle(page([compaction(2)], "tail"));
+  assert.deepEqual(run.last(), ["Compacted", false]);
+  assert.ok(chat.controller.getState().items.some((item) => item.itemId === compaction(2).itemId));
+  run.clock.advance(SETTING_MS);
+  assert.equal(run.reads(), 4);
+
+  const left = compactLane();
+  await left.open();
+  left.cancel();
+  assert.equal(readsAfter(left), 0);
+});
+
+void test("Compact sends only once the reader has caught up, so an earlier compaction never counts", async () => {
+  const harness = createHarness();
+  const chat = harness.cache.hold(LANE);
+  chat.controller.setActive(true);
+  answerOpening(harness, LANE, [message(1)], "tail");
+  chat.controller.setActive(false);
+  const run = compactLane({ outcome: "delivered" }, harness);
+  const poll = async (items: readonly TranscriptItem[], reachedEnd: boolean): Promise<void> => {
+    harness.clock.advance(SETTING_MS);
+    pending(harness, LANE).settle(page(items, "tail", reachedEnd));
+    await Promise.resolve();
+  };
+  await poll([message(2)], false);
+  assert.equal(run.sends(), 0);
+  await poll([compaction(3)], true);
+  assert.deepEqual([run.sends(), run.last()], [1, ["Compacting", true]]);
+  await poll([], true);
+  assert.deepEqual(run.last(), ["Compacting", true]);
+});
+
+void test("Compact waits for a rejoin, so a compaction still to be placed never counts", async () => {
+  const harness = createHarness();
+  const chat = harness.cache.hold(LANE);
+  chat.controller.setActive(true);
+  pending(harness, LANE).settle(page([], "tail"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  pending(harness, LANE).settle(page([message(1)], "head", true));
+  chat.controller.setActive(false);
+  const run = compactLane({ outcome: "delivered" }, harness);
+  await run.answer([compaction(2)]);
+  assert.equal(run.sends(), 0);
+  await run.answer([compaction(2), message(1)]);
+  assert.deepEqual([run.sends(), run.last()], [1, ["Compacting", true]]);
+});
+
+void test("Compact is not confirmed once a question opens, or ten minutes after the send", async () => {
+  const asked = compactLane();
+  await asked.open();
+  asked.agent.idle = false;
+  asked.agent.asking = true;
+  await asked.answer([]);
+  assert.deepEqual(asked.last(), ["Compaction not confirmed", false]);
+  const busy = compactLane();
+  await busy.open();
+  busy.agent.idle = false;
+  const sentAt = busy.clock.now();
+  while (busy.clock.now() + SETTING_MS - sentAt < COMPACT_LIMIT_MS) await busy.answer([]);
+  assert.deepEqual(busy.last(), ["Compacting", true]);
+  await busy.answer([]);
+  assert.deepEqual(busy.last(), ["Compaction not confirmed", false]);
+  assert.equal(readsAfter(busy), 0);
+});
+
+void test("Compact waits through a reader that is down for a moment", async () => {
+  const run = compactLane();
+  await run.open();
+  run.clock.advance(SETTING_MS);
+  pending(run, LANE).settle({ kind: "refused", code: "internal", message: "reader down", transcriptRefusal: "reader-unavailable" });
+  assert.deepEqual(run.last(), ["Compacting", true]);
+  await run.answer([compaction(2)]);
+  assert.deepEqual(run.last(), ["Compacted", false]);
 });
