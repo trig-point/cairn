@@ -1,17 +1,11 @@
 import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type FleetResolvableAgent } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
-import { checkNamedDirector, matchNamedDirector, type DirectorRefusal } from "./named-director.ts";
+import { checkNamedDirector, matchNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
 import type { DirectorStarts } from "./spawn-relay.ts";
 
-const REFUSALS: Readonly<Record<DirectorRefusal, string>> = {
-  "not-signed-in-as-lane": "only an agent can do this",
-  "pane-not-found": "your pane does not hold exactly one agent",
-  "no-director-named": "no director is named on the Operator asks page",
-  "not-the-director": "only the director named on the Operator asks page can do this",
-};
 const OPERATOR_SET = "the operator set this role";
 
 type Answer = Readonly<{ outcome: "done" | "refused"; reason?: string }>;
@@ -27,7 +21,7 @@ type Options = Readonly<{
 }>;
 
 /** Every ref a role can be stored under, the one read now first: an agent may get its Cairn ID after a role. */
-function agentRefs(agent: FleetResolvableAgent): AgentRoleRef[] {
+export function agentRefs(agent: FleetResolvableAgent): AgentRoleRef[] {
   const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
   return refs.filter((ref, index): ref is AgentRoleRef => ref !== undefined && (index === 0 || ref.kind !== refs[0]?.kind));
 }
@@ -44,7 +38,7 @@ export function directorStarts(options: Options): DirectorStarts {
     check(nodeId, paneId) {
       try {
         const found = matchNamedDirector(nodeId, paneId, options);
-        return "refused" in found ? { refused: REFUSALS[found.refused] } : found;
+        return "refused" in found ? { refused: DIRECTOR_REFUSALS[found.refused] } : found;
       } catch (error: unknown) {
         options.onError(new Error("The director could not be read for a start", { cause: error }));
         return { refused: "the director could not be read" };
@@ -79,7 +73,7 @@ export function directorStarts(options: Options): DirectorStarts {
 export function directorRoleDisposition(options: Options): RouterDispositionTable["director.role.request"] {
   function write(context: RouterHandlerContext, paneId: string, action: "set" | "clear", nodeId: string, occurrenceId: string): Answer {
     const director = checkNamedDirector(context, paneId, options);
-    if ("refused" in director) return refused(REFUSALS[director.refused]);
+    if ("refused" in director) return refused(DIRECTOR_REFUSALS[director.refused]);
     const roster = options.feed.getRoster({ completedOnly: true });
     const target = roster.find(entry => entry.nodeId === nodeId && entry.message.occurrenceId === occurrenceId);
     if (target === undefined) return refused("no such agent");
