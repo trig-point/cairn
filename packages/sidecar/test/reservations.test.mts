@@ -1834,3 +1834,12 @@ void test("a damaged saved ticket stops the store from opening", async (context)
     assert.throws(reopen, /Invalid lane attempt record/u, JSON.stringify(damaged));
   }
 });
+
+void test("a complete list carries the ids of the open permission switches", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-26T13:00:00.000Z");
+  const named: string[][] = [];
+  rig.consumer.onAuthoritativeList((list) => named.push([...list.openSwitches ?? []]));
+  rig.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }] });
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(named, [["switch"], []]);
+});
