@@ -1934,9 +1934,8 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
   await once(gemini, "listening");
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
-    prepare: (scratch, repo, bin) => {
+    prepare: (scratch, _repo, bin) => {
       writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
       mkdirSync(join(scratch, "cairn"), { recursive: true });
       const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
         environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
@@ -1951,12 +1950,12 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
   assert.equal(round.panelStatus, "failed", round.stderr);
 });
 
-void test("a Neon seat this checkout can never run is named and raises no bar", posix, async context => {
+void test("a Neon seat on a machine with no Gemini gateway is named and raises no bar", posix, async context => {
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
   });
   assert.equal(round.seats.get("neon-agy")?.[0], "unavailable", round.stderr);
-  assert.match(String(round.seats.get("neon-agy")?.[1]), /checkout has no readable remote|reviews only trig-point/u);
+  assert.match(String(round.seats.get("neon-agy")?.[1]), /no Gemini gateway route/u);
   assert.equal(round.panelStatus, "passed", round.stderr);
 });
 

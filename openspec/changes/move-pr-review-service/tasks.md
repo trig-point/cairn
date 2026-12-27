@@ -29,7 +29,7 @@ Task 1.7 follows the existing mixed-version rollout rules. The CAI-2492 connecto
 
 Done when task 3.2 has a passed run for every machine that reviews, both Windows machines included, with the numbers on the ticket. What counts as passed is in "The number of panels is proven with real reviews" in `design.md`.
 
-Research fan-out is a separate follow-up. Each build requires its own freeze approval before dispatch. Source and test growth rules still apply.
+Research fan-out is a separate follow-up. Each build ticket outside the approved projects in `scripts/lane-allowlist.json` needs its own entry before dispatch. Source and test growth rules still apply.
 
 The Keel block below is the only record of the order; the planner computes the waves from it. Sequence the initial package additions where they share workspace or release files.
 
@@ -252,7 +252,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - The operator's rule: 2 to 1 with only P1 or P2 findings means fix them and merge. A critical finding still goes to the operator.
 - [x] 10.86 agent-config: the review launcher accepts a clean Windows checkout whose files have CRLF line endings (CAI-6823, trig-point/agent-config#726 merged, 220d74f88)
 - [x] 10.87 The review panel has a second Codex seat on Terra, on the subscription, recorded apart from Sol (CAI-6826, #622 merged, 75b2fb1b1)
-  - In the default panel until Jan 3, 2027. Then the operator decides with the report's numbers.
+  - On Dec 26, 2026 the operator ended the Terra trial: the review launcher leaves Terra out of every panel, though Cairn's `profile.ts` still lists it as a seat without a vote.
 - [x] 10.88 agent-config: the review launcher starts Terra in the fast and normal panels, and the vote counts Sol and Terra as one family (CAI-6828, trig-point/agent-config#742 merged, 4a47cc409)
 - [x] 10.89 The normal panel can include a Neon seat through the real Antigravity program, for trig-point repositories only (CAI-6827, #629 merged, 8e7d2dd55)
   - Its first 20 reviews are recorded without a vote. Then the operator decides about the vote.
@@ -293,6 +293,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.116 Two full reviews at the same time no longer lose a reviewer: Cairn's yo adapter and its relay take the requests of five machines (CAI-7047, #940 merged, 900d8613)
 - [x] 10.117 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
 - [ ] 10.118 Approach reviews use the gateway's shared Claude and Codex accounts when the machine's setting is on, as pull request reviews do (CAI-7078)
+- [ ] 10.119 The Neon review seat reviews a checkout of every repository (CAI-7328)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.111, 10.113 to 10.116, 10.79, 3.2 and 10.118. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -506,7 +507,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.115", "ticket": "CAI-7044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.116", "ticket": "CAI-7047", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.117", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.118", "ticket": "CAI-7078", "noPr": null, "dependsOn": ["10.113"], "complexity": "standard", "gate": "none"}
+    {"task": "10.118", "ticket": "CAI-7078", "noPr": null, "dependsOn": ["10.113"], "complexity": "standard", "gate": "none"},
+    {"task": "10.119", "ticket": "CAI-7328", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
