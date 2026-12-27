@@ -31,6 +31,19 @@
   color: var(--color-ink-3);
 }
 
+.rail-row-menu__note {
+  padding: var(--spacing-1) var(--spacing-2);
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
+}
+
+.fleet-rail__role-by {
+  display: block;
+  padding: 0 var(--spacing-2);
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
+}
+
 .fleet-rail__rename-row {
   display: flex;
   cursor: auto;

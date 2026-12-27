@@ -537,6 +537,20 @@ void test("a ticket without a plan row is judged from its own read: ready, block
   });
 });
 
+void test("a blocker that another project lists without a row, also read as an outside ticket, is told from that project's read", (context) => {
+  const run = host(context);
+  const itemId = run.register("board", false);
+  run.register("other", false);
+  run.membership("board", { "CAI-1": "unstarted" }, {}, { "CAI-1": { blockedBy: [{ issueRef: issue("PER-1"), identifier: "PER-1", category: "started", stateName: "In Progress" }] } });
+  run.later(1);
+  run.membership("other", { "PER-1": "completed" });
+  run.store.saveOutsideTickets("linear", new Map([["PER-1", { failure: { at: at(NOW), reason: "offline" }, answer: { readAt: at(NOW),
+    ticket: { issueId: "id-PER-1", key: "PER-1", url: `${LINEAR}/cai/issue/PER-1`, statusName: "Todo", category: "unstarted" } } }]]));
+  run.links("CAI-1");
+  run.pass();
+  assert.deepEqual(run.answer(itemId), { waits: [["id-CAI-1", at(run.state.now)]], cannotTell: [], switchedOff: [] });
+});
+
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
   const run = host(context);
   // Each keeps its own index, so neither can lend the other a fresh one.

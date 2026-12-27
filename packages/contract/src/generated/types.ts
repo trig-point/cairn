@@ -1018,6 +1018,7 @@ export type TrackedWorkRemovedMessage = {
   type: "tracked-work.removed";
   requestId: string;
   removed: boolean;
+  itemIds: Array<string>;
 };
 
 export type TrackedWorkOrchestratorSetMessage = {
@@ -1129,6 +1130,12 @@ export type TrackedWorkDirectorResultMessage = {
   } | {
     kind: "already-tracked";
     itemId: string;
+  } | {
+    kind: "initiative-added";
+    initiativeId: string;
+  } | {
+    kind: "initiative-already-tracked";
+    initiativeId: string;
   } | {
     kind: "orchestrator-set";
     itemId: string;
@@ -2312,6 +2319,11 @@ export type AgentFeedStatusMessage = {
     };
   } | undefined;
   updateCommand?: string | undefined;
+  hostUpdate?: {
+    build: string;
+    updateFirst?: Array<string> | undefined;
+    unchecked?: Array<string> | undefined;
+  } | undefined;
   fleetDefaultsSource?: {
     state: "ready" | "missing" | "unreadable" | "malformed";
     version: string | null;

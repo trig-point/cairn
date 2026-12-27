@@ -6,7 +6,7 @@ import { ReservationRefused, type LaneReservations } from "./spawn/reservations.
 import type { BoardInput, PlanTask, Read } from "./tracked-work-board-step.ts";
 import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts";
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import { outsideCategories } from "./tracked-work-outside-tickets.ts";
+import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { deliveryReader, LINK_SWEEP_MS, planNames, PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
@@ -22,6 +22,8 @@ const REVIEWS_MAX_AGE_MS = 3 * REVIEWS_INTERVAL_MS;
 
 export type BoardSources = Readonly<{
   store: TrackedWorkStore;
+  /** A caller that loads several projects passes one reader, so each connection is read once. */
+  outsideTickets?: (connectionId: string) => OutsideEntries;
   /** Asked once for each tracked project, so a caller that loads several projects can keep the answers. */
   evidenceOf: (item: TrackedItem) => ItemEvidence;
   /** Undefined when the lanes could not be read, as `questions` is when the open questions could not. */
@@ -69,7 +71,8 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const others = entries.filter((entry) => entry !== own);
   const current = new Set(entries.filter(({ evidence }) => isCurrentRead(evidence.membership[0], now, staleAfterMs)).map((entry) => entry.item.itemId));
   const board = boardOf(entries);
-  const outside = store.outsideTickets(connectionId);
+  const outsideOf = sources.outsideTickets ?? ((id: string) => store.outsideTickets(id));
+  const outside = outsideOf(connectionId);
   const categories = outsideCategories(outside, now, staleAfterMs);
   const plan = planOf(own);
   const otherPlans = others.filter((entry) => entry.item.abandonment === null && entry.item.projectRef.connectionId === connectionId).map(planOf);
@@ -79,7 +82,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const names = ticketNames(board, [...otherPlans, plan].flatMap((read) => read.outside));
   const waits = new Map(store.readyWaits(item.itemId).map((row) => [refKey(row.issueRef), row]));
   const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
-  const blockerState = blockerStateReader(entries, (id) => id === connectionId ? outside : store.outsideTickets(id));
+  const blockerState = blockerStateReader(entries, outsideOf);
   const statuses = new Map<string, Observation<"pr-status">>();
   const deliveries = new Map<Entry, ReturnType<typeof deliveryOf>>();
   const off = machinesOff(fleet);

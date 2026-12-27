@@ -42,6 +42,15 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
+## Ready tasks
+
+A task with a ticket reads **Ready** only when the plan's order, the ticket's Linear blockers and the start of its description all allow it (`rowVerdicts`, `packages/sidecar/src/tracked-work-page.ts`). The count "N ready" counts the same rows.
+
+- **Held.** An open blocker, or a description that starts with "Waits for:" or "Trigger:", makes the task **Waiting**. The task and the next step say why: `Waits for: CAI-9, CAI-12` or the words of the description. An event in the plan's own row comes first.
+- **Cannot be judged.** The task is **Not read**, with the reason of the ticket that could not be read, its own or an earlier task's: not read yet, read failed, Linear's hourly limit, or last answer too old. When the project's own plan or tickets cannot be used, the reason is that read's: read failed, Linear's hourly limit, not read yet, or last answer too old.
+- **After a webhook or a retry.** When Cairn reads the tickets again on their own, it reads the plan too if the plan would otherwise be too far behind them to use.
+- A task without a ticket follows the plan's order alone.
+
 ## Tickets outside the plan
 
 When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
