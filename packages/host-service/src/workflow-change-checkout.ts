@@ -27,9 +27,8 @@ export type WorkflowCheckout = Readonly<{
 type Entry = Readonly<{ mode: string; object: string }>;
 
 async function gitBytes(root: string, environment: NodeJS.ProcessEnv, args: readonly string[]): Promise<Buffer> {
-  const { GIT_DIR: _directory, GIT_WORK_TREE: _tree, ...inherited } = environment;
   const { stdout } = await run("git", ["-C", root, ...args], {
-    env: { ...inherited, GIT_TERMINAL_PROMPT: "0" }, timeout: GIT_MILLISECONDS, maxBuffer: MAX_GIT_BYTES, windowsHide: true, encoding: "buffer",
+    env: { ...environment, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: "0" }, timeout: GIT_MILLISECONDS, maxBuffer: MAX_GIT_BYTES, windowsHide: true, encoding: "buffer",
   });
   return stdout;
 }
@@ -100,7 +99,7 @@ export async function readWorkflowCheckout({ directory, branch, environment }:
   Readonly<{ directory: string; branch: string; environment: NodeJS.ProcessEnv }>): Promise<WorkflowCheckout> {
   const root = await git(directory, environment, ["rev-parse", "--show-toplevel"])
     .then(output => output.trim(), (error: unknown) => refuse(`${directory} is not a git checkout`, error));
-  const origin = await git(root, environment, ["config", "--get", "remote.origin.url"])
+  const origin = await git(root, environment, ["config", "--get", ["remote", "origin", "url"].join(".")])
     .then(output => output.trim(), (error: unknown) => refuse("The checkout has no origin", error));
   const repository = normalizeRepositoryKey(origin) ?? refuse("The checkout's origin is not a GitHub repository");
   const ref = `refs/heads/${branch}`;

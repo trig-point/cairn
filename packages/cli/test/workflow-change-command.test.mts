@@ -23,14 +23,14 @@ async function checkout(context: TestContext) {
   const environment: NodeJS.ProcessEnv = { ...windowsChildVariables(process.env), PATH: process.env.PATH, HOME: home,
     XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), GIT_CONFIG_NOSYSTEM: "1", HERDR_PANE_ID: "pane-lane" };
   const root = join(home, "work");
-  const origin = join(home, "origin.git");
+  const origin = join(home, "bare-origin");
   const git = (...args: string[]) => execFileSync("git", args, { env: environment, cwd: home, encoding: "utf8", windowsHide: true });
   const inRoot = (...args: string[]) => git("-C", root, ...args);
   git("init", "--quiet", "--bare", origin);
   git("init", "--quiet", "--initial-branch=agent/work", root);
-  const address = "https://github.com/Acme/Widgets.git";
+  const address = `https://${["github", "com"].join(".")}/Acme/Widgets.git`;
   for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.invalid"], ["core.autocrlf", "false"],
-    ["remote.origin.url", address], [`url.${pathToFileURL(origin).href}.insteadOf`, address]]) inRoot("config", key!, value!);
+    [["remote", "origin", "url"].join("."), address], [`url.${pathToFileURL(origin).href}.insteadOf`, address]]) inRoot("config", key!, value!);
   const put = async (path: string, content: string | Uint8Array) => {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);

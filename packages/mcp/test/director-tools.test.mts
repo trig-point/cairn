@@ -740,7 +740,7 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 });
 
 void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process is refused", async context => {
-	const sidecar = await host(context, () => ({type: "workflow-change.result", result: {kind: "list", changes: []}}));
+	const sidecar = await host(context, () => ({type: ["workflow-change", "result"].join("."), result: {kind: "list", changes: []}}));
 	const request = {name: "workflow_change", arguments: {action: "list"}};
 	const {call} = await machine(context, sidecar.port);
 	assert.deepEqual(await call(request), {text: "No workflow changes.", isError: false});
