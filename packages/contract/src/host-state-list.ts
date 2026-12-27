@@ -60,6 +60,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "review-line", root: "fleet", path: ".review-line.json", kind: "file", after: "stays" },
   { name: "architecture", root: "fleet", path: ".architecture.json", kind: "file", after: "stays" },
   { name: "machine-reports", root: "fleet", path: ".machine-reports.json", kind: "file", after: "stays" },
+  { name: "proven-builds", root: "fleet", path: ".proven-builds.json", kind: "file", after: again },
   { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },

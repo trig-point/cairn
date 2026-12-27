@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -2688,4 +2688,14 @@ void test("a connector's agent list keeps the shell's folder and the agent's own
   const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
   const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
   assert.deepEqual(event.event === "agent.list" ? [event.agents[0]?.cwd, event.agents[0]?.foreground_cwd] : [], ["/work/one", "/work/one/wt"]);
+});
+
+void test("the refusals of a start without a repository are exactly these five", () => {
+  assert.deepEqual(GITHUB_WITHOUT_REPOSITORY_REFUSALS, {
+    settingUnknown: 'connector.githubForAgentsWithoutRepository must be "machine" or "cairn".',
+    settingUnreadable: "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+    relayUnavailable: "GitHub Git relay unavailable.",
+    cliMissing: "GitHub CLI not found on this machine",
+    gitMissing: "Git not found on this machine",
+  });
 });

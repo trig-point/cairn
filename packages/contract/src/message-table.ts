@@ -2867,6 +2867,16 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // On the host's own status: the newest proven build newer than the one it runs.
+      hostUpdate: {
+        kind: "object", optional: true,
+        fields: {
+          build: nonEmptyStringField,
+          // Machines to update before the host, and machines that never said which protocol they speak.
+          updateFirst: { kind: "array", items: nonEmptyStringField, optional: true },
+          unchecked: { kind: "array", items: nonEmptyStringField, optional: true },
+        },
+      },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {

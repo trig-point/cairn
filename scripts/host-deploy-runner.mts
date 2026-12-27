@@ -577,10 +577,17 @@ function runChild(file: string, args: string[], timeoutMs: number, options: Chil
   });
 }
 
+/** The start of what a child reports. With an encoded command, PowerShell writes its errors as CLIXML. */
+export function childReason(stderr: string): string {
+  const parts = [...stderr.matchAll(/<S S="Error">([^<]*)<\/S>/gu)].map(([, text]) => text!);
+  const text = (parts.length > 0 ? parts.join("").replaceAll("_x000D__x000A_", "\n") : stderr).replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&");
+  return text.split(/^At (?:line|.+):\d+/mu)[0]!.replace(/\s+/gu, " ").trim().slice(0, 300);
+}
+
 async function powershell(script: string, env: Record<string, string>, timeoutMs: number): Promise<Record<string, unknown>> {
   const encoded = Buffer.from(`$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${script}`, "utf16le").toString("base64");
   const result = await runChild(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], timeoutMs, { env: { ...process.env, ...env } });
-  if (result.code !== 0 || result.timedOut) throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}`);
+  if (result.code !== 0 || result.timedOut) throw new Error(`PowerShell read exited ${String(result.code)}${result.timedOut ? " after its timeout" : ""}: ${childReason(result.stderr ?? "")}`);
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
@@ -1663,10 +1670,20 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
   } catch (error) { return finishFailure(error); }
 }
 
-const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
+// SetAccessControl, because without admin rights Set-Acl fails on a folder that is protected already.
+const PRIVATE_FOLDER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $acl=New-Object Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true,$false)
 foreach($sid in @($user.User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')))){ $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))) }
-Set-Acl -LiteralPath $env:CAIRN_RUNNER_PRIVATE -AclObject $acl
+[IO.Directory]::SetAccessControl($env:CAIRN_RUNNER_PRIVATE,$acl)
+function Rights($read){ @("protected=$($read.AreAccessRulesProtected)")+@($read.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.PropagationFlags)" } | Sort-Object) }
+$set=Rights ([IO.Directory]::GetAccessControl($env:CAIRN_RUNNER_PRIVATE))
+if(($set -join ';') -ne ((Rights $acl) -join ';')){ throw "private folder is not owner-only: $($set -join '; ')" }
+[pscustomobject]@{rights=$set} | ConvertTo-Json -Compress`;
+
+/** Leaves the folder to the current user and SYSTEM alone, however often it is asked. */
+export const makePrivate = (folder: string): Promise<Record<string, unknown>> => powershell(PRIVATE_FOLDER_SCRIPT, { CAIRN_RUNNER_PRIVATE: folder }, 60_000);
+
+const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $action=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'"') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
 $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
 $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -1681,7 +1698,8 @@ async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
   mkdirSync(paths.owned, { recursive: true });
   copyFileSync(fileURLToPath(import.meta.url), paths.runner);
-  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_PRIVATE: paths.owned, CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME }, 60_000);
+  await makePrivate(paths.owned);
+  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME }, 60_000);
   console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 

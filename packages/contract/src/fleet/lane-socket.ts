@@ -46,6 +46,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "director.gateway.request",
   // The gateway move program's question: a state and fixed words.
   "gateway.pause.request",
+  // The named director's only; it names the caller's pane and the target.
   "director.role.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
