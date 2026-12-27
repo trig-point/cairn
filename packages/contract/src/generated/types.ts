@@ -268,6 +268,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     };
   } | {
     kind: "unread";
@@ -287,6 +289,8 @@ export type DirectorInboxResultMessage = {
       body: DirectorReport;
       acknowledgedAt: string | null;
       askId: string | null;
+      readAt?: string | undefined;
+      wakeProblem?: string | undefined;
     }>;
     hasMore: boolean;
   } | {
@@ -326,9 +330,10 @@ export type OperatorRulingRequestMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
@@ -391,9 +396,10 @@ export type OperatorRulingRequestMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
@@ -441,9 +447,10 @@ export type OperatorRulingResultMessage = {
         kind: "temporary" | "standing" | "work-bound";
         rule: string;
         raw: {
-          words: string;
+          words?: string | undefined;
           at: string;
           session: string | null;
+          option?: string | undefined;
         };
         until?: string | undefined;
         work?: Array<string> | undefined;
@@ -488,9 +495,10 @@ export type OperatorRulingResultMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
@@ -2624,6 +2632,7 @@ export type TranscriptPageMessage = {
       state: "kept" | "gone" | "not-kept";
     }> | undefined;
     sends?: Array<string> | undefined;
+    canceled?: boolean | undefined;
   } | {
     kind: "agent";
     itemId: string;

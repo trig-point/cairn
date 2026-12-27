@@ -321,6 +321,7 @@ type AskDisposition = AskHandler & {
   openDatabase: () => DatabaseSync | undefined;
   openOutputs: () => DatabaseSync | undefined;
   readDirectorDesignation: () => DirectorDesignation | null;
+  onDirectorChange: (listener: () => void) => () => void;
   readDirectedCrews: () => string[];
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
   openStartupAsks(): StartupAsk[];
@@ -351,6 +352,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   const lifetime = new AbortController();
   const sending = new Set<string>();
   const subscribers = new Set<RouterHandlerContext>();
+  const directorListeners = new Set<() => void>();
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
@@ -475,6 +477,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       const saved = writeDesignation(database, selected, operation.expected);
       if (saved === undefined) return fail("validation-failed", "Director changed, reload");
       designation = saved;
+      for (const listener of directorListeners) listener();
     }
     let directed = readDirected(database, crews.configured);
     if (operation.action === "set-directed") directed = writeDirected(database, directed, operation.crew, operation.directed);
@@ -658,6 +661,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       return undefined;
     }
   },
+    onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
     disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed") return handleDirector(request.requestId, operation, context);

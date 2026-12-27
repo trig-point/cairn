@@ -88,9 +88,11 @@ export function workingFooter(
   inputState: ChatInputState,
   previous: WorkingBaseline | null,
   threadRead: boolean,
-  items: readonly TranscriptItem[],
+  thread: readonly TranscriptItem[],
   toolCalls: boolean,
 ): WorkingFooter {
+  // A taken-back message is no sign that the agent kept going.
+  const items = thread.filter((item) => item.kind !== "you" || item.canceled !== true);
   if (inputState !== "working") {
     return { view: chatFooterView(inputState, false), baseline: null };
   }

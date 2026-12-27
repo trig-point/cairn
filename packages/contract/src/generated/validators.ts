@@ -254,6 +254,8 @@ export const directorInboxResultSchema = zod.object({
       "body": directorInboxReportSchema,
       "acknowledgedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).nullable(),
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
+      "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
+      "wakeProblem": zod.string().regex(new RegExp("^[\\s\\S]{1,200}$", "u")).optional(),
     }).strip(),
   }).strict(), zod.object({
     "kind": zod.literal("unread"),
@@ -273,6 +275,8 @@ export const directorInboxResultSchema = zod.object({
       "body": directorInboxReportSchema,
       "acknowledgedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).nullable(),
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
+      "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
+      "wakeProblem": zod.string().regex(new RegExp("^[\\s\\S]{1,200}$", "u")).optional(),
     }).strip()).max(20).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 8192, "Entries must fit in 8192 UTF-8 bytes"),
     "hasMore": zod.boolean(),
   }).strict(), zod.object({
@@ -311,9 +315,10 @@ export const operatorRulingRequestSchema = zod.object({
       "kind": zod.enum(["temporary", "standing", "work-bound"]),
       "rule": zod.string().min(1),
       "raw": zod.object({
-        "words": zod.string().min(1),
+        "words": zod.string().min(1).optional(),
         "at": zod.string().min(1),
         "session": zod.string().min(1).nullable(),
+        "option": zod.string().min(1).optional(),
       }).strip(),
       "until": zod.string().min(1).optional(),
       "work": zod.array(zod.string().min(1)).optional(),
@@ -376,9 +381,10 @@ export const operatorRulingRequestSchema = zod.object({
       "kind": zod.enum(["temporary", "standing", "work-bound"]),
       "rule": zod.string().min(1),
       "raw": zod.object({
-        "words": zod.string().min(1),
+        "words": zod.string().min(1).optional(),
         "at": zod.string().min(1),
         "session": zod.string().min(1).nullable(),
+        "option": zod.string().min(1).optional(),
       }).strip(),
       "until": zod.string().min(1).optional(),
       "work": zod.array(zod.string().min(1)).optional(),
@@ -425,9 +431,10 @@ export const operatorRulingResultSchema = zod.object({
         "kind": zod.enum(["temporary", "standing", "work-bound"]),
         "rule": zod.string().min(1),
         "raw": zod.object({
-          "words": zod.string().min(1),
+          "words": zod.string().min(1).optional(),
           "at": zod.string().min(1),
           "session": zod.string().min(1).nullable(),
+          "option": zod.string().min(1).optional(),
         }).strip(),
         "until": zod.string().min(1).optional(),
         "work": zod.array(zod.string().min(1)).optional(),
@@ -472,9 +479,10 @@ export const operatorRulingResultSchema = zod.object({
       "kind": zod.enum(["temporary", "standing", "work-bound"]),
       "rule": zod.string().min(1),
       "raw": zod.object({
-        "words": zod.string().min(1),
+        "words": zod.string().min(1).optional(),
         "at": zod.string().min(1),
         "session": zod.string().min(1).nullable(),
+        "option": zod.string().min(1).optional(),
       }).strip(),
       "until": zod.string().min(1).optional(),
       "work": zod.array(zod.string().min(1)).optional(),
@@ -2094,7 +2102,7 @@ export const agentFeedStatusSchema = zod.object({
           "result": zod.enum(["success", "failed"]),
           "commit": zod.string().regex(new RegExp("^[0-9a-f]{40}$", "u")).nullable(),
           "time": zod.string().min(1),
-          "reason": zod.string(),
+          "reason": zod.string().regex(new RegExp("^[\\s\\S]{0,200}$", "u")),
           "skipped": zod.array(zod.string().min(1)).optional(),
         }).strip(),
       }).strict(), zod.object({
@@ -2818,6 +2826,7 @@ export const transcriptPageSchema = zod.object({
       "state": zod.enum(["kept", "gone", "not-kept"]),
     }).strip()).optional(),
     "sends": zod.array(zod.string().min(1)).optional(),
+    "canceled": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("agent"),
     "itemId": zod.string().min(1),

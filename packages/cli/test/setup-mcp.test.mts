@@ -226,6 +226,33 @@ void test("a registration naming an earlier release or Node is repointed to the 
   }
 });
 
+void test("a registration pins an own XDG_STATE_HOME, adds it to an earlier one and leaves the default out", options, async context => {
+  for (const agent of ["codex", "claude"] as const) {
+    const { sample, selected, environment, state, run, step } = await registrationFixture("linux", agent, NEW_POSIX);
+    context.after(sample.cleanup);
+    const stateHome = join(sample.home, "own-state");
+    const own = { ...selected, environment: { ...selected.environment, XDG_STATE_HOME: stateHome } };
+    const launch = { command: NEW_POSIX.nodePath, args: [NEW_POSIX.serverPath] };
+    const pinned = { ...launch, env: { ...environment, XDG_STATE_HOME: stateHome } };
+    for (const earlier of [undefined, { ...launch, env: environment }]) {
+      state.registered = earlier;
+      assert.equal((await runSetupSteps([step], own, { print: () => undefined })).exitCode, 0);
+      assert.deepEqual(state.registered, pinned);
+    }
+    state.registered = { ...launch, env: environment };
+    // The fake CLI mirrors every registration into `.claude.json`, so Codex's run needs it removed.
+    if (agent === "codex") await rm(join(sample.home, ".claude.json"));
+    assert.deepEqual(await repointStaleMcpRegistrations(own, signal, run), [agent]);
+    assert.deepEqual(state.registered, pinned);
+    state.registered = { ...launch, env: { ...environment, XDG_STATE_HOME: "/elsewhere" } };
+    assert.equal((await step.check(own, signal)).state, "conflicting");
+    state.registered = undefined;
+    const usual = { ...selected, environment: { ...selected.environment, XDG_STATE_HOME: join(sample.home, ".local", "state") } };
+    assert.equal((await runSetupSteps([step], usual, { print: () => undefined })).exitCode, 0);
+    assert.deepEqual(state.registered, { ...launch, env: environment });
+  }
+});
+
 void test("an upgrade repoints only a stale registration and leaves macOS Claude to cairn mcp install", options, async context => {
   const oldPosix = { command: NEW_POSIX.nodePath, args: ["/cairn-release-98c9cd44/packages/mcp/dist/server.mjs"] };
   const oldWindows = { command: NEW_WINDOWS.nodePath, args: ["C:\\cairn-release-98c9cd44\\packages\\mcp\\dist\\server.mjs"] };

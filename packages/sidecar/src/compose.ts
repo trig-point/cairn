@@ -49,6 +49,7 @@ import { updateCommands } from "./update-command.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
+import { directorInboxWake } from "./director-inbox-wake.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -258,6 +259,8 @@ export type ComposeSidecarOptions = Readonly<{
   profileEnvironment?: NodeJS.ProcessEnv;
   /** Locates the state home for the model-gateway and vault folders (override in tests to use a temp folder). Defaults to process.env. */
   stateEnvironment?: ConfigEnvironment;
+  /** This machine's number in the host record, served on the join page. */
+  hostNumber?: number;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
@@ -1113,6 +1116,7 @@ async function composeStartedSidecar(
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),
+        hostNumber: options.hostNumber,
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -2168,6 +2172,15 @@ async function composeStartedSidecar(
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
   });
+  const inboxWake = directorInboxWake({
+    inbox, asks, feed: consumer,
+    director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
+    authority: machineAuthority, leases, input: inputHandler,
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    sendLimitMs: config.input.deliveryTimeoutMilliseconds,
+    timer: options.fenceReadinessTimer, diagnostics,
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2194,6 +2207,7 @@ async function composeStartedSidecar(
         stopReviewStamps();
         laneFinishedNotices.close();
         reviewLine?.close();
+        inboxWake.close();
         startupAsks.current?.close();
         failedSwitchAsks.current?.close();
         reportPrompts.close();

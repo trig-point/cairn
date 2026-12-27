@@ -9,6 +9,9 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from "p
 
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { Crown, Shield } from "lucide-react";
+
+import { ROLE_MARKS } from "../src/shared/fleet/roleMarks.ts";
 import type { RailGroup } from "../src/features/fleet/railGroups.ts";
 import type { RailGroupsRead } from "../src/features/fleet/state/railGroupsStore.ts";
 import type { RailGroupsControls } from "../src/features/fleet/state/useRailGroups.ts";
@@ -150,6 +153,52 @@ void test("an orchestrator without a director keeps its lane", ceiling, () => {
 
 void test("a director without orchestrators has an empty group", ceiling, () => {
   assert.match(render([director]), /<section aria-label="release-director"[^>]*>(?:(?!<section|group-box__lanes)[\s\S])*>Director<(?:(?!<section|group-box__lanes)[\s\S])*<\/section>/u);
+});
+
+void test("a director and an orchestrator carry their symbol and word, a lane neither", ceiling, () => {
+  // Written out by hand: the table must hold these pairs and no other.
+  assert.deepEqual(Object.entries(ROLE_MARKS).map(([role, { word, Icon }]) => [role, word, Icon]), [["director", "Director", Crown], ["orchestrator", "Orchestrator", Shield]]);
+  const markup = render([{ ...lane, role: "lane" }, linkedOrchestrator, director]);
+  const marks = [...markup.matchAll(/<span class="role-mark" title="(\w+)"><svg[^>]*lucide-(\w+)[^>]*aria-hidden="true"[\s\S]*?<\/svg><span class="fleet-rail__hidden-text">(\w+)<\/span>/gu)];
+  assert.deepEqual(marks.map((mark) => mark.slice(1)), [["Director", "crown", "Director"], ["Orchestrator", "shield", "Orchestrator"]]);
+  // The name is read before the symbol's word.
+  assert.match(markup, />release-director<\/span>(?:(?!<\/button>)[\s\S])*title="Director"/u);
+  // The row's own hover says the word too: the symbol's hover is outside the button.
+  assert.match(markup, /title="[^"]*\nDirector"/u);
+  assert.match(markup, /title="[^"]*\nOrchestrator"/u);
+  // A parent that is not there is drawn from its lane's word of it, so no role is known.
+  const orphan = render([{ ...lane, parentRef: { kind: "name", node: "mac", name: "gone-orch" } }]);
+  assert.match(orphan, /<section aria-label="gone-orch \(mac\)"/u);
+  assert.doesNotMatch(orphan, /role-mark|title="[^"]*\nOrchestrator"/u);
+});
+
+void test("a card's dot is wholly inside its card, off the arrow's button, and every name keeps one column", ceiling, async () => {
+  for (const hasTouch of [false, true]) {
+    for (const zoom of [1, 1.5]) {
+      const where = `${hasTouch ? "touch" : "mouse"} at ${zoom}`;
+      const page = await openSizedRail(180, zoom, sizedRows, hasTouch);
+      try {
+        const cards = await page.locator(".fleet-rail__group-header:has(.fleet-rail__card-dot:not(.fleet-rail__card-dot--spare) .fleet-rail__state-dot)").evaluateAll((headers) => headers.map((header) => {
+          const box = (selector: string) => header.querySelector(selector)?.getBoundingClientRect();
+          return { id: header.querySelector("[data-agent-id]")!.getAttribute("data-agent-id"), left: header.getBoundingClientRect().left,
+            arrow: box(".fleet-rail__group-toggle")!.right, row: box(".fleet-rail__group-row")!.left, dot: box(".fleet-rail__state-dot")!.left, dotEnd: box(".fleet-rail__state-dot")!.right,
+            mark: box(".role-symbol")!.left, markEnd: box(".role-symbol")!.right, name: box(".fleet-rail__row-name")!.left };
+        }));
+        assert.deepEqual(cards.map((card) => card.id), ["boss", "deep", "unread"], where);
+        for (const card of cards) {
+          assert.ok(card.left <= card.dot && card.arrow <= card.dot + 0.1, `${where}, ${card.id}: dot at ${card.dot}, card at ${card.left}, arrow's button ends at ${card.arrow}`);
+          assert.ok(card.dotEnd <= card.mark + 0.1 && card.markEnd <= card.name + 0.1, `${where}, ${card.id}: dot, symbol, name`);
+        }
+        // The selected card draws its 2 px bar at the row button's left edge.
+        for (const card of cards) assert.ok(card.dot - card.row >= 1.95, `${where}, ${card.id}: dot at ${card.dot}, row button at ${card.row}`);
+        const names = await Promise.all(["boss", "unread", "term_e"].map(async (agentId) =>
+          Math.round((await page.locator(`[data-agent-id="${agentId}"] .fleet-rail__row-name:not(.fleet-rail__hidden-text)`).boundingBox())!.x)));
+        assert.equal(new Set(names).size, 1, `${where}: names begin at ${names.join(", ")}`);
+      } finally {
+        await page.context().close();
+      }
+    }
+  }
 });
 
 void test("the rail keeps legacy director roles flattened", ceiling, () => {
@@ -368,8 +417,8 @@ const clippedText = (page: Page) => page.locator(".fleet-rail__card-head, .fleet
 }));
 
 /** The rail alone at one width and one text size of the settings page, every group open. */
-async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[]): Promise<Page> {
-  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, width);
+async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[], hasTouch = true): Promise<Page> {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch, isMobile: hasTouch }, [], rows, width);
   await page.addStyleTag({ content: `:root { --ui-zoom: ${zoom} } #root { width: ${width}px }` });
   const closed = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
   while (await closed.count() > 0) await closed.first().click();
@@ -400,7 +449,10 @@ void test("at the narrowest rail and large text, what needs the operator is all 
     for (const part of ["paid", "question", "blocked", "checking the screen"]) {
       assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
     }
-    assert.equal(await page.locator('[data-agent-id="boss"] .quieter.fleet-rail__hidden-text').textContent(), "Director", "the role gives way first");
+    // Test contract corrected because: CAI-7182 puts a symbol in the gap for the word, so no word has to give way.
+    const [edge, dot, mark, name] = await Promise.all(["aside.fleet-rail", '[data-agent-id="boss"] .fleet-rail__state-dot', '[data-agent-id="boss"] .role-symbol', '[data-agent-id="boss"] .fleet-rail__row-name:not(.fleet-rail__hidden-text)']
+      .map(async (selector) => (await page.locator(selector).first().boundingBox())!));
+    assert.ok(edge!.x <= dot!.x && dot!.x + dot!.width <= mark!.x && mark!.x + mark!.width <= name!.x, "dot, symbol, name, in that order and none on another");
     // A screen reader hears the name before the dot's word, and why a screen is unread.
     const unread = page.locator('[data-agent-id="unread"]');
     assert.ok((await unread.locator(".fleet-rail__card-head").textContent())!.startsWith("release-orchestrator"), "the name is read first");
@@ -484,11 +536,14 @@ const sentOrders = (page: Page) => page.evaluate(() => window.railWire.sent.flat
 /** Holds a unit's head over the top of the first unit, with the mouse still down. */
 async function dragToTop(page: Page, name: string): Promise<void> {
   const from = (await unitRow(page, name).boundingBox())!;
-  const top = (await unitRow(page, "api-orch").boundingBox())!;
+  // The drop is on the first card's symbol. Playwright sends dragover only for a move inside the element it is in.
+  const mark = (await unitRow(page, "api-orch").locator(".role-symbol").boundingBox())!;
+  const [x, y] = [mark.x + mark.width / 2, mark.y + mark.height / 2];
   await page.mouse.move(from.x + 20, from.y + from.height / 2);
   await page.mouse.down();
-  await page.mouse.move(top.x + 20, top.y + 6, { steps: 4 });
-  await page.mouse.move(top.x + 20, top.y + 4);
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.move(x + 1, y);
+  await page.mouse.move(x, y);
   await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).waitFor();
 }
 
