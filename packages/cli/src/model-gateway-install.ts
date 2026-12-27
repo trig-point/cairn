@@ -16,6 +16,7 @@ import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { ADD_ACCOUNTS_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { runDockerStream } from "./model-gateway-stream.ts";
 import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
@@ -29,7 +30,7 @@ import { readHiddenPassword } from "./herdr-signing/password.ts";
 import { publicSetupFailureReason, SetupCancelled } from "./setup-types.ts";
 import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
 import { companyAccountFailures, companyApiKey, companyModelMap, companyName, companyOrder, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT, type CompanyAccount } from "./teamclaude-company-account.ts";
-export type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+export type { DockerCommandResult, DockerOutputMode, DockerStream, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
 export const TEAMCLAUDE_IMAGE = MODEL_GATEWAY_IMAGES.claude.reference;
 export const CODEX_LB_IMAGE = MODEL_GATEWAY_IMAGES.codex.reference;
@@ -40,7 +41,7 @@ export function teamClaudeCaPath(stateDirectory: string): string {
 }
 
 type PortMapping = Readonly<{ hostPort: number; containerPort: number }>;
-type ContainerPlan = Readonly<{
+export type ContainerPlan = Readonly<{
   kind: "teamclaude" | "codex-lb" | "cliproxyapi";
   name: string;
   image: string;
@@ -327,6 +328,13 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       if (backend === undefined) throw new Error(unavailableReason);
       return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output);
     },
+    stream: async (argumentsList, input, signal) => {
+      if (platform === "win32") {
+        await select(signal);
+        if (backend === undefined) throw new Error(unavailableReason);
+      }
+      return runDockerStream(backend === "wsl" ? "wsl.exe" : "docker", [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], dockerEnvironment(), input, signal);
+    },
     runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
       [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal),
     hostPath: async (path) => {
@@ -369,6 +377,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
       return result;
     },
     runWithInput: (argumentsList, input, signal, output) => inputRunner("docker", [...host, ...argumentsList], input, signal, output),
+    stream: (argumentsList, input, signal) => Promise.resolve(runDockerStream("docker", [...host, ...argumentsList], dockerEnvironment(), input, signal)),
     runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner("docker", [...host, ...argumentsList], outputMode, signal),
     hostPath: () => Promise.reject(new Error(`The gateway Docker endpoint ${endpoint} cannot mount local paths.`)),
     installed: async () => (await runner("docker", ["--version"], "capture")).exitCode === 0,

@@ -85,3 +85,4 @@
 - 2026-12-26 | 4.59 | added | operator | He wants the usage of all AI accounts in Cairn itself.
 - 2026-12-26 | 4.60 | added | missed | The repair of WSL on jetragon had no row of its own.
 - 2026-12-26 | 4.61 | added | operator | He wants the page of Gemini's balancer on, like the ones of the other two.
+- 2026-12-26 | 4.62 | added | split | The checks and images of a gateway move are a pull request of their own.
