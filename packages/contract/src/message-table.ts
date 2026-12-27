@@ -316,7 +316,11 @@ const promptAttachmentsField = {
 const operatorSendsField = { kind: "array", optional: true, items: nonEmptyStringField } as const;
 const agentRoleEntryField = {
   kind: "object",
-  fields: { ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField },
+  fields: {
+    ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField,
+    // Absent means the operator set it.
+    setByDirector: { kind: "object", optional: true, fields: { ref: directorRefField, name: { ...nonEmptyStringField, nullable: true } } },
+  },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
@@ -950,7 +954,9 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField,
+      // Claude took this message back out of its queue; a page only gets it with the sends it names.
+      canceled: { kind: "boolean", optional: true } },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,
@@ -1265,6 +1271,34 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.roles.snapshot" },
       requestId: { ...requestIdField, optional: true },
       entries: { kind: "array", items: agentRoleEntryField },
+    },
+  },
+  "director.role.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    // No role field: the director gives Orchestrator only.
+    fields: {
+      type: { kind: "literal", value: "director.role.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          set: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          clear: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.role.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.role.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "director.inbox.request": {

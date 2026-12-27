@@ -84,5 +84,7 @@
 - 2026-12-26 | 12.94 | added | operator | the director ordered it on Dec 26
 - 2026-12-26 | 12.87 | dependency | bug | it needs the start in PowerShell
 - 2026-12-26 | 12.95 | added | operator | split from CAI-7062: what the connector must hold before anything saves a switch
-- 2026-12-27 | 12.96 | added | split | The host's part of the saved permission switch is its own pull request, ahead of 12.87.
-- 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.96.
+- 2026-12-27 | 12.96 | added | bug | the list showed no mark between a switch and the next turn
+- 2026-12-27 | 12.87 | dependency | bug | a switch into bypass has to show its mark in the list
+- 2026-12-27 | 12.97 | added | split | The host's part of the saved permission switch is its own pull request, ahead of 12.87.
+- 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.97.
