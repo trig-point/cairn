@@ -150,8 +150,8 @@ function keysByTicket(store: TrackedWorkStore, steps: readonly BoardEntry[]): Re
   for (const { subject, ticketKey } of steps) keys.get(refKey(subject.ref))!.add(ticketKey!.toUpperCase());
   for (const { projectRef } of store.listItems()) {
     for (const member of newestConfirmed(store.listObservations("membership", projectRef))?.snapshot?.members ?? []) {
-      if (member.presence !== "present") continue;
-      for (const name of [member.identifier, ...member.previousIdentifiers ?? []]) keys.get(refKey(member.issueRef))?.add(name.toUpperCase());
+      if (member.presence !== "present" || (member.previousIdentifiers ?? []).length === 0) continue;
+      for (const name of [member.identifier, ...member.previousIdentifiers!]) keys.get(refKey(member.issueRef))?.add(name.toUpperCase());
     }
   }
   for (const { itemId } of store.listItems()) for (const { issueRef, planKey } of store.readyWaits(itemId)) keys.get(refKey(issueRef))?.add(planKey.toUpperCase());
