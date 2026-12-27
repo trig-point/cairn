@@ -158,6 +158,7 @@ const localWriteCodes = [
   "WOULD_DELETE_BODY", "UNKNOWN_TOPIC", "CORPUS_INCOMPLETE", "UNKNOWN_STATUS", "STATUS_CONFLICT",
   "INVALID_TOPIC_SLUG", "INVALID_TOPIC_TITLE", "TOPIC_EXISTS", "CORPUS_WRITE_REFUSED", "DURABILITY_UNCONFIRMED",
   "LIVE_DURABILITY_UNCONFIRMED", "PUBLISHER_ORPHANED", "STAGED_DOC_CONFLICT", "DEADLINE_EXCEEDED", "IO_ERROR",
+  "LIVE_DOC_CONFLICT", "EXPECTED_HASH_REQUIRED",
 ] as const satisfies readonly WriteErrorCode[];
 // Fails typecheck if the publisher adds a write error code not listed here.
 const everyLocalWriteCodeListed: [Exclude<WriteErrorCode, (typeof localWriteCodes)[number]>] extends [never] ? true : false = true;

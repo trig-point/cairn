@@ -748,7 +748,8 @@ describe("aidbUpdate with the approval switched off", () => {
 		await seedLive(REL, LIVE);
 		if (waiting) await aidbUpdate({relativePath: REL, mode: "append_section", section: "Wifi", content: "queued", source: "mcp:q", aidbRoot: root, now: NOW});
 		const expected = base === "missing" ? {} : {expectedSha256: base === "current" ? sha(LIVE) : OLD_SHA};
-		return {mode, content: "new text", ...(mode === "replace" ? {content: "# Apartment\n\nnew text"} : {section: "Summary"}), ...expected};
+		const text = mode === "replace" ? {content: "# Apartment\n\nnew text"} : {content: "new text", section: "Summary"};
+		return {mode, ...text, ...expected};
 	}
 
 	it.each(table)("switched on: $mode with $base expected text, waiting copy $waiting, never touches the live file", async (row) => {

@@ -468,7 +468,7 @@ async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics}: D
 	let live = "";
 	let baseSha256 = "";
 	const turn = {tool: "aidb_update" as const, source: req.source, requested: cleanRel, now, directAdmitted: true};
-	const {publicationMode: _publicationMode, ...result} = await documentWriteTurn(turn, async () => {
+	const result = await documentWriteTurn(turn, () => {
 		const {inboxStatus, inboxStatusClear} = resolveStatusProposal(req, false, null);
 		return {
 			cleanRel, root, admission, topics, existingDocument: true,

@@ -284,7 +284,7 @@ export interface DocumentPlan {
 	/** Topic memberships a direct write applies once the document is live. */
 	topics?: string[] | undefined;
 	/** The stamped text. Runs under the document lock. */
-	compose: (warnings: string[]) => Promise<string>;
+	compose: (warnings: string[]) => string | Promise<string>;
 	place: (ready: string, warnings: string[]) => Promise<StageResult>;
 	afterReviewWrite?: (result: StageResult, warnings: string[]) => Promise<void>;
 }
@@ -298,7 +298,7 @@ export interface DocumentTurn {
 }
 
 /** The lock, content rules, audit line, receipt and unconfirmed-save answer of a document write. */
-export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Promise<DocumentPlan>): Promise<WriteResult> {
+export async function documentWriteTurn(turn: DocumentTurn, prepare: () => DocumentPlan | Promise<DocumentPlan>): Promise<WriteResult> {
 	let publicationMode: WriteResult["publicationMode"] | undefined;
 	const audit = (outcome: string, fields: Partial<AuditEntry> = {}): boolean => safeAudit({
 		ts: turn.now.toISOString(), tool: turn.tool, source: redactSecrets(turn.source).text,
@@ -346,7 +346,7 @@ function writeTurn(req: WriteRequest): Promise<WriteResult> {
 		const {cleanRel, root, inboxTopics, inboxStatus, toMint, admission} = await prepareWrite(req);
 		return {
 			cleanRel, root, admission, status: inboxStatus, topics: inboxTopics,
-			compose: async () => stampProvenance(req.content, {
+			compose: () => stampProvenance(req.content, {
 				source: req.source, serverVersion: SERVER_VERSION, conventionVersion: CONVENTION_VERSION,
 				stagedAt: now.toISOString(),
 				...(admission === undefined ? {inboxTopics, inboxStatus} : {}),
