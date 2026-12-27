@@ -353,7 +353,7 @@ export class TrackedWorkRefresher {
     const driver = this.#driverOf(connectionId);
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
-    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal));
+    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal).then(() => undefined));
   }
 
   /** Not awaited by the pass either. */
