@@ -1866,7 +1866,7 @@ void test("CAI-5732: an initiative URL is sent as an initiative and the page is 
   const sample = trackedWorkSamplePage();
   const grouped = { ...sample, initiatives: [{ id: "launch", name: "Launch 1.0" }], rail: sample.rail.map((entry, index) => (index < 2 ? { ...entry, initiative: { id: "launch", name: "Launch 1.0" } } : entry)) };
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
-  const outcome = tracked.reader.register("https://linear.app/cairn/initiative/Launch-1-0-A1B2C3D4E5F6/overview");
+  const outcome = tracked.reader.register("https://linear.app/cairn/initiative/Tare-1-0-A1B2C3D4E5F6/overview");
   const message = lastSent(tracked.sent, "tracked-work.register");
   assert.deepEqual(JSON.parse(message.registration), { initiativeRef: { externalId: "a1b2c3d4e5f6" }, tier: "now", workspace: "cairn" });
   tracked.deliver(registered(message.requestId, "launch", true));
