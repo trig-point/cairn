@@ -160,6 +160,8 @@ void test("the new machine is checked", async (t) => {
     // A TeamClaude that `model-gateway update` made and someone stopped carries the label with another ID.
     ["container-taken", { answers: [[/^container ls/u, { stdout: "exited" }], [/^container inspect/u, { stdout: "d".repeat(64) }]] }],
     ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: "" }]] }],
+    // A volume with accounts that an uninstall left behind carries cairn.created and no container.
+    ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect.*cairn\.created/u, { stdout: "1" }]] }],
     ["image-unread", { answers: [[/^image inspect/u, { exitCode: 1, stderr: "Cannot connect to the Docker daemon" }]] }],
     ["drive-full", { inputs: { driveFreeBytes: () => Promise.resolve(1) } }],
     ["drive-unread", { inputs: { driveFreeBytes: () => Promise.reject(new Error("no drive")) } }],
