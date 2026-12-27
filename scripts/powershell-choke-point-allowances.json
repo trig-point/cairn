@@ -276,6 +276,14 @@
       "arguments": "launch",
       "reason": "runRestartCorpus: a parameter reaches a PowerShell launch"
     },
+    "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restartGatewayRoleServices: a parameter reaches roleServices"
+    },
     "packages/cli/src/host-install-config.ts#verifyLegacyHostPlan": {
       "value": [
         ""
@@ -299,6 +307,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runKeyTool: a parameter reaches captureLoggedToolProcess"
+    },
+    "packages/cli/src/install-host.ts#hostServiceManager": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hostServiceManager: a parameter reaches createWindowsTaskServiceManager"
     },
     "packages/cli/src/install-host.ts#runHostInstall": {
       "value": [
@@ -2629,6 +2645,12 @@
     "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
       "reason": "runBotRoundSweepCommand starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
+      "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/gateway-role-files.ts#undoGatewayRoleFiles": {
+      "reason": "undoGatewayRoleFiles starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/outside-command.ts#runOutsideCommand": {
       "reason": "runOutsideCommand starts PowerShell inside and hands callers data only"
     },
@@ -2918,6 +2940,14 @@
     "packages/cli/src/corpus-restart-command.ts": {
       "count": 1,
       "reason": "readInstalledCorpus in runRestartCorpus"
+    },
+    "packages/cli/src/gateway-role-files.ts": {
+      "count": 2,
+      "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
+    },
+    "packages/cli/src/gateway-role-restart.ts": {
+      "count": 7,
+      "reason": "createWindowsAgentCliResolver in roleServices (3); hostServiceManager in roleServices; resolveMemberContext in roleServices (2); roleServices in restartGatewayRoleServices"
     },
     "packages/cli/src/host-install-config.ts": {
       "count": 1,
@@ -3253,7 +3283,7 @@
     },
     "packages/connector/src/actions/executor.ts": {
       "count": 18,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,

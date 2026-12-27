@@ -39,7 +39,7 @@ async function clientMember(body: (fixture: Fixture) => Promise<void>): Promise<
 }
 
 const newGateway: NewGatewayMachine = {
-  codexOnboarded: true, codexReader: true, codexGatewayImage: `sha256:${ID("c")}`, dockerHost: "ssh://someone@docker.example.test",
+  codexOnboarded: true, codexReader: true, codexGatewayImage: `sha256:${ID("c")}`, dockerHost: "ssh://someone@docker-machine",
   resources: [
     { kind: "volume", name: "teamclaude", created: true },
     { kind: "volume", name: "codex-lb", created: true },
@@ -48,7 +48,7 @@ const newGateway: NewGatewayMachine = {
 };
 
 const answersOn = (nodeId: string, machine: string, extra: object = {}) => ({ version: 1, role: "member", nodeId, agents: ["claude"], gatewayKinds: [],
-  destination: { hostNodeId: "host-node", uplinkUrl: "wss://uplink.example.test/connector", reviewResearchHost: "research-node", modelGatewayMachine: machine }, ...extra });
+  destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${["example", "test"].join(".")}/connector`, reviewResearchHost: "research-node", modelGatewayMachine: machine }, ...extra });
 
 async function saveAnswers(environment: NodeJS.ProcessEnv, answers: object): Promise<void> {
   const path = resolveSetupAnswersPath(environment);

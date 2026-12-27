@@ -51,6 +51,25 @@ void test("CAI-3156: a gateway host's uninstall removes the balancer containers,
   await assert.rejects(readFile(gateway.publicCaPath), { code: "ENOENT" });
 }));
 
+void test("a moved gateway's volumes go with the uninstall, on the Docker they were left on", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  delete record.modelGateway;
+  record.movedGatewayVolumes = { names: ["teamclaude-data", "codex-lb-data"], dockerHost: "ssh://someone@docker-machine" };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const local = fakeDocker(new Map(), gateway.volumes, new Set());
+  const addressed: string[] = [];
+  const docker: ModelGatewayDockerAdapter = { ...local, run: (argumentsList, ...rest) => {
+    if (argumentsList[0] !== "--host") return local.run(argumentsList, ...rest);
+    if (argumentsList[2] === "volume") addressed.push(argumentsList[3]!);
+    return local.run(argumentsList.slice(2), ...rest);
+  } };
+  assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
+  assert.equal(gateway.volumes.size, 0);
+  assert.ok(addressed.includes("rm"), addressed.join(" "));
+  assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+}));
+
 void test("a gateway on earlier pins uninstalls with its containers and images", async (context) => sandbox(async (fixture) => {
   const gateway = await gatewayHost(fixture);
   const earlier = new Map<string, string>();

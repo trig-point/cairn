@@ -229,6 +229,8 @@ function validNotificationRetry(value: unknown): boolean {
 
 function validGatewayFields(raw: Record<string, unknown>): boolean {
   if (raw.modelGateway !== undefined && !validModelGatewayRecord(raw.modelGateway)) return false;
+  const moved = raw.movedGatewayVolumes;
+  if (moved !== undefined && !(objectRecord(moved) && Array.isArray(moved.names) && moved.names.every((name) => typeof name === "string"))) return false;
   return raw.fleetModelGateway === undefined || raw.fleetModelGateway === "gateway" || raw.fleetModelGateway === "own-logins";
 }
 

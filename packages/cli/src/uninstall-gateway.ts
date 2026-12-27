@@ -2,12 +2,26 @@ import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { InstallRecord } from "./install-shared-types.ts";
 import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
 import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume, volumeGone } from "./uninstall-docker.ts";
 import { CODEX_LB_VOLUME, codexLoginPaths } from "./codex-lb-logins.ts";
 import type { KeptPath } from "./uninstall-state.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
+
+/** `adapter` aimed at the Docker address a moved gateway's config named, which the config no longer holds. */
+export function dockerAt(adapter: ModelGatewayDockerAdapter, host: string | undefined): ModelGatewayDockerAdapter {
+  if (host === undefined) return adapter;
+  return { ...adapter, commandPrefix: `docker --host ${host}`, run: (argumentsList, outputMode, signal) => adapter.run(["--host", host, ...argumentsList], outputMode, signal) };
+}
+
+/** The record's gateway; a moved one left only its volumes here, which go by the same rule. */
+export function recordedGateway(record: InstallRecord, publicCaPath: string): Readonly<{ gateway: ModelGatewayInstallRecord | undefined; gatewayHost?: string | undefined }> {
+  const moved = record.movedGatewayVolumes;
+  if (record.modelGateway !== undefined || moved === undefined || moved.names.length === 0) return { gateway: record.modelGateway };
+  return { gateway: { resources: moved.names.map((name) => ({ kind: "volume" as const, name, created: true })), publicCaPath }, gatewayHost: moved.dockerHost };
+}
 
 /** Without its saved logins nobody can sign in to codex-lb's data again, so the file stays as long as that volume may. */
 export async function heldCodexLogins(cairnState: string, adapter: ModelGatewayDockerAdapter): Promise<KeptPath[]> {

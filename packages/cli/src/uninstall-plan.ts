@@ -22,7 +22,8 @@ import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
 import { keptDeployKeyLines, offMachineNotices } from "./uninstall-off-machine.ts";
-import { discoverGateway, GATEWAY_KEY_NOTICE, heldCodexLogins } from "./uninstall-gateway.ts";
+import { teamClaudeCaPath } from "./model-gateway-install.ts";
+import { discoverGateway, dockerAt, GATEWAY_KEY_NOTICE, heldCodexLogins, recordedGateway } from "./uninstall-gateway.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
 import { githubOwnerRepositoryKey, parseGithubRepository } from "./backup/git.ts";
@@ -90,6 +91,7 @@ export type UninstallPlan = Readonly<{
   stateOnly: boolean;
   /** The balancer resources to remove: from the record, or found by name when there is none. */
   gateway: ModelGatewayInstallRecord | undefined;
+  gatewayHost?: string | undefined;
   bootstrap: BootstrapPlan | undefined;
   /** Nothing is left to remove, but named things remain that the user removes by hand. */
   namedOnly: boolean;
@@ -261,7 +263,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
   const kept = [...layout.kept];
-  for (const held of await heldCodexLogins(inputs.paths.cairnState, context.docker)) if (!await inputs.retained.protects(held.path)) kept.push(held);
+  for (const held of await heldCodexLogins(inputs.paths.cairnState, dockerAt(context.docker, inputs.record.movedGatewayVolumes?.dockerHost))) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
@@ -540,7 +542,8 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
     : await unverifiedRecordPlan(inputs, targets, producer, agents, recordText === undefined ? "missing" : "invalid", context, manager, receiptPaths);
   await nameKeptCheckoutsAndLogins(inputs, plan.state, context.sourceCheckout);
   // A run that removes this machine's balancers takes its key's listing with them.
-  if (plan.gateway !== undefined) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
+  // A moved gateway's old machine is a client now, so its key stays listed.
+  if (plan.gateway !== undefined && plan.record.movedGatewayVolumes === undefined) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
   left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
@@ -836,7 +839,7 @@ async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager
     ...record.member?.retainedAdmission === undefined ? [paths.recordPath] : []];
   const state = problems.length === 0 ? await planNamedState(inputs, context, recordRemovals, record.member === undefined) : { remove: [], kept: [], folders: [] };
   return { paths, record, recordValid: true, nothingToRemove: false, services, files, keys, cache, producerKeys, left, problems, tunnelConfig: inputs.config,
-    state, protectedRoots: inputs.protectedRoots, stateOnly: false, gateway: record.member?.retainedAdmission === undefined ? record.modelGateway : undefined,
+    state, protectedRoots: inputs.protectedRoots, stateOnly: false, ...record.member?.retainedAdmission === undefined ? recordedGateway(record, teamClaudeCaPath(paths.cairnState)) : { gateway: undefined },
     bootstrap: inputs.bootstrap, namedOnly: false, deployKeys: inputs.deletion.deployKeys, herdrSockets: ownedHerdrSockets(inputs, services) };
 }
 
