@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { fleetParentRefFromWire, fleetParentRefKey, type AgentParentLink } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, operatorAskResultSchema, type AgentParentLink } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
 // The shape of a role ref; importing it from sender-identity would make an import loop.
@@ -22,6 +22,7 @@ export type DirectorCrewStore = Readonly<{
   remove(name: string): CrewChange;
 }>;
 
+const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const keyOf = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const overlaps = (one: readonly AgentRoleRef[], other: readonly AgentRoleRef[]) => {
   const keys = new Set(one.map(keyOf));
@@ -39,7 +40,7 @@ const deleteMark = (db: DatabaseSync, name: string) => db.prepare("DELETE FROM d
 function readListed(db: DatabaseSync, configured: readonly string[]): string[] {
   // No row until someone changes the list, so an untouched store still restores as unchanged.
   const row = db.prepare("SELECT record FROM directed_crews WHERE id = 1").get();
-  return row === undefined ? [...configured] : JSON.parse(String(row.record)) as string[];
+  return row === undefined ? [...configured] : directedSchema.parse(JSON.parse(String(row.record)));
 }
 function writeListed(db: DatabaseSync, names: readonly string[]): void {
   db.prepare("INSERT INTO directed_crews VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET record = excluded.record").run(JSON.stringify(names));
@@ -66,15 +67,22 @@ export function directorAddedCrews(db: DatabaseSync, configured: readonly string
 
 export function setCrewByOperator(db: DatabaseSync, configured: readonly string[], name: string, directed: boolean, holders: CrewHolders): void {
   askTransaction(db, () => {
-    const rest = without(readListed(db, configured), name);
-    writeListed(db, directed ? [...rest, name] : rest);
+    const listed = readListed(db, configured);
     if (directed) {
+      writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
       return;
     }
-    const live = holders(name);
-    const refs = [...readMarks(db).get(name)?.refs ?? [], ...(live.length === 1 ? live[0]! : [])];
-    writeMark(db, name, { refs, takenOffAt: new Date().toISOString() });
+    const marks = readMarks(db);
+    const refs = [...new Map([...marks.get(name)?.refs ?? [], ...holders(name).flat()].map(ref => [keyOf(ref), ref])).values()];
+    // A renamed crew can be listed under two names; those the director added go together.
+    const gone = new Set([name, ...listed.filter(other => {
+      const mark = marks.get(other);
+      return mark?.added !== undefined && overlaps(mark.refs, refs);
+    })]);
+    writeListed(db, listed.filter(other => !gone.has(other)));
+    const takenOffAt = new Date().toISOString();
+    for (const off of gone) writeMark(db, off, { refs, takenOffAt });
   });
 }
 
@@ -82,13 +90,13 @@ export function addCrewByDirector(db: DatabaseSync, configured: readonly string[
   refs: readonly AgentRoleRef[]): CrewChange {
   return askTransaction(db, () => {
     const marks = readMarks(db);
-    if ([...marks].some(([other, mark]) => mark.takenOffAt !== undefined && (other === name || overlaps(mark.refs, refs)))) {
-      return { outcome: "refused", reason: "the operator took this crew off the list" };
-    }
     const listed = readListed(db, configured);
     const held = marks.get(name);
     if (listed.includes(name) && (held?.added === undefined || overlaps(held.refs, refs))) {
       return { outcome: "done", reason: "already on the list" };
+    }
+    if ([...marks].some(([other, mark]) => mark.takenOffAt !== undefined && (other === name || overlaps(mark.refs, refs)))) {
+      return { outcome: "refused", reason: "the operator took this crew off the list" };
     }
     writeListed(db, [...without(listed, name), name]);
     writeMark(db, name, { refs, added: { by, at: new Date().toISOString() } });

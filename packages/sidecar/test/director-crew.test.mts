@@ -133,6 +133,30 @@ void test("a crew the operator took off stays off, also after a rename or once i
   assert.deepEqual(asks.readDirectedCrews(), ["closed-orch"]);
 });
 
+void test("a take-off covers every name of a renamed crew, and each live agent that holds the name", { timeout }, async context => {
+  const { asks, send, operator, crew, rename, close, allow } = await host(context);
+  crew("first-name");
+  await allow();
+  assert.equal(await send("add", "first-name"), "done");
+  rename("first-name", "second-name");
+  assert.equal(await send("add", "second-name"), "done");
+  await operator({ action: "set-directed", crew: "second-name", directed: false });
+  rename("second-name", "first-name");
+  assert.deepEqual(asks.readDirectedCrews(), []);
+  const off = "refused: the operator took this crew off the list";
+  assert.equal(await send("add", "first-name"), off);
+
+  crew("twin", { id: "twin-one" });
+  crew("twin", { id: "twin-two" });
+  await operator({ action: "set-directed", crew: "twin", directed: true });
+  await operator({ action: "set-directed", crew: "twin", directed: false });
+  rename("twin", "twin-renamed");
+  assert.equal(await send("add", "twin-renamed"), off);
+  close("twin");
+  await operator({ action: "set-directed", crew: "twin-renamed", directed: true });
+  assert.equal(await send("add", "twin-renamed"), "done: already on the list");
+});
+
 void test("the director takes off only the crews it added", { timeout }, async context => {
   const { asks, send, operator, crew, allow } = await host(context);
   crew("new-orch");
