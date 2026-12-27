@@ -7,6 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { inspect } from "node:util";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { AgentProfileStore } from "../src/agent-profile-store.ts";
 import { profileDigest } from "../src/agent-profile.ts";
@@ -252,6 +253,25 @@ void test("Codex resume refuses an earlier release's pin after a real change", {
   const saved = saveAsEarlierRelease();
   writeFileSync(configPath, `model_provider = "other"\n${config}`);
   assert.throws(() => resume(saved), /resume configuration changed/u);
+});
+
+void test("Codex launch names the broken line of a config file without quoting it", { skip: skipOnWindows }, context => {
+  const { options, config, configPath } = pinnedConversation(context);
+  writeFileSync(configPath, `${config}api_key = "PRIVATE-LINE" broken\n`);
+  const message = `Codex config file ${JSON.stringify(configPath)} is not valid TOML at line ${config.split("\n").length}.`;
+  assert.throws(() => assertCodexLaunchConfig(options), (error: Error) => {
+    assert.equal(error.message, message);
+    assert.equal(error.cause, undefined);
+    assert.doesNotMatch(inspect(error), /PRIVATE-LINE/u);
+    return true;
+  });
+});
+
+void test("Codex resume accepts an earlier release's pin after Codex appended its counters", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume, saveAsEarlierRelease } = pinnedConversation(context);
+  const saved = saveAsEarlierRelease();
+  writeFileSync(configPath, `${config}\n[tui]\nscreen_reader_detection_done = true\n`);
+  assert.doesNotThrow(() => resume(saved));
 });
 
 void test("Codex pin parsing refuses missing malformed and out-of-root records", context => {

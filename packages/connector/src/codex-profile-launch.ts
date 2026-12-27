@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parse } from "smol-toml";
+import { parse, TomlError } from "smol-toml";
 import { isResumeSessionId } from "@cairn/contract";
 import { agentProfileIdentitySchema, type AgentProfileIdentity } from "@cairn/contract/fleet";
 import { profileDigest } from "./agent-profile.ts";
@@ -95,6 +95,15 @@ function journalRoot(stateRoot: string, nodeId: string): string {
   return join(stateRoot, "codex-profile-sessions", profileDigest(nodeId));
 }
 
+function parseConfig(path: string, text: string, linesBefore = 0): Record<string, unknown> {
+  try { return parse(text); }
+  catch (error) {
+    if (!(error instanceof TomlError)) throw error;
+    // eslint-disable-next-line preserve-caught-error -- the parser's message quotes the file, which can hold a key.
+    throw new Error(`Codex config file ${JSON.stringify(path)} is not valid TOML at line ${linesBefore + error.line}.`);
+  }
+}
+
 /** Codex appends these UI counters through the shared config link on first use. */
 function isUiCounters(tui: unknown): boolean {
   if (!isRecord(tui)) return false;
@@ -106,11 +115,11 @@ function isUiCounters(tui: unknown): boolean {
 }
 
 // Only pins saved before the digest was taken from the parsed document still depend on these bytes.
-function launchConfigBytes(config: Buffer): Buffer {
+function launchConfigBytes(path: string, config: Buffer): Buffer {
   const text = config.toString("utf8");
   const offset = text.lastIndexOf("\n[tui]\n");
   if (offset < 0) return config;
-  const { tui, ...other } = parse(text.slice(offset));
+  const { tui, ...other } = parseConfig(path, text.slice(offset), text.slice(0, offset).split("\n").length - 1);
   if (Object.keys(other).length !== 0 || !isUiCounters(tui)) return config;
   return Buffer.from(text.slice(0, offset));
 }
@@ -187,8 +196,9 @@ function assertHomeOffProjectChain(cwd: string, userHome: string): void {
 }
 
 function captureConfig(home: string, cwd: string, flags: readonly string[], userHome: string) {
-  const config = read(join(home, "config.toml"), CODEX_CONFIG_MAX_BYTES);
-  const parsed: Record<string, unknown> = parse(config.toString("utf8"));
+  const configPath = join(home, "config.toml");
+  const config = read(configPath, CODEX_CONFIG_MAX_BYTES);
+  const parsed = parseConfig(configPath, config.toString("utf8"));
   const { tui, ...withoutTui } = parsed;
   const document = isUiCounters(tui) ? withoutTui : parsed;
   const project = isRecord(document.projects) ? document.projects[cwd] : undefined;
@@ -209,13 +219,13 @@ function captureConfig(home: string, cwd: string, flags: readonly string[], user
   }
   assertHomeOffProjectChain(cwd, userHome);
   for (const path of SYSTEM_CONFIGS.filter(candidate => stat(candidate) !== undefined)) {
-    const layer = parse(read(realpathSync(path), 65_536).toString("utf8"));
+    const layer = parseConfig(path, read(realpathSync(path), 65_536).toString("utf8"));
     if (layer.mcp_servers !== undefined) throw new Error("System Codex MCP servers are unqualified for pinned launches.");
     codexHomeServers([layer]);
   }
   codexHomeServers([document, ...overrides(flags)]);
   return { configuration: { digest: launchDigest(document, cwd, project), trust: "trusted" }, document,
-    wholeFileDigest: hash(launchConfigBytes(config)) };
+    wholeFileDigest: hash(launchConfigBytes(configPath, config)) };
 }
 
 export function assertCodexLaunchConfig(options: CodexProfileOptions): void {
