@@ -1190,6 +1190,8 @@ export type GatewayMoveAgentsResultMessage = {
       reason: "gone" | "restarted" | "turn-cut" | "not-tried" | "machine-not-known";
     }>;
     machines: Array<string>;
+  } | {
+    kind: "fleet-not-read";
   });
 };
 

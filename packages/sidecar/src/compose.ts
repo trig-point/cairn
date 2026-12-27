@@ -2011,7 +2011,7 @@ async function composeStartedSidecar(
       }),
       "gateway.pause.request": gatewayPauseDisposition({ pause: gatewayPause, onError: error => diagnostics(error) }),
       "gateway.move.agents.request": gatewayMoveAgentsDisposition({ feed: consumer, routesFor: nodeId => uplink?.launchRoutesFor(nodeId),
-        members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()] }),
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined }),
       "director.gateway.request": directorGatewayDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         dispatch: providerEndpoints,

@@ -1137,6 +1137,8 @@ export const gatewayMoveAgentsResultSchema = zod.object({
       "reason": zod.enum(["gone", "restarted", "turn-cut", "not-tried", "machine-not-known"]),
     }).strip()),
     "machines": zod.array(zod.string().min(1)),
+  }).strict(), zod.object({
+    "kind": zod.literal("fleet-not-read"),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorRequestSchema = zod.object({

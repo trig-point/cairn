@@ -657,7 +657,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Derived on each read: a list with a null position skips `publishTurns`, and a feed loss must read as not proven. */
   private absenceProven(machine: MachineState): boolean {
     if (!machine.available || !machine.rosterComplete) return false;
-    // A closed pane removes its record but not its id from the missing set; only a still-held record hides an agent.
+    // Only a still-held record hides an agent.
     for (const agentId of machine.replacement?.missingAgentIds ?? []) if (machine.agents.has(agentId)) return false;
     // A second replacement clears the missing set before its list arrives, but the hidden record stays marked.
     for (const record of machine.agents.values()) if (record.absenceObserved) return false;
@@ -828,11 +828,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return roster;
   }
 
-  /** A machine's agents as its connector last listed them, screen read or not; undefined unless the list is whole. */
-  public listedAgents(nodeId: string): readonly RawAgentSnapshot[] | undefined {
+  /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */
+  public listedAgents(nodeId: string): readonly Pick<InternalAgentRecord, "snapshot" | "message">[] | undefined {
     const machine = this.machines.get(nodeId);
     if (machine?.available !== true || !machine.rosterComplete || machine.replacement !== undefined) return undefined;
-    return Array.from(machine.agents.values(), ({ snapshot }) => snapshot);
+    return Array.from(machine.agents.values(), ({ snapshot, message }) => ({ snapshot, message }));
   }
 
   /** Startup asks read the screen-only rows of a complete roster. */
@@ -2198,6 +2198,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     for (const [agentId, record] of machine.agents) {
       if (record.paneId === paneId) {
         machine.agents.delete(agentId);
+        // No later list walks a removed record, so a replacement would wait for this id for good.
+        machine.replacement?.graceAgentIds.delete(agentId);
+        machine.replacement?.missingAgentIds.delete(agentId);
         this.publishDeparture(machine, agentId, record, "pane-closed");
       }
     }

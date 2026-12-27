@@ -1875,6 +1875,8 @@ export const wireMessageTable = {
             } } },
             machines: { kind: "array", items: nonEmptyStringField },
           },
+          // The host can't read who belongs to the fleet, so no list would be whole.
+          "fleet-not-read": {},
         },
       },
     },
