@@ -75,7 +75,7 @@ void test("the sync's outcome is read again on the file tick, with its reason ma
   const root = scratch();
   const file = join(root, "outcome.json");
   const { probe, intervals } = probeIn(root);
-  const key = ["ghp_", "A".repeat(36)].join("");
+  const key = "gh" + "p_" + "x".repeat(36);
   const run = { time: "2026-12-26T21:00:00.000Z", commit: "a".repeat(40), result: "success", reason: "Installed." };
   writeFileSync(file, JSON.stringify(run));
   await probe.refresh();
