@@ -76,7 +76,7 @@ import { launcherKey, withLauncherLock } from "./launcher-source.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 export type { HostInstallRequest } from "./install-types.ts";
 
-function hostServiceManager(context: HostInstallContext, paths: HostPaths, resolver: NonNullable<HostInstallContext["resolveCli"]>, launchDaemon?: boolean): ServiceManager {
+export function hostServiceManager(context: HostInstallContext, paths: HostPaths, resolver: NonNullable<HostInstallContext["resolveCli"]>, launchDaemon?: boolean): ServiceManager {
   if (context.manager !== undefined) return context.manager;
   const commandOptions = context.runTool === undefined ? {} : { runTool: context.runTool };
   return context.platform === "win32"

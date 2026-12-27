@@ -296,6 +296,8 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
+  /** The volumes a moved gateway left on this machine, and their Docker address. */
+  movedGatewayVolumes?: Readonly<{ names: readonly string[]; dockerHost?: string }>;
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */
   fleetModelGateway?: "gateway" | "own-logins";
   /** The release folder of the last install whose config was confirmed; absent on records written before CAI-3124. */
