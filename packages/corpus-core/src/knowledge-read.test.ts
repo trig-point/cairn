@@ -316,6 +316,17 @@ async function recorded() {
 	return text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+it("answers a read on a stopped host but records nothing", async () => {
+	await attest();
+	await read({topic: {name: "Raft"}});
+	const before = await recorded();
+	vi.stubEnv("XDG_STATE_HOME", join(scratch, "state"));
+	await mkdir(join(scratch, "state", "cairn"), {recursive: true});
+	await writeFile(join(scratch, "state", "cairn", "host-fault.json"), "{");
+	expect(await read({topic: {name: "Raft"}})).toMatchObject({status: "measured"});
+	expect(await recorded()).toStrictEqual(before);
+});
+
 it("records one line for each answered topic and term read, with ids, status and level", async () => {
 	const {topicId} = await attest();
 	const termId = await assertedTerm("quorum", topicId);

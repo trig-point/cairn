@@ -7,39 +7,42 @@ export type RegistrySnapshotRead =
   | Readonly<{ kind: "present"; snapshot: RegistrySnapshot }>
   | Readonly<{ kind: "missing" | "unreadable" | "malformed" }>;
 
+export type OwnerOnlyTextRead =
+  | Readonly<{ kind: "present"; text: string }>
+  | Readonly<{ kind: "missing" | "unreadable" }>;
+
 /**
  * POSIX hosts require an owner-only file in an owner-only directory. Windows has neither owner ids
  * nor mode bits, so there the read trusts the ACL the account profile directory passes down, and
  * still refuses a link or reparse point anywhere on the path and a file swapped mid-read.
  */
-export async function readRegistrySnapshot(
-  statePath: string,
+export async function readOwnerOnlyText(
+  path: string,
   platform: NodeJS.Platform = process.platform,
   onError?: (error: unknown) => void,
-  onVersion?: (version: number) => void,
-): Promise<RegistrySnapshotRead> {
-  if (!isAbsolute(statePath) || resolve(statePath) !== statePath) {
+): Promise<OwnerOnlyTextRead> {
+  if (!isAbsolute(path) || resolve(path) !== path) {
     return { kind: "unreadable" };
   }
   const ownership: Ownership = platform === "win32" ? () => true : isOwnedMode;
-  let documentText: string;
   try {
-    const directoryPath = dirname(statePath);
+    const directoryPath = dirname(path);
     await requireQualifiedDirectory(directoryPath, ownership);
-    const metadata = await lstat(statePath);
+    const metadata = await lstat(path);
     if (!metadata.isFile() || !ownership(metadata, 0o600)) {
       return { kind: "unreadable" };
     }
-    const handle = await open(statePath, platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW);
+    const handle = await open(path, platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       if (!sameFile(metadata, await handle.stat(), ownership)) {
         return { kind: "unreadable" };
       }
-      documentText = await handle.readFile("utf8");
+      const text = await handle.readFile("utf8");
       await requireQualifiedDirectory(directoryPath, ownership);
-      if (!sameFile(metadata, await lstat(statePath), ownership)) {
+      if (!sameFile(metadata, await lstat(path), ownership)) {
         return { kind: "unreadable" };
       }
+      return { kind: "present", text };
     } finally {
       await handle.close();
     }
@@ -47,10 +50,20 @@ export async function readRegistrySnapshot(
     onError?.(error);
     return { kind: errorCode(error) === "ENOENT" ? "missing" : "unreadable" };
   }
+}
+
+export async function readRegistrySnapshot(
+  statePath: string,
+  platform: NodeJS.Platform = process.platform,
+  onError?: (error: unknown) => void,
+  onVersion?: (version: number) => void,
+): Promise<RegistrySnapshotRead> {
+  const read = await readOwnerOnlyText(statePath, platform, onError);
+  if (read.kind !== "present") return read;
   try {
-    if (onVersion === undefined) return { kind: "present", snapshot: parseRevocationDocument(documentText) };
+    if (onVersion === undefined) return { kind: "present", snapshot: parseRevocationDocument(read.text) };
     let version = 0;
-    const snapshot = parseRevocationDocument(documentText, (declared) => { version = declared; return true; });
+    const snapshot = parseRevocationDocument(read.text, (declared) => { version = declared; return true; });
     onVersion(version);
     return { kind: "present", snapshot };
   } catch {

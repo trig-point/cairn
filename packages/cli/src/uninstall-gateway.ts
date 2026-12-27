@@ -238,7 +238,13 @@ function createdImages(gateway: ModelGatewayInstallRecord): string[] {
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
-  print: (line: string) => void, problems: string[], reported: Set<string>): void {
+  print: (line: string) => void, problems: string[], reported: Set<string>, recordPath: string): void {
+  const address = ownAddress(adapter);
+  // Without the record a later run would ask the local Docker, miss these volumes and drop codex-lb's saved login.
+  if (address !== undefined) {
+    problems.push(`Docker at ${address} did not answer. Make it reachable and run the uninstall again. If it is gone for good, remove "modelGateway", or the "movedGateways" entry with this address, from ${recordPath}.`);
+    return;
+  }
   if (!dockerServerUnreachable(adapter, probe)) {
     const reason = adapter.unavailableReason;
     problems.push(`Docker is unavailable for balancer container and volume checks${reason === undefined ? "" : `: ${reason}`}`);
@@ -305,9 +311,7 @@ export async function removeGateway(gateway: ModelGatewayInstallRecord | undefin
   try { probe = await adapter.run(["info", "--format", "{{.ServerVersion}}"]); }
   catch { probe = undefined; }
   if (probe === undefined || probe.exitCode !== 0 || probe.stdout.trim() === "") {
-    // Without the record a later run would ask the local Docker, miss these volumes and drop codex-lb's saved login.
-    if (address === undefined) reportUnavailableDocker(gateway, probe, adapter, print, problems, reported);
-    else problems.push(`Docker at ${address} did not answer. Make it reachable and run the uninstall again. If it is gone for good, remove "modelGateway", or the "movedGateways" entry with this address, from ${recordPath}.`);
+    reportUnavailableDocker(gateway, probe, adapter, print, problems, reported, recordPath);
     return;
   }
   if (!gateway.resources.some((resource) => resource.created)) return;
