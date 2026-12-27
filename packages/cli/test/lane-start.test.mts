@@ -154,6 +154,7 @@ void test("the command dispatches one authenticated request and reports confirme
     const usualReply = hooks.reply;
     hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE, route: "gateway" };
     const noSender = `cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS["no-pane-id"]}`;
+    const tickCrew = "cairn: if you are the director, the operator has to tick this crew";
     const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
     assert.equal(await runLaneStartCommand([...args, "--parent", "crew-orch", "--bypass"], inPane), 0);
     hooks.reply = usualReply;
@@ -175,7 +176,7 @@ void test("the command dispatches one authenticated request and reports confirme
       const groupedReply = hooks.reply;
       hooks.reply = { ...facts, outcome: "started", groupingStatus: "ungrouped", groupingReason: "roster write failed" };
       assert.equal(await runLaneStartCommand(args, options), 0);
-      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", [noSender]]);
+      assert.deepEqual([output[0], output.at(-1), warnings], ["started worker on member in w1:p1 standalone", "No parent orchestrator", [noSender, tickCrew]]);
       hooks.reply = groupedReply;
     });
     await context.test("a one-shot start that finds no parent sends nothing", async () => {
@@ -201,8 +202,23 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(requests.at(-1)?.senderPane, undefined);
       await context.test(`${outcome} ${reasonCode ?? "without a reason"} marks standalone start and its brief`, () => { assert.equal(output[0], `started worker on member in w1:p1 standalone; ${brief}`); });
       assert.equal(output.includes("brief submitted"), false);
-      assert.deepEqual(warnings, [`cairn: the brief will show no sender: ${why}`, ...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
+      assert.deepEqual(warnings, [`cairn: the brief will show no sender: ${why}`, tickCrew, ...(reasonCode === "claude-theme-selection" ? [`${reasonCode}: answer it in pane w1:p1, then send the brief with this final line:`, "DONE report parent unverified"] : []), `cairn: ${outcome}${reasonCode === undefined ? "" : `: ${reasonCode}`}`, "cairn: do not retry"]);
     }
+    await context.test("--orchestrator sends nothing without the director's proven pane, then carries the pane and says the role was not set", async () => {
+      const sent = requests.length;
+      warnings.length = output.length = 0;
+      assert.equal(await runLaneStartCommand([...args, "--standalone", "--orchestrator"], options), 1);
+      assert.deepEqual([requests.length, warnings[0]], [sent, `cairn: --orchestrator needs the director's own pane: ${CALLER_PANE_REFUSALS["no-pane-id"]}`]);
+      warnings.length = 0;
+      const usual = hooks.reply;
+      hooks.reply = { ...facts, outcome: "started", orchestratorRole: "not-set" };
+      assert.equal(await runLaneStartCommand([...args, "--standalone", "--orchestrator"], inPane), 0);
+      hooks.reply = usual;
+      assert.partialDeepStrictEqual(requests.at(-1), { orchestrator: true, senderPane: "w1:p7" });
+      assert.deepEqual(warnings, ["cairn: started, role not set"]);
+      requests.pop();
+      warnings.length = output.length = 0;
+    });
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
       hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", ...facts };
       output.length = 0;
@@ -278,7 +294,7 @@ void test("the command dispatches one authenticated request and reports confirme
         hooks.onFenceRead = () => undefined;
         if (laterReply === "unreachable") await rename(`${socketPath}.moved`, socketPath);
         assert.equal(requests.length - before, sends, String(line));
-        assert.match(exit === 0 ? output[0] ?? "" : warnings.filter(warning => warning !== noSender).join("\n"), line);
+        assert.match(exit === 0 ? output[0] ?? "" : warnings.filter(warning => warning !== noSender && warning !== tickCrew).join("\n"), line);
         if (exit !== 0 && line !== fenceLine) assert.doesNotMatch(warnings.join("\n"), /stale-fence/u);
         assert.equal(clock.pendingTimers(), 0);
       }
@@ -559,6 +575,24 @@ void test("a managed standalone start makes no grouping read and has no parent",
     const confirmed = sent.filter(request => "placement" in request && request.placement.confirmation !== undefined);
     assert.deepEqual(confirmed.map(request => request.senderPane), ["w1:p7", "w1:p7"]);
     assert.equal(sent.filter(request => request.senderPane !== undefined).length, 2);
+  } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
+}));
+
+void test("a ticketed --orchestrator start names the director's pane on the offer too", () => withSharedPowerShell(async () => {
+  const { requests, hooks, facts, lastPlacement, placementOffer, args, environment, options } = managedStarts();
+  const { onRelay, fenceSettled } = hooks;
+  hooks.fenceSettled = true;
+  const before = requests.length;
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { ...facts, outcome: "started" };
+  };
+  try {
+    const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
+    assert.equal(await runLaneStartCommand([...args.map(value => value === "worker" ? "new-crew" : value), "--managed", "--ticket", "CAI-4200", "--standalone", "--orchestrator"], inPane), 0);
+    assert.deepEqual(requests.slice(before).map(request => [request.orchestrator, request.senderPane]), [[true, "w1:p7"], [true, "w1:p7"]]);
   } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
 }));
 

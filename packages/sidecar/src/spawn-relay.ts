@@ -9,6 +9,7 @@ import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_M
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
   SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
+import type { DirectorStarts } from "./director-role.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
@@ -37,10 +38,20 @@ type Options = Readonly<{
   /** False for a plain terminal's pane, and then it logs that itself. */
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
   senders?: BriefSenders | undefined;
+  director?: DirectorStarts | undefined;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
+/** Why `--orchestrator` cannot be honoured, before anything starts. */
+function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
+  if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
+  if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
+  if (request.kind === "muse") return "Muse cannot be an orchestrator";
+  if (director === undefined) return "run this from the director's own pane";
+  return "refused" in director ? director.refused : undefined;
+}
+
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
@@ -260,6 +271,11 @@ export class SpawnRelay {
     const { senderPane, ...request } = named;
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
     const startedBy = host === undefined ? this.startedBy(source, senderPane) : undefined;
+    const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
+    if (request.orchestrator === true) {
+      const refusal = orchestratorRefusal(request, director);
+      if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
+    }
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
@@ -270,7 +286,10 @@ export class SpawnRelay {
     if (!("type" in spawned)) return spawned;
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
-    const facts = spawnFacts(spawned);
+    // Written before the brief, so the new agent has its role when it first acts.
+    const orchestratorRole = director === undefined || "refused" in director || request.resumeSessionId !== undefined ? undefined
+      : this.#options.director?.record(spawned, director, request.orchestrator === true);
+    const facts = { ...spawnFacts(spawned), ...(orchestratorRole === undefined ? {} : { orchestratorRole }) };
     let epoch: number | undefined;
     let sessionId: string | undefined;
     let sent = false;
@@ -402,12 +421,12 @@ export class SpawnRelay {
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
-    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
     void type;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
     const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
-      ...(parentNode === undefined ? [] : [parentNode])] as const;
+      ...(parentNode === undefined ? [] : [parentNode]), ...(orchestrator === undefined ? [] : [{ orchestrator }])] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
       const supplied = Buffer.from(resumeOfferProof ?? "", "hex");
@@ -423,6 +442,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
+      ...(orchestrator === undefined ? {} : { orchestrator }),
       ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
@@ -477,7 +497,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
+      oneShot: frame.oneShot, ...(frame.orchestrator === undefined ? {} : { orchestrator: frame.orchestrator }), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;

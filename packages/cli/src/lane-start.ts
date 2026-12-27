@@ -32,7 +32,8 @@ import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
-export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
+export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>] [--orchestrator]\n"
+  + "  --orchestrator is the named director's: the new agent gets the role Orchestrator. Not with --resume, --one-shot or Muse.\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
   + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
@@ -300,7 +301,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     options: { template: { type: "string" }, machine: { type: "string" }, kind: { type: "string" }, cwd: { type: "string" },
       brief: { type: "string" }, parent: { type: "string" }, "parent-machine": { type: "string" }, model: { type: "string" },
       effort: { type: "string" }, bypass: { type: "boolean" }, managed: { type: "boolean" }, standalone: { type: "boolean" }, ticket: { type: "string" }, resume: { type: "string" },
-      "one-shot": { type: "boolean" } },
+      "one-shot": { type: "boolean" }, orchestrator: { type: "boolean" } },
   });
   const options = tokens.filter(token => token.kind === "option");
   if (new Set(options.map(token => token.name)).size !== options.length
@@ -319,6 +320,9 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
+  if (values.orchestrator === true && (normalizedKind === "muse" || values.resume !== undefined || values["one-shot"] === true)) {
+    throw new LaneStartRefusal("--orchestrator does not work with --resume, --one-shot or Muse");
+  }
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }
@@ -333,6 +337,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(values.resume === undefined ? {} : { resumeSessionId: values.resume }),
     ...(values.bypass === true ? { permissionMode: "bypass" } : {}),
     oneShot: values["one-shot"] === true,
+    ...(values.orchestrator === true ? { orchestrator: true } : {}),
   }));
   const { relay, firstPrompt, profile, placement, ticket, ...launch } = { placement: undefined, ticket: undefined, ...request };
   void relay; void firstPrompt; void profile; void placement; void ticket;
@@ -508,6 +513,8 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
   const ungrouped = lane.parentName !== undefined && "agentId" in reply && reply.groupingStatus === "ungrouped";
   if ("agentId" in reply) {
     printStartedLane(reply, lane.name, { grouping, ungrouped }, print, warn);
+    if ("orchestratorRole" in reply && reply.orchestratorRole === "set") print("Role set: Orchestrator");
+    if ("orchestratorRole" in reply && reply.orchestratorRole === "not-set") warn("cairn: started, role not set");
   } else {
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));
@@ -590,10 +597,18 @@ function senderPaneReader(options: LaneStartOptions, endLine: () => void): () =>
     if (!warned) {
       endLine();
       options.warn(`cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+      options.warn("cairn: if you are the director, the operator has to tick this crew");
     }
     warned = true;
     return {};
   };
+}
+
+async function provenPane(options: LaneStartOptions): Promise<Readonly<{ senderPane: string }> | Readonly<{ refusal: string }>> {
+  const caller = callerPane(options.environment);
+  if (!("paneId" in caller)) return { refusal: "refusal" in caller ? CALLER_PANE_REFUSALS[caller.refusal] : "run it in a Herdr pane" };
+  const refused = await (options.checkPane ?? createPaneCheck(options.environment))(caller.paneId);
+  return refused === undefined ? { senderPane: caller.paneId } : { refusal: CALLER_PANE_REFUSALS[refused.refusal] };
 }
 
 /** Prints the lane checker's note on its own line, below any open progress line. */
@@ -858,8 +873,16 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           : command.parentName ?? await callerParent(config, options.environment, readAgents);
         stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
+        // The host takes --orchestrator only from the director's proven pane, on every message of the start.
+        const proven = command.orchestrator === true ? await provenPane(options) : undefined;
+        if (proven !== undefined && "refusal" in proven) {
+          endLine();
+          options.warn(`cairn: --orchestrator needs the director's own pane: ${proven.refusal}`);
+          return exitCode;
+        }
+        const director = proven ?? {};
         const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
-          requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);
+          requestSpawnRelay(socket, key, { ...payload, ...director }, signal === undefined ? undefined : () => signal);
         if (command.oneShot && parentName === undefined) { options.warn(`cairn: ${ONE_SHOT_NEEDS_PARENT}`); return exitCode = 2; }
         if (managed && ticket !== undefined) {
           exitCode = await runGuardedLaneStart(command, ticket, firstPrompt, invokedAt, connector, credential, send,

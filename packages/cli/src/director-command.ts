@@ -17,6 +17,7 @@ export const DIRECTOR_USAGE = [
   "  cairn director escalate <id>",
   "  cairn director status --body-file <json>",
   "  cairn director status --read",
+  "  cairn director role set|clear <agent> [--machine <node>]",
   "  Run it in the session's own Herdr pane; a Claude background or moved session is refused.",
   "  Retry an unconfirmed post with its --id.",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
@@ -151,11 +152,27 @@ async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo)
   }
 }
 
+async function runRole(args: readonly string[], io: DirectorIo): Promise<number> {
+  const [{ runDirectorRoleCommand }, { connectLanePlane }] = await Promise.all([import("./director-role-command.ts"), import("./lane-set-parent.ts")]);
+  const started = process.hrtime.bigint();
+  const written: Promise<void>[] = [];
+  const exitCode = await runDirectorRoleCommand(args, {
+    environment: io.environment, warn: io.warn, checkPane: io.checkPane, print: line => { written.push(io.print(`${line}\n`)); },
+    progress: { write: text => { process.stderr.write(text); }, isTerminal: process.stderr.isTTY === true },
+    connect: (signal, report) => connectLanePlane(io.environment, signal, report),
+  });
+  // The process exits on return, so a line still on its way to stdout would be lost.
+  await Promise.all(written);
+  await emitCommandRun("director", started, exitCode, io.environment);
+  return exitCode;
+}
+
 export async function runDirectorCommand(args: readonly string[], io: DirectorIo): Promise<number> {
   if (args.length === 1 && args[0] === "--help") {
     await io.print(`${DIRECTOR_USAGE}\n`);
     return 0;
   }
+  if (args[0] === "role") return await runRole(args.slice(1), io);
   const started = process.hrtime.bigint();
   let exitCode = 0;
   let id: string | undefined;
