@@ -37,6 +37,7 @@ export type HostStateEntry = Readonly<{
 }>;
 
 const installer = { goesBack: "Only setup and the update write it." };
+const followed = { goesBack: "Setup and a followed move write it; the next greeting corrects it." };
 const again = { goesBack: "The host writes it again." };
 const admission = { goesBack: "A new machine also gets a credential, which refuses." };
 const published = { goesBack: "Each installed release writes its own." };
@@ -88,7 +89,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
   { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
   { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },
-  { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: installer },
+  { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: followed },
   { name: "tunnel-config", root: "config", path: "cloudflared.yml", kind: "file", after: installer },
   { name: "publisher-config", root: "publisher", path: "config.json", kind: "file", after: installer, keys: true },
   { name: "install-record", root: "state", path: "install-record.json", kind: "file", after: installer },
