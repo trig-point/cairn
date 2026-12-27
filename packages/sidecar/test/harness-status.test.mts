@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { PROTOCOL_VERSION_MAX, serverMessageSchema, type AgentFeedStatusMessage, type ServerMessage } from "@cairn/contract";
 import {
+  AGENT_CONFIG_REASON_MAX,
   CONNECTOR_PROTOCOL_VERSION,
   serializeFrame,
   type AgentConfigHead,
@@ -141,7 +142,7 @@ void test("an old connector's hello without the report reads unknown on every fi
     const status = latest(MEMBER.nodeId)?.harness;
     assert.ok(status);
     assert.equal(status.report, null);
-    for (const field of COMPARED) {
+    for (const field of [...COMPARED, "agentConfig"] as const) {
       assert.deepEqual(status.drift[field], { state: "unknown", reason: "not-reported" }, field);
     }
     assert.equal(latest(HOST.nodeId)?.harness?.drift.cairn.state, "current");
@@ -222,6 +223,8 @@ void test("a pane-sourced reading with alternates reaches the browser from the h
     const status = latest(MEMBER.nodeId);
     assert.deepEqual(status?.harness?.report, withPane("0.181.0"));
     assert.equal(serverMessageSchema.safeParse(status).success, true);
+    const long = { ...withPane("0.181.0"), agentConfig: { status: "read", value: { result: "success", commit: commitA, time: SYNCED, reason: "x".repeat(AGENT_CONFIG_REASON_MAX + 1) } } };
+    assert.equal(serverMessageSchema.safeParse({ ...status, harness: { ...status?.harness, report: long } }).success, false);
     return Promise.resolve();
   }, "pane harness round trip");
 });

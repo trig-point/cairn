@@ -2094,7 +2094,7 @@ export const agentFeedStatusSchema = zod.object({
           "result": zod.enum(["success", "failed"]),
           "commit": zod.string().regex(new RegExp("^[0-9a-f]{40}$", "u")).nullable(),
           "time": zod.string().min(1),
-          "reason": zod.string(),
+          "reason": zod.string().regex(new RegExp("^[\\s\\S]{0,200}$", "u")),
           "skipped": zod.array(zod.string().min(1)).optional(),
         }).strip(),
       }).strict(), zod.object({
