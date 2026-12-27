@@ -15,6 +15,7 @@ import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentLaneHistory } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
+import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
@@ -25,6 +26,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
+import type { AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -262,6 +264,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This machine's number in the host record, served on the join page. */
   hostNumber?: number;
+  /** The gateways' machine and number in the host record, announced to every member. */
+  announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
@@ -1078,7 +1082,7 @@ async function composeStartedSidecar(
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
-    balancers: config.modelRelay?.balancers, caDirectoryPrivate,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
   // The uplink listens before the router exists, so a lane dial in that window is refused.
@@ -1652,6 +1656,9 @@ async function composeStartedSidecar(
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
+    fleet: () => admissionGate.availability() === "unavailable" ? undefined
+      : fleetMachines({ hostNodeId, memberNodeIds: machineRegistry.admittedGenerations().keys(), nameFor: machineNameFor,
+        isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true }),
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
   });

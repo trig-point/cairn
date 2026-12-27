@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { ensureSetupProbeDirectory, runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
 import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
-import { parseSetupPlaneReport, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
+import { parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
@@ -64,6 +64,28 @@ await test("the probe passes only on a good, saved report, and names the failure
     assert.equal(world.lines.some(line => line.startsWith("{")), false, world.lines.join("\n"));
     if (outcome !== "write-failure") assert.deepEqual(world.saved, [{ plane: await world.runtime.plane(new AbortController().signal) }]);
   }
+});
+
+await test("the probe prints one line when Gemini is not set up on the gateway", TEST, async context => {
+  const world = await fixture(context);
+  const noticed: SetupPlaneReport = { ...report(), notices: ["Gemini is not set up on the gateway."] };
+  world.runtime.plane = () => Promise.resolve(noticed);
+  const passed = await runSetupPlaneProbe(world.context, world.options, new AbortController().signal);
+  assert.deepEqual(passed, noticed);
+  assert.equal(world.lines.filter(line => line === "Gemini is not set up on the gateway.").length, 1, world.lines.join("\n"));
+  assert.throws(() => parseSetupPlaneReport({ ...report(), notices: [""] }, ["host"]), /Invalid final check output/u);
+});
+
+await test("readProgress accepts a Gemini progress line on interruption", TEST, () => {
+  const interrupted = readInterruptedSetupPlaneOutput({
+    exitCode: 1, outputLimitExceeded: false, stdinCancelSent: false, stderr: "",
+    stdout: `${JSON.stringify({ version: 1, progress: { machine: "host", kind: "gemini", name: "setup-check-0123456789abcdef0123" } })}\n`,
+  }, ["host"]);
+  assert.equal(interrupted.ok, false);
+  assert.deepEqual(interrupted.failure, {
+    machine: "host", kind: "gemini", stage: "start",
+    reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.",
+  });
 });
 
 await test("plane check progress names each wait, updates elapsed time, and stops on pass, error or cancellation", TEST, async context => {

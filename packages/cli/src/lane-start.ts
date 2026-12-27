@@ -17,6 +17,8 @@ import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect }
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
+import type { SetupFinalAgent } from "./setup-final-types.ts";
+import { GEMINI_UNCONFIRMED_FAILURE, startupClassifiers } from "@cairn/sidecar";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
@@ -58,7 +60,7 @@ const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 type SetupTarget = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 
 export async function startSetupPlaneAgent(plane: PlaneConnection,
-  input: { machine: string; name: string; kind: "claude" | "codex"; workingDirectory: string }, signal: AbortSignal,
+  input: { machine: string; name: string; kind: SetupFinalAgent; workingDirectory: string }, signal: AbortSignal,
   inputWaitSignal = (): AbortSignal => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS), promptStallClock: ToolClock = SYSTEM_TOOL_CLOCK): Promise<void> {
   await awaitFeedSnapshot(plane, { feedId: "lane-start-feed", fenceId: "lane-start-fence", nodeId: input.machine, signal });
   const status = plane.history().findLast(message => message.type === "agent.feed.status" && message.nodeId === input.machine);
@@ -73,37 +75,96 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
   const spawned = await plane.waitFor(message => {
     if (!("requestId" in message) || message.requestId !== spawnId || message.type === "agent.spawn.delivered") return undefined;
     if (message.type === "agent.spawned") return message;
-    if (message.type === "agent.spawn.pending") throw new Error(`spawn not started on ${input.machine}: ${input.name} in ${message.paneId} was not ready after ${String(message.waitedMs)} ms`);
+    if (message.type === "agent.spawn.pending") throw new Error(`${input.name} in ${message.paneId} on ${input.machine} was not ready after ${String(message.waitedMs)} ms and may still be running`);
+    if (message.type === "error" && message.daemonCode === GEMINI_UNCONFIRMED_FAILURE) {
+      throw new Error(`Agent ${input.name} on ${input.machine} may still be running: ${describeSetupReply(message)}`);
+    }
     throw new Error(`spawn not started on ${input.machine}: ${describeSetupReply(message)}`);
   }, signal);
   if (spawned.nodeId !== input.machine || spawned.name !== input.name) throw new Error("Started agent identity is unconfirmed.");
-  await submitBrief(plane, input, spawned.occurrenceId, "Reply with READY. Do not use tools.", signal, promptStallClock, inputWaitSignal);
+  await submitBrief(plane, input, spawned, "Reply with READY. Do not use tools.", signal, promptStallClock, inputWaitSignal);
+}
+
+async function refuseStartupScreen(
+  plane: PlaneConnection,
+  command: { machine: string; name: string },
+  paneId: string,
+  signal: AbortSignal,
+  inputWaitSignal: () => AbortSignal,
+): Promise<void> {
+  const requestId = "lane-start-screen";
+  const fromIndex = plane.history().length;
+  const wait = inputWaitSignal();
+  plane.send({ type: "pane.recent.read", requestId, nodeId: command.machine, paneId });
+  let reply: ServerMessage;
+  try {
+    reply = await plane.waitFor((message) => setupReplyTo(message, requestId), AbortSignal.any([signal, wait]), fromIndex);
+  } catch (error: unknown) {
+    if (!signal.aborted && wait.aborted) return;
+    throw error;
+  }
+  if (reply.type !== "pane.recent") return;
+  const reasonCode = startupClassifiers.find((classifier) => classifier.matches(reply.text))?.code;
+  if (reasonCode !== undefined && PERSON_GATES.has(reasonCode)) {
+    throw new Error(`started on ${command.machine}, brief not sent: ${command.name} waits for ${reasonCode} on its screen`);
+  }
+}
+
+export type TrackedLease =
+  | { kind: "occurrence"; occurrenceId: string; epoch: number; ownerId: string | undefined }
+  | { kind: "session"; sessionId: string; epoch: number; ownerId: string | undefined };
+
+export function trackTransferredLease(
+  plane: PlaneConnection,
+  machine: string,
+  fromIndex: number,
+  initial: TrackedLease,
+): TrackedLease {
+  let current: TrackedLease = initial;
+  for (const message of plane.history().slice(fromIndex)) {
+    if (message.type !== "lease.transferred" || message.nodeId !== machine || message.ownerId !== initial.ownerId) continue;
+    const matchesOccurrence = current.kind === "occurrence"
+      && "replacedOccurrenceId" in message && message.replacedOccurrenceId === current.occurrenceId;
+    const matchesSession = current.kind === "session"
+      && (("replacedSessionId" in message && message.replacedSessionId === current.sessionId) || message.sessionId === current.sessionId);
+    if (matchesOccurrence || matchesSession) {
+      current = { kind: "session", sessionId: message.sessionId, epoch: message.epoch, ownerId: initial.ownerId };
+    }
+  }
+  return current;
 }
 
 async function submitBrief(
   plane: PlaneConnection,
-  command: { machine: string; name: string },
-  occurrenceId: string,
+  command: { machine: string; name: string; kind: SetupFinalAgent },
+  spawned: SetupTarget,
   brief: string,
   signal: AbortSignal,
   promptStallClock: ToolClock,
   inputWaitSignal = (): AbortSignal => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS),
 ): Promise<string> {
+  const { occurrenceId } = spawned;
   const stall = new AbortController();
   let stallArmed = false;
   let stallTimer: unknown;
-  const sessionId = await plane.waitFor((message) => {
+  const ready = await plane.waitFor((message) => {
     if (message.type === "agent.gone" && message.occurrenceId === occurrenceId) {
       throw new Error(`started on ${command.machine}, brief not sent: ${command.name} exited (${message.reason})`);
     }
     if (message.type !== "agent.state" || message.occurrenceId !== occurrenceId) {
       return undefined;
     }
+    if (message.sessionId !== null && message.state === "waiting") {
+      return { sessionId: message.sessionId, agentId: message.agentId };
+    }
+    if (command.kind === "gemini" && message.sessionId === null && message.inputReady === true) {
+      return { sessionId: null, agentId: message.agentId };
+    }
     if (message.state === "starting" && message.inputReady === true && !stallArmed) {
       stallArmed = true;
       stallTimer = promptStallClock.set(() => stall.abort(), 60_000);
     }
-    return message.sessionId !== null && message.state === "waiting" ? message.sessionId : undefined;
+    return undefined;
   }, AbortSignal.any([signal, stall.signal])).catch((error: unknown) => {
     if (stall.signal.aborted && !signal.aborted) {
       throw new Error(`started on ${command.machine}, brief not sent: ${command.name} is at its prompt but still starting`);
@@ -113,16 +174,28 @@ async function submitBrief(
       + `(last state ${lastState?.state ?? "none"}): ${(error instanceof Error ? error.message : String(error))}`);
   }).finally(() => { if (stallArmed) promptStallClock.clear(stallTimer); });
 
-  plane.send({ type: "lease.claim", requestId: "lane-start-lease", nodeId: command.machine, sessionId });
-  const epoch = await plane.waitFor((message) => {
+  if (ready.sessionId === null) await refuseStartupScreen(plane, command, spawned.paneId, signal, inputWaitSignal);
+
+  const claimFrom = plane.history().length;
+  plane.send({
+    type: "lease.claim",
+    requestId: "lane-start-lease",
+    nodeId: command.machine,
+    ...(ready.sessionId === null ? { occurrenceId } : { sessionId: ready.sessionId }),
+  });
+  const granted = await plane.waitFor((message) => {
     if (setupReplyTo(message, "lane-start-lease") === undefined) {
       return undefined;
     }
     if (message.type === "lease.granted") {
-      return message.epoch;
+      return message;
     }
     throw new Error(`started on ${command.machine}, brief not sent: ${describeSetupReply(message)}`);
   }, signal);
+  const initialLease: TrackedLease = "sessionId" in granted
+    ? { kind: "session", sessionId: granted.sessionId, epoch: granted.epoch, ownerId: granted.ownerId }
+    : { kind: "occurrence", occurrenceId: granted.occurrenceId, epoch: granted.epoch, ownerId: granted.ownerId };
+  const leaseNow = () => trackTransferredLease(plane, command.machine, claimFrom, initialLease);
   const waitForInput = (fromIndex: number): Promise<unknown> => waitForKnownInput(plane, command.machine, occurrenceId,
     fromIndex, AbortSignal.any([signal, inputWaitSignal()])).catch((error: unknown) => {
     throw new Error(`started on ${command.machine}, brief not sent: ${command.name} ${(error instanceof Error ? error.message : String(error))}`);
@@ -130,28 +203,44 @@ async function submitBrief(
   try {
     const unknownAt = unknownReadingIndex(plane, command.machine, occurrenceId);
     if (unknownAt !== undefined) await waitForInput(unknownAt + 1);
-    let sent = await sendBriefOnce(plane, command, sessionId, occurrenceId, epoch, brief, "lane-start-brief", signal);
+    let sent = await sendBriefOnce(plane, command, ready.sessionId, ready.agentId, occurrenceId, leaseNow().epoch, brief, "lane-start-brief", signal);
     // The guard read the agent's input as unknown; nothing was typed, so one resend after a known reading is safe.
     if ("refusedAt" in sent) {
       await waitForInput(sent.refusedAt);
-      sent = await sendBriefOnce(plane, command, sessionId, occurrenceId, epoch, brief, "lane-start-brief-resend", signal);
+      sent = await sendBriefOnce(plane, command, ready.sessionId, ready.agentId, occurrenceId, leaseNow().epoch, brief, "lane-start-brief-resend", signal);
       if ("refusedAt" in sent) {
         throw new Error(`started on ${command.machine}, brief not sent: ${command.name} input state still unknown after a known reading and one resend`);
       }
     }
     const { startedBy, sentAt: promptSentAt } = sent;
-    if (startedBy === "working") {
-      return "seen working";
+    if (startedBy !== "working") {
+      // "text" means the brief's text appeared in the pane, which an unsubmitted input box also shows.
+      await plane.waitFor((message) => message.type === "agent.state" && message.occurrenceId === occurrenceId
+        && (message.state === "running" || (ready.sessionId === null && message.sessionId !== null && message.state === "waiting"))
+        ? true
+        : undefined, signal, promptSentAt).catch((error: unknown) => {
+        throw new Error(`started on ${command.machine}, brief text seen in the pane but ${command.name} was never seen running: ${(error instanceof Error ? error.message : String(error))}`);
+      });
     }
-    // "text" means the brief's text appeared in the pane, which an unsubmitted input box also shows.
-    await plane.waitFor((message) => message.type === "agent.state" && message.occurrenceId === occurrenceId && message.state === "running"
-      ? true
-      : undefined, signal, promptSentAt).catch((error: unknown) => {
-      throw new Error(`started on ${command.machine}, brief text seen in the pane but ${command.name} was never seen running: ${(error instanceof Error ? error.message : String(error))}`);
-    });
-    return "text seen, then running";
+    if (ready.sessionId === null) {
+      const sessionWait = inputWaitSignal();
+      await plane.waitFor((message) => {
+        if (message.type === "agent.gone" && message.occurrenceId === occurrenceId) {
+          throw new Error(`started on ${command.machine}, session was not reported: ${command.name} exited (${message.reason})`);
+        }
+        return message.type === "agent.state" && message.occurrenceId === occurrenceId && message.sessionId !== null ? message : undefined;
+      }, AbortSignal.any([signal, sessionWait]), promptSentAt).catch((error: unknown) => {
+        if (sessionWait.aborted && !signal.aborted) {
+          throw new Error(`started on ${command.machine}, session was not reported after initial brief`, { cause: error });
+        }
+        throw error;
+      });
+    }
+    return startedBy === "working" ? "seen working" : "text seen, then running";
   } finally {
-    plane.send({ type: "lease.release", requestId: "lane-start-release", nodeId: command.machine, sessionId, epoch });
+    const releaseLease = leaseNow();
+    plane.send({ type: "lease.release", requestId: "lane-start-release", nodeId: command.machine, epoch: releaseLease.epoch,
+      ...(releaseLease.kind === "occurrence" ? { occurrenceId: releaseLease.occurrenceId } : { sessionId: releaseLease.sessionId }) });
     await plane.waitFor((message) => setupReplyTo(message, "lane-start-release"), signal).catch(() => undefined);
   }
 }
@@ -160,7 +249,8 @@ async function submitBrief(
 async function sendBriefOnce(
   plane: PlaneConnection,
   command: { machine: string; name: string },
-  sessionId: string,
+  sessionId: string | null,
+  agentId: string,
   occurrenceId: string,
   epoch: number,
   brief: string,
@@ -168,9 +258,13 @@ async function sendBriefOnce(
   signal: AbortSignal,
 ): Promise<{ startedBy: "working" | "text"; sentAt: number } | { refusedAt: number }> {
   const sentAt = plane.history().length;
-  plane.send({ type: "session.prompt", requestId, nodeId: command.machine, sessionId, occurrenceId, epoch, prompt: brief });
+  if (sessionId === null) {
+    plane.send({ type: "occurrence.keys", requestId, nodeId: command.machine, agentId, occurrenceId, epoch, data: `${brief}\r` });
+  } else {
+    plane.send({ type: "session.prompt", requestId, nodeId: command.machine, sessionId, occurrenceId, epoch, prompt: brief });
+  }
   const reply = await plane.waitFor((message) => {
-    if (setupReplyTo(message, requestId) === undefined || message.type === "prompt.delivered") {
+    if (setupReplyTo(message, requestId) === undefined || message.type === "prompt.delivered" || message.type === "keys.accepted") {
       return undefined;
     }
     if (message.type === "prompt.accepted") {
