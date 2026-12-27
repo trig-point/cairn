@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,25 +25,28 @@ const decide = (filename: string | ReviewedFile[], score = 0.2, extra: Partial<D
 
 void test("the rules give the level at each limit, with every reason that holds", () => {
   const cases: [string, string][] = [
-    [decide("src/a.ts", 0.04999), "none: very-low-score"],
-    [decide("src/a.ts", 0.05), "quick: ordinary"],
-    [decide("src/a.ts", 0.39999), "quick: ordinary"],
-    [decide("src/a.ts", 0.4), "full: score-full"],
-    [decide("src/lease.ts", 0.29999), "quick: dangerous-place"],
-    [decide("src/lease.ts", 0.3), "full: dangerous-place"],
-    [decide("src/oauth.ts", 0.01), "full: auth-place very-low-score"],
-    [decide("src/permission-mode.ts", 0.01), "full: permission-place very-low-score"],
-    [decide("package.json", 0.01), "quick: build-file very-low-score"],
+    [decide("test/a.test.mts", 0.04999), "none: very-low-score"],
+    [decide("test/a.test.mts", 0.05), "quick: ordinary"],
+    [decide("src/a.ts", 0.04999), "quick: production-file very-low-score"],
+    [decide("src/a.ts", 0.05), "quick: production-file"],
+    [decide("src/a.ts", 0.39999), "quick: production-file"],
+    [decide("src/a.ts", 0.4), "full: score-full production-file"],
+    [decide("src/lease.ts", 0.29999), "quick: dangerous-place production-file"],
+    [decide("src/lease.ts", 0.3), "full: dangerous-place production-file"],
+    [decide("src/oauth.ts", 0.01), "full: auth-place production-file very-low-score"],
+    [decide("src/permission-mode.ts", 0.01), "full: permission-place production-file very-low-score"],
+    [decide("package.json", 0.01), "quick: build-file production-file very-low-score"],
     [decide([change("test/a.test.mts", { status: "removed" })], 0.01), "quick: test-removed very-low-score"],
-    [decide([change("logo.png", { additions: 0, deletions: 0 })], 0.01), "quick: no-line-counts very-low-score"],
-    [decide([change("src/a.ts", { modeChanged: true })], 0.01), "quick: mode-change very-low-score"],
-    [decide("src/a.ts", 0.01, { map: undefined }), "quick: no-map very-low-score"],
-    [decide("src/a.ts", 0.01, { recentRound: false }), "quick: no-recent-round very-low-score"],
-    [decide("src/a.ts", 0.01, { recentRound: undefined }), "quick: no-recent-round very-low-score"],
-    [decide("src/a.ts", 0.01, { workflows: ["on: [push]\n"] }), "quick: no-pr-workflow"],
-    [decide("src/a.ts", 0.01, { workflows: [...onPulls, "on: [unclosed\n"] }), "quick: workflow-not-parsed"],
-    [decide("src/a.ts", 0.2, { workflows: ["on: [unclosed\n"] }), "quick: ordinary"],
-    [decide("src/oauth.ts", 0.5, { unread: ["unread-store"] }), "could-not-decide: unread-store auth-place score-full"],
+    [decide([change("logo.png", { additions: 0, deletions: 0 })], 0.01), "quick: no-line-counts production-file very-low-score"],
+    [decide([change("src/a.ts", { modeChanged: true })], 0.01), "quick: mode-change production-file very-low-score"],
+    [decide("src/a.ts", 0.01, { map: undefined }), "quick: no-map production-file very-low-score"],
+    [decide("src/a.ts", 0.01, { recentRound: false }), "quick: no-recent-round production-file very-low-score"],
+    [decide("src/a.ts", 0.01, { recentRound: undefined }), "quick: no-recent-round production-file very-low-score"],
+    [decide("src/a.ts", 0.01, { workflows: ["on: [push]\n"] }), "quick: production-file no-pr-workflow"],
+    [decide("src/a.ts", 0.01, { workflows: [...onPulls, "on: [unclosed\n"] }), "quick: production-file workflow-not-parsed"],
+    [decide("src/a.ts", 0.2, { workflows: ["on: [unclosed\n"] }), "quick: production-file"],
+    [decide("src/oauth.ts", 0.5, { unread: ["unread-store"] }), "could-not-decide: unread-store auth-place score-full production-file"],
+    [decide("src/a.ts", 0.01, { workflows: undefined }), "quick: production-file"],
   ];
   assert.deepEqual(cases.map(([actual]) => actual), cases.map(([, expected]) => expected));
 });
@@ -56,29 +59,43 @@ void test("the rules hold these numbers and seats under this version", () => {
 
 void test("instruction files are never harmless, a plan is, and a README that is a link is not", () => {
   for (const path of ["shared/AGENTS.md", "claude/skills/orchestrator/SKILL.md", "prompts/review.txt", "GEMINI.md"]) {
-    assert.equal(decide(path, 0.01), "quick: instruction-file very-low-score", path);
+    assert.equal(decide(path, 0.01), "quick: instruction-file production-file very-low-score", path);
   }
   for (const path of ["openspec/changes/x/proposal.md", "docs/guide.md", "README", "LICENSE"]) {
     assert.equal(decide(path, 0.5), "none: harmless-text score-full", path);
   }
   assert.equal(decide([change("README.md", { link: true })], 0.2), "quick: link");
-  assert.equal(decide("docs/package.json", 0.2), "quick: build-file");
+  assert.equal(decide("docs/package.json", 0.2), "quick: build-file production-file");
 });
 
 void test("the same small change is full in a key file and none in a test file", () => {
-  assert.equal(decide("src/credential-vault.ts", 0.01), "full: auth-place very-low-score");
+  assert.equal(decide("src/credential-vault.ts", 0.01), "full: auth-place production-file very-low-score");
   assert.equal(decide("test/credential-vault.test.mts", 0.01), "none: very-low-score");
 });
 
 void test("a plan in a folder named after a sign-in is no place, a key file beside it is", () => {
   const plan = change("openspec/changes/fleet-agent-cli-sign-in/tasks.md");
   assert.equal(decide([plan], 0.2), "none: harmless-text");
-  assert.equal(decide([plan, change("src/credential-vault.ts")], 0.2), "full: auth-place");
+  assert.equal(decide([plan, change("src/credential-vault.ts")], 0.2), "full: auth-place production-file");
+});
+
+void test("only text in its usual place is harmless", () => {
+  const harmless = [
+    "notes/a.md", "apps/web/page.mdx", "docs/notes.txt", "plans/a.txt", "openspec/changes/x/notes.txt",
+    "README", "CHANGELOG.txt", "pkg/LICENSE", "NOTICE", "openspec/changes/x/.openspec.yaml", "openspec/changes/x-sign-in/.openspec.yaml",
+  ];
+  for (const path of harmless) assert.equal(decide(path, 0.2), "none: harmless-text", path);
+  const judged = [
+    "src/docs/login.ts", "plans/run.sh", "openspec/config.yaml", "scripts/bootstrap-copy-files.txt", "requirements/base.txt",
+    "MUSE.md", "AGENTS.override.md", ".github/copilot-instructions.md", ".agents/x.md", "openspec/other/.openspec.yaml",
+  ];
+  for (const path of judged) assert.doesNotMatch(decide(path, 0.2), /^none|harmless-text/u, path);
+  assert.equal(decide("src/docs/login.ts", 0.2), "full: auth-place production-file");
 });
 
 void test("a rename out of a dangerous folder keeps the place", () => {
   const moved = change("src/ui/panel.ts", { status: "renamed", previousFilename: "src/auth/panel.ts" });
-  assert.equal(decide([moved], 0.2), "full: auth-place");
+  assert.equal(decide([moved], 0.2), "full: auth-place production-file");
 });
 
 const headSha = "a".repeat(40);
@@ -154,9 +171,9 @@ void test("each way a map cannot be read has its own name", async (context) => {
   assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": mapText({ earlierNames: ["not a name"] }) })), ["map-invalid"]);
   assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": "{" })), ["map-not-json"]);
   assert.deepEqual(await reasonsFor(without("/git/blobs/")), ["map-unreadable"]);
-  assert.deepEqual(await reasonsFor(without(`/git/trees/${mergeBase}`)), ["map-unreadable"]);
+  assert.deepEqual(await reasonsFor(without(`/git/trees/${mergeBase}`)), ["unread-base", "unread-workflows"]);
   assert.deepEqual(await reasonsFor((endpoint) => endpoint.includes(`/git/trees/${mergeBase}`)
-    ? Promise.resolve({ truncated: true, tree: [] }) : answering(endpoint)), ["map-unreadable"]);
+    ? Promise.resolve({ truncated: true, tree: [] }) : answering(endpoint)), ["unread-base", "unread-workflows"]);
   assert.deepEqual(await reasonsFor(without(`/git/trees/${headSha}`)), ["unread-change"]);
   assert.deepEqual(await reasonsFor(without("/compare/")), ["unread-change"]);
 });
@@ -170,13 +187,13 @@ void test("an unread workflow or store leaves the level undecided", async (conte
   const closed = await assessReview(target, answering, store);
   assert.deepEqual([closed.level, closed.reasons.includes("unread-store"), closed.causes.length], ["could-not-decide", true, 1]);
   const unreadChange = await assessReview(target, () => Promise.reject(new Error("503")), store);
-  assert.deepEqual([unreadChange.level, String(unreadChange.causes[0])], ["could-not-decide", "Error: 503"]);
+  assert.deepEqual([unreadChange.level, unreadChange.missing, String(unreadChange.causes[0])], ["could-not-decide", "comparison", "Error: 503"]);
 });
 
 void test("a change that edits the map is judged by the map of its base", async (context) => {
   const answer = await assessReview(target,
     github({ ".cairn/risk-map.json": mapText(), ...workflow }, [file(".cairn/risk-map.json")]), history(context));
-  assert.deepEqual([answer.level, answer.reasons], ["full", ["map-changed"]]);
+  assert.deepEqual([answer.level, answer.reasons], ["full", ["map-changed", "production-file"]]);
 });
 
 void test("the map's earlier names reach the history", async (context) => {
@@ -194,6 +211,30 @@ void test("a link and a changed file mode are read from the two trees", async (c
     (await assessReview(target, github(base, [file(name)], { [name]: mode }), store)).reasons;
   assert.ok((await read("README.md", "120000")).includes("link"));
   assert.ok((await read("src/run.ts", "100755")).includes("mode-change"));
+});
+
+void test("a map with an entry twice or with an exclusion on a general entry is refused", () => {
+  const problem = (hardFlags: unknown[]) => {
+    const parsed = parseRiskMap(JSON.stringify({ version: 1, hardFlags }));
+    return "problem" in parsed ? parsed.problem : "accepted";
+  };
+  const [first, ...rest] = generalRiskEntries;
+  assert.equal(problem([first, ...rest, first]), "map-invalid");
+  assert.equal(problem([{ ...first!, notUnder: ["apps/"] }, ...rest]), "map-lacks-general-entry");
+});
+
+void test("a submodule is known by its mode in the trees", async (context) => {
+  const base: Contents = { ".cairn/risk-map.json": mapText(), ...workflow, "vendor/lib": { mode: "160000", text: "" } };
+  const answer = await assessReview(target, github(base, [file("vendor/lib")], { "vendor/lib": "160000" }), history(context));
+  assert.ok(answer.reasons.includes("no-line-counts"), answer.reasons.join(" "));
+});
+
+void test("a round of the change's own pull request is not a recent round", async (context) => {
+  const store = history(context);
+  const reasons = async (pr: number) =>
+    (await assessReview({ ...target, pr }, github({ ".cairn/risk-map.json": mapText(), ...workflow }), store)).reasons;
+  assert.ok((await reasons(2)).includes("no-recent-round"));
+  assert.ok(!(await reasons(1)).includes("no-recent-round"));
 });
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -215,6 +256,36 @@ void test("Cairn's map is valid, names its earlier repository, and each of its o
   assert.deepEqual(idle.map((entry) => entry.pattern), []);
 });
 
+void test("Cairn's sensitive paths are at least quick at a very low score", () => {
+  const parsed = parseRiskMap(readFileSync(join(root, ".cairn/risk-map.json"), "utf8"));
+  assert.ok("map" in parsed, JSON.stringify(parsed));
+  const expected: Record<string, "quick" | "full"> = {
+    "packages/sidecar/src/access/index.ts": "full",
+    "packages/host-service/src/access-assertion.ts": "full",
+    "packages/sidecar/src/gateway-keys/coordinator.ts": "full",
+    "packages/host-service/src/cliproxy-paid-keys.ts": "full",
+    "packages/host-service/src/windows-key-acl.ts": "full",
+    "packages/corpus-core/src/corpus-auth-file.ts": "full",
+    "packages/connector/src/trust/claude-trust.ts": "full",
+    "packages/cli/src/revoke.ts": "full",
+    "packages/contract/src/config-writer.ts": "quick",
+    "install.sh": "quick",
+    "packages/cli/src/install.ts": "quick",
+    "packages/sidecar/src/update-command.ts": "quick",
+    "scripts/deploy-release.mts": "quick",
+    "packages/corpus-core/src/inbox-publisher.ts": "quick",
+    "scripts/lane-allowlist.json": "quick",
+    "packages/connector/src/bin.ts": "quick",
+    "packages/connector/src/agent-readings.ts": "quick",
+    "packages/connector/src/claude-session-launch.ts": "quick",
+    "packages/connector/src/child-environment.ts": "quick",
+    "packages/sidecar/src/registry-install.ts": "quick",
+  };
+  assert.deepEqual(Object.keys(expected).filter((path) => !existsSync(join(root, path))), []);
+  const actual = Object.fromEntries(Object.keys(expected).map((path) => [path, decide(path, 0.01, { map: parsed.map }).split(":")[0]]));
+  assert.deepEqual(actual, expected);
+});
+
 // Lines, files, areas, entropy, test, doc, deleted and new-file shares, ci, prs30, hot60, level.
 const missedByQuickPanel = [
   [77, 2, 1, 0.998905, 0.480519, 0, 0.441558, 0, 0, 13, 1, "quick"],
@@ -231,6 +302,6 @@ const missedByQuickPanel = [
 void test("changes in which a quick panel missed a serious finding, on score alone", () => {
   for (const [lines, files, areas, entropy, tests, docs, deleted, fresh, ci, prs30, hot60, level] of missedByQuickPanel) {
     const score = riskScore({ lines, files, areas, entropy, tests, docs, deleted, fresh, ci, prs30, hot60 });
-    assert.equal(decide("src/a.ts", score), `${level}: ordinary`, `${score}`);
+    assert.equal(decide("src/a.ts", score), `${level}: production-file`, `${score}`);
   }
 });

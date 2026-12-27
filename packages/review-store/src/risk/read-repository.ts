@@ -44,8 +44,9 @@ export async function readWorkflows(request: GitHubRequest, repository: string, 
 }
 
 const LINK = "120000";
+const SUBMODULE = "160000";
 
-/** Marks links and changed file modes, which the list of changed files does not say. */
+/** Marks submodules, links and changed file modes, which the list of changed files does not say. */
 export function withModes(files: readonly ChangedFile[], base: Tree, head: Tree): ReviewedFile[] {
   return files.map((file) => {
     const before = base.get(file.previousFilename ?? file.filename)?.mode;
@@ -53,6 +54,7 @@ export function withModes(files: readonly ChangedFile[], base: Tree, head: Tree)
     if (file.status !== "removed" && after === undefined) throw new Error("A changed file is not in the commit's tree");
     return {
       ...file,
+      ...(before === SUBMODULE || after === SUBMODULE ? { submodule: true } : {}),
       link: before === LINK || after === LINK,
       modeChanged: before !== undefined && after !== undefined && before !== after,
     };

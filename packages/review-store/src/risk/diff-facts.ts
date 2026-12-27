@@ -1,6 +1,6 @@
 import type { RiskFacts } from "./score.ts";
 
-const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|uv\.lock|poetry\.lock)$|(^|\/)generated\/|__snapshots__\/|\.snap$|(^|\/)fixtures?\/|golden|(^|\/)dist\/|\.min\.js$/i;
+export const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|uv\.lock|poetry\.lock)$|(^|\/)generated\/|__snapshots__\/|\.snap$|(^|\/)fixtures?\/|golden|(^|\/)dist\/|\.min\.js$/i;
 export const TEST = /(\.test\.|\.spec\.|(^|\/)tests?\/|__tests__\/|e2e\/)/i;
 const BUILD = /\.github\/(workflows|actions)\/|ruleset|codeowners|(^|\/)package\.json$|lockfile|install-manifest|(^|\/)Dockerfile|\.ya?ml$/i;
 // Markdown that instructs an agent or specifies behaviour is not documentation.

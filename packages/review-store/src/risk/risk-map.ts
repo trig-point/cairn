@@ -61,7 +61,7 @@ function entries(kind: RiskMapEntry["kind"], reason: string, patterns: readonly 
 /** The release's own list, which every repository's map must hold. */
 export const generalRiskEntries: readonly RiskMapEntry[] = [
   ...entries("auth", "Signs in or handles credentials", [
-    "auth", "auth.*", "auth-*", "authentication*", "authorization*", "oauth*", "*login*", "*signin*", "*sign-in*",
+    "auth", "auth.*", "auth-*", "authenticat*", "authoriz*", "auth_*", "*_auth*", "*-auth.*", "*-auth-*", "*password*", "oauth*", "*login*", "*signin*", "*sign-in*",
     "*keychain*", "*credential*", "*secret*", ".env", ".env.*",
     // Not every "token" is a secret: token counts and design tokens stay out.
     "token", "token.*", "token-*", "*-token", "*-token.*", "*_token*", "*apitoken*", "*accesstoken*", "*refreshtoken*",
@@ -84,7 +84,7 @@ export const generalRiskEntries: readonly RiskMapEntry[] = [
     "data", "schema*", "store", "stores", "store.*", "*-store.*", "*migrat*", "*.sql", "*backup*", "*uninstall*", "*redact*",
   ]),
   ...entries("concurrency", "Controls ordering, retries or mutual exclusion", [
-    "concurrency*", "lock", "locks", "lock.*", "*lease*", "queue*", "retry*", "retries*",
+    "concurrency*", "lock", "locks", "lock.*", "lease*", "*-lease*", "queue*", "retry*", "retries*",
   ]),
   ...entries("money", "Controls money movement, cost or billing", [
     "money*", "cost", "costs", "cost.*", "cost-*", "billing*", "payment*", "pricing*",

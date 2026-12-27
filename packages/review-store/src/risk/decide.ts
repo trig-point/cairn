@@ -1,5 +1,5 @@
 import { parse } from "yaml";
-import { changedLines, isProductionPath, TEST, type ChangedFile } from "./diff-facts.ts";
+import { changedLines, GENERATED, TEST, type ChangedFile } from "./diff-facts.ts";
 import { generalRiskEntries, matchesEntry, RISK_MAP_PATH, type RiskMap, type RiskMapEntry, type RiskMapProblem } from "./risk-map.ts";
 
 /** Changing the numbers, the seats or a rule needs a new version. */
@@ -13,10 +13,10 @@ export const RISK_RULES = {
 
 export type ReviewedFile = ChangedFile & Readonly<{ link?: boolean; modeChanged?: boolean }>;
 export type ReviewLevel = "none" | "quick" | "full" | "could-not-decide";
-type Unread = "unread-change" | "unread-store" | "unread-workflows" | "map-unreadable" | RiskMapProblem;
+type Unread = "unread-change" | "unread-base" | "unread-store" | "unread-workflows" | "map-unreadable" | RiskMapProblem;
 export type ReviewReason = Unread | "auth-place" | "permission-place" | "harmless-text" | "score-full" | "map-changed" |
   "dangerous-place" | "build-file" | "test-removed" | "no-line-counts" | "link" | "mode-change" | "instruction-file" |
-  "no-map" | "no-recent-round" | "very-low-score" | "no-pr-workflow" | "workflow-not-parsed" | "ordinary";
+  "no-map" | "no-recent-round" | "production-file" | "very-low-score" | "no-pr-workflow" | "workflow-not-parsed" | "ordinary";
 
 export type DecideInput = Readonly<{
   files: readonly ReviewedFile[];
@@ -37,15 +37,19 @@ export type ReviewDecision = Readonly<{
   rulesVersion: number;
 }>;
 
-const NEVER_HARMLESS = /(^|\/)(skills|commands|agents|hooks|rules|prompts)\/|(^|\/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$/i;
-const HARMLESS = /(^|\/)(docs|plans|openspec)\/|(^|\/)(README|CHANGELOG|LICENSE|LICENCE|NOTICE|CONTRIBUTING|AUTHORS)(\.(md|txt))?$|\.(md|mdx|txt)$/i;
+const NEVER_HARMLESS = /(^|\/)(skills|commands|agents|hooks|rules|prompts)\/|(^|\/)(AGENTS|CLAUDE|GEMINI|MUSE|SKILL)(\.[^/]*)?\.md$/i;
+// Tools read their instructions from folders such as .github and .agents.
+const DOT_FOLDER = /(^|\/)\.[^/]*\//;
+const HARMLESS = /\.mdx?$|(^|\/)(docs|plans|openspec)\/.*\.txt$|(^|\/)(README|CHANGELOG|LICENSE|LICENCE|NOTICE|CONTRIBUTING|AUTHORS)(\.txt)?$/i;
+const CHANGE_MARKER = /^openspec\/changes\/(.*\/)?\.openspec\.yaml$/;
 
 const pathsOf = (file: ReviewedFile) => [file.filename, ...(file.previousFilename === undefined ? [] : [file.previousFilename])];
 
 function harmlessPath(path: string, entries: readonly RiskMapEntry[]): boolean {
-  if (NEVER_HARMLESS.test(path) || !HARMLESS.test(path)) return false;
+  if (CHANGE_MARKER.test(path)) return true;
+  if (NEVER_HARMLESS.test(path) || DOT_FOLDER.test(path) || !HARMLESS.test(path)) return false;
   // A build file inside a docs folder is still a build file.
-  return /(^|\/)openspec\//i.test(path) || !entries.some((entry) => entry.kind === "ci" && matchesEntry(path, entry));
+  return !entries.some((entry) => entry.kind === "ci" && matchesEntry(path, entry));
 }
 
 function events(text: string): { names: unknown[] } | { cause: unknown } {
@@ -70,16 +74,20 @@ export function decideReview(input: DecideInput): ReviewDecision {
   const { files, score, map, unread = [] } = input;
   const entries = map?.hardFlags ?? generalRiskEntries;
   const paths = files.flatMap(pathsOf);
-  const places = paths.flatMap((path) => entries
-    // Tests, documents, plans and generated files hold no dangerous place; a build file counts wherever it is.
-    .filter((entry) => (entry.kind === "ci" || (isProductionPath(path) && !harmlessPath(path, entries))) && matchesEntry(path, entry))
-    .map(({ kind, reason }) => ({ path, kind, reason })));
+  const harmlessPaths = new Set(paths.filter((path) => harmlessPath(path, entries)));
+  const places = paths.flatMap((path) => {
+    // Tests, harmless text and generated files hold no dangerous place; a build file counts even among them.
+    const holdsPlaces = !harmlessPaths.has(path) && !TEST.test(path) && !GENERATED.test(path);
+    return entries
+      .filter((entry) => (entry.kind === "ci" ? !CHANGE_MARKER.test(path) : holdsPlaces) && matchesEntry(path, entry))
+      .map(({ kind, reason }) => ({ path, kind, reason }));
+  });
   const has = (...kinds: RiskMapEntry["kind"][]) => places.some((place) => kinds.includes(place.kind));
-  const workflow = prWorkflow(input.workflows ?? []);
+  const workflow = input.workflows === undefined ? "unread" : prWorkflow(input.workflows);
   const lineless = files.some((file) => file.submodule === true || changedLines(file) === 0);
   const link = files.some((file) => file.link === true);
   const modeChange = files.some((file) => file.modeChanged === true);
-  const code = !paths.every((path) => harmlessPath(path, entries));
+  const code = !paths.every((path) => harmlessPaths.has(path));
   const harmless = files.length > 0 && !code && !lineless && !link && !modeChange;
   const dangerous = has("data", "concurrency", "money");
   const veryLow = score !== undefined && score < RISK_RULES.noneBelow;
@@ -98,8 +106,9 @@ export function decideReview(input: DecideInput): ReviewDecision {
     [link, "link"],
     [modeChange, "mode-change"],
     [paths.some((path) => NEVER_HARMLESS.test(path)), "instruction-file"],
-    [code && map === undefined && unread.length === 0, "no-map"],
+    [code && map === undefined && !unread.some((input) => input.startsWith("map-")), "no-map"],
     [code && input.recentRound !== true && !unread.includes("unread-store"), "no-recent-round"],
+    [paths.some((path) => !harmlessPaths.has(path) && !TEST.test(path)), "production-file"],
   ]);
   const low = holds([
     [veryLow && workflow === "found", "very-low-score"],

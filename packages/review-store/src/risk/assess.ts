@@ -1,10 +1,12 @@
 import { decideReview, type DecideInput, type ReviewDecision, type ReviewedFile } from "./decide.ts";
 import { readRiskMap, readTree, readWorkflows, withModes, type Tree } from "./read-repository.ts";
-import { readPullFiles, type GitHubRequest, type PullReading, type PullTarget } from "./read-pull.ts";
+import { readPullFiles, type GitHubRequest, type PullMissing, type PullReading, type PullTarget } from "./read-pull.ts";
 import { scorePull, type RoundHistory } from "./score-pull.ts";
 
 export type Assessment = ReviewDecision & Readonly<{
   score?: number;
+  /** Which part of the pull request could not be read. */
+  missing?: PullMissing;
   /** What failed for each unread input. */
   causes: readonly unknown[];
 }>;
@@ -30,7 +32,9 @@ async function readTrees(request: GitHubRequest, repository: string, pull: Pull,
   });
   let files: readonly ReviewedFile[] = pull.files;
   if ("cause" in baseRead) {
-    failed("map-unreadable", baseRead.cause);
+    // The map and the workflows are both read from that tree.
+    failed("unread-base", baseRead.cause);
+    failed("unread-workflows", baseRead.cause);
     return { base: undefined, files };
   }
   const base = baseRead.value;
@@ -62,7 +66,10 @@ export async function assessReview(
   };
   const pull = Number.isNaN(Date.parse(target.at)) ? { read: false as const, missing: "target" as const }
     : await readPullFiles(target, request);
-  if (!pull.read) return { ...decideReview({ files: [], unread: ["unread-change"] }), causes: ["cause" in pull ? pull.cause : pull.missing] };
+  if (!pull.read) {
+    const causes = ["cause" in pull ? pull.cause : pull.missing];
+    return { ...decideReview({ files: [], unread: ["unread-change"] }), missing: pull.missing, causes };
+  }
 
   const { base, files } = await readTrees(request, target.repository, pull, failed);
   const { map, workflows } = base ? await readAtBase(request, target.repository, base, failed) : { map: undefined, workflows: undefined };
