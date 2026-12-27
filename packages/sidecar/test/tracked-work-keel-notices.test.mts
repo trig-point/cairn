@@ -41,7 +41,7 @@ const issue = (key: string): ExternalRef => ({ connectionId: "linear", externalI
 function member(key: string, category: WorkflowCategory = "unstarted", title = `Ticket ${key}`): SourceMember {
   return {
     issueRef: issue(key), presence: "present", identifier: key, title, url: `${LINEAR}/cai/issue/${key}`, teamId: "team",
-    workflowStateId: category, workflowStateName: category, category, priorityRank: null, transitions: [], blockedBy: [],
+    workflowStateId: category, workflowStateName: category, category, priorityRank: null, transitions: [], blockedBy: [], descriptionWait: null,
     sourceChangedAt: at(NOW - MINUTE), completedAt: category === "completed" ? at(NOW - MINUTE) : null,
   };
 }
