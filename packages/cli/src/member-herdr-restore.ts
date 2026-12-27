@@ -1,7 +1,7 @@
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isValidAgentName, RESTART_UNFINISHED_REASONS, supportedAgentKindFor } from "@cairn/contract";
+import { isValidAgentName, RESTART_UNFINISHED_REASONS, supportedAgentKindFor, SWITCH_OPEN_REASON } from "@cairn/contract";
 import { HERDR_DEFAULT_SESSION_LABEL, parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -339,8 +339,9 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
-          if (result?.state === "listed" && entry === undefined && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
-          else if (entry !== undefined && !STILL_GOING.has(entry.reason)) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
+          // A running agent with an open switch has a row too; an away one's says why it is not back.
+          if (result?.state === "listed" && (entry === undefined || entry.reason === SWITCH_OPEN_REASON) && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
+          else if (entry !== undefined && !STILL_GOING.has(entry.reason) && entry.reason !== SWITCH_OPEN_REASON) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
         }
         pending = still;
