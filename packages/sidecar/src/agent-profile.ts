@@ -260,7 +260,7 @@ export class AgentProfileRoutes {
         json(response, 403, { error: "Profile host credential required." });
         return;
       }
-      json(response, 200, await this.#control(request, url.searchParams, verifier !== undefined));
+      json(response, 200, await this.#control(request, url.searchParams, verifier !== undefined && verifier.acceptsPassphrase !== true));
       return;
     }
 

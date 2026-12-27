@@ -88,7 +88,7 @@ export function createOperatorPostHandler<
   const diagnosticName = label.toLowerCase();
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (verifier === undefined) return replySettings(response, 403, { error: "Operator sign-in required" });
+    if (verifier === undefined || verifier.acceptsPassphrase === true) return replySettings(response, 403, { error: "Operator sign-in required" });
     const live = await verifySettingsOperator(request, config, verifier);
     if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
     const origin = request.headers.origin;

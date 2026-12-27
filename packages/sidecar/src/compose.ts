@@ -2190,6 +2190,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      localSignIns: { path: join(cairnStateDirectory, "local-sign-ins.json"), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),

@@ -482,7 +482,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     })();
   }
 
-  const canSetDirector = (context: RouterHandlerContext) => context.operatorAccess?.assertion !== undefined && isLiveOperator(context);
+  const canSetDirector = (context: RouterHandlerContext) => context.operatorAccess !== undefined && isLiveOperator(context);
 
   /** Why the operator's change to the crew lists was refused, if it was. */
   function applyCrewChange(database: DatabaseSync, operation: DirectorOperation): string | undefined {

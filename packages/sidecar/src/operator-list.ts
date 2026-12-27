@@ -16,13 +16,13 @@ export function createOperatorList(options: Readonly<{
 
   /** The list is only pushed on a change, so a sign-in that ends needs its own word to the page. */
   const atSignInEnd = (context: RouterHandlerContext, tell: () => void): (() => void) => {
-    const expiresAt = context.operatorAccess?.expiresAt;
-    if (expiresAt === undefined) return () => undefined;
+    const access = context.operatorAccess;
+    if (access === undefined) return () => undefined;
     // A wait longer than the longest timer fires early, while the sign-in is still good.
     const arm = (): (() => void) => (options.timer ?? realInputTimer)(() => {
       if (live(context)) disarm = arm();
       else tell();
-    }, Math.min(Math.max(expiresAt - Date.now(), 0), 2 ** 31 - 1));
+    }, Math.min(Math.max(access.expiresAt - Date.now(), 0), 2 ** 31 - 1));
     let disarm = arm();
     return () => disarm();
   };
