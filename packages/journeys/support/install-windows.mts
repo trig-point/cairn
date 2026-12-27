@@ -11,7 +11,7 @@ import { resolveConfigFilePath, resolveFleetStatePath, type CairnConfigInput } f
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, plantOwnedFiles, runUninstallChecks, scheduledTaskInventory, unnamedKeys, WINDOWS_RUNNING_SOURCE, windowsRunning, windowsScheduledTasks, type Planted } from "./install-inventory.mts";
-import { installBootstrapArguments, privateBootstrap, restoreBalancerSignIns, runInstalledBrowserJourney, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence, keepMachineCheck, MACHINE_CHECK_CEILING_MS, MACHINE_CHECK_STAGES, type RunEvidence } from "./install-macos.mts";
+import { installBootstrapArguments, privateBootstrap, restoreBalancerSignIns, runInstalledBrowserJourney, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence, keepMachineCheck, installedAgents, MACHINE_CHECK_CEILING_MS, MACHINE_CHECK_STAGES, type RunEvidence } from "./install-macos.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserAgents, bundleStatus, encryptInstallScreen, publishBrowserScreens, readInstallScreenKey } from "../../../ci/install-screens.mts";
 import { adoptMode, pairRevokeConfirmed, windowsPairEvidence } from "../../../ci/installed-product.mts";
@@ -33,6 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { createNightlyRepository, deleteNightlyRepository, githubKeys, nightlyRepository, previousAnswers, previousKeysRemoved, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, savePreviousReceipt, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
+import { onlyClaude, removeCodex } from "./only-claude.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -161,12 +162,15 @@ async function cleanInventory(): Promise<void> {
 
 async function inventory(): Promise<State> {
   const inputs = parseWindowsReplicaInputs(JSON.parse(await readFile(required("CAIRN_WINDOWS_REPLICA_INPUT"), "utf8")));
+  const selected = process.env.CAIRN_INSTALLED_AGENT;
+  if (selected !== undefined && !onlyClaude()) throw new Error(`Windows can leave out only Codex, not run with CAIRN_INSTALLED_AGENT=${selected}`);
   await session(inputs);
   await cleanInventory();
   const run = attempt(), owned = ownedRun({ run });
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
-  await pointAgentsAtStandIn(home, () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  if (onlyClaude()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
+  await pointAgentsAtStandIn(home, onlyClaude() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
@@ -583,7 +587,7 @@ export async function runWindowsInstalledJourney(nodeId: string, spawnDirectory:
   }
   const log = join(spawnDirectory, `journey-${randomUUID()}.log`);
   await writeFile(log, output, { flag: "wx", mode: 0o600 });
-  for (const kind of ["claude", "codex"]) {
+  for (const kind of installedAgents()) {
     if (!output.includes(`INSTALLED journey=installed-spawn node=${nodeId} agent=${kind} brief=submitted stopped=confirmed`)) {
       throw new Error(`Installed spawn journey did not confirm the ${kind} lane; private output: ${log}`);
     }
@@ -721,7 +725,7 @@ const evidenceHerdrConfigHome = () => readFile(join(home, ".config/cairn/config.
   .then(text => installedHerdrConfigHome((JSON.parse(text) as { daemon: { stateFeedUrl: string } }).daemon.stateFeedUrl))
   .catch((error: unknown) => join(runDirectory(), `herdr-config-home-unknown-${(error as NodeJS.ErrnoException).code ?? "unparsed"}`));
 
-/** A passing stage started both agents, so the stand-in must have received a request from each; a setup stage starts none and leaves it unused. */
+/** A passing stage started each installed agent, so the stand-in must have received a request from each; a setup stage starts none and leaves it unused. */
 async function withStandIn(stage: string, state: State, operation: () => Promise<void>, setupOnly = false): Promise<void> {
   const counts = join(runDirectory(), `stand-in-counts-${state.run}-${stage}.json`), log = standInLog(runDirectory(), state.run, stage);
   const standIn = await startStandIn(process.execPath, log, counts);
@@ -737,7 +741,7 @@ async function withStandIn(stage: string, state: State, operation: () => Promise
     await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage} stand-in requests: ${JSON.stringify(seen ?? "unreadable")}; replies served: ${replies?.length ?? "unreadable"}\n`).catch(reported("summary"));
     for (const line of replies ?? []) console.log(line);
   }
-  const agents: ("claude" | "codex")[] = ["claude", "codex"];
+  const agents: ("claude" | "codex")[] = onlyClaude() ? ["claude"] : ["claude", "codex"];
   const failures = standInFailures(standIn.healthy, seen, setupOnly ? [] : agents, {}, setupOnly ? agents : []);
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
@@ -783,7 +787,7 @@ async function run(stage: string, state: State): Promise<void> {
       await captureWindowsHerdr(state.run);
       throw error;
     }
-    await appendFile(required("GITHUB_STEP_SUMMARY"), "Installed CLI: both briefs submitted; stopped confirmed.\n");
+    await appendFile(required("GITHUB_STEP_SUMMARY"), `Installed CLI: ${installedAgents().join(" and ")} briefs submitted; stopped confirmed.\n`);
   } else if (stage === "access") await probeInstalledAccess(ownedRun(state), "windows", state.run, state.inputs.cloudflareTokenFile, join(home, ".config/cairn/config.json"), harnessRoot, required("GITHUB_STEP_SUMMARY"), failureDirectory(state.run));
   else if (stage === "approve-member") await approveWindowsMember(state);
   else if (stage === "browser") {
@@ -1014,7 +1018,7 @@ const captureTarget = /^(?:(?:desktop|page)\.png|panes\.txt|trust\.json|cpu\.txt
 function captureDelivery(receipt: string, browserRan: boolean) {
   const browserLabels = browserAgents.map(kind => `browser-${kind}-spawn`);
   const labels = new Set([...windowsSteps, healthStage, ...browserLabels, "readiness", "cli-spawn", "access-browser"]);
-  const finalDesktops = new Set(browserRan ? browserLabels : []);
+  const finalDesktops = new Set(browserRan ? installedAgents().map(kind => `browser-${kind}-spawn`) : []);
   const names = new Set<string>();
   const problems: string[] = [];
   if (!receipt.trim()) throw new Error("Empty capture receipt");
@@ -1254,6 +1258,8 @@ async function reportWindowsReadiness(stage: "preflight" | "resume-preflight", a
 async function main(): Promise<void> {
   const actionsSummary = process.env.GITHUB_STEP_SUMMARY;
   if (process.env.CAIRN_PRODUCT_PAIR === "windows-host") process.env.GITHUB_STEP_SUMMARY = join(required("RUNNER_TEMP"), `pair-summary-${randomUUID()}.log`);
+  // GitHub passes an input that nobody set as an empty string.
+  if (process.env.CAIRN_INSTALLED_AGENT === "") delete process.env.CAIRN_INSTALLED_AGENT;
   const stage = process.argv[2], started = Date.now();
   if (!stage) throw new Error("Windows install stage is required");
   switch (stage) {

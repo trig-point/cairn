@@ -613,6 +613,11 @@ void test("Windows installed lifecycle invokes Playwright and requires both inst
   for (const output of ["", confirmation("claude"), confirmation("codex"), confirmation("claude").replace(nodeId, "other-node")]) {
     await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.resolve(output)), /did not confirm/u);
   }
+  process.env.CAIRN_INSTALLED_AGENT = "claude";
+  context.after(() => { delete process.env.CAIRN_INSTALLED_AGENT; });
+  await runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.resolve(confirmation("claude")));
+  await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.resolve(confirmation("codex"))), /did not confirm the claude lane/u);
+  delete process.env.CAIRN_INSTALLED_AGENT;
   await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.reject(Object.assign(new Error("CLI process failed"), { privateOutput: "private journey diagnostic" }))), /private output:/u);
   const logs = await readdir(spawnDirectory);
   assert.ok((await Promise.all(logs.map(name => readFile(join(spawnDirectory, name), "utf8")))).includes("private journey diagnostic"));

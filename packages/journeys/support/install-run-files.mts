@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { installedHerdr } from "../../../ci/install-screens.mts";
+import { onlyClaude } from "./only-claude.mts";
 
 export function confirmedInstallCommit(output: string, sha: string): boolean {
   return output.split(/\r?\n/u).some(line => /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z )?Cairn commit: ([0-9a-f]{40})$/u.exec(line)?.[1] === sha);
@@ -69,8 +70,12 @@ export async function requireSetupCommandLog(path: string): Promise<number> {
 }
 
 export async function prepareRunAnswers(source: string, directory: string, answersFile = join(directory, "answers.json")): Promise<string> {
-  const document = JSON.parse(await readFile(source, "utf8")) as { answers: { destination: { corpusRepository?: unknown }; corpus?: { authoringRoot: string; databasePath: string } } };
+  const document = JSON.parse(await readFile(source, "utf8")) as { answers: { agents?: string[]; gatewayKinds?: string[]; destination: { corpusRepository?: unknown; modelGatewayMachine?: unknown }; corpus?: { authoringRoot: string; databasePath: string } } };
   delete document.answers.destination.corpusRepository;
+  if (onlyClaude()) {
+    Object.assign(document.answers, { agents: ["claude"], gatewayKinds: [] });
+    document.answers.destination.modelGatewayMachine = null;
+  }
   document.answers.corpus = { authoringRoot: join(directory, "authoring"), databasePath: join(directory, "corpus.db") };
   await writeFile(answersFile, JSON.stringify(document), { flag: "wx", mode: 0o600 });
   return answersFile;

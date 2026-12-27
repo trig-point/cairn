@@ -119,7 +119,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
     import childProcess from "node:child_process";
     import os from "node:os";
     import { EventEmitter } from "node:events";
-    import { existsSync, mkdirSync } from "node:fs";
+    import { existsSync, mkdirSync, rmSync } from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { join } from "node:path";
     import { PassThrough } from "node:stream";
@@ -134,7 +134,13 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
       if (path.endsWith("/service_tokens/" + tokenId)) return Response.json({ success: true, result: { id: tokenId, client_id: clientId } });
       throw new Error("Unexpected fixture request");
     };
+    const installedCodex = join(home, "codex.cmd");
     childProcess.execFile = (program, args, _options, callback) => {
+      if (/powershell\.exe$/iu.test(program)) {
+        const found = existsSync(installedCodex) ? "C:\\guest\\npm\\codex.cmd" : null;
+        queueMicrotask(() => callback(null, "cairn-task-result:" + JSON.stringify({ status: "resolved", path: "C:\\guest\\npm", source: found }), ""));
+        return new EventEmitter();
+      }
       if (program !== "cmd.exe" || args.join(" ") !== "/d /c claude auth status --json") throw new Error("Unexpected fixture command");
       const configured = existsSync(join(home, ".claude/settings.json"));
       console.log("Claude status after stand-in: " + configured);
@@ -142,8 +148,12 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
       return {};
     };
     childProcess.spawn = (program, args) => {
-      if (program !== "powershell.exe") throw new Error("Unexpected fixture command");
-      const source = args.at(-1);
+      if (program === "cmd.exe" && args.slice(2, 4).join(" ") === "npm uninstall") {
+        console.log("Fixture: " + args.slice(2).join(" "));
+        rmSync(installedCodex);
+      } else if (program !== "powershell.exe") throw new Error("Unexpected fixture command");
+      const source = program === "cmd.exe" ? "codex login" : args.at(-1);
+      if (program !== "cmd.exe" && source.includes("codex login")) console.log("Fixture: codex login");
       const privateFile = source.includes("ReplicaPrivateFile");
       let output = "";
       const defender = source.includes("Get-MpComputerStatus");
@@ -277,6 +287,29 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
       const rejected = run("receipt-selection", { ...resetEnv, ...location, ...missing });
       assert.equal(rejected.status, 1);
       assert.match(rejected.stderr, /WINDOWS_RECEIPT_IDENTITY/u);
+    }
+  });
+  await context.test("inventory leaves only Claude in a reset guest, and refuses that choice anywhere else", async () => {
+    const guest = { CAIRN_WINDOWS_GUEST_INSTANCE: "host/guest", CAIRN_WINDOWS_GUEST_RESET_ATTEMPT: "1-1" };
+    for (const [choice, proof, failure] of [
+      ["claude", { ...guest, CAIRN_WINDOWS_GUEST_RESET_ATTEMPT: "" }, /missing CAIRN_WINDOWS_GUEST_RESET_ATTEMPT/u],
+      ["codex", guest, /not run with CAIRN_INSTALLED_AGENT=codex/u],
+      ["claude", guest, undefined], ["", {}, undefined],
+    ] as const) {
+      const home = await mkdtemp(join(directory, "home-"));
+      await writeFile(join(home, "codex.cmd"), "fixture");
+      const result = run("inventory", { FIXTURE_HOME: home, LOCALAPPDATA: home, RUNNER_TEMP: home, SystemRoot: "C:\\Windows", CAIRN_INSTALLED_AGENT: choice, ...proof });
+      const codexSteps = result.stdout.split("\n").filter(line => line.startsWith("Fixture: "));
+      if (failure) {
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, failure);
+        assert.deepEqual(codexSteps, []);
+        continue;
+      }
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(codexSteps, [choice === "claude" ? "Fixture: npm uninstall --global --prefix C:\\guest\\npm @openai/codex" : "Fixture: codex login"]);
+      assert.deepEqual((await readdir(home)).filter(name => name === ".codex" || name === "codex.cmd").sort(), choice === "claude" ? [] : [".codex", "codex.cmd"]);
+      assert.match(await readFile(join(home, ".claude", "settings.json"), "utf8"), /ANTHROPIC_BASE_URL/u);
     }
   });
   for (const stage of ["preflight", "inventory", "save"]) {

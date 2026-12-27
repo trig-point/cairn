@@ -82,6 +82,15 @@ void test("stand-in setup avoids rewriting reused or invalid Codex config", asyn
   assert.deepEqual(await readFile(configPath), bytes);
 });
 
+void test("a machine without Codex gets Claude's stand-in settings and no Codex folder", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-stand-in-"));
+  context.after(() => rm(folder, { recursive: true }));
+  await pointAgentsAtStandIn(folder, "no-codex");
+  assert.equal(await readFile(join(folder, ".claude", "settings.json"), "utf8"), claudeSettings(undefined));
+  assert.equal(await readFile(join(folder, ".claude.json"), "utf8"), claudeState(undefined));
+  await assert.rejects(stat(join(folder, ".codex")), { code: "ENOENT" });
+});
+
 void test("CAI-3918 a setup stage that called the model, or whose counts are unreadable, fails naming the agent", () => {
   const counts = requestCounts(["/v1/messages", "/v1/models"]);
   assert.deepEqual(standInFailures(true, counts, [], {}, ["claude", "codex"]), ["STAND_IN_CALLED_DURING_SETUP claude"]);
