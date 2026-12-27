@@ -242,6 +242,8 @@ const presentMemberShape = {
   classChanges: zod.array(classChangeSchema).min(1).optional(),
   /** Reclassification comments on the issue whose fence could not be read. */
   classCommentsUnreadable: zod.number().int().positive().optional(),
+  /** Words after a leading "Waits for:" or "Trigger:" in the description; null when read with none, absent when not read. */
+  descriptionWait: label(KEEL_WAITS_FOR_MAX).nullable().optional(),
 };
 const absentMemberSchema = zod.object({ issueRef: externalRefSchema, presence: zod.literal("absent") }).strict();
 

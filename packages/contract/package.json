@@ -68,6 +68,14 @@
       "types": "./dist/host-record.d.ts",
       "import": "./dist/host-record.js"
     },
+    "./host-move": {
+      "types": "./dist/host-move.d.ts",
+      "import": "./dist/host-move.js"
+    },
+    "./host-move-view": {
+      "types": "./dist/host-move-view.d.ts",
+      "import": "./dist/host-move-view.js"
+    },
     "./connect-retry": {
       "types": "./dist/connect-retry.d.ts",
       "import": "./dist/connect-retry.js"
