@@ -1296,7 +1296,7 @@ async function composeStartedSidecar(
     updateFor,
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
-      return proof && hostUpdate(proof, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
+      return proof && hostUpdate(proof, options.releaseBuild, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
     },
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {
