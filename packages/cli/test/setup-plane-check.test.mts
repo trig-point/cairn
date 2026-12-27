@@ -446,7 +446,7 @@ void test("the check's copy of the canary failure table matches the deploy runne
 
 const BUILD = "a".repeat(40);
 for (const [name, member, expect, kind, fault, code] of [
-  ["a named kind that is missing", { agentCliPresence: { claude: "missing", codex: "present" } }, { kinds: ["claude"] }, "claude", "build", "kind-missing"],
+  ["a named kind that is missing", { agentCliPresence: { claude: "missing", codex: "present" } }, { kinds: ["claude"] }, "claude", "uncertain", "kind-missing"],
   ["a named kind that is unreported", { agentCliPresence: { codex: "present" } }, { kinds: ["claude"] }, "claude", "uncertain", "kind-unconfirmed"],
   ["another build", { build: "b".repeat(40) }, { build: BUILD }, "unknown", "build", "build-mismatch"],
   ["an unreported build", {}, { build: BUILD }, "unknown", "uncertain", "build-unreported"],

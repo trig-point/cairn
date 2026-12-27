@@ -417,6 +417,10 @@ function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, 
     ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) }), { recordReceipt: false });
 }
 
+function refuseUnnamedExpectation(values: SetupValues): void {
+  requireSetup((values["expect-kinds"] === undefined && values.build === undefined) || values.machine !== undefined, "--expect-kinds and --build go with --machine.");
+}
+
 function parseSetupArguments(argumentsList: readonly string[]) {
     return parseArgs({ args: [...argumentsList], strict: true, allowPositionals: true, options: {
       join: { type: "string" }, answers: { type: "string" }, "machine-name": { type: "string" }, "print-join": { type: "boolean" }, help: { type: "boolean" }, "cloudflare-token-file": { type: "string" },
@@ -449,7 +453,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
     signal.throwIfAborted();
     const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
-    requireSetup((values["expect-kinds"] === undefined && values.build === undefined) || values.machine !== undefined, "--expect-kinds and --build go with --machine.");
+    refuseUnnamedExpectation(values);
     const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
     if (confirmSaved) refuseConfirmConflict(values, selected);
     // `check` and `connect` refuse the flag with their own lines.

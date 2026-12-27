@@ -34,21 +34,24 @@ export const CANARY_FAILURES = {
 export function startRefusalFault(history: readonly ServerMessage[], requestId: string | undefined): { fault: SetupCheckFault; code: string } | undefined {
   const reply = history.find(message => message.type === "error" && message.requestId === requestId);
   if (requestId === undefined || reply?.type !== "error") return undefined;
-  const code = reply.daemonCode ?? reply.code;
-  const key = `agent.start:${code}`;
+  // The plane's own code is its catch-all for anything thrown, so only the daemon's says why a start was refused.
+  const key = `agent.start:${reply.daemonCode}`;
   const known = Object.hasOwn(CANARY_FAILURES, key) ? CANARY_FAILURES[key as keyof typeof CANARY_FAILURES] : undefined;
-  return { code, fault: known === "rollback" ? "build" : known === "external" ? "outside" : "uncertain" };
+  return { code: reply.daemonCode ?? reply.code, fault: known === "rollback" ? "build" : known === "external" ? "outside" : "uncertain" };
 }
 
 // Claude names it mcp__server__tool and Codex server.tool.
 const CHECK_TOOL = new RegExp(`cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u");
 
 /** Passes only on the tool's own status lines, which a refusal or an unreachable host never prints. */
-export function requireToolAnswer(page: ServerMessage): void {
-  const calls = page.type === "transcript.page" ? page.items.flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []) : [];
+export function requireToolAnswer(page: ServerMessage, marker: string): void {
+  const items = page.type === "transcript.page" ? page.items : [];
+  // A call from before the check's own prompt proves nothing about this one.
+  const asked = items.findLastIndex(item => item.kind === "you" && item.text.includes(marker));
+  const calls = (asked < 0 ? [] : items.slice(asked + 1)).flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []);
   if (calls.some(call => /^engine: \S/mu.test(call.text ?? "") && /^docs: \d+$/mu.test(call.text ?? ""))) return;
   const answer = calls.at(-1)?.text;
   if (answer === undefined || answer === null) throw new SetupCheckFailure("uncertain", "tool-not-called", "The agent did not call Cairn's tool.");
-  if (answer.includes("No such tool available")) throw new SetupCheckFailure("build", "tool-missing", "Cairn's tool is missing from the agent.");
+  if (answer.includes("No such tool available")) throw new SetupCheckFailure("uncertain", "tool-missing", "Cairn's tool is missing from the agent.");
   throw new SetupCheckFailure("uncertain", "tool-no-answer", "Cairn's tool did not answer.");
 }

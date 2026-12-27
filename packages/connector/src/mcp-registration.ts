@@ -29,10 +29,15 @@ export async function registeredEntry(cli: "claude" | "codex", file: string): Pr
  * Which kinds this machine's starts give Cairn's tool server. Codex gets it from the connector's own host
  * setting; Claude's file can hold keys, so only yes or no leaves here, and an unreadable file says nothing.
  */
-export async function reportCorpusTools(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string }>, home: string, codexHostConfigured: boolean): Promise<CorpusToolsReport> {
+export async function reportCorpusTools(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string }>, home: string, codexHostConfigured: boolean,
+  onDiagnostic?: (message: string) => void): Promise<CorpusToolsReport> {
   const codex = codexHostConfigured ? "registered" : "missing";
-  // The error can quote the file, so it is only told apart here and goes no further.
+  // A parse error quotes the file, which holds keys, so only its code is named.
   const entry = await registeredEntry("claude", configFile("claude", environment, home)).catch((error: unknown) => error);
-  if (entry instanceof Error) return { codex };
+  if (entry instanceof Error) {
+    const cause = entry.cause instanceof Error ? entry.cause : entry;
+    onDiagnostic?.(`claude tool registration unread (${"code" in cause ? String(cause.code) : "not JSON"}); not reported`);
+    return { codex };
+  }
   return { claude: entry === undefined ? "missing" : "registered", codex };
 }

@@ -628,7 +628,7 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined);
+  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
   const connector = new FleetConnector({
     corpusTools,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),

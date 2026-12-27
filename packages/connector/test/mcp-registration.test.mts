@@ -16,7 +16,9 @@ for (const [name, content, expected] of [
     context.after(() => rm(home, { recursive: true, force: true }));
     await mkdir(home, { recursive: true });
     if (content !== undefined) await writeFile(join(home, ".claude.json"), content);
-    assert.deepEqual(await reportCorpusTools({}, home, true), expected);
+    const said: string[] = [];
+    assert.deepEqual(await reportCorpusTools({}, home, true, line => said.push(line)), expected);
+    assert.deepEqual(said, "claude" in expected ? [] : ["claude tool registration unread (not JSON); not reported"]);
   });
 }
 

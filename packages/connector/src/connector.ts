@@ -2167,10 +2167,14 @@ export class FleetConnector {
     return this.options.updateNeedsPassword === true ? { updateNeedsPassword: true } : {};
   }
 
+  private corpusToolsField(): { corpusTools?: CorpusToolsReport } {
+    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools };
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
-      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...(this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools }),
+      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusToolsField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       ...this.googleSignInHello(control),
