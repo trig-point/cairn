@@ -67,6 +67,7 @@ void test("the number of the operator's yes and a member's answer cross the wire
   assert.deepEqual(parseConnectorFrame(serializeFrame({ ...hello, roles })), { ...hello, roles });
   assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ ...beat, roles })), { type: "connector.heartbeat", ...beat, roles });
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...hello, roles: [{ ...roles[0], refused: { machine: "other-node", reason: "tired" } }] })), hello);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...hello, roles: [] })), { ...hello, roles: [] }, "a machine that knows no number read as one that said nothing");
 });
 
 // Test contract corrected because: a malformed optional field must cost only that field, never the handshake.

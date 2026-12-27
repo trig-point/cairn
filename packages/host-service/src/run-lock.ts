@@ -8,7 +8,11 @@ import { installLockDiagnosticPaths, parseInstallLockHolder } from "@cairn/contr
 type Sqlite = typeof import("node:sqlite");
 type DiagnosticPaths = ReturnType<typeof installLockDiagnosticPaths>;
 
-export type RunLock = Readonly<{ release(): void }>;
+export type RunLock = Readonly<{
+  release(): void;
+  /** Names this taking of the lock, with a new value each time. Undefined when the holder file could not be written. */
+  acquisitionId?: string | undefined;
+}>;
 
 export type LockAttempt =
   | Readonly<{ kind: "held"; lock: RunLock }>
@@ -17,6 +21,8 @@ export type LockAttempt =
   | Readonly<{ kind: "failed"; message: string }>;
 
 export type LockRefusal = Exclude<LockAttempt, Readonly<{ kind: "held" }>>;
+
+type HeldBy = InstallLockHolder & Readonly<{ acquisitionId: string }>;
 
 const SQLITE_BUSY = 5;
 const heldLocks = new WeakMap<RunLock, string>();
@@ -47,18 +53,20 @@ export async function tryTakeRunLock(lockPath: string, command?: string): Promis
   } catch (error) {
     database.close();
     if (isBusy(error)) {
-      const holder = command === undefined ? undefined : readHolder(sqlite, paths);
+      const holder = command === undefined ? undefined : nameOf(readHolder(sqlite, paths));
       return holder === undefined ? { kind: "busy" } : { kind: "busy", holder };
     }
     return { kind: "failed", message: `cannot take the run lock ${lockPath}: ${describe(error)}` };
   }
   const acquiredAt = new Date().toISOString();
   const holderCleared = removeDiagnosticFile(paths.holderPath);
-  const witnessCleared = removeDiagnosticFile(paths.witnessPath);
-  const witness = command !== undefined && holderCleared && witnessCleared
-    ? publishHolder(sqlite, paths, { pid: process.pid, command, acquiredAt }) : undefined;
+  removeDiagnosticFile(paths.witnessPath);
+  const acquisitionId = randomUUID();
+  const witness = command !== undefined && holderCleared
+    ? publishHolder(sqlite, paths, { pid: process.pid, command, acquiredAt, acquisitionId }) : undefined;
   let released = false;
   const lock: RunLock = {
+    acquisitionId: witness === undefined ? undefined : acquisitionId,
     release() {
       if (released) return;
       released = true;
@@ -88,13 +96,14 @@ function closeWitness(witness: InstanceType<Sqlite["DatabaseSync"]> | undefined)
 }
 
 // Clear the previous record before taking this second lock so readers cannot attribute it to a new owner.
-function publishHolder(sqlite: Sqlite, paths: DiagnosticPaths, holder: InstallLockHolder): InstanceType<Sqlite["DatabaseSync"]> | undefined {
+function publishHolder(sqlite: Sqlite, paths: DiagnosticPaths, holder: HeldBy): InstanceType<Sqlite["DatabaseSync"]> | undefined {
   let witness: InstanceType<Sqlite["DatabaseSync"]> | undefined;
   try {
-    writeFileSync(paths.witnessPath, "", { mode: 0o600, flag: "wx" });
+    // A reader has the witness open for a moment, which on Windows also keeps it from being removed. Only its lock counts.
+    writeFileSync(paths.witnessPath, "", { mode: 0o600, flag: "a" });
     witness = new sqlite.DatabaseSync(paths.witnessPath);
-    witness.exec("PRAGMA busy_timeout = 0; PRAGMA journal_mode = OFF; BEGIN EXCLUSIVE");
-    writeFileSync(paths.holderPath, JSON.stringify({ ...holder, acquisitionId: randomUUID() }), { mode: 0o600, flag: "wx" });
+    witness.exec("PRAGMA busy_timeout = 1000; PRAGMA journal_mode = OFF; BEGIN EXCLUSIVE");
+    writeFileSync(paths.holderPath, JSON.stringify(holder), { mode: 0o600, flag: "wx" });
     return witness;
   } catch {
     closeWitness(witness);
@@ -114,10 +123,17 @@ function witnessHeld(sqlite: Sqlite, path: string): boolean {
 }
 
 export async function readRunLockHolder(lockPath: string): Promise<InstallLockHolder | undefined> {
-  return readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true);
+  return nameOf(readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true));
 }
 
-function readHolder(sqlite: Sqlite, paths: DiagnosticPaths, strict = false): InstallLockHolder | undefined {
+/** The present holder's `acquisitionId`. Undefined when nobody holds the lock, including when a dead holder left its file. */
+export async function readRunLockAcquisition(lockPath: string): Promise<string | undefined> {
+  return readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true)?.acquisitionId;
+}
+
+const nameOf = (held: HeldBy | undefined): InstallLockHolder | undefined => held && { pid: held.pid, command: held.command, acquiredAt: held.acquiredAt };
+
+function readHolder(sqlite: Sqlite, paths: DiagnosticPaths, strict = false): HeldBy | undefined {
   let snapshot: string | undefined;
   try {
     const entry = lstatSync(paths.holderPath);
@@ -128,7 +144,7 @@ function readHolder(sqlite: Sqlite, paths: DiagnosticPaths, strict = false): Ins
     if (holder === undefined || typeof raw?.acquisitionId !== "string") throw new Error("Invalid lock holder");
     if (!witnessHeld(sqlite, paths.witnessPath)) return undefined;
     // The acquisition ID distinguishes consecutive holders of the same lock.
-    return snapshot === readFileSync(paths.holderPath, "utf8") ? holder : undefined;
+    return snapshot === readFileSync(paths.holderPath, "utf8") ? { ...holder, acquisitionId: raw.acquisitionId } : undefined;
   } catch (error) {
     if (!strict || holderChanged(paths.holderPath, snapshot, error)) return undefined;
     throw error;

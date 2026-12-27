@@ -26,6 +26,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
+import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -928,6 +929,14 @@ async function deleteOldTextLock(path: string | undefined, diagnostics: (message
   });
 }
 
+function savedStart(store: DurableRevocationStore, statePath: string, diagnostics: (message: string) => void): string | undefined {
+  if (store.startId === undefined) {
+    const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
+    diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
+  }
+  return store.startId;
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -961,6 +970,7 @@ async function composeStartedSidecar(
   let revocationStore: RevocationStore;
   let closeRevocationStore: () => Promise<void>;
   let leftOverLockPath: string | undefined;
+  let startId: string | undefined;
   if (injectedStore === undefined && configuredUplink === undefined) {
     // No fleet uplink means no machine can be admitted here, so there is no revocation to remember.
     // Opening a store anyway would take the shared state lock, and every sidecar composed
@@ -972,6 +982,7 @@ async function composeStartedSidecar(
     // The lock before anything else: a second sidecar on this state directory must refuse to start
     // rather than reach the point where two processes replace one document.
     await durableStore.open();
+    startId = savedStart(durableStore, statePath, diagnostics);
     revocationStore = durableStore;
     closeRevocationStore = (): Promise<void> => durableStore.close();
     leftOverLockPath = resolveFleetStateLockPaths(statePath).textLockPath;
@@ -1039,6 +1050,7 @@ async function composeStartedSidecar(
     path: resolveMachineReportsPath(statePath),
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
     onDiagnostic: (message) => diagnostics(message),
+    start: startId,
   });
   /** One check at a time, and none after close. */
   const moveCheck = { last: Promise.resolve(), closed: false };

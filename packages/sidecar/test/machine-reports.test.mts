@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -13,7 +13,7 @@ function world(context: TestContext, file = "reports.json") {
   const path = join(root, file);
   const admitted = new Map([[NODE, 1]]);
   const diagnostics: string[] = [];
-  const open = () => new MachineReports({ path, admittedGeneration: (nodeId) => admitted.get(nodeId), onDiagnostic: (line) => diagnostics.push(line) });
+  const open = (start?: string) => new MachineReports({ path, start, admittedGeneration: (nodeId) => admitted.get(nodeId), onDiagnostic: (line) => diagnostics.push(line) });
   return { root, path, admitted, diagnostics, open };
 }
 
@@ -172,6 +172,45 @@ void test("a machine's highest number for each role outlives lower reports, a ne
   assert.equal(restarted.recordRoles(NODE, roles(7, "gw-a")), false);
   restarted.keepAdmitted();
   assert.deepEqual(await stored(restarted), []);
+});
+
+void test("a machine's first roles since a start are saved once with that start, and a failed save or a new credential doesn't count", async (context) => {
+  const { root, open, admitted, path } = world(context, join("state", "reports.json"));
+  const state = join(root, "state");
+  const roles = [{ role: "gateways" as const, number: 2, machine: "gw-a" }];
+  const stored = async (reports: MachineReports): Promise<unknown> => {
+    await reports.written();
+    return (JSON.parse(readFileSync(path, "utf8")) as { machines: { reportedStart?: string }[] }).machines[0]?.reportedStart;
+  };
+  const first = open("start-1");
+  first.record(NODE, 1, { build: "build-1" });
+  assert.equal(await stored(first), undefined, "a hello without roles counted as a report");
+  assert.equal(first.recordRoles(NODE, []), false, "no number is not a higher one");
+  assert.equal(await stored(first), "start-1", "a machine that knows no number did not count");
+  rmSync(path);
+  for (let beat = 0; beat < 3; beat += 1) first.recordRoles(NODE, []);
+  await first.written();
+  assert.equal(existsSync(path), false, "a heartbeat with nothing new was saved");
+  first.recordRoles(NODE, roles);
+  assert.equal(await stored(first), "start-1");
+
+  const second = open("start-2");
+  renameSync(state, join(root, "aside"));
+  writeFileSync(state, "");
+  assert.equal(second.recordRoles(NODE, roles), false);
+  await second.written();
+  rmSync(state);
+  renameSync(join(root, "aside"), state);
+  assert.equal(await stored(second), "start-1", "the save did not fail");
+  second.recordRoles(NODE, roles);
+  assert.equal(await stored(second), "start-2", "the next heartbeat did not repeat the failed save");
+  admitted.set(NODE, 2);
+  second.record(NODE, 2, { build: "build-1" });
+  assert.equal(await stored(second), undefined, "a rejoined machine kept its report");
+
+  const unnamed = open();
+  unnamed.recordRoles(NODE, roles);
+  assert.equal(await stored(unnamed), undefined, "a report without a saved start counted");
 });
 
 void test("the connector protocol a machine reported stays through a restart and a report without it", async (context) => {

@@ -110,18 +110,19 @@ export class FleetGatewayFollower {
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }
 
-  /** What this machine tells the host about who runs the gateways; undefined with nothing to say. A hello comes before this host announced anything, so it is no `answer` and names no refusal. */
+  /** What this machine tells the host about who runs the gateways; undefined when it can't read that, an empty list when it knows no number. A hello comes before this host announced anything, so it is no `answer` and names no refusal. */
   public roles(answer: boolean): readonly RoleReport[] | undefined {
-    const known = this.#gatewaysHere();
+    const reading = this.#readRecord();
+    if (reading.kind === "invalid") return undefined;
+    const known = this.#gatewaysHere(reading);
     const refused = answer ? this.#refused : undefined;
-    if (known === undefined || known.number === undefined && refused === undefined) return undefined;
+    if (known === undefined || known.number === undefined && refused === undefined) return [];
     return [{ role: "gateways", machine: known.machine, ...(known.number === undefined ? {} : { number: known.number }),
       ...(refused === undefined ? {} : { refused }) }];
   }
 
   /** The machine and number this one has taken; without a number yet, the machine its route names. */
-  #gatewaysHere(): RoleHolder | undefined {
-    const reading = this.#readRecord();
+  #gatewaysHere(reading: FleetModeReading = this.#readRecord()): RoleHolder | undefined {
     const known = knownGateways(reading);
     if (known !== undefined || reading.kind !== "record" || reading.record.mode === "own-logins" || reading.record.gatewayNodeId === undefined) return known;
     return { machine: reading.record.gatewayNodeId };
