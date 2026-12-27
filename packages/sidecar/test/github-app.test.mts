@@ -117,7 +117,7 @@ void test("GitHub app begin answers GitHub's address and a private form with eve
   const manifest = answer.body.manifest as Record<string, unknown>;
   assert.match(manifest.name as string, /^Tidewaiter trig-point [a-z0-9]{4}$/u);
   assert.deepEqual({ ...manifest, name: "" }, {
-    name: "", url: "https://github.com/trig-point/cairn", public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [],
+    name: "", url: "https://github.com/trig-point/cairn", public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: "https://github.com/trig-point/cairn", active: false },
     default_permissions: { checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read" },
   });
   assert.equal(probe.state.writes.length, 2);
@@ -217,6 +217,16 @@ void test("GitHub app finish uses up the mark on a 4xx from GitHub", () => using
   assert.equal(exchanges(), 1);
 }));
 
+void test("GitHub app finish keeps the mark after a 403 or a 429, which can be the request limit", () => using({}, async ({ begin, finish, github }) => {
+  const state = await begin();
+  for (const status of [403, 429]) {
+    github.answers.conversion = () => new Response("{}", { status });
+    assert.equal((await finish(state)).status, 503);
+  }
+  github.answers.conversion = () => Response.json(conversion(), { status: 201 });
+  assert.equal((await finish(state)).status, 200);
+}));
+
 void test("GitHub app finish saves the key it still holds after a failed save, with one exchange", () => using({}, async ({ begin, finish, saved, exchanges }) => {
   const state = await begin();
   saved.state.failures = 1;
@@ -289,8 +299,16 @@ void test("a short-lived key names one repository and its rights, and nothing is
   assert.deepEqual(await createRepositoryToken(saved.vault, "Trig-Point/cairn", { checks: "write" }, dependencies),
     { kind: "token", token: SHORT_KEY, expiresAt: "2030-01-01T00:00:00Z" });
   assert.deepEqual(JSON.parse(github.calls.at(-1)!.body), { repositories: ["cairn"], permissions: { checks: "write" } });
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   assert.deepEqual(await createRepositoryToken(saved.vault, "someone/else", { checks: "write" }, dependencies), { kind: "no-app" });
   assert.equal(saved.state.writes.length, before);
+}));
+
+void test("a short-lived key finds the app of a renamed account by its number", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
+  assert.equal((await createRepositoryToken(saved.vault, "new-name/cairn", { checks: "write" }, dependencies)).kind, "token");
+  assert.equal(github.calls.some(call => call.path === "/users/new-name"), true);
 }));
 
 void test("a planted key, code and short-lived key appear in no answer, log or error", () => using({}, async ({ begin, finish, send, github, saved, answers, logged }) => {

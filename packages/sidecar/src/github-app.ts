@@ -95,10 +95,19 @@ export async function createRepositoryToken(
 ): Promise<RepositoryToken> {
   const [owner = "", name = "", extra] = repository.split("/");
   if (name === "" || extra !== undefined) return { kind: "no-app" };
-  const row = (await savedApps(vault)).find(candidate => candidate.owner === owner.toLowerCase());
-  if (row === undefined) return { kind: "no-app" };
+  const rows = await savedApps(vault);
   const signal = dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
   try {
+    let row = rows.find(candidate => candidate.owner === owner.toLowerCase());
+    if (row === undefined) {
+      // A renamed account keeps its number.
+      const lookup = await dependencies.fetch(new URL(`/users/${encodeURIComponent(owner)}`, GITHUB_API_ORIGIN), { headers: githubHeaders(), signal, redirect: "error" });
+      if (lookup.status === 404) return { kind: "no-app" };
+      if (!lookup.ok) return { kind: "unverified" };
+      const account = githubAccountSchema.parse(await lookup.json());
+      row = rows.find(candidate => candidate.accountId === account.id);
+      if (row === undefined) return { kind: "no-app" };
+    }
     const headers = githubHeaders(await appSignature(row, dependencies.now()));
     const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`;
     const found = await dependencies.fetch(new URL(path, GITHUB_API_ORIGIN), { headers, signal, redirect: "error" });
@@ -197,6 +206,8 @@ export class GitHubAppRoutes {
         manifest: {
           name: appName(owner), url: PROJECT_PAGE, public: false, redirect_url: `${origin}/settings`,
           default_permissions: APP_PERMISSIONS, default_events: [],
+          // GitHub calls a webhook active unless told otherwise, and refuses one without a url.
+          hook_attributes: { url: PROJECT_PAGE, active: false },
         },
       },
     };
@@ -256,6 +267,8 @@ export class GitHubAppRoutes {
         method: "POST", headers: githubHeaders(), redirect: "error",
         signal: this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS),
       });
+      // 403 and 429 can be GitHub's request limit, which leaves the code good.
+      if (response.status === 403 || response.status === 429) return retry();
       if (response.status >= 400 && response.status < 500) {
         usedUp();
         return refusal(409, "GitHub refused the code. Start again");
