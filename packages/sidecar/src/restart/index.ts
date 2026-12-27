@@ -346,7 +346,8 @@ export class AgentRestartHandler {
     try {
       const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
       return admission === undefined ? "refused" : { admission };
-    } catch {
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
       return "refused";
     }
   }
@@ -483,7 +484,8 @@ export class AgentRestartHandler {
     const saved = { ...this.#result(message, "switching", { sessionId }), switchId };
     if (outcome.kind === "end-requested") return saved;
     switch (outcome.reason) {
-      // The machine may have ended it, and only the saved switch can tell.
+      // The machine may have ended it, or the agent left first: only the saved switch can tell.
+      case "left":
       case "end-unconfirmed": return saved;
       case "unsent-text": return this.#result(message, "unsent-text");
       case "wrap-up-timeout": return this.#result(message, "wrap-up-timeout");

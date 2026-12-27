@@ -427,7 +427,7 @@ void test("a run that ends nothing cancels its saved switch, unless the agent, t
   assert.deepEqual([await late.outcome, late.seen.writes], [stoppedBy("wrap-up-timeout"), ["prompt", "cancel"]]);
   const left = await prompted();
   left.leave();
-  assert.deepEqual([await left.outcome, left.seen.writes], [stoppedBy("gone"), ["prompt"]]);
+  assert.deepEqual([await left.outcome, left.seen.writes], [stoppedBy("left"), ["prompt"]]);
   const signedOut = await prompted();
   signedOut.signOut();
   signedOut.list();

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame, UplinkActionName } from "@cairn/contract/fleet";
 import { CONVERSATION_CHECKS, type ConversationCheck } from "@cairn/contract/fleet";
 
@@ -310,7 +311,7 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" }, leg);
   assert.equal(rig.sentFrames.length, 2, "the end was sent");
   // The machine's uplink refuses an action that asks for more than a minute.
-  assert.ok(rig.sentFrames[1]!.budgetMs <= 60_000, `end budget ${String(rig.sentFrames[1]!.budgetMs)}`);
+  assert.ok(rig.sentFrames[1]!.budgetMs <= DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, `end budget ${String(rig.sentFrames[1]!.budgetMs)}`);
   rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
   assert.deepEqual(await ended, { kind: "done", switch: saved });
   const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at, leg);
