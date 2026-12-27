@@ -64,7 +64,7 @@ type Planning = Readonly<{
 
 /** Where this machine's saved bytes are kept until the move is over. */
 export function gatewayRoleSavedPath(environment: NodeJS.ProcessEnv): string {
-  // The node ID names no part of this folder.
+  // The node ID is not part of this folder's path.
   return join(resolveHostInstallPaths(environment, "any").cairnState, "gateway-role-change.json");
 }
 
@@ -161,7 +161,7 @@ async function planAnswers(planning: Planning): Promise<void> {
   await add(planning, path, `${JSON.stringify(answers, null, 2)}\n`);
 }
 
-/** A choice setup never finished would win over the answers and bring the old gateway machine back. */
+/** An unfinished setup choice would override the answers and bring the old gateway machine back. */
 async function planSelection(planning: Planning): Promise<void> {
   await add(planning, setupSelectionPath(planning.request.environment), null);
 }

@@ -62,11 +62,11 @@ const back = (fixture: Fixture): GatewayRoleRequest => ({ move: { from: NODE, to
 async function planned(request: GatewayRoleRequest): Promise<GatewayRolePlan> {
   const result = await planGatewayRoleChange(request);
   assert.equal(result.status, "planned", result.status === "refused" ? result.reason : "");
-  return (result as Extract<typeof result, { status: "planned" }>).plan;
+  return result.plan;
 }
 
 const bytes = (plan: GatewayRolePlan) => Promise.all(plan.files.map(async (file) => [file.path, await readFile(file.path, "utf8").catch((error: NodeJS.ErrnoException) => error.code)]));
-const json = async (path: string) => JSON.parse(await readFile(path, "utf8")) as Record<string, never>;
+const json = async (path: string) => JSON.parse(await readFile(path, "utf8")) as unknown;
 
 void test("a client member becomes the gateway machine, a later install keeps it, and undo gives the old bytes", skip, () => clientMember(async (fixture) => {
   const request = toNewGateway(fixture);
@@ -99,7 +99,7 @@ void test("a client member becomes the gateway machine, a later install keeps it
 
 void test("an undo after a break at any single file gives the old bytes, a removed file included", skip, () => clientMember(async (fixture) => {
   const answers = fixture.context.environment.XDG_CONFIG_HOME!;
-  // A choice setup never finished, which the change removes.
+  // An unfinished setup choice, which the change removes.
   await mkdir(`${answers}/cairn`, { recursive: true });
   await writeFile(`${answers}/cairn/setup-selection.json`, "{}\n", { mode: 0o600 });
   const plan = await planned(toNewGateway(fixture));
@@ -145,10 +145,12 @@ void test("the gateway goes there and back, the old place keeps its volume names
   assert.equal(fixture.launchctl.calls.slice(calls).filter((call) => call[1] === "bootstrap" || call[1] === "bootout").length, 0);
 }));
 
-void test("the check refuses by name and writes nothing; an apply refuses a file that changed after it", skip, () => clientMember(async (fixture) => {
+void test("the check refuses by name and writes nothing, and an apply refuses a file that changed after it", skip, () => clientMember(async (fixture) => {
   const request = toNewGateway(fixture);
+  const { claudeCa, ...uncertified } = request;
+  assert.ok(claudeCa);
   const refusals: [string, GatewayRoleRequest, RegExp][] = [
-    ["no certificate", { ...request, claudeCa: undefined }, /certificate/u],
+    ["no certificate", uncertified, /certificate/u],
     ["another machine's move", { ...request, move: { from: "gateway-node", to: "third-node" } }, /no part/u],
     ["not the gateway machine", { ...back(fixture) }, /does not run the gateway/u],
   ];
@@ -192,8 +194,10 @@ async function gatewayHost(body: (host: Host) => Promise<void>): Promise<void> {
 
 void test("a host names the new gateway machine, takes it over and hands it back, and a rerun changes nothing", skip, () => gatewayHost(async ({ fixture, context, environment, paths, servicePrefix }) => {
     const relay = async () => (await json(paths.configPath) as { modelRelay: { gatewayNodeId: string } }).modelRelay.gatewayNodeId;
+    const { dockerHost, ...localGateway } = newGateway;
+    assert.ok(dockerHost);
     for (const request of [
-      { move: { from: "gateway-node", to: "host-node" }, environment, platform: "darwin" as const, claudeCa: CA, newGateway: { ...newGateway, dockerHost: undefined } },
+      { move: { from: "gateway-node", to: "host-node" }, environment, platform: "darwin" as const, claudeCa: CA, newGateway: localGateway },
       { move: { from: "host-node", to: "gateway-node" }, environment, platform: "darwin" as const, claudeCa: CA },
     ]) {
       const plan = await planned(request);
