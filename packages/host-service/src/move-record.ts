@@ -160,7 +160,7 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
       const decided = await decidedAs("done");
       await catchUp(host, decided);
       await catchUp(copies.new, decided);
-      if (copies.old.machine === host.machine || !await isOldGivenUp()) await catchUp(copies.old, decided);
+      if (!await isOldGivenUp()) await catchUp(copies.old, decided);
     }),
     repeatable("forget-plan", forgetPlan),
   ];
