@@ -70,6 +70,12 @@ void test("the same small change is full in a key file and none in a test file",
   assert.equal(decide("test/credential-vault.test.mts", 0.01), "none: very-low-score");
 });
 
+void test("a plan in a folder named after a sign-in is no place, a key file beside it is", () => {
+  const plan = change("openspec/changes/fleet-agent-cli-sign-in/tasks.md");
+  assert.equal(decide([plan], 0.2), "none: harmless-text");
+  assert.equal(decide([plan, change("src/credential-vault.ts")], 0.2), "full: auth-place");
+});
+
 void test("a rename out of a dangerous folder keeps the place", () => {
   const moved = change("src/ui/panel.ts", { status: "renamed", previousFilename: "src/auth/panel.ts" });
   assert.equal(decide([moved], 0.2), "full: auth-place");

@@ -71,8 +71,8 @@ export function decideReview(input: DecideInput): ReviewDecision {
   const entries = map?.hardFlags ?? generalRiskEntries;
   const paths = files.flatMap(pathsOf);
   const places = paths.flatMap((path) => entries
-    // Tests, documents and generated files hold no dangerous place; a build file counts wherever it is.
-    .filter((entry) => (entry.kind === "ci" || isProductionPath(path)) && matchesEntry(path, entry))
+    // Tests, documents, plans and generated files hold no dangerous place; a build file counts wherever it is.
+    .filter((entry) => (entry.kind === "ci" || (isProductionPath(path) && !harmlessPath(path, entries))) && matchesEntry(path, entry))
     .map(({ kind, reason }) => ({ path, kind, reason })));
   const has = (...kinds: RiskMapEntry["kind"][]) => places.some((place) => kinds.includes(place.kind));
   const workflow = prWorkflow(input.workflows ?? []);
