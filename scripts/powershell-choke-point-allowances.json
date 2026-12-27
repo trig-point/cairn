@@ -3059,8 +3059,8 @@
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
     "packages/cli/src/host-state-command.ts": {
-      "count": 8,
-      "reason": "putTaskXml in putTasks; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
+      "count": 9,
+      "reason": "putTaskXml in putTasks; readTaskJobProcesses in running; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
       "count": 4,
