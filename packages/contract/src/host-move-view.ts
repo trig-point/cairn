@@ -35,6 +35,13 @@ export const movePlanSchema = z.strictObject({
 }).refine(({ from, to }) => from.nodeId !== to.nodeId, "a move needs two machines");
 export type MovePlan = z.infer<typeof movePlanSchema>;
 
+/** What the move program has done since the yes, in its own order and words. */
+const moveProgressSchema = z.strictObject({
+  steps: z.array(z.strictObject({ label: lineSchema, state: z.enum(["waiting", "now", "done", "undone", "failed"]), detail: lineSchema.optional() })),
+  end: z.enum(["moved", "stayed"]).nullable(),
+});
+export type MoveProgress = z.infer<typeof moveProgressSchema>;
+
 export const moveViewSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none") }),
   z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over"]) }),
@@ -42,7 +49,7 @@ export const moveViewSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ready"), plan: movePlanSchema, digest: z.string(), validForMilliseconds: z.number().positive(),
     /** Why the move program refused the yes before this plan. */
     lastRefusal: z.string().optional() }),
-  z.strictObject({ kind: z.literal("given"), plan: movePlanSchema, at: z.iso.datetime(), programSilent: z.boolean() }),
+  z.strictObject({ kind: z.literal("given"), plan: movePlanSchema, at: z.iso.datetime(), programSilent: z.boolean(), progress: moveProgressSchema.optional() }),
 ]);
 export type MoveView = z.infer<typeof moveViewSchema>;
 

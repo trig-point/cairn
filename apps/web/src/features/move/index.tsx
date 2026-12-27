@@ -1,0 +1,201 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { MovePlan, MoveProgress, MoveView } from "@cairn/contract/host-move-view";
+
+import { formatEastern } from "../../shared/easternTime.ts";
+import { Button } from "../../shared/ui/button.tsx";
+import { Lever } from "./Lever.tsx";
+import { giveMoveYes, moveKeys, MoveSignInError, readMove } from "./moveRequests.ts";
+
+const WHILE_READY_MILLISECONDS = 5_000;
+const WHILE_MOVING_MILLISECONDS = 2_000;
+
+type Agent = MovePlan["agents"][number];
+type Given = Extract<MoveView, { kind: "given" }>;
+
+const words = {
+  host: { ready: "Ready to move the host", moving: "Moving the host", moved: "Host moved", stayed: "Host not moved", pull: "Pull to move the host",
+    now: (name: string) => `${name} is the host now`, still: (name: string) => `${name} is still the host` },
+  gateways: { ready: "Ready to move the gateways", moving: "Moving the gateways", moved: "Gateways moved", stayed: "Gateways not moved", pull: "Pull to move the gateways",
+    now: (name: string) => `The gateways run on ${name} now`, still: (name: string) => `The gateways still run on ${name}` },
+};
+const stepMarks = {
+  waiting: { mark: "○", spoken: "waiting", tone: "text-ink-2" }, now: { mark: "●", spoken: "now", tone: "text-accent" }, done: { mark: "✓", spoken: "done", tone: "text-ok" },
+  undone: { mark: "↩", spoken: "undone", tone: "text-ink-2" }, failed: { mark: "✕", spoken: "failed", tone: "text-needs-human" },
+} satisfies Record<MoveProgress["steps"][number]["state"], object>;
+
+const count = (number: number, noun: string) => `${String(number)} ${noun}${number === 1 ? "" : "s"}`;
+function countAgents(agents: readonly Agent[]): string {
+  const lanes = agents.filter(({ kind }) => kind === "lane").length;
+  const parts = [lanes, agents.length - lanes].map((number, index) => number === 0 ? "" : count(number, index === 0 ? "lane" : "orchestrator"));
+  return parts.filter(part => part !== "").join(", ") || "none";
+}
+const describeFiles = ({ unsavedFiles }: Agent) => unsavedFiles === null ? "not known" : count(unsavedFiles, "file");
+
+function Row({ name, children }: Readonly<{ name: string; children: React.ReactNode }>): React.JSX.Element {
+  return (
+    <div className="flex flex-wrap justify-between gap-x-4 border-b border-border py-2.5">
+      <dt className="text-ink-2">{name}</dt>
+      <dd className="m-0 min-w-0 text-right font-medium break-words tabular-nums">{children}</dd>
+    </div>
+  );
+}
+
+function Group({ name, summary, entries }: Readonly<{ name: string; summary: string; entries: readonly string[] }>): React.JSX.Element {
+  if (entries.length === 0) return <dl className="m-0"><Row name={name}>{summary}</Row></dl>;
+  return (
+    <details className="border-b border-border">
+      <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-4 py-2.5">
+        <span className="text-ink-2">{name}</span><span className="font-medium underline underline-offset-4">{summary}</span>
+      </summary>
+      <ul className="m-0 grid list-none gap-1 p-0 pb-3 font-mono text-step--1 break-words text-ink-2">{entries.map((entry, index) => <li key={index}>{entry}</li>)}</ul>
+    </details>
+  );
+}
+
+function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
+  const ends = plan.agents.filter(agent => agent.ends);
+  const busy = plan.agents.filter(agent => agent.busy);
+  const unsaved = plan.agents.filter(({ unsavedFiles }) => unsavedFiles !== 0);
+  const place = ({ name, machine }: Agent) => `${name}, ${machine}`;
+  return (
+    <div className="border-t border-border">
+      <dl className="m-0">
+        <Row name="Moves">{plan.moves.join(", ")}</Row>
+        <Row name="Copy checked">{formatEastern(plan.copyCheckedAt)}</Row>
+        <Row name="Away">about {plan.away.minutes} min</Row>
+        <Row name="Measured">{formatEastern(plan.away.measuredAt)}</Row>
+      </dl>
+      <Group name="Ends" summary={countAgents(ends)} entries={ends.map(place)} />
+      <Group name="Busy" summary={countAgents(busy)} entries={busy.map(place)} />
+      <Group name="Unsaved work" summary={countAgents(unsaved)} entries={unsaved.map(agent => `${place(agent)}, ${describeFiles(agent)}`)} />
+      <Group name="Deletes" summary={plan.leftovers.length === 0 ? "nothing" : count(plan.leftovers.length, "leftover")} entries={plan.leftovers} />
+      <dl className="m-0">
+        <Row name="Model calls">{plan.modelCalls === "go-on" ? "go on" : "stop"}</Row>
+        <Row name="Way back">{plan.wayBack}</Row>
+        {plan.waitsForWindowsSignIn ? <Row name="After a power cut">waits for a Windows sign-in</Row> : null}
+      </dl>
+    </div>
+  );
+}
+
+function Progress({ view }: Readonly<{ view: Given }>): React.JSX.Element {
+  const { plan: { role, from, to }, progress, at } = view;
+  return (
+    <>
+      {progress?.end == null ? null : (
+        <p className={`m-0 text-step-2 font-semibold ${progress.end === "moved" ? "text-ok" : "text-needs-human"}`}>
+          {progress.end === "moved" ? words[role].now(to.name) : words[role].still(from.name)}
+        </p>
+      )}
+      <ol className="m-0 grid list-none border-t border-border p-0">
+        {progress?.steps.map(({ label, state, detail }, index) => (
+          <li key={index} className={`flex min-h-11 flex-wrap items-center gap-x-3 border-b border-border py-2 ${state === "now" ? "font-semibold" : ""}`} aria-current={state === "now" ? "step" : undefined}>
+            <span aria-hidden className={stepMarks[state].tone}>{stepMarks[state].mark}</span>
+            <span className="min-w-0 flex-1 break-words">{label}<span className="sr-only">, {stepMarks[state].spoken}</span></span>
+            {detail === undefined ? null : <span className="min-w-0 break-words text-ink-2">{detail}</span>}
+          </li>
+        ))}
+      </ol>
+      <dl className="m-0"><Row name="Yes given">{formatEastern(at)}</Row></dl>
+    </>
+  );
+}
+
+const refusals = {
+  changed: "New plan, look again", "already-given": "Yes already given",
+  "program-silent": "Waiting for the move program", "time-over": "Checking the plan again",
+};
+
+/** One line on what the screen waits for, or undefined while nothing is wrong. */
+function statusLine(view: MoveView | undefined, lost: boolean): string | undefined {
+  if (view === undefined) return lost ? "Can't load the move" : "Loading";
+  if (view.kind === "none") return "No move is ready";
+  if (view.kind === "given") {
+    if (view.progress?.end != null) return undefined;
+    if (lost) return "Waiting for the new machine";
+    return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
+  }
+  if (lost) return "Can't reach the host";
+  return view.kind === "waiting" ? refusals[view.reason] : undefined;
+}
+
+/** Sends the yes. `attempt` changes after each one, so the lever starts again at rest. */
+function useMoveYes() {
+  const queryClient = useQueryClient();
+  const [state, setState] = useState<Readonly<{ sending: boolean; attempt: number; refused?: keyof typeof refusals; failure?: unknown }>>({ sending: false, attempt: 0 });
+  async function give(digest: string): Promise<void> {
+    if (state.sending) return;
+    const attempt = state.attempt + 1;
+    setState({ sending: true, attempt: state.attempt });
+    // A read that started before the yes must not put the lever back afterwards.
+    await queryClient.cancelQueries({ queryKey: moveKeys.view() });
+    const { view, ...outcome } = await giveMoveYes(digest);
+    if (view === undefined) await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
+    else queryClient.setQueryData(moveKeys.view(), view);
+    setState({ sending: false, attempt, ...outcome });
+  }
+  return { ...state, give };
+}
+
+/** Whether the plan was replaced while the screen was open. */
+function usePlanReplaced(digest: string | undefined): boolean {
+  const [shown, setShown] = useState(digest);
+  const [replaced, setReplaced] = useState(false);
+  if (digest !== undefined && digest !== shown) {
+    setShown(digest);
+    setReplaced(shown !== undefined);
+  }
+  return replaced;
+}
+
+function Status({ lines, refusal }: Readonly<{ lines: readonly (string | undefined)[]; refusal: string | undefined }>): React.JSX.Element {
+  const shown = [...new Set(lines)].filter(line => line !== undefined);
+  return (
+    <div role="status" className="grid gap-1 empty:hidden">
+      {shown.map(line => <p key={line} className="m-0">{line}</p>)}
+      {refusal === undefined ? null : <p className="m-0 break-words text-needs-human">Not moved: {refusal}</p>}
+    </div>
+  );
+}
+
+function screenTitle(view: MoveView | undefined): string {
+  if (view === undefined || view.kind === "none") return "Move";
+  return words[view.plan.role][view.kind === "given" ? view.progress?.end ?? "moving" : "ready"];
+}
+
+export function MoveScreen(): React.JSX.Element {
+  const { data: view, error } = useQuery({
+    queryKey: moveKeys.view(),
+    queryFn: ({ signal }) => readMove(signal),
+    // Asked again also while the connection is down: during the move the page finds the new machine this way.
+    networkMode: "always", retry: false, staleTime: 0, refetchOnWindowFocus: "always",
+    refetchInterval: ({ state: { data } }) => data?.kind !== "given" ? WHILE_READY_MILLISECONDS : data.progress?.end != null ? false : WHILE_MOVING_MILLISECONDS,
+  });
+  const { sending, attempt, refused, failure, give } = useMoveYes();
+  const replaced = usePlanReplaced(view?.kind === "ready" ? view.digest : undefined);
+  const signIn = [error, failure].some(problem => problem instanceof MoveSignInError);
+  const notice = failure !== undefined ? "Yes not confirmed" : refused !== undefined ? refusals[refused] : replaced ? refusals.changed : undefined;
+  const plan = view === undefined || view.kind === "none" ? undefined : view.plan;
+  return (
+    <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1">
+      <h1>{screenTitle(view)}</h1>
+      {plan === undefined ? null : (
+        <p className="m-0 flex flex-wrap items-center gap-x-3 text-step-2 font-semibold break-words">
+          <span className="min-w-0">{plan.from.name}</span><span aria-hidden className="text-ink-2">→</span><span className="sr-only">to</span><span className="min-w-0">{plan.to.name}</span>
+        </p>
+      )}
+      {signIn ? null : (
+        <Status lines={[statusLine(view, error !== null), view?.kind === "given" ? undefined : notice]} refusal={view?.kind === "ready" ? view.lastRefusal : undefined} />
+      )}
+      {signIn ? <Button type="button" className="min-h-11" onClick={() => window.location.reload()}>Sign in again</Button> : null}
+      {view?.kind === "given" ? <Progress view={view} /> : plan === undefined ? null : <Plan plan={plan} />}
+      {view?.kind !== "ready" || signIn || error !== null ? null : (
+        <div className="grid gap-3 pt-2">
+          <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending} onPulled={() => { void give(view.digest); }} />
+          <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>
+        </div>
+      )}
+    </main>
+  );
+}
