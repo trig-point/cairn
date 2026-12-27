@@ -142,7 +142,7 @@ void test("fresh fleet snapshots cover every reported machine and installed kind
   const statuses = [status("host")];
   const plane = await startFakePlane({ statuses });
   const inputs: string[] = [];
-  const runtime = { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: (async (input, environment, ports) => {
+  const runtime = { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: (async (input, environment, ports) => {
     inputs.push(`${input.machine}/${input.kind}/${input.workingDirectory}`);
     const outcome = await (input.kind === "codex" ? seedCodexTrust : seedClaudeTrust)({ kind: input.kind,
       workingDirectory: join(host.root, input.workingDirectory), spawnRoot: host.root, homeDirectory: host.root });
@@ -164,7 +164,7 @@ void test("a named check starts agents on that machine and on no other", SOCKET,
   const plane = await startFakePlane({ statuses: [status("host"), status("member", { agentCliPresence: { codex: "present" } }), status("other", { status: "feed-unavailable" })] });
   const checked: string[] = [];
   try {
-    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, expectedMachines: ["host", "member", "gone"] }),
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, expectedMachines: ["host", "member", "gone"], gatewayServesGemini: false }),
       checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual([checked, result.machines], [["member/codex"], [{ nodeId: "member", kinds: ["codex"] }]]);
@@ -179,7 +179,7 @@ void test("a named machine that is unreported, offline or without agents fails a
   ] as const) {
     const plane = await startFakePlane({ statuses: [status("host"), member] });
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
       assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason }]);
     } finally { await plane.close(); }
   }
@@ -190,7 +190,7 @@ void test("a single reported agent kind passes inventory and checks only that ki
     const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: { [kind]: "present" } })] });
     const checked: string[] = [];
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint),
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
         checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); } });
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(result.machines, [{ nodeId: "host", kinds: [kind] }]);
@@ -208,7 +208,7 @@ void test("missing, offline, empty and unreported inventory fails before any age
   ] as const) {
     const plane = await startFakePlane({ statuses });
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
       assert.equal(result.ok, false);
       assert.equal(result.failure?.machine, "host");
       assert.equal(result.failure?.stage, "start");
@@ -389,6 +389,22 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
     });
     assert.equal(result.ok, false);
     assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying." });
+    assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
+  } finally { await plane.close(); }
+});
+
+void test("a machine with only Gemini installed fails at start when the fleet gateway does not serve Gemini", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "missing", gemini: "present" } })] });
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config,
+      modelRelay: { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex"] },
+      sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+    }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "start", reason: "Gemini is not set up on the gateway, and no other agent is installed." });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });

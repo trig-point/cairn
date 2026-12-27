@@ -17,7 +17,7 @@ import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
 import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
 import { openPlaneConnection, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 
-type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini?: boolean };
+type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini: boolean };
 
 type Runtime = {
   loadEndpoint?: typeof loadSetupHostEndpoint;
@@ -73,13 +73,7 @@ type InstalledInventory =
   | { kinds: SetupFinalAgent[]; geminiNotSetUp: boolean }
   | { kind: SetupFinalAgent | "unknown"; reason: string };
 
-function gatewayCoversGemini(status: AgentFeedStatusMessage, gatewayServesGemini: boolean | undefined): boolean {
-  if (gatewayServesGemini !== undefined) return gatewayServesGemini;
-  // Without host config in tests, the machine's own route tells whether the gateway serves Gemini.
-  return status.launchRoutes?.gemini !== undefined && status.launchRoutes.gemini.route !== "none";
-}
-
-function installedKinds(status: AgentFeedStatusMessage, gatewayServesGemini: boolean | undefined): InstalledInventory {
+function installedKinds(status: AgentFeedStatusMessage, gatewayServesGemini: boolean): InstalledInventory {
   if (status.agentCliPresence === undefined) return { kind: "unknown", reason: "Installed agent presence is unreported." };
   const kinds: SetupFinalAgent[] = [];
   for (const kind of ["claude", "codex"] as const) {
@@ -87,10 +81,15 @@ function installedKinds(status: AgentFeedStatusMessage, gatewayServesGemini: boo
   }
   let geminiNotSetUp = false;
   if (status.agentCliPresence.gemini === "present") {
-    if (gatewayCoversGemini(status, gatewayServesGemini)) kinds.push("gemini");
+    if (gatewayServesGemini) kinds.push("gemini");
     else geminiNotSetUp = true;
   }
-  return kinds.length === 0 ? { kind: "unknown", reason: "No installed agent kinds are reported." } : { kinds, geminiNotSetUp };
+  if (kinds.length === 0) {
+    return geminiNotSetUp
+      ? { kind: "gemini", reason: "Gemini is not set up on the gateway, and no other agent is installed." }
+      : { kind: "unknown", reason: "No installed agent kinds are reported." };
+  }
+  return { kinds, geminiNotSetUp };
 }
 
 function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonNullable<SetupPlaneReport["failure"]> {
