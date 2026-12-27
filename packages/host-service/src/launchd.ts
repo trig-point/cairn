@@ -10,7 +10,7 @@ import { launchdAgentDirectories, resolveAgentCliInLoginShell, resolveServiceAge
 import { keepAgentWinners, launchdRecordedEnvironment } from "./launchd-agent-winners.ts";
 import { launchdLaunchCommand, launchdPlistDifferences, launchdProgramArguments, escapeXml } from "./launchd-plist.ts";
 import { confirmStartFolder, isStartProgram, launchdStart, launchdStartMissing, moveStartLink, pruneStartFolders, readConfirmedStart, readInstalledStart, readNextStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
-import { createLaunchdDaemon, launchdRemovalCommand, SYSTEM_LAUNCHCTL, UPDATE_NEEDS_SUDO, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
+import { createLaunchdDaemon, launchdRemovalCommand, SYSTEM_LAUNCHCTL, REMOVAL_NEEDS_SUDO, UPDATE_NEEDS_SUDO, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY, antigravityPathProblem, antigravityRenderEvidence, definitionHasAntigravity, readAntigravityPaths,
   matchAcceptedDefinitions, revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
 import { parseLaunchdReading } from "./darwin-launchd-reading.ts";
@@ -187,7 +187,8 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
         case "replace":
           try { return await daemon.keepsServiceFile(name, definition.text) ? undefined : await system.authorize(UPDATE_NEEDS_SUDO); }
           catch (error) { return errorText(error); }
-        default: return system.authorize();
+        case "register": return system.authorize();
+        case undefined: return system.authorize(REMOVAL_NEEDS_SUDO);
       }
     },
     async register(spec, apply) {
@@ -303,6 +304,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   const isLoaded = async (label: string): Promise<boolean> => (await readLoaded(label)).loaded;
 
   const teardownDeadline = () => (options.deadline ?? AbortSignal.timeout)(BOOTOUT_DEADLINE_MILLISECONDS);
+  const nextCheck = () => options.pauseBetweenChecks?.() ?? pause(CHECK_SPACING_MILLISECONDS);
   const pauseCheck = (signal: AbortSignal) => options.pauseBetweenChecks?.() ?? pause(CHECK_SPACING_MILLISECONDS, undefined, { signal });
 
   async function readState(label: string, signal: AbortSignal, expectedPath?: string) {
@@ -650,14 +652,13 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function confirmEnvironment(job: PreparedJob): Promise<void> {
-    const signal = (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS);
-    let unread: string | undefined;
     for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
-      signal.throwIfAborted();
-      const printed = await printJob(job.label, signal);
-      const state = launchdInspectionState(printed);
-      unread = typeof state === "string" ? state : undefined;
-      if (typeof state === "string") { await pauseCheck(signal); continue; }
+      const { printed, state } = await untilRead(options, `${job.label} from launchd`, async signal => {
+        const printed = await printJob(job.label, signal);
+        const state = launchdInspectionState(printed);
+        if (typeof state === "string") throw new UnreadableJob(state);
+        return { printed, state };
+      });
       if (!state.loaded || state.path !== job.definitionPath
         || !await environmentApplied(job.label, printed, state.program, job.environment.PATH, job.pair?.paths)) break;
       confirmAgentWinners(job);
@@ -666,9 +667,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         await verifyAntigravityPaths(job.pair);
         return;
       }
-      await pauseCheck(signal);
+      await nextCheck();
     }
-    if (unread !== undefined) throw new UnreadableJob(`Could not read ${job.label} from launchd: ${unread}`);
     throw new Error(job.pair === undefined ? "launchd did not confirm the applied PATH" : "launchd did not confirm the applied Antigravity environment");
   }
 
@@ -944,7 +944,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (started === undefined && pid !== undefined) started = { pid, at: now() };
       if (started !== undefined && now() - started.at >= PROVEN_RUN_MILLISECONDS) return;
       if (started === undefined && now() > limit) throw new Error(notStarted(job.label, state.pid, ended));
-      await pauseCheck(teardownDeadline());
+      await nextCheck();
     }
   }
 
@@ -952,7 +952,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     for (const limit = now() + RELEASE_START_MILLISECONDS; now() <= limit;) {
       const state = await readJobAgain(label, path);
       if (state.loaded && state.running) return;
-      await pauseCheck(teardownDeadline());
+      await nextCheck();
     }
     throw new Error(`${label} did not start`);
   }
@@ -1157,7 +1157,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       const unsupported = targetProblem(target, platform, "remove");
       if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
       if (!LABEL_PATTERN.test(name)) return refused(name, "invalid-spec", `invalid launchd label: ${name}`);
-      const denied = await daemon?.authorize();
+      const denied = await daemon?.authorize(REMOVAL_NEEDS_SUDO);
       if (denied !== undefined) return refused(name, "replacement-blocked", denied);
       const existing = await readDefinition(name);
       if (typeof existing === "object") return failed(name, existing);

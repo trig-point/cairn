@@ -10,6 +10,7 @@ export const SYSTEM_LAUNCHCTL = "/bin/launchctl";
 const SUDO = "/usr/bin/sudo";
 const PRIVILEGES = "LaunchDaemon changes require administrator privileges";
 export const UPDATE_NEEDS_SUDO = "Run sudo -v in this terminal, then run the update again.";
+export const REMOVAL_NEEDS_SUDO = "Run sudo -v in this terminal, then run the command again.";
 const RERUN_ADVICE = "Run sudo -v as the Cairn user, then rerun the command.";
 const SUDO_HINT = `${PRIVILEGES}. ${RERUN_ADVICE}`;
 

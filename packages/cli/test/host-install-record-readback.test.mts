@@ -273,6 +273,38 @@ void test("a failed launchd update prints what became of the previous release an
   });
 });
 
+void test("a good launchd change is read again when one reading fails, and is called unread when none works", async context => {
+  const target = { kind: "launchd", label: "cairn.sidecar" } as const;
+  const definitions = [{ path: "/fixture/cairn.sidecar.plist", text: "proposed" }];
+  const unexpected = () => assert.fail("unexpected call");
+  for (const operation of ["replace", "start"] as const) for (const failures of [2, Infinity]) {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-read-again-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const plan: ServicePlan = { operation, adopted: false, digest: "a".repeat(64), definitions,
+      spec: { target, program: "/fixture/node", arguments: [], workingDirectory: "/fixture", environment: {}, agentCommands: [], run: { kind: "always" } } };
+    const record: InstallRecord = { version: 1, services: { [target.label]: { target, recorded: definitions, pending: null, adopted: false, appliedDigest: "b".repeat(64) } }, pendingRestarts: [], tunnelDigest: null };
+    const clock = new SteppedAdmissionClock();
+    let readings = 0;
+    const manager: ServiceManager = { render: unexpected, register: unexpected, remove: unexpected,
+      start: () => Promise.resolve({ outcome: "started", name: target.label, definitionPath: definitions[0]!.path }),
+      replace: () => Promise.resolve({ outcome: "replaced", name: target.label, definitionPath: definitions[0]!.path, path: "/fixture" }),
+      inspect: () => { readings += 1; return Promise.resolve(readings <= failures ? { status: "unreadable", name: target.label, message: "launchctl print incomplete service block" }
+        : { status: "present", name: target.label, definitions, loaded: true, running: true, pid: 2101 }); } };
+    const applying = applyServicePlan(manager, plan, record, join(directory, "record.json"), undefined, undefined, { clock });
+    if (failures === 2) {
+      await applying;
+      assert.equal(readings, 3);
+    } else {
+      const failure = await applying.catch((error: unknown) => error);
+      assert.ok(failure instanceof HostServiceFailure);
+      assert.equal(failure.inspection, "state-unreadable");
+      assert.equal(failure.diagnostic, operation === "start" ? "launchctl print incomplete service block"
+        : "could not read the service after the change; step=readiness; previousJob=lost; recovery=not attempted");
+      assert.equal(clock.now(), MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS);
+    }
+  }
+});
+
 void test("launchd replacement distinguishes a restored definition from a failed write", async context => {
   await launchdRestoreDiagnostic(context, "no PID");
   await launchdRestoreDiagnostic(context, "write fails");

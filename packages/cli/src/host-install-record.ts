@@ -633,7 +633,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
   const expected = appliedOutcome(operation);
   await saveStartedRelease(saved, releaseStartedBy(result, expected, plan), record, path, operations);
   installPhase(progress, `inspecting ${shortName}`, result.outcome === expected ? "0" : "failed");
-  const inspection = await inspectAfterOperation(manager, plan);
+  const inspection = await (result.outcome === expected ? inspectApplied(manager, plan, progress) : inspectAfterOperation(manager, plan));
   if (result.outcome !== expected) {
     // A failed restoration can leave either definition loaded or on disk; inspect decides recovery.
     reconcileInspection(saved, inspection);
@@ -641,11 +641,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
     throw unconfirmedServiceApplication(plan, operation, inspection, result);
   }
   warnGracefulStop(name, result);
-  if (inspection.status !== "present" || !loadedAsPlanned(inspection, plan)) {
-    if (isPosixReplacement(plan)) throw posixReplacementFailure(plan, inspection, "readiness", "lost", "not attempted");
-    if (plan.antigravity !== undefined) throw pairedApplicationFailure(plan, inspection, "rendered PATH unconfirmed");
-    throw serviceFailure(plan.spec.target, operation, inspection);
-  }
+  if (inspection.status !== "present" || !loadedAsPlanned(inspection, plan)) throw unconfirmedReadback(plan, operation, inspection);
   requirePairedReadiness(plan, inspection);
   if (confirmApplication !== undefined) installPhase(progress, `confirming ${shortName}`);
   if (confirmApplication !== undefined && !(await confirmApplication())) throw new HostServiceFailure(name, operation, inspectionName(inspection), "release application did not confirm a new owned running process");
@@ -677,7 +673,7 @@ async function startServicePlan(manager: ServiceManager, plan: ServicePlan, reco
   try { result = await manager.start(plan.spec.target, plan.definitions); }
   catch { throw serviceFailure(plan.spec.target, "start", await inspectAfterOperation(manager, plan), "supervisor operation threw; details redacted"); }
   installPhase(progress, `inspecting ${shortName}`, result.outcome === "started" ? "0" : "failed");
-  const inspection = await inspectAfterOperation(manager, plan);
+  const inspection = await (result.outcome === "started" ? inspectApplied(manager, plan, progress) : inspectAfterOperation(manager, plan));
   if (result.outcome !== "started") {
     const detail = result.outcome === "failed" ? ` at ${result.step}` : result.outcome === "refused" ? ` (${result.reason})` : "";
     throw serviceFailure(plan.spec.target, "start", inspection, `supervisor outcome ${result.outcome}${detail}`);
@@ -715,6 +711,13 @@ function settleServiceApplication(saved: RecordedService, plan: ServicePlan, ins
   saved.appliedDigest = plan.digest;
   if (inspection.antigravityInvocation === undefined) delete saved.antigravityInvocation;
   else saved.antigravityInvocation = inspection.antigravityInvocation;
+}
+
+function unconfirmedReadback(plan: ServicePlan, operation: AppliedOperation, inspection: ServiceInspection): Error {
+  if (isPosixReplacement(plan)) return posixReplacementFailure(plan, inspection, "readiness", "lost", "not attempted",
+    inspection.status === "unreadable" ? "could not read the service after the change" : "");
+  if (plan.antigravity !== undefined) return pairedApplicationFailure(plan, inspection, "rendered PATH unconfirmed");
+  return serviceFailure(plan.spec.target, operation, inspection);
 }
 
 function unconfirmedServiceApplication(plan: ServicePlan, operation: AppliedOperation, inspection: ServiceInspection, result?: ServiceResult): Error {
@@ -817,6 +820,20 @@ async function inspectAfterOperation(manager: ServiceManager, plan: ServicePlan)
     const message = preserveReason && error instanceof Error ? error.message : "inspection failed";
     return { status: "unreadable", name: serviceName(plan.spec.target), message };
   }
+}
+
+/** One unreadable launchctl answer says nothing about a change that worked, so it is read again until the readiness limit. */
+async function inspectApplied(manager: ServiceManager, plan: ServicePlan, progress: ServiceProgress): Promise<ServiceInspection> {
+  const first = await inspectAfterOperation(manager, plan);
+  const settled = (reading: ServiceInspection) => reading.status !== "unreadable" || reading.definitionMismatch !== undefined;
+  if (plan.spec.target.kind !== "launchd" || settled(first)) return first;
+  const clock = progress.clock ?? admissionClock;
+  let latest = first;
+  await installWait({ ...progress, elapsed: true }, "reading the service again", clock, () => pollServiceStartup(clock, progress.installRole ?? "member", async () => {
+    latest = await inspectAfterOperation(manager, plan);
+    return latest;
+  }, settled), ({ ready }) => ready);
+  return latest;
 }
 
 function inspectionName(inspection: ServiceInspection): InspectionStatus {

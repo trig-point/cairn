@@ -584,7 +584,10 @@ void test("a waiting Herdr daemon is started again without a password", { skip: 
 void test("without sudo the removal of a loaded daemon is refused before anything changes", { skip: process.platform === "win32" }, async context => {
   const { jobs, manager, path, prior } = await installedConnector(context, true);
   const { pid } = jobs.get("system/cairn.connector")!;
-  assert.match(await manager.preflight?.({ kind: "launchd", label: "cairn.connector" }, prior.definitions) ?? "allowed", /Run sudo -v as the Cairn user/u);
+  const sentence = "Run sudo -v in this terminal, then run the command again.";
+  assert.equal(await manager.preflight?.({ kind: "launchd", label: "cairn.connector" }, prior.definitions), sentence);
+  const refused = await manager.remove({ kind: "launchd", label: "cairn.connector" }, prior.definitions);
+  assert.ok(refused.outcome === "refused" && "message" in refused && refused.message === sentence, JSON.stringify(refused));
   assert.equal(jobs.get("system/cairn.connector")!.pid, pid);
   assert.equal(jobBehind(path), prior.definitions[0]!.text);
 });
@@ -635,6 +638,38 @@ void test("a switch to starting with the machine whose new job cannot be read le
   assert.ok(jobs.get("system/cairn.connector")?.pid !== undefined);
   assert.equal(jobBehind(path), prior.definitions[0]!.text);
 });
+
+for (const [kind, key] of bothKinds) {
+  void test(`a ${kind} whose environment reading is cut off is not stopped`, { skip: process.platform === "win32" }, async context => {
+    const { connector, jobs, launchd, path, bootOptions, prior } = await installedConnector(context, kind === "LaunchDaemon");
+    const options = bootOptions();
+    let deadline = new AbortController();
+    let seenAt: number | undefined;
+    let proven = false;
+    const ended: number[] = [];
+    const manager = createLaunchdServiceManager({ ...options, deadline: () => { deadline = new AbortController(); return deadline.signal; },
+      endProcess(pid) { ended.push(pid); launchd.endProcess(pid); },
+      pauseBetweenChecks: () => deadline.signal.aborted ? Promise.reject(deadline.signal.reason as Error) : options.pauseBetweenChecks(),
+      async runTool(program, args, signal, input) {
+        if (args[0] !== "print" || jobs.get(key)!.runs !== 2) return options.runTool(program, args, signal, input);
+        if (proven) {
+          // What runToolProcess returns for a command its deadline killed.
+          deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+          return { exitCode: 1, stdout: "", stderr: "The operation was aborted" };
+        }
+        seenAt ??= options.now();
+        proven = options.now() - seenAt >= 10_000;
+        return options.runTool(program, args, signal, input);
+      } });
+    const old = jobs.get(key)!.pid;
+    const result = await manager.replace(nextBuild(connector), undefined, { expectedDefinitions: prior.definitions });
+    assert.equal(proven, true);
+    assert.deepEqual(ended, [old]);
+    assert.ok(result.outcome === "failed", JSON.stringify(result));
+    assert.match(result.message, /^Could not read cairn\.connector from launchd: .*; launchd starts the previous release next time$/u);
+    assert.equal(jobBehind(path), prior.definitions[0]!.text);
+  });
+}
 
 void test("a first install and a removal that cannot read the job say so and delete nothing", { skip: process.platform === "win32" }, async context => {
   const { bootOptions, job, jobs, directory } = await bootServices(context);
