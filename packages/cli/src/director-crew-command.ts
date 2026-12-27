@@ -1,4 +1,4 @@
-import { askHost, directorSignal, fromCallerPane, type DirectorRoleRuntime } from "./director-role-command.ts";
+import { sendRequest, directorSignal, fromCallerPane, type DirectorRoleRuntime } from "./director-role-command.ts";
 import { installProgressClock, installWait } from "./install-progress.ts";
 
 const DIRECTOR_CREW_USAGE = "  cairn director crew add|remove <name>\n"
@@ -9,7 +9,7 @@ async function send(action: "add" | "remove", crew: string, paneId: string, runt
   const { plane } = await installWait({ progress: runtime.progress, elapsed: true }, "connecting to the plane", installProgressClock,
     () => runtime.connect(signal, line => { runtime.warn(line); }));
   try {
-    const reply = await askHost(plane, paneId, runtime, signal, requestId => ({ type: "director.crew.request", requestId, paneId, operation: { action, crew } }));
+    const reply = await sendRequest(plane, paneId, runtime, signal, requestId => ({ type: "director.crew.request", requestId, paneId, operation: { action, crew } }));
     if (typeof reply === "number") return reply;
     // The host gives a reason with "done" only when nothing changed.
     runtime.print(reply.reason === undefined ? `${action === "add" ? "Added" : "Took off"} ${crew}.` : `${crew}: ${reply.reason}.`);

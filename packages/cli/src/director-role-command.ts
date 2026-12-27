@@ -42,7 +42,7 @@ function parse(args: readonly string[]): { action: "set" | "clear"; agent: strin
 export const directorSignal = () => AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS);
 
 /** Sends the named director's request and gives the host's "done", or the exit code after saying why not. */
-export async function askHost(plane: Plane, paneId: string, runtime: DirectorRoleRuntime, signal: AbortSignal,
+export async function sendRequest(plane: Plane, paneId: string, runtime: DirectorRoleRuntime, signal: AbortSignal,
   request: (requestId: string) => DirectorRequest): Promise<{ reason?: string | undefined } | number> {
   const progress = { progress: runtime.progress, elapsed: true };
   // Last before the send, because the pane can change hands while the connection opens.
@@ -101,7 +101,7 @@ async function send({ action, agent, machine }: ReturnType<typeof parse>, paneId
       runtime.warn(`cairn director: no one agent named ${agent} on ${machine ?? nodeId} (${found.outcome}); nothing changed`);
       return EXIT["not-found"];
     }
-    const reply = await askHost(plane, paneId, runtime, signal, requestId => ({ type: "director.role.request", requestId, paneId,
+    const reply = await sendRequest(plane, paneId, runtime, signal, requestId => ({ type: "director.role.request", requestId, paneId,
       operation: { action, nodeId: found.parent.nodeId, occurrenceId: found.parent.occurrenceId } }));
     if (typeof reply === "number") return reply;
     // The host gives a reason with "done" only when a clear found nothing of the director's.

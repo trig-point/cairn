@@ -51,8 +51,8 @@ async function host(context: test.TestContext, configured: readonly string[] = [
   const operator = async (operation: AskOperation) => {
     const sent: ServerMessage[] = [];
     assert.equal(asks.kind, "handler");
-    await asks.handle({ type: "operator.ask.request", requestId: "operator", operation }, { send: (reply: ServerMessage) => sent.push(reply),
-      version: Number.MAX_SAFE_INTEGER, revoked: new AbortController().signal,
+    const request = { type: "operator.ask.request", requestId: "operator", operation } as const;
+    await asks.handle(request, { send: (reply: ServerMessage) => sent.push(reply), version: Number.MAX_SAFE_INTEGER, revoked: new AbortController().signal,
       operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER },
     } as unknown as RouterHandlerContext);
     const [reply] = sent;
