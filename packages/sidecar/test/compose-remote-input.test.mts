@@ -12,6 +12,7 @@ import {
 } from "@cairn/contract";
 import {
   CONNECTOR_PROTOCOL_VERSION,
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
   decodeSocketText,
   machineSubprotocols,
   serializeFrame,
@@ -633,4 +634,60 @@ void test("submitPrompt requests inputLineCheck with delivery even without clear
       failure.nothingTyped === true && JSON.stringify(failure.inputLine) === JSON.stringify(inputLine),
   );
   assert.equal(sent[0]?.inputLineCheck, true);
+});
+
+void test("submitPrompt gives text-only delivery prompts the dedicated delivery deadline instead of callDeadlineMs", async () => {
+  const remainingBudgets: number[] = [];
+  const authority = { dispatch: (_nodeId: unknown, _caller: unknown, _action: unknown, _payload: unknown, options: { deadline: Deadline }) => {
+    remainingBudgets.push(options.deadline.remainingMs());
+    return {
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, submission: "confirmed" } } }),
+    };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({
+    authority,
+    isConnectedFor: () => true,
+    callDeadlineMs: 2_000,
+    transitAllowanceFor: () => 500,
+    clock: () => 10_000,
+    capabilitiesFor: () => ["agent.prompt"],
+    clearLineFor: () => true,
+  });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "a".repeat(5_000), admission, undefined, undefined, { delivery: "queue" });
+  assert.equal(remainingBudgets[0], PROMPT_DELIVERY_DEADLINE_MILLISECONDS + 500);
+});
+
+void test("submitPrompt formats delivery composer-unconfirmed and setting-changed refusals across agents", async () => {
+  for (const [code, expectedSubstring] of [
+    ["prompt-composer-unconfirmed", "no ready composer was recognised"],
+    ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
+  ] as const) {
+    const authority = { dispatch: () => ({
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "refused", reason: { code } } }),
+    }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const remote = new RemoteInputPort({
+      authority,
+      isConnectedFor: () => true,
+      callDeadlineMs: 2_000,
+      capabilitiesFor: () => ["agent.prompt"],
+      clearLineFor: () => true,
+    });
+    const admission: InputAdmissionValidator = {
+      inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+      admit: () => ({ kind: "ok" }),
+    };
+
+    await assert.rejects(
+      remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "hello", admission, undefined, undefined, { delivery: "now" }),
+      (failure: Error & { nothingTyped?: boolean }) =>
+        failure.nothingTyped === true && failure.message.includes(expectedSubstring),
+    );
+  }
 });

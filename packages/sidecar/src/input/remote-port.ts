@@ -6,12 +6,13 @@ import {
   type ErrorMessage,
   isSlashPrompt,
 } from "@cairn/contract";
-import type {
-  ConnectorActionRequestFrame,
-  PromptDeliveryWay,
-  UplinkActionName,
-  UplinkRefusalCode,
-  PromptActionResult,
+import {
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
+  type ConnectorActionRequestFrame,
+  type PromptDeliveryWay,
+  type UplinkActionName,
+  type UplinkRefusalCode,
+  type PromptActionResult,
 } from "@cairn/contract/fleet";
 import {
   Deadline,
@@ -40,6 +41,7 @@ import {
   MENU_OPEN_TEXT,
   NO_ATTACHMENT_SUPPORT_TEXT,
   NO_CLAUDE_COMPOSER_TEXT,
+  NO_COMPOSER_TEXT,
   PANE_UNREAD_TEXT,
   PROMPT_HELD_TEXT,
   PromptAttachmentRefusal,
@@ -203,6 +205,7 @@ export class RemoteInputPort implements DaemonInputPort {
       && !confirmationMissing(result);
     const verify = options?.delivery !== "queue"
       && (requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
+    const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
     try {
       result = await this.#dispatch(
@@ -227,8 +230,13 @@ export class RemoteInputPort implements DaemonInputPort {
         onLateAccepted,
         attachments === undefined
           ? undefined
-          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage, imageAnswer: requireImageSubmission },
+          : {
+              deadlineMs: Math.max(ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, deliveryDeadlineMs ?? 0),
+              confirmed: submitsEveryImage,
+              imageAnswer: requireImageSubmission,
+            },
         options?.requestId,
+        deliveryDeadlineMs,
       );
     } catch (failure: unknown) {
       throw attachmentFailure(failure, attachments !== undefined);
@@ -282,10 +290,11 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachmentCall?: AttachmentCall,
     correlationId?: string,
+    callDeadlineMs?: number,
   ): Promise<unknown> {
     // The dispatcher takes the leg's allowance out of the budget, so adding it here leaves the
     // connector the whole call deadline to confirm delivery however far the allowance has grown.
-    const deadlineMs = inputCallDeadlineMs(attachmentCall?.deadlineMs ?? this.#callDeadlineMs, this.#transitAllowanceFor(nodeId));
+    const deadlineMs = inputCallDeadlineMs(callDeadlineMs ?? attachmentCall?.deadlineMs ?? this.#callDeadlineMs, this.#transitAllowanceFor(nodeId));
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;
@@ -318,17 +327,7 @@ export class RemoteInputPort implements DaemonInputPort {
     }
     const settlement = await waitForInputReceipt(outcome.settled, admission, onLateAccepted, attachmentCall);
     if (settlement.settlement.outcome !== "ok") {
-      throw this.#settlementError(
-        nodeId,
-        action,
-        settlement.settlement.outcome,
-        settlement.settlement.outcome === "unknown"
-          ? settlement.settlement.cause
-          : settlement.settlement.reason,
-        admission,
-        "requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true,
-        attachmentCall?.imageAnswer,
-      );
+      throw this.#settlementError(nodeId, action, settlement.settlement, admission, payload, attachmentCall?.imageAnswer);
     }
     if (attachmentCall === undefined && !settlement.settlement.result.accepted) {
       throw new RemoteInputPortError(
@@ -509,16 +508,18 @@ export class RemoteInputPort implements DaemonInputPort {
   #settlementError(
     nodeId: string,
     action: InputActionName,
-    outcome: "refused" | "unsupported" | "unknown",
-    reason: unknown,
+    settlement: Readonly<{ outcome: "refused" | "unsupported" | "unknown"; reason?: unknown; cause?: unknown }>,
     admission: InputAdmissionValidator,
-    sessionCommand: boolean,
+    payload: Readonly<Record<string, unknown>>,
     imageAnswer: boolean | undefined,
   ): RemoteInputPortError | PromptAttachmentRefusal {
+    const { outcome } = settlement;
+    const reason = outcome === "unknown" ? settlement.cause : settlement.reason;
     const reasonText = describeReason(reason);
+    const requireIdleEmpty = payload.requireIdleEmpty as { sessionCommand?: boolean } | undefined;
+    const sessionCommand = requireIdleEmpty?.sessionCommand === true;
     if (outcome === "refused" && admission.guardedStop) {
-      const notice = STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
-      return new RemoteInputPortError(notice, "validation-failed", undefined, true);
+      return new RemoteInputPortError(STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent", "validation-failed", undefined, true);
     }
     if (admission.clearLineRows !== undefined) {
       if (outcome === "unknown") return new RemoteInputPortError("Clear unconfirmed", "delivery-unconfirmed");
@@ -528,29 +529,15 @@ export class RemoteInputPort implements DaemonInputPort {
     const held = outcome === "refused" ? inputLineRefusal(nodeId, reason, sessionCommand) : undefined;
     if (held !== undefined) return held;
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
-    const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
+    const guardRefusal = outcome === "refused" && action === "agent.prompt"
+      ? promptGuardRefusalText(reasonText, payload.delivery !== undefined)
+      : undefined;
     if (guardRefusal !== undefined) {
       if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
       return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
         reasonText === "prompt-composer-unconfirmed");
     }
-    const routerCode = outcome === "unknown"
-      ? "delivery-unconfirmed"
-      : outcome === "unsupported"
-        ? "validation-failed"
-        : routerCodeForRefusal(reasonText);
-    const admissionVerdict = outcome === "refused"
-      ? admissionVerdictForRefusal(admission, reasonText)
-      : undefined;
-    return new RemoteInputPortError(
-      outcome === "unknown" && action === "agent.prompt"
-        ? `Remote ${action} settled as unknown for machine ${nodeId}: ${reasonText}. The prompt may have landed; check the pane before sending again.`
-        : `Remote ${action} settled as ${outcome} for machine ${nodeId}: ${reasonText}`,
-      routerCode,
-      admissionVerdict,
-      // The connector settles a write it sent as unknown, so a refused or unsupported reply typed nothing.
-      outcome !== "unknown",
-    );
+    return unsettledPortError(nodeId, action, outcome, reasonText, admission);
   }
 }
 
@@ -700,9 +687,40 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
   ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
-  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not the default Queue mode"],
+  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
+
+function promptGuardRefusalText(reasonText: string, hasDelivery: boolean): string | undefined {
+  if (hasDelivery && reasonText === "prompt-composer-unconfirmed") return NO_COMPOSER_TEXT;
+  return PROMPT_GUARD_REFUSALS.get(reasonText);
+}
+
+function unsettledPortError(
+  nodeId: string,
+  action: InputActionName,
+  outcome: "refused" | "unsupported" | "unknown",
+  reasonText: string,
+  admission: InputAdmissionValidator,
+): RemoteInputPortError {
+  const routerCode = outcome === "unknown"
+    ? "delivery-unconfirmed"
+    : outcome === "unsupported"
+      ? "validation-failed"
+      : routerCodeForRefusal(reasonText);
+  const admissionVerdict = outcome === "refused"
+    ? admissionVerdictForRefusal(admission, reasonText)
+    : undefined;
+  return new RemoteInputPortError(
+    outcome === "unknown" && action === "agent.prompt"
+      ? `Remote ${action} settled as unknown for machine ${nodeId}: ${reasonText}. The prompt may have landed; check the pane before sending again.`
+      : `Remote ${action} settled as ${outcome} for machine ${nodeId}: ${reasonText}`,
+    routerCode,
+    admissionVerdict,
+    // The connector settles a write it sent as unknown, so a refused or unsupported reply typed nothing.
+    outcome !== "unknown",
+  );
+}
 
 function routerCodeForRefusal(reason: string): ErrorMessage["code"] {
   if (reason === "unsupported-action") {

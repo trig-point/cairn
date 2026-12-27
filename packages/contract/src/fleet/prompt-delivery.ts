@@ -1,13 +1,19 @@
 export const PROMPT_DELIVERY_WAYS = ["now", "queue"] as const;
 export type PromptDeliveryWay = (typeof PROMPT_DELIVERY_WAYS)[number];
 
-export const PROMPT_DELIVERY_AGENT_KINDS = ["claude", "codex", "gemini"] as const;
-export type PromptDeliveryAgentKind = (typeof PROMPT_DELIVERY_AGENT_KINDS)[number];
+/** Longest wait for a pasted mid-turn prompt (such as a large Codex paste) to appear in the input box. */
+export const PROMPT_DELIVERY_PASTE_WAIT_MS = 35_000;
+/**
+ * Call deadline for mid-turn `delivery` prompts: adds pre-check, key-send, and post-key confirmation
+ * headroom around `PROMPT_DELIVERY_PASTE_WAIT_MS`, staying under the 60 s connector uplink ceiling.
+ */
+export const PROMPT_DELIVERY_DEADLINE_MILLISECONDS = PROMPT_DELIVERY_PASTE_WAIT_MS + 10_000;
 
-export const PROMPT_DELIVERY_SYSTEMS = ["win32", "darwin", "linux"] as const;
-export type PromptDeliverySystem = (typeof PROMPT_DELIVERY_SYSTEMS)[number];
+export type PromptDeliveryAgentKind = "claude" | "codex" | "gemini";
 
-export type PromptDeliveryTakenAt = "immediately" | "after-command" | "turn-end";
+type PromptDeliverySystem = "win32" | "darwin" | "linux";
+
+type PromptDeliveryTakenAt = "immediately" | "after-command" | "turn-end";
 
 export type PromptDeliverySpec = Readonly<{
   keys: readonly string[];
@@ -40,7 +46,7 @@ export type PromptDeliveryResolution =
   | Readonly<{ kind: "ok"; spec: PromptDeliverySpec }>
   | Readonly<{ kind: "refused"; reason: string }>;
 
-export function isPromptDeliveryAgentKind(kind: string | undefined): kind is PromptDeliveryAgentKind {
+function isPromptDeliveryAgentKind(kind: string | undefined): kind is PromptDeliveryAgentKind {
   return kind === "claude" || kind === "codex" || kind === "gemini";
 }
 

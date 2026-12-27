@@ -397,19 +397,12 @@ export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
-  PROMPT_DELIVERY_AGENT_KINDS,
-  PROMPT_DELIVERY_MODES,
-  PROMPT_DELIVERY_SYSTEMS,
-  PROMPT_DELIVERY_WAYS,
-  codexPasteMarker,
-  isPromptDeliveryAgentKind,
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
+  PROMPT_DELIVERY_PASTE_WAIT_MS,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,
   type PromptDeliveryAgentKind,
-  type PromptDeliveryResolution,
   type PromptDeliverySpec,
-  type PromptDeliverySystem,
-  type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";

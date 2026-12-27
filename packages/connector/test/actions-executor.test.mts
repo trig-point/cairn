@@ -6864,10 +6864,18 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
       const agent = { agent: scenario.kind, agent_status: "working",
         agent_session: { agent: scenario.kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
       client.enqueue("agent.get", { result: { agent } });
-      if (scenario.kind === "agy") client.enqueue("pane.process_info", { result: { process_info: {} } });
+      if (scenario.kind === "agy") {
+        client.enqueue("pane.process_info", { result: { process_info: {
+          foreground_process_group_id: 1,
+          foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
+        } } });
+      }
       client.enqueue("agent.get", { result: { agent } });
       client.enqueue("pane.read", { result: { read: { text: scenario.emptyScreen } } });
       client.enqueue("pane.send_text", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent } });
+      client.enqueue("pane.read", { result: { read: { text: scenario.draftScreen } } });
+      // Test contract corrected because: CAI-7400 Point 1 runs a final pre-key check in beforeWrite of pane.send_keys.
       client.enqueue("agent.get", { result: { agent } });
       client.enqueue("pane.read", { result: { read: { text: scenario.draftScreen } } });
       client.enqueue("pane.send_keys", { result: { type: "ok" } });
@@ -6898,7 +6906,7 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
       assert.deepEqual(sentTexts.map((call) => call.params.text), [wrapBracketedPaste(multiline)]);
       assert.deepEqual(sentKeys.map((call) => call.params.keys), [scenario.expectedKeys]);
       const reads = client.calls.filter((call) => call.method === "pane.read");
-      assert.equal(reads.length, 3, "pre-type, pre-key, and post-key pane.read must all run");
+      assert.equal(reads.length, 4, "pre-type, draft-wait, beforeWrite pre-key, and post-key pane.read must all run");
     }
   } finally {
     rmSync(geminiHome, { recursive: true, force: true });
@@ -6939,7 +6947,10 @@ void test("Rule A refuses captured permission screens, blocked status, failed re
       };
       client.enqueue("agent.get", { result: { agent } });
       if (scenario.kind === "agy" && scenario.status === undefined) {
-        client.enqueue("pane.process_info", { result: { process_info: {} } });
+        client.enqueue("pane.process_info", { result: { process_info: {
+          foreground_process_group_id: 1,
+          foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
+        } } });
       }
       client.enqueue("agent.get", { result: { agent } });
       if (scenario.readError !== undefined) {
@@ -6990,6 +7001,8 @@ void test("Rule A pre-key holds without sending key on blocked status, permissio
   idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
   idleCodexClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
   idleCodexClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  idleCodexClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
   idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
   idleCodexClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
   idleCodexClient.enqueue("pane.send_keys", { result: { type: "ok" } });
@@ -7210,6 +7223,8 @@ void test("Rule B unifies queued Claude photos across 100/200/400 ms reads and r
     client.enqueue("pane.send_text", { result: { type: "ok" } });
     client.enqueue("agent.get", { result: { agent: claudeAgent } });
     client.enqueue("pane.read", { result: { read: { text: scenario.stagedScreen } } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: scenario.stagedScreen } } });
     if (scenario.keyError !== undefined) {
       client.enqueue("pane.send_keys", { error: scenario.keyError });
     } else {
@@ -7286,6 +7301,8 @@ void test("Rule B text checks key loss, unclear 100/200/400ms retries, and slow 
     client.enqueue("pane.send_text", { result: { type: "ok" } });
     client.enqueue("agent.get", { result: { agent: claudeAgent } });
     client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
     if ("keyError" in scenario && scenario.keyError !== undefined) {
       client.enqueue("pane.send_keys", { error: scenario.keyError });
     } else {
@@ -7346,7 +7363,10 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       const geminiDraftClient = new FakeDaemonClient();
       const agyAgent = { agent: "agy", agent_status: "working", agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
       geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
-      geminiDraftClient.enqueue("pane.process_info", { result: { process_info: {} } });
+      geminiDraftClient.enqueue("pane.process_info", { result: { process_info: {
+        foreground_process_group_id: 99,
+        foreground_processes: [{ pid: 99, cwd: paneSettingsDir, argv: ["agy.exe"] }],
+      } } });
       geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
       geminiDraftClient.enqueue("pane.read", { result: { read: { text: ansiFixture("agy-1.6.4-twoline-ansi") } } });
       const geminiDraftWorld = actionWorld(geminiDraftClient, { platform: "win32", geminiHome: defaultGeminiHome });
@@ -7406,6 +7426,8 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
     paneOverrideClient.enqueue("pane.send_text", { result: { type: "ok" } });
     paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
     paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiDraft } } });
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiDraft } } });
     paneOverrideClient.enqueue("pane.send_keys", { result: { type: "ok" } });
     paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
     paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiEmpty } } });
@@ -7463,4 +7485,164 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
     rmSync(geminiHome, { recursive: true, force: true });
     rmSync(paneSettingsDir, { recursive: true, force: true });
   }
+});
+
+void test("mid-turn delivery stops pane.send_keys in beforeWrite as held when blocked or permission opens right before key", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0hello there", RULE].join("\n");
+  const permissionScreen = readFileSync(new URL("fixtures/claude-input/bash-permission-prompt.txt", import.meta.url), "utf8");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeBlocked = { ...claudeWorking, agent_status: "blocked" };
+
+  for (const scenario of [
+    { name: "beforeWrite-blocked-status", beforeAgent: claudeBlocked, beforeScreen: undefined },
+    { name: "beforeWrite-permission-screen", beforeAgent: claudeWorking, beforeScreen: permissionScreen },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+    // Final beforeWrite check on pane.send_keys runs after connection admission and refuses key send.
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: scenario.beforeAgent } });
+    if (scenario.beforeScreen !== undefined) {
+      client.enqueue("pane.read", { result: { read: { text: scenario.beforeScreen } } });
+    }
+    const world = actionWorld(client, { platform: "win32" });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello there", delivery: "now" }, scenario.name), world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", scenario.name);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, "held", scenario.name);
+    assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0, scenario.name);
+  }
+});
+
+void test("delivery with firstClaudeBrief never invokes submitHeldFirstBrief", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0queued brief", RULE].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  // prepareExecutePromptGuard reads pane for composerGuard.
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (let readIndex = 0; readIndex < 3; readIndex += 1) {
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  }
+  // If submitHeldFirstBrief wrongly runs with delivery, these queued replies let it send plain enter.
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a",
+    text: "queued brief",
+    delivery: "queue",
+    composerGuard: true,
+    firstClaudeBrief: { sessionId: "session-a", terminalId: "term-a" },
+  }, "delivery-no-first-brief-enter"), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "held");
+  const sentKeys = client.calls.filter((call) => call.method === "pane.send_keys").map((call) => call.params.keys);
+  assert.deepEqual(sentKeys, [["ctrl+x", "enter"]]);
+});
+
+void test("confirmDeliveryPostKey returns unconfirmed when deadline cuts short the planned post-key reads", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0hello there", RULE].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  // Only the first post-key read (after 100ms) fits inside the 450ms budget before reply reserve.
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello there", delivery: "now" }, "short-post-key", 450), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "unconfirmed");
+});
+
+void test("delivery to agy refuses with prompt-delivery-setting-changed when process_info lacks argv", async () => {
+  const agyAgent = { agent: "agy", agent_status: "working", agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: agyAgent } });
+  client.enqueue("pane.process_info", { result: { process_info: {} } });
+  const world = actionWorld(client, { platform: "win32" });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", delivery: "now" }, "agy-missing-argv"), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal((refusalReason(world.link) as { code?: string } | undefined)?.code, "prompt-delivery-setting-changed");
+  assert.equal(client.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
+});
+
+void test("mid-turn Codex delivery waits beyond 2s for a 5000-char brief inside PROMPT_DELIVERY_DEADLINE_MILLISECONDS", async () => {
+  const { PROMPT_DELIVERY_DEADLINE_MILLISECONDS } = await import("@cairn/contract/fleet");
+  const RULE = "─".repeat(60);
+  const codexEmpty = [RULE, " › ", RULE].join("\n");
+  const codexDraft = [RULE, " › [Pasted Content 5000 chars]", RULE].join("\n");
+  const codexWorking = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  // Simulate 25 x 100ms polls (2.5s > plain 2s deadline) before the 5000-char paste marker appears.
+  for (let poll = 0; poll < 25; poll += 1) {
+    if (poll === 0) client.enqueue("agent.get", { result: { agent: codexWorking } });
+    client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  }
+  client.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a",
+    text: "x".repeat(5_000),
+    delivery: "queue",
+  }, "codex-5k-wait", PROMPT_DELIVERY_DEADLINE_MILLISECONDS), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
 });

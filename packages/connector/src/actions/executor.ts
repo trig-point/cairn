@@ -151,6 +151,7 @@ import {
   type PaneResizeActionResult,
   type PaneReadinessActionResult,
   isSessionCommandText,
+  PROMPT_DELIVERY_PASTE_WAIT_MS,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,
@@ -3148,7 +3149,7 @@ export class ActionExecutor {
       await images?.afterFailure();
       throw error;
     }
-    if (guard.firstBriefTarget !== undefined) {
+    if (guard.firstBriefTarget !== undefined && payload.delivery === undefined) {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
     }
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
@@ -3192,6 +3193,26 @@ export class ActionExecutor {
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, this.promptWriteHooks(entry, paneId));
   }
 
+  private async verifyDeliveryDraftReady(
+    entry: PendingAction,
+    paneId: string,
+    delivery: PromptDeliveryTarget,
+    text: string,
+    imagePrompt: ClaudeImagePrompt | undefined,
+    deadline: Deadline,
+    checkAgent: boolean,
+  ): Promise<"ready" | "wait" | "abort"> {
+    if (checkAgent) {
+      const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+      if (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked") {
+        return "abort";
+      }
+    }
+    const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+    if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
+    return promptStandsInLine(delivery.kind, screen, text, imagePrompt) === "held" ? "ready" : "wait";
+  }
+
   private async waitForDeliveryDraftBeforeKey(
     entry: PendingAction,
     paneId: string,
@@ -3200,30 +3221,21 @@ export class ActionExecutor {
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<boolean> {
     const pastedLength = stripControlsForPaste(text).length;
-    const waitLimitMs = delivery.kind === "codex" ? Math.max(2_000, pastedLength * 4) : 2_000;
+    const waitLimitMs = delivery.kind === "codex"
+      ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, pastedLength * 4))
+      : 2_000;
     const deadline = Deadline.after(
       Math.min(waitLimitMs, Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS)),
       this.clock,
     );
-    const verifyReady = async (checkAgent: boolean): Promise<"ready" | "wait" | "abort"> => {
-      if (checkAgent) {
-        const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
-        if (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked") {
-          return "abort";
-        }
-      }
-      const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-      if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
-      return promptStandsInLine(delivery.kind, screen, text, imagePrompt) === "held" ? "ready" : "wait";
-    };
     try {
-      const first = await verifyReady(true);
+      const first = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
       if (first !== "wait") return first === "ready";
       while (!deadline.expired() && !entry.abort.signal.aborted) {
         await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
-        const step = await verifyReady(false);
+        const step = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, false);
         if (step === "abort") return false;
-        if (step === "ready") return await verifyReady(true) === "ready";
+        if (step === "ready") return true;
       }
     } catch (error: unknown) {
       this.onDiagnostic("Pre-key delivery check stopped", safeErrorName(error));
@@ -3246,6 +3258,7 @@ export class ActionExecutor {
       : Deadline.at(Math.min(nowMs + TEXT_PROMPT_VERIFY_LIMIT_MS, replyCutoffMs), this.clock);
     let lastState: PromptLineState = "unclear";
     let latestAgent: unknown;
+    let readsCompleted = 0;
     for (const delayMs of readAtOnce ? [0] : checkDelaysMs) {
       if (deadline.remainingMs() <= delayMs) break;
       if (delayMs > 0) {
@@ -3258,6 +3271,7 @@ export class ActionExecutor {
         }
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt);
+        readsCompleted += 1;
         if (lastState === "empty") {
           if (imagePrompt !== undefined) this.panesWithImageDrafts.delete(paneId);
           return { agent: latestAgent, submission: "confirmed" };
@@ -3267,7 +3281,10 @@ export class ActionExecutor {
         return { agent: latestAgent, submission: "unconfirmed" };
       }
     }
-    return { agent: latestAgent, submission: !readAtOnce && lastState === "held" ? "held" : "unconfirmed" };
+    return {
+      agent: latestAgent,
+      submission: !readAtOnce && readsCompleted === checkDelaysMs.length && lastState === "held" ? "held" : "unconfirmed",
+    };
   }
 
   private async writeAgentPromptWithKeys(
@@ -3283,8 +3300,29 @@ export class ActionExecutor {
       return { agent: undefined, submission: "held" };
     }
     try {
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...delivery.spec.keys] }, "ok");
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...delivery.spec.keys] }, "ok", undefined, {
+        beforeWrite: async () => {
+          if (entry.deadline.remainingMs() <= PROMPT_SUBMIT_REPLY_RESERVE_MS) {
+            throw new DeliveryKeyHoldError();
+          }
+          const preKeyDeadline = Deadline.after(
+            Math.min(INPUT_LINE_CHECK_MS, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
+            this.clock,
+          );
+          let state: "ready" | "wait" | "abort";
+          try {
+            state = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, preKeyDeadline, true);
+          } catch (error: unknown) {
+            this.onDiagnostic("Pre-key delivery verification failed before writing key", safeErrorName(error));
+            throw new DeliveryKeyHoldError();
+          }
+          if (state !== "ready") throw new DeliveryKeyHoldError();
+        },
+      });
     } catch (error: unknown) {
+      if (error instanceof DeliveryKeyHoldError) {
+        return { agent: undefined, submission: "held" };
+      }
       // Held only when the key was certainly refused; lost or ambiguous sends may have submitted.
       this.onDiagnostic("Could not send delivery key after typing prompt", safeErrorName(error));
       const unsent = failureDisposition("pane.keys", error).kind === "refused";
@@ -3308,7 +3346,8 @@ export class ActionExecutor {
 
   private geminiSettingsSources(processInfo: unknown): ReadonlyArray<Readonly<{ object?: Record<string, unknown>; path?: string; required: boolean }>> | "error" {
     const pathOps = this.platform === "win32" ? win32 : posix;
-    const argv = harnessArgv(processInfo) ?? [];
+    const argv = harnessArgv(processInfo);
+    if (argv === undefined) return "error";
     const settingsArg = flagValues(argv, ["--settings"]).at(-1);
     const inlineRaw = settingsArg !== undefined && settingsArg.trimStart().startsWith("{") ? settingsArg : undefined;
     const inlineObject = inlineRaw === undefined
@@ -9226,6 +9265,8 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 }
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
+class DeliveryKeyHoldError extends Error {}
+
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
 
 function deliveryKindOfAgent(agent: unknown): "claude" | "codex" | "gemini" | undefined {

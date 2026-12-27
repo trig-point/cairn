@@ -394,3 +394,18 @@ void test("menu-shaped message text inside the composer box is read as draft/hel
   assert.equal(readDeliveryScreen("gemini", `${oldAgyBox}\n\n${sidecarPromptScreen("agy-1.5.27-approval-plain")}`).state, "blocked");
   assert.equal(readDeliveryScreen("claude", `${screen("idle-suggestion-ansi")}\n❯ 1. Yes`).state, "blocked");
 });
+
+void test("readDeliveryScreen treats Claude Pasting below and blank multi-line boxes as drafts, while allowing dim queued hints", () => {
+  assert.deepEqual(readDeliveryScreen("claude", screen("image-prompt-pasting")), { state: "draft", rows: [""] });
+  assert.deepEqual(readDeliveryScreen("claude", [RULE, "❯\u00a0", "  ", RULE].join("\n")), { state: "draft", rows: ["", ""] });
+  assert.deepEqual(readDeliveryScreen("claude", [RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[0m", RULE].join("\n")), { state: "empty" });
+});
+
+void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex paste markers", () => {
+  const fiveK = `${"a".repeat(4980)}\nEND5K`;
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
+  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
+  assert.equal(promptStandsInLine("gemini", [RULE, "> unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
+  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m stale [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "unclear");
+  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
+});
