@@ -213,7 +213,7 @@ for (const [name, change] of [
 }
 
 void test("each director keeps its own interval and refusal", { timeout }, async context => {
-  const { advance, status, post, port, typed, stored, designate } = await fixture(context);
+  const { advance, status, post, port, request, typed, stored, designate } = await fixture(context);
   designate(successor);
   await post();
   designate(director);
@@ -221,13 +221,14 @@ void test("each director keeps its own interval and refusal", { timeout }, async
   await advance(GATHER_MS);
   designate(successor);
   await advance(0);
+  await request({ action: "read" }, "unread", "other");
   designate(director);
   await advance(0);
   assert.equal(typed.length, 2);
   status("idle", "working");
   port.send = validator => { designate(successor); return refusedByConnector(validator); };
   await advance(WAKE_INTERVAL_MS);
-  assert.doesNotMatch(stored()[0]!.wakeProblem ?? "", /holds a draft/);
+  assert.equal(stored()[0]!.wakeProblem, undefined);
 });
 
 void test("a read before the text goes out does not answer the prompt", { timeout }, async context => {
