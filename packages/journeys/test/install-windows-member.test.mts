@@ -60,10 +60,10 @@ void test("a Windows member that chose Codex alone gets its stand-in model and n
     import { EventEmitter } from "node:events";
     import { syncBuiltinESMExports } from "node:module";
     import { PassThrough } from "node:stream";
-    const home = ${JSON.stringify(directory)}, identity = ${JSON.stringify(identity)};
+    const home = ${JSON.stringify(directory)}, identity = ${JSON.stringify(identity)}, { computer } = identity;
     Object.defineProperty(process, "platform", { value: "win32" });
     os.homedir = () => home;
-    os.hostname = () => identity.computer;
+    os.hostname = () => computer;
     childProcess.spawn = (program, args) => {
       const line = [program, ...args].join(" ");
       let output = "";
