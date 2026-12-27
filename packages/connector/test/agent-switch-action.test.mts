@@ -597,7 +597,9 @@ void test("a failed write settles nothing, and one switch that cannot be read do
   }
 
   const two = await switchedStore(t, [{ ...SAVED, sessionId: "session-1", deadlineAtMs: 1 },
-    { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1 }]);
+    // Test contract corrected because: CAI-7280 two open switches can no longer hold one pane.
+    { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1,
+      home: { ...SAVED.home, paneId: "w1:p2", terminalId: "term-2" } }]);
   const errors: unknown[] = [];
   await settleAgentSwitches({ identities: { herdrSession: "default", read: async () => await readAgentIdentities(two.path),
     updateSwitch: async (id, change) => await updateAgentSwitch(two.path, id, change) }, ...listsOf(), processExists: () => true, nowMs: () => 5, onError: (message) => errors.push(message),
