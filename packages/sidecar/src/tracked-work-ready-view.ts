@@ -75,7 +75,10 @@ export function planReadyOrder({ current, planless, keel, next, answer, readyTic
 
 /** The tickets without a plan task, by priority (none last) and then by key. */
 function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: OrderInput["memberOf"]) {
-  const rank = (identifier: string): number => memberOf(identifier)?.priorityRank || Number.MAX_SAFE_INTEGER;
+  const rank = (identifier: string): number => {
+    const priority = memberOf(identifier)?.priorityRank ?? 0;
+    return priority === 0 ? Number.MAX_SAFE_INTEGER : priority;
+  };
   return (readyTickets ?? []).filter(({ task }) => task === null)
     .sort((left, right) => rank(left.identifier) - rank(right.identifier) || left.identifier.localeCompare(right.identifier, "en", { numeric: true }))
     .map((row) => ({ task: null, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));
