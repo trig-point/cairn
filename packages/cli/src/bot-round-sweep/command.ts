@@ -1,6 +1,7 @@
 import { emitCommandRun } from "../command-telemetry.ts";
 import { installProgressClock, installWait, type InstallProgress } from "../install-progress.ts";
 import { configuredHistory } from "../review-panel/ship-review.ts";
+import { sweepGh } from "./gh-access.ts";
 import { GithubClient } from "./github.ts";
 import { installSweepJob } from "./install.ts";
 import { parseArgs, runDeadline, runSweep } from "./sweep.ts";
@@ -23,7 +24,8 @@ async function sweepResult(args: readonly string[], context: SweepContext): Prom
   const cancelDeadline = runDeadline(() => { context.warn(`Sweep exceeded the 30-minute run limit; pull requests not reached: ${JSON.stringify(unreached)}`); process.exit(1); });
   try {
     const result = await installWait({ progress: context.progress, elapsed: true }, "Sweeping bot review rounds", installProgressClock,
-      endLine => runSweep(options, context.source ?? new GithubClient(), store, value => { endLine(); context.print(JSON.stringify(value)); }, unreached));
+      endLine => runSweep(options, context.source ?? new GithubClient({ runGh: sweepGh(context.environment) }), store, value => { endLine(); context.print(JSON.stringify(value)); }, unreached));
+    if (result.checksUnread) context.warn(`Check results could not be read for ${result.checksUnread} pull requests; a bot that left only a check result is missing there.`);
     if (!result.unreachable.length) return 0;
     context.warn(`Unreachable repos: ${result.unreachable.map(entry => entry.repo).join(", ")}`);
     return 1;

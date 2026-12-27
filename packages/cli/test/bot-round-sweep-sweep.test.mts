@@ -68,3 +68,18 @@ void test('a stopped run reads no further and counts what it did not reach for e
   assert.deepEqual(read, [1, 2]);
   assert.deepEqual(events.at(-1), {event: 'unreached', prs: {'owner/repo': 11, 'owner/second': 1}});
 });
+void test('unread check results are counted and warned about, and a commenting bot still records', async () => {
+  const commented: PullRequestEvidence = {...pr, checkRuns: [], checksRefused: true, commits: [{commit: {oid: 'head', committedDate: '2026-10-12T09:00:00Z'}}],
+    comments: [{author: {login: 'coderabbitai[bot]'}, createdAt: '2026-10-12T10:00:00Z', body: 'walkthrough'}]};
+  const source = {inventory: async () => [{repo: 'owner/repo', number: 7}], detail: async () => commented, comparison: async () => ({files: []})};
+  const store = {prior: async () => new Set<string>(), record: async () => ({status: 'recorded'})};
+  const warnings: string[] = [];
+  const printed: string[] = [];
+  const exitCode = await runBotRoundSweepCommand(['--since', '2026-10-01', '--repo', 'owner/repo', '--operator', operator, '--dry-run'],
+    {environment: {}, print: line => {printed.push(line);}, warn: line => {warnings.push(line);}, source, store});
+  assert.equal(exitCode, 0);
+  assert.deepEqual(warnings, ['Check results could not be read for 1 pull requests; a bot that left only a check result is missing there.']);
+  const complete = JSON.parse(printed.at(-1) ?? '{}') as {checksUnread: number; candidates: number};
+  assert.equal(complete.checksUnread, 1);
+  assert.equal(complete.candidates, 1);
+});

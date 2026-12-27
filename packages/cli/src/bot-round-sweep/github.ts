@@ -43,12 +43,13 @@ interface PullNode {
   reviews: List<{author: Author; submittedAt: string; body: string; commit: Oid | null}>;
   reviewThreads: List<{comments: List<ThreadNode>}>;
   commits: List<{commit: Oid & {committedDate: string}}>;
-  head: {nodes: {commit: Oid & {checkSuites: List<SuiteNode> | null}}[]};
+  head: {nodes: {commit: Oid & {checkSuites: List<SuiteNode | null> | null}}[]};
 }
-interface GraphqlAnswer {data?: Record<string, {pullRequest: PullNode | null} | null>; errors?: {type?: string; message: string; path?: string[]}[]}
+interface GraphqlError {type?: string; message: string; path?: (string | number)[]}
+interface GraphqlAnswer {data?: Record<string, {pullRequest: PullNode | null} | null>; errors?: GraphqlError[]}
 interface Lists {
   reviews: RestComment[]; inline: RestComment[]; issues: RestComment[]; files: {filename: string}[];
-  commits: RestCommit[]; checks: PullRequestEvidence['checkRuns'];
+  commits: RestCommit[]; checks: PullRequestEvidence['checkRuns']; checksRefused?: boolean;
 }
 // GraphQL drops the suffix REST puts on a bot login, and answers null where REST names the ghost user.
 function restUser(author: Author): {login: string} {
@@ -61,12 +62,15 @@ function restInline(node: ThreadNode): RestComment {
     ...(node.replyTo ? {in_reply_to_id: Number(node.replyTo.fullDatabaseId)} : {})};
 }
 /** Undefined sends the pull request to detail(): a further page, a last commit that is not the head, or a reaction, whose author only REST reads here. */
-function restLists(pr: PullNode): Lists | undefined {
+function restLists(pr: PullNode, refused: ReadonlySet<number>): Lists | undefined {
   const head = pr.head.nodes[0]?.commit;
   const suites = head?.checkSuites;
   if (head?.oid !== pr.headRefOid || !suites) return undefined;
-  const lists = [pr.files, pr.comments, pr.reviews, pr.reviewThreads, pr.commits, suites,
-    ...pr.reviewThreads.nodes.map(thread => thread.comments), ...suites.nodes.map(suite => suite.checkRuns)];
+  const lists: List<unknown>[] = [pr.files, pr.comments, pr.reviews, pr.reviewThreads, pr.commits, suites,
+    ...pr.reviewThreads.nodes.map(thread => thread.comments)];
+  const readable = suites.nodes.filter((suite, index) => suite !== null || !refused.has(index)) as SuiteNode[];
+  // A null suite that GitHub did not refuse fails here, as malformed evidence.
+  lists.push(...readable.map(suite => suite.checkRuns));
   if (lists.some(list => list.pageInfo.hasNextPage)) return undefined;
   const reacted = pr.reviewThreads.nodes.some(thread => thread.comments.nodes.some(node => node.reactionGroups.some(group => group.reactors.totalCount > 0)));
   if (reacted) return undefined;
@@ -78,8 +82,18 @@ function restLists(pr: PullNode): Lists | undefined {
     issues: pr.comments.nodes.map(comment => ({user: restUser(comment.author), body: comment.body, created_at: comment.createdAt}) as RestComment),
     files: pr.files.nodes.map(file => ({filename: file.path})),
     commits: pr.commits.nodes.map(({commit}) => ({sha: commit.oid, commit: {committer: {date: commit.committedDate}}})),
-    checks: suites.nodes.flatMap(suite => suite.checkRuns.nodes.map(run => ({app: suite.app, conclusion: run.conclusion?.toLowerCase() ?? null, head_sha: head.oid, started_at: run.startedAt, completed_at: run.completedAt}))),
+    ...(refused.size ? {checksRefused: true} : {}),
+    checks: readable.flatMap(suite => suite.checkRuns.nodes.map(run => ({app: suite.app, conclusion: run.conclusion?.toLowerCase() ?? null, head_sha: head.oid, started_at: run.startedAt, completed_at: run.completedAt}))),
   };
+}
+// What GitHub answers a token without the checks permission. Nothing else is read as a refusal.
+const CHECKS_REFUSAL = 'Resource not accessible by personal access token';
+/** The check suite this error refuses, or undefined for any other error. */
+function refusedSuite(error: GraphqlError): number | undefined {
+  const [, ...place] = error.path ?? [];
+  const suite = place.pop();
+  const expected = place.join('.') === 'pullRequest.head.nodes.0.commit.checkSuites.nodes';
+  return error.type === 'FORBIDDEN' && error.message === CHECKS_REFUSAL && expected && typeof suite === 'number' ? suite : undefined;
 }
 function object(value: unknown): Json {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Malformed GitHub object');
@@ -106,10 +120,11 @@ function enforceRateLimit(headers: string, status: number, body: string): void {
   if (Number(remaining[1]) <= reserve) throw new Error('STOP: GitHub remaining ' + remaining[1]);
 }
 type GhOptions = {maxBuffer: number; timeout: number; killSignal: 'SIGKILL'};
-type GhRunner = (args: string[], options: GhOptions) => Promise<{stdout: string}>;
+export type GhRunner = (args: string[], options: GhOptions, repo?: string) => Promise<{stdout: string}>;
 class GithubStatusError extends Error {
   readonly status: number;
-  constructor(status: number) {super(`Unexpected GitHub status ${status}`); this.status = status;}
+  readonly body: string;
+  constructor(status: number, body: string) {super(`Unexpected GitHub status ${status}`); this.status = status; this.body = body;}
 }
 export class GithubClient {
   private readonly transport: Request | undefined;
@@ -130,19 +145,19 @@ export class GithubClient {
     const headers = stdout.slice(0, boundary);
     const status = Number(headers.match(/^HTTP\/\S+ (\d+)\b/)?.[1]);
     enforceRateLimit(headers, status, stdout.slice(boundary));
-    if (status !== 200) throw new GithubStatusError(status);
+    if (status !== 200) throw new GithubStatusError(status, stdout.slice(boundary).trim());
     const link = headers.match(/^link:\s*(.+)$/im)?.[1];
     const next = link?.split(',').map(part => part.trim()).find(part => /;\s*rel="next"/.test(part))?.match(/^<([^>]+)>/)?.[1];
     this.nextPage = next ? new URL(next).pathname.slice(1) + new URL(next).search : undefined;
     if (next && new URL(next).origin !== GITHUB_API_ORIGIN) throw new Error('Unexpected GitHub pagination host');
     return JSON.parse(stdout.slice(boundary).trim());
   }
-  async request(endpoint: string, query?: string): Promise<unknown> {
+  async request(endpoint: string, query?: string, repo?: string): Promise<unknown> {
     if (this.stopped) throw new Error('STOP: GitHub requests stopped after an earlier failure');
     try {
       this.reserveRequest(endpoint);
       const args = ['api', '--include', endpoint, ...(query ? ['-f', `query=${query}`] : [])];
-      const stdout = this.transport ? await this.transport(endpoint, query) : (await this.runGh(args, {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'})).stdout;
+      const stdout = this.transport ? await this.transport(endpoint, query) : (await this.runGh(args, {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'}, repo)).stdout;
       return this.parseResponse(stdout);
     } catch (error) {
       const failure = this.responseFailure(error, query !== undefined);
@@ -176,7 +191,7 @@ export class GithubClient {
     writeFileSync(this.ledger, recent.map(row => JSON.stringify(row)).join('\n') + (recent.length ? '\n' : ''));
     appendFileSync(this.ledger, JSON.stringify({at: now, endpoint}) + '\n');
   }
-  async pages<Value>(endpoint: string, field?: string): Promise<Value[]> {
+  async pages<Value>(endpoint: string, field?: string, repo?: string): Promise<Value[]> {
     const rows: Value[] = [];
     let next: string | undefined = endpoint + (endpoint.includes('?') ? '&' : '?') + 'per_page=100&page=1';
     let total: number | undefined;
@@ -184,7 +199,7 @@ export class GithubClient {
     while (next) {
       if (visited.has(next)) throw new Error('Repeated GitHub pagination link');
       visited.add(next);
-      const data = await this.request(next);
+      const data = await this.request(next, undefined, repo);
       const entries = field ? object(data)[field] : data;
       if (!Array.isArray(entries)) throw new Error('Unexpected GitHub paginated response ' + endpoint);
       const count = field ? object(data).total_count : undefined;
@@ -203,7 +218,7 @@ export class GithubClient {
     const rows: {number: number; pull_request?: {merged_at?: string | null}}[] = [];
     let total: number | undefined;
     for (let page = 1; ; page++) {
-      const data = object(await this.request(`search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=100&page=${page}`));
+      const data = object(await this.request(`search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=100&page=${page}`, undefined, repo));
       if (data.incomplete_results || !Array.isArray(data.items) || typeof data.total_count !== 'number' || !Number.isInteger(data.total_count)) throw new Error('Incomplete GitHub merged PR search');
       total ??= data.total_count;
       if (total > 1000 || total !== data.total_count) throw new Error('GitHub search range is too large or changed while paging; narrow --since');
@@ -225,7 +240,7 @@ export class GithubClient {
       while (next) {
         if (seen.has(next)) throw new Error('Repeated GitHub closed-PR pagination link');
         seen.add(next);
-        const closed = await this.request(next) as Pull[];
+        const closed = await this.request(next, undefined, repo) as Pull[];
         if (!Array.isArray(closed)) throw new Error('Malformed GitHub closed-PR inventory');
         if (closed.some(pr => pr.merged_at && Date.parse(pr.merged_at) >= Date.parse(since) && (until === undefined || Date.parse(pr.merged_at) <= Date.parse(until)))) throw new Error(`Empty GitHub result despite merged PRs for ${repo}`);
         if (closed.some(pr => typeof pr.updated_at !== 'string' || !Number.isFinite(Date.parse(pr.updated_at)))) throw new Error('Missing GitHub closed-PR updated_at');
@@ -236,23 +251,40 @@ export class GithubClient {
   }
   async detail(entry: {repo: string; number: number}): Promise<PullRequestEvidence> {
     const root = `repos/${entry.repo}`;
-    const pr = await this.request(`${root}/pulls/${entry.number}`) as Pull;
+    const pr = await this.request(`${root}/pulls/${entry.number}`, undefined, entry.repo) as Pull;
     if (!pr.merged_at || !pr.head?.sha) throw new Error('Search returned an unmerged or malformed PR');
-    const reviews = await this.pages<RestComment>(`${root}/pulls/${entry.number}/reviews`);
-    const inline = await this.pages<RestComment>(`${root}/pulls/${entry.number}/comments`);
-    const issues = await this.pages<RestComment>(`${root}/issues/${entry.number}/comments`);
-    const files = await this.pages<{filename: string}>(`${root}/pulls/${entry.number}/files`);
-    const commits = await this.pages<RestCommit>(`${root}/pulls/${entry.number}/commits`);
-    const checks = await this.pages<PullRequestEvidence['checkRuns'][number]>(`${root}/commits/${pr.head.sha}/check-runs`, 'check_runs');
-    return this.evidence(entry, {headRefOid: pr.head.sha, mergedAt: pr.merged_at}, {reviews, inline, issues, files, commits, checks});
+    const reviews = await this.pages<RestComment>(`${root}/pulls/${entry.number}/reviews`, undefined, entry.repo);
+    const inline = await this.pages<RestComment>(`${root}/pulls/${entry.number}/comments`, undefined, entry.repo);
+    const issues = await this.pages<RestComment>(`${root}/issues/${entry.number}/comments`, undefined, entry.repo);
+    const files = await this.pages<{filename: string}>(`${root}/pulls/${entry.number}/files`, undefined, entry.repo);
+    const commits = await this.pages<RestCommit>(`${root}/pulls/${entry.number}/commits`, undefined, entry.repo);
+    const checks = await this.checkRuns(entry.repo, pr.head.sha);
+    return this.evidence(entry, {headRefOid: pr.head.sha, mergedAt: pr.merged_at}, {reviews, inline, issues, files, commits, ...checks});
+  }
+  private async checkRuns(repo: string, sha: string): Promise<Pick<Lists, 'checks' | 'checksRefused'>> {
+    try {return {checks: await this.pages(`repos/${repo}/commits/${sha}/check-runs`, 'check_runs', repo)};}
+    catch (error) {
+      if (error instanceof GithubStatusError && error.status === 403 && object(JSON.parse(error.body)).message === CHECKS_REFUSAL) return {checks: [], checksRefused: true};
+      throw error;
+    }
   }
   /** One GraphQL request for up to BATCH_SIZE pull requests. Null means read that one with detail(). */
   async batch(entries: Entry[]): Promise<(PullRequestEvidence | Error | null)[]> {
+    // One query per owner: a token reads one owner's repositories.
+    const owners = Map.groupBy(entries.keys(), index => String(entries[index]?.repo.split('/')[0]));
+    const results: (PullRequestEvidence | Error | null)[] = [];
+    for (const indexes of owners.values()) {
+      const read = await this.ownerBatch(indexes.map(index => entries[index] as Entry));
+      for (const [position, index] of indexes.entries()) results[index] = read[position] ?? null;
+    }
+    return results;
+  }
+  private async ownerBatch(entries: Entry[]): Promise<(PullRequestEvidence | Error | null)[]> {
     const aliases = entries.map((entry, index) => {
       const [owner, name] = entry.repo.split('/');
       return `p${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequest(number:${entry.number}){...Evidence}}`;
     });
-    const {data, errors = []} = object(await this.request('graphql', `${EVIDENCE} query{${aliases.join(' ')}}`)) as GraphqlAnswer;
+    const {data, errors = []} = object(await this.request('graphql', `${EVIDENCE} query{${aliases.join(' ')}}`, entries[0]?.repo)) as GraphqlAnswer;
     const unplaced = errors.filter(error => !/^p\d+$/.test(String(error.path?.[0])));
     // A secondary limit can arrive without the type.
     const limited = errors.find(error => error.type === 'RATE_LIMITED') ?? unplaced.find(error => /rate limit/i.test(error.message));
@@ -262,12 +294,14 @@ export class GithubClient {
     for (const [index, entry] of entries.entries()) {
       const own = errors.filter(error => error.path?.[0] === `p${index}`);
       const pr = data[`p${index}`]?.pullRequest;
-      if (own.length || !pr?.mergedAt || !pr.headRefOid) {
-        results.push(new Error(`GitHub GraphQL failed: ${own.map(error => error.message).join('; ') || 'missing, unmerged or malformed PR'}`));
+      const refused = new Set(own.map(refusedSuite).filter(suite => suite !== undefined));
+      const other = own.filter(error => refusedSuite(error) === undefined);
+      if (other.length || !pr?.mergedAt || !pr.headRefOid) {
+        results.push(new Error(`GitHub GraphQL failed: ${other.map(error => error.message).join('; ') || 'missing, unmerged or malformed PR'}`));
         continue;
       }
       try {
-        const lists = restLists(pr);
+        const lists = restLists(pr, refused);
         results.push(lists ? await this.evidence(entry, {headRefOid: pr.headRefOid, mergedAt: pr.mergedAt}, lists) : null);
       } catch (error) {
         results.push(new Error(`Batch evidence failed: ${String(error)}`, {cause: error}));
@@ -275,11 +309,11 @@ export class GithubClient {
     }
     return results;
   }
-  private async evidence(entry: Entry, pull: {headRefOid: string; mergedAt: string}, {reviews, inline, issues, files, commits, checks}: Lists): Promise<PullRequestEvidence> {
+  private async evidence(entry: Entry, pull: {headRefOid: string; mergedAt: string}, {reviews, inline, issues, files, commits, checks, checksRefused}: Lists): Promise<PullRequestEvidence> {
     const root = `repos/${entry.repo}`;
     const threads = new Map<number, ReviewComment[]>();
     for (const comment of inline) {
-      const reactions = comment.reactions && comment.reactions.total_count > 0 ? await this.pages<RestReaction>(`${root}/pulls/comments/${comment.id}/reactions`) : [];
+      const reactions = comment.reactions && comment.reactions.total_count > 0 ? await this.pages<RestReaction>(`${root}/pulls/comments/${comment.id}/reactions`, undefined, entry.repo) : [];
       const mapped = {databaseId: comment.id, author: comment.user, body: comment.body, path: comment.path, line: comment.line, originalLine: comment.original_line, createdAt: comment.created_at, originalCommit: {oid: comment.original_commit_id}, commit: {oid: comment.commit_id}, replyTo: comment.in_reply_to_id ? {databaseId: comment.in_reply_to_id} : null, reactions: {nodes: reactions.map(reaction => ({content: reaction.content === '+1' ? 'THUMBS_UP' : reaction.content === '-1' ? 'THUMBS_DOWN' : reaction.content, user: reaction.user}))}};
       const threadId = comment.in_reply_to_id ?? comment.id;
       const thread = threads.get(threadId) ?? [];
@@ -290,7 +324,7 @@ export class GithubClient {
       reviews: reviews.map(review => ({author: review.user, body: review.body, submittedAt: review.submitted_at, commit: {oid: review.commit_id}})),
       comments: issues.map(comment => ({author: comment.user, body: comment.body, createdAt: comment.created_at})),
       reviewThreads: [...threads.values()].map(comments => ({comments})), files: files.map(file => ({path: file.filename})),
-      commits: commits.map(commit => ({commit: {oid: commit.sha, committedDate: commit.commit.committer.date}})), checkRuns: checks};
+      commits: commits.map(commit => ({commit: {oid: commit.sha, committedDate: commit.commit.committer.date}})), checkRuns: checks, ...(checksRefused ? {checksRefused} : {})};
   }
   comparison(pr: PullRequestEvidence, base: string): Promise<Comparison> {
     const key = JSON.stringify([pr.repo, base, pr.headRefOid]);
@@ -302,7 +336,7 @@ export class GithubClient {
   }
   private async fetchComparison(pr: PullRequestEvidence, base: string): Promise<Comparison> {
     try {
-      const result = object(await this.request(`repos/${pr.repo}/compare/${base}...${pr.headRefOid}`));
+      const result = object(await this.request(`repos/${pr.repo}/compare/${base}...${pr.headRefOid}`, undefined, pr.repo));
       if (!result.merge_base_commit || object(result.merge_base_commit).sha !== base) return {files: []};
       return result;
     }
