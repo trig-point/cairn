@@ -86,16 +86,19 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
   assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Failed reads in this project PR other\/app#1 not read: rate-limited/u);
 });
 
-void test("the header says who added the project and who set its orchestrator, and not recorded for a project from before", () => {
+void test("the header names only the recorded parts of who added the project and who set its orchestrator", () => {
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const director = { kind: "director", name: "example-director" } as const;
-  const shown = (record: Parameters<typeof recordText>[0]) => /Added by[^<]*/u.exec(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })))?.[0];
+  const shown = (record: Parameters<typeof recordText>[0]) =>
+    [...renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText(record) })).matchAll(/<p class="tracked-work-project__meta">([^<]*)<\/p>/gu)].map((paragraph) => paragraph[1]);
+  assert.equal(recordText({}), undefined);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ProjectView, { entry, record: recordText({}) })), /Added by|Orchestrator set by|not recorded|<p class="tracked-work-project__meta"><\/p>/u);
   assert.deepEqual([
-    shown({}), shown({ addedBy: { kind: "operator" } }), shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }),
-    shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
+    shown({ addedBy: { kind: "operator" } }), shown({ orchestratorSetBy: { kind: "director", name: null } }),
+    shown({ addedBy: { kind: "initiative" }, orchestratorSetBy: director }), shown({ addedBy: director, orchestratorSetBy: { kind: "operator" } }),
   ], [
-    "Added by: not recorded · Orchestrator set by: not recorded", "Added by: operator", "Added by: initiative · Orchestrator set by: example-director",
-    "Added by: example-director · Orchestrator set by: operator", "Added by: not recorded · Orchestrator set by: director",
+    ["Added by: operator"], ["Orchestrator set by: director"],
+    ["Added by: initiative · Orchestrator set by: example-director"], ["Added by: example-director · Orchestrator set by: operator"],
   ]);
 });
 
