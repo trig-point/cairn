@@ -79,9 +79,10 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
   void request(sendIds).then((reply) => {
     for (const id of sendIds) asked.delete(id);
     if ("failed" in reply) {
-      say(draft, reply.failed);
-      // "Not sent" is definite; only an unconfirmed Cancel can still turn out to have worked.
-      if (reply.failed === CANCEL_NOTICES.unknown && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
+      // Every other failure is definite, and "Not sent" beside a waiting message would read as if it never went out.
+      const unconfirmed = reply.failed === CANCEL_NOTICES.unknown;
+      say(draft, unconfirmed ? reply.failed : "Not canceled");
+      if (unconfirmed && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
       return;
     }
     if (reply.cancel === "canceled") putBack(draft, sends, route);

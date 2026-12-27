@@ -827,9 +827,22 @@ void test("a Cancel that was definitely not sent puts nothing back later", async
   await withComposer(async (page, box) => {
     await cancelSent(page, box);
     await box.press("Answer the Cancel not sent");
-    await page.getByText("Not sent", { exact: true }).first().waitFor();
+    await page.getByText("Not canceled", { exact: true }).first().waitFor();
+    assert.equal(await page.getByText("Not sent", { exact: true }).count(), 0);
     await box.press("The record shows A's sends taken back");
     assert.equal(await box.input.inputValue(), "");
+  });
+});
+
+void test("a Cancel refused after a switch can be pressed again on the way back", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Open draft-agent-b");
+    await box.press("Answer the Cancel not sent");
+    await box.press("Open draft-agent-a");
+    await page.getByText("Not canceled", { exact: true }).first().waitFor();
+    await box.press("Cancel A's sends");
+    assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "2");
   });
 });
 
