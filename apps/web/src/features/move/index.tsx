@@ -117,11 +117,13 @@ function describeOutage(view: MoveView | undefined, error: Error): string {
 
 /** One line on what the screen waits for, or undefined while nothing is wrong. */
 function statusLine(view: MoveView | undefined, error: Error | null): string | undefined {
+  // After the end nothing is awaited, whatever a later look at the page brings.
+  if (view?.kind === "given" && view.progress?.end != null && !(error instanceof MoveSignInError)) return undefined;
   if (error !== null) return describeOutage(view, error);
   if (view === undefined) return "Loading";
   if (view.kind === "none") return "No move is ready";
   if (view.kind === "waiting") return refusals[view.reason];
-  if (view.kind === "ready" || view.progress?.end != null) return undefined;
+  if (view.kind === "ready") return undefined;
   return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
 }
 

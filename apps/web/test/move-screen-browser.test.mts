@@ -64,6 +64,13 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
   return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
 }
 
+/** The next read has ended, and two frames later whatever it changed has been drawn. */
+async function readDrawn(page: Page): Promise<void> {
+  const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
+  await Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
+  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+}
+
 const HANDLE = "[data-lever-handle]";
 async function handleBox(page: Page) {
   // A trial click waits until the handle has glided back to rest.
@@ -101,6 +108,14 @@ void test("one finger pulls the lever all the way, and a second finger or a lost
   await lever.waitFor();
   let handle = await handleBox(page);
   const touch = await page.context().newCDPSession(page);
+  await page.evaluate(() => {
+    document.addEventListener("lostpointercapture", () => { document.body.dataset.released = String(Number(document.body.dataset.released ?? 0) + 1); });
+  });
+  /** The browser has let go of that many fingers in all, and the lever is at rest. */
+  const atRest = async (released: number): Promise<void> => {
+    await page.locator(`body[data-released="${String(released)}"]`).waitFor();
+    await page.locator('input[aria-valuetext="Not pulled"]').waitFor({ state: "attached" });
+  };
   const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", fingers: Record<number, number> = {}) =>
     touch.send("Input.dispatchTouchEvent", { type, touchPoints: Object.entries(fingers).map(([id, distance]) => ({ x: handle.x + distance, y: handle.y, id: Number(id) })) });
   // Fingers lift in the order of their numbers, so the second one, at the far end, lifts first.
@@ -108,12 +123,13 @@ void test("one finger pulls the lever all the way, and a second finger or a lost
   await send("touchStart", { 0: 10, 1: 0 });
   for (const second of [150, 300]) await send("touchMove", { 0: second, 1: 0 });
   await send("touchEnd");
-  assert.equal(await lever.inputValue(), "0", "a second finger pulls nothing");
+  await atRest(2);
+  assert.deepEqual(host.digests, [], "a second finger pulls nothing");
   handle = await handleBox(page);
   await send("touchStart", { 0: 0 });
   for (const distance of [40, 150, 300]) await send("touchMove", { 0: distance });
   await send("touchCancel");
-  assert.equal(await lever.inputValue(), "0", "a touch that is taken away springs back");
+  await atRest(3);
   assert.deepEqual(host.digests, []);
   handle = await handleBox(page);
   await send("touchStart", { 0: 0 });
@@ -171,6 +187,7 @@ void test("a slider that a screen reader set to the end is confirmed with a butt
   assert.equal(await lever.inputValue(), "0", "left alone, it springs back");
   await lever.fill("100");
   assert.deepEqual(host.digests, []);
+  assert.notEqual(await confirm.evaluate((button) => getComputedStyle(button).backgroundColor), "rgba(0, 0, 0, 0)", "it is filled, unlike the link below it");
   await confirm.tap();
   await yes.waitFor();
   assert.deepEqual(host.digests, ["first"]);
@@ -216,19 +233,16 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
   await drag(page, 400);
   await page.clock.runFor(5_000);
   await asked.promise;
-  const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
-  const readEnded = Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
+  const read = readDrawn(page);
   saved.resolve();
   await yes.waitFor();
   answered.resolve();
-  await readEnded;
-  // Two frames, so an answer that arrived has been drawn.
-  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  await read;
   assert.equal(await lever.count(), 0);
 });
 
 void test("the page stays through the switch and finds the new machine by itself", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, next } = await open(context, moving(true));
+  const { page, host, next } = await open(context, moving(true));
   await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();
   // The new machine answers "none" until it knows of the move.
   for (const outage of ["no-answer", "bad-gateway", { kind: "none" }] as const) {
@@ -240,6 +254,14 @@ void test("the page stays through the switch and finds the new machine by itself
   }
   await next(moving(true, "moved"));
   await page.getByText("Machine two is the host now").waitFor();
+  for (const later of [{ kind: "none" }, "no-answer"] as const) {
+    host.view = later;
+    const read = readDrawn(page);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+    await read;
+    assert.equal(await page.getByRole("status").innerText(), "", `${JSON.stringify(later)}: nothing is awaited after the end`);
+    assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  }
 });
 
 void test("during an outage the page says only what it knows", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {

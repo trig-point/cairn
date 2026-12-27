@@ -76,7 +76,7 @@ export function Lever({ label, sending, onPulled }: Readonly<{ label: string; se
         >›</div>
       </div>
       {/* Taking the focus on a press would spring the slider back before the click arrives. */}
-      {setToEnd ? <Button type="button" className="button-primary min-h-11" onMouseDown={(event) => event.preventDefault()} onClick={onPulled}>Confirm</Button> : null}
+      {setToEnd ? <Button type="button" className="min-h-11" onMouseDown={(event) => event.preventDefault()} onClick={onPulled}>Confirm</Button> : null}
     </div>
   );
 }
