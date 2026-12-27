@@ -6,10 +6,9 @@ import { parseConnectorFrame, serializeHeartbeat } from "../src/fleet/uplink-wir
 
 const harness: HarnessReport = {
   cairn: { status: "read", value: { version: "0.1.0", build: "f00fbd88d4a1c3c7b5d2d6c0e0f1a2b3c4d5e6f7", generation: 1290 } },
-  claudeConfig: { status: "read", value: { commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", generation: 712, dirty: true } },
+  agentConfig: { status: "read", value: { result: "failed", commit: null, time: "2026-12-26T21:00:00.000Z", reason: "fetch refused", skipped: ["codex/AGENTS.md"] } },
   claudeCode: { status: "read", value: { version: "2.1.296" } },
   codex: { status: "unknown", reason: "not-installed" },
-  codexConfig: { status: "unknown", reason: "not-a-checkout" },
   routing: {
     claude: { status: "read", value: { kind: "not-set" } },
     codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } },
@@ -38,13 +37,13 @@ void test("a bad field reads unknown and nothing a sender adds is passed on", ()
     extra: "private-value",
     claudeCode: { status: "read", value: { version: "private-value" } },
     codex: { status: "unknown", reason: "future-reason" },
-    codexConfig: { status: "read", value: { commit: "d7e4dea", generation: 1, dirty: false, path: "private-path" } },
+    agentConfig: { status: "read", value: { result: "success", commit: null, time: "2026-12-26T21:00:00.000Z", reason: "private-reason" } },
     routing: { claude: { status: "read", value: { kind: "endpoint", host: "proxy/v1?key=private", port: 443 } }, codex: harness.routing.codex },
   });
   assert.equal(JSON.stringify(parsed).includes("private"), false);
   assert.deepEqual(parsed.claudeCode, { status: "unknown", reason: "unparsed" });
   assert.deepEqual(parsed.codex, { status: "unknown", reason: "unparsed" });
-  assert.deepEqual(parsed.codexConfig, { status: "unknown", reason: "unparsed" });
+  assert.deepEqual(parsed.agentConfig, { status: "unknown", reason: "unparsed" });
   assert.deepEqual(parsed.routing.claude, { status: "unknown", reason: "unparsed" });
 });
 
@@ -115,7 +114,7 @@ void test("an old sidecar's copy of a reading drops source, path and alternates,
   // An old sidecar rebuilds a reading from status and value alone.
   const oldSidecar = { status: received?.status, value: received?.status === "read" ? received.value : undefined };
   assert.deepEqual(parseHarnessCliReading(oldSidecar, "codex"), { status: "read", value: { version: "0.180.0" } });
-  const reference = { ...harness, codexConfig: { status: "read", value: { commit: "d".repeat(40), generation: 1, dirty: false } }, codex: paneCodex } satisfies HarnessReport;
+  const reference = { ...harness, codex: paneCodex } satisfies HarnessReport;
   assert.deepEqual(classifyHarness(reference, { ...reference, codex: parseHarnessCliReading(oldSidecar, "codex") }).codex, { state: "current", reason: "service-sourced" });
   assert.deepEqual(classifyHarness(reference, reference).codex, { state: "current" });
 });

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { laneEvidenceDigest, managedLaneWorkload, observeLaneCalibration, type LaneBenchmarkEvidence } from "@cairn/connector";
 import type { HarnessReport } from "@cairn/contract/fleet";
 
-const unknownHarness = { status: "unknown", reason: "not-tracked" } as const;
+const unknownHarness = { status: "unknown", reason: "not-installed" } as const;
 export const calibrationHarness: HarnessReport = {
-  cairn: unknownHarness, claudeConfig: unknownHarness, codexConfig: unknownHarness,
+  cairn: unknownHarness, agentConfig: unknownHarness,
   claudeCode: { status: "read", value: { version: "2.0" }, source: "pane" },
   codex: { status: "read", value: { version: "3.0" }, source: "pane" },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
