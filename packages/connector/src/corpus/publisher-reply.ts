@@ -111,6 +111,8 @@ export function publisherToolCall(payload: CorpusWriteActionPayload): Readonly<{
           create: payload.create,
           status: payload.status,
           clear_status: payload.clearStatus,
+          expected_sha256: payload.expectedSha256,
+          allow_wipe: payload.allowWipe,
         }),
       };
     case "handoff-create":
@@ -325,6 +327,8 @@ const UPDATE_STAGED_STATUS =
   /^Staged update to (\S+) \((\d+) bytes\), replacing live (\S+)\. Review the diff in the in-app Inbox and promote to apply it \(or discard\)\. base_sha256=([0-9a-f]{64})\.$/u;
 const UPDATE_LIVE_HANDOFF_STATUS =
   /^Handoff updated live at (\S+) \((\d+) bytes\)\. sha256=([0-9a-f]{64})\. base_sha256=([0-9a-f]{64})\.$/u;
+const UPDATE_LIVE_STATUS =
+  /^Updated live at (\S+) \((\d+) bytes\)\. sha256=([0-9a-f]{64})\. base_sha256=([0-9a-f]{64})\.$/u;
 const TOPIC_STATUS =
   /^Staged new-topic proposal to (\S+) \((\d+) bytes\)\. Promote it in the Inbox to mint (\S+) \(or discard\)\.$/u;
 const HANDOFF_STATUS =
@@ -377,7 +381,7 @@ function writeFacts(text: string): StagingFacts | undefined {
 }
 
 function updateFacts(text: string): StagingFacts | undefined {
-  const live = liveHandoffUpdateFacts(text);
+  const live = liveHandoffUpdateFacts(text) ?? liveDocumentUpdateFacts(text);
   if (live !== undefined) {
     return live;
   }
@@ -404,6 +408,22 @@ function updateFacts(text: string): StagingFacts | undefined {
     return undefined;
   }
   return updateStaging(stagedPath, promotesTo, bytesWritten, baseSha256, false, staged.topicWarning);
+}
+
+/** A direct update's audit line records a publication, so it is held to the published bytes. */
+function liveDocumentUpdateFacts(text: string): StagingFacts | undefined {
+  const status = statusLine(text, UPDATE_LIVE_STATUS);
+  const [, livePath, bytes, sha256, baseSha256] = status?.match ?? [];
+  const bytesWritten = byteCount(bytes);
+  if (status === undefined || livePath === undefined || sha256 === undefined || baseSha256 === undefined
+    || bytesWritten === undefined || livePath.startsWith(INBOX_PREFIX)) {
+    return undefined;
+  }
+  return {
+    ...updateStaging(livePath, livePath, bytesWritten, baseSha256, true, status.topicWarning),
+    statedSha256: sha256,
+    publishedBytes: bytesWritten,
+  };
 }
 
 /** A live handoff is overwritten where it lives, so its staged path and its live path are one path. */
