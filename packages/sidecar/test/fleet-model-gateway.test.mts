@@ -28,10 +28,11 @@ import { composeFleetModelGateway, FleetGatewayCa, fleetGatewayCaPath, fleetMode
 import { fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { composeSidecar } from "../src/compose.ts";
 import { createFleetHealthReader } from "../src/fleet-health.ts";
-import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
+import { configSchema, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
+import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
-import { buildInstallConfig } from "@cairn/contract/install-config";
+import { buildInstallConfig, installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
@@ -489,6 +490,45 @@ void test("a host behind its members says so once, and again after a restart wit
     assert.equal(await readMoveRefusal("gateways", statePath), refusal(5));
     const second = await start();
     try { await waitForUplinkCondition(() => count(5) === 2, "the restarted host says it again"); } finally { await second.close(); }
+  }));
+
+void test("after a restart of the host nobody has reported until a machine connects again, and an unsaved start is said", () =>
+  withComposedGateway(async config => {
+    const statePath = config.sidecar.fleet!.statePath!;
+    const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
+    const said: string[] = [];
+    const start = () => composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
+    const reported = async () => {
+      const reading = await readReportedMachines(statePath);
+      return reading.kind === "unreadable" ? reading.reason : Object.fromEntries(reading.machines.map(({ nodeId, hasReported }) => [nodeId, hasReported]));
+    };
+    const connect = async (host: Awaited<ReturnType<typeof start>>, machine: typeof CLIENT, roles: readonly object[]) => {
+      const leg = await openRawLeg(host.connectorUplink!.address().port, machine, { ...baseHello, roles });
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+      await waitForUplinkCondition(async () => { const now = await reported(); return typeof now === "object" && now[machine.nodeId] === true; }, `${machine.nodeId} counts as reported`);
+    };
+    const first = await start();
+    try {
+      assert.deepEqual(await reported(), { "gateway-node": false, "client-node": false });
+      await connect(first, CLIENT, [{ role: "gateways", number: 4, machine: "gateway-node" }]);
+      await connect(first, GATEWAY, []);
+      assert.deepEqual(await reported(), { "gateway-node": true, "client-node": true });
+    } finally { await first.close(); }
+    const second = await start();
+    try {
+      assert.deepEqual(await reported(), { "gateway-node": false, "client-node": false });
+      await connect(second, GATEWAY, []);
+      assert.deepEqual(await reported(), { "gateway-node": true, "client-node": false });
+    } finally { await second.close(); }
+    assert.ok(!said.some((line) => line.includes(holderPath)));
+    // A folder in the file's place fails the save on every system.
+    await mkdir(holderPath);
+    const third = await start();
+    try {
+      assert.equal(said.filter((line) => line.startsWith(`This start could not be saved in ${holderPath}`)).length, 1);
+      const reading = await reported();
+      assert.ok(typeof reading === "string" && reading.startsWith(`Can't read ${resolveFleetStateLockPaths(statePath).runLockPath}: `));
+    } finally { await third.close(); }
   }));
 
 void test("qualification carries Gemini for a member without a control leg", () =>
