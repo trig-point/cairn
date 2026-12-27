@@ -118,7 +118,7 @@ and the gateway member repeats `--model-gateway`.
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
-| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. |
+| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. Later updates need no password. If one says `Run sudo -v in this terminal, then run the update again.`, do that once. If herdr was installed by an older version, its own next restart with `--restart-herdr` needs `sudo -v` once too. |
 | `--register-claude-corpus` | host | Register the corpus MCP server in Claude Code on an Apple Silicon Mac host. With this flag, use `--claude-executable <absolute path>` if Claude is outside PATH. |
 | `--allow-bypass` or `--no-allow-bypass` | both | Whether agents on this machine may start in bypass. See [Bypass](#bypass). |
 | `--session <name>` | both | Use a different herdr session. Windows accepts only `default`. |
