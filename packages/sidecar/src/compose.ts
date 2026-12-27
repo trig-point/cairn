@@ -26,7 +26,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
-import type { AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -1085,6 +1085,13 @@ async function composeStartedSidecar(
     balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
+  let saidMoveRefusal: string | undefined;
+  const sayMoveRefusal = (): void => {
+    void machineReports.written().then(() => readMoveRefusal("gateways", statePath, options.stateEnvironment ?? process.env)).then((refusal) => {
+      if (refusal !== undefined && refusal !== saidMoveRefusal) diagnostics(`model gateway: no move can start: ${refusal}`);
+      saidMoveRefusal = refusal;
+    }).catch((error: unknown) => { diagnostics(`model gateway: could not check whether a move can start: ${String(error)}`); });
+  };
   // The uplink listens before the router exists, so a lane dial in that window is refused.
   const profile = composeProfile(config, options, diagnostics);
   const { readSpawnProfile } = profile;
@@ -1132,6 +1139,10 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        onRoleReports: (nodeId, reports) => {
+          fleetModelGateway.onRoleReports(nodeId, reports);
+          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+        },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1329,6 +1340,8 @@ async function composeStartedSidecar(
       uplink?.closeRevokedLegs(admittedGenerations);
       gatewayKeys?.registryChanged();
       machineReports.keepAdmitted();
+      // Also at start, whose reload drops the machines removed while this host was stopped.
+      sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },

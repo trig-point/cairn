@@ -32,7 +32,7 @@ import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import type { AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -461,6 +461,29 @@ void test("the composed host announces its record's number and logs a member's r
       (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "refusal");
       assert.equal(said.filter((line) => line.includes("client-node did not follow gateway-node (number 3): older")).length, 1);
     } finally { await composed.close(); }
+  }));
+
+void test("a host behind its members says so once, and again after a restart with the member away", () =>
+  withComposedGateway(async config => {
+    const statePath = config.sidecar.fleet!.statePath!;
+    const refusal = "client-node knows newest-node for gateways (number 4); this host's record has no entry.";
+    const said: string[] = [];
+    const start = () => composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
+    const count = () => said.filter((line) => line.includes(refusal)).length;
+    const first = await start();
+    try {
+      const leg = await openRawLeg(first.connectorUplink!.address().port, CLIENT, baseHello);
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+      for (const nonce of ["one", "two"]) {
+        await leg.exchange({ type: "connector.heartbeat", nonce, sentAtMilliseconds: 1, roles: [{ role: "gateways", number: 4, machine: "newest-node" }] },
+          (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
+      }
+      await waitForUplinkCondition(() => count() > 0, "the host says that it is behind");
+    } finally { await first.close(); }
+    assert.equal(count(), 1);
+    assert.equal(await readMoveRefusal("gateways", statePath), refusal);
+    const second = await start();
+    try { await waitForUplinkCondition(() => count() === 2, "the restarted host says it again"); } finally { await second.close(); }
   }));
 
 void test("qualification carries Gemini for a member without a control leg", () =>

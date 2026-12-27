@@ -3,8 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readAnnouncedRole, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, readAnnouncedRole, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -198,6 +199,45 @@ void test("a second move is refused by the running one's name while either role 
     const move = recordOpenMove({ ...MOVE, ...number === undefined ? {} : { number } }, environment);
     await (refused === undefined ? move : assert.rejects(move, { message: refused }));
     assert.equal((await entriesIn(recordPath)).length, refused === undefined ? 3 : 2, `${running.role} ${running.outcome}`);
+  }
+});
+
+void test("no move of a role starts while an admitted machine knows a newer yes than this host's record", async (context) => {
+  const gateways = (number: number, name: string, rest: Partial<HostRecordEntry> = {}) => entry(number, name, { role: "gateways", ...rest });
+  const known = (nodeId: string, number: number, name: string) => ({ nodeId, credentialGeneration: 1, build: "build", roles: [{ role: "gateways", number, machine: name }] });
+  const own = [entry(1, "this"), gateways(3, "gw-a")];
+  const rows: ReadonlyArray<Readonly<{ name: string; entries?: HostRecordEntry[]; machines?: object[]; refusal?: string }>> = [
+    { name: "nothing on either side" },
+    { name: "a machine that knows no number", entries: own, machines: [{ nodeId: "one", credentialGeneration: 1, build: "build" }] },
+    { name: "lower", entries: own, machines: [known("one", 2, "gw-b")] },
+    { name: "equal", entries: own, machines: [known("one", 3, "gw-a")] },
+    { name: "higher, and the highest is named", entries: own, machines: [known("one", 4, "gw-b"), known("two", 5, "gw-c"), known("three", 3, "gw-a")],
+      refusal: "two knows gw-c for gateways (number 5); this host's record has gw-a (number 3)." },
+    { name: "equal for another machine", entries: own, machines: [known("one", 3, "gw-b")],
+      refusal: "one knows gw-b for gateways (number 3); this host's record has gw-a (number 3)." },
+    { name: "an open yes is not this host's number yet", entries: [...own, gateways(4, "gw-b", { outcome: "open" })], machines: [known("one", 4, "gw-b")],
+      refusal: "one knows gw-b for gateways (number 4); this host's record has gw-a (number 3)." },
+    { name: "a record without the role", entries: [entry(1, "this")], machines: [known("one", 1, "gw-a")],
+      refusal: "one knows gw-a for gateways (number 1); this host's record has no entry." },
+    { name: "the record has caught up", entries: [...own, gateways(5, "gw-c")], machines: [known("one", 5, "gw-c")] },
+  ];
+  for (const row of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
+    if (row.machines !== undefined) await save(resolveMachineReportsPath(statePath), { machines: row.machines });
+    assert.equal(await readMoveRefusal("gateways", statePath, environment), row.refusal, row.name);
+    assert.equal(await readMoveRefusal("host", statePath, environment), undefined, `${row.name}: the other role`);
+  }
+});
+
+void test("a move is refused with the path while the record or the machine reports can't be read", async (context) => {
+  for (const damaged of ["record", "reports"] as const) for (const text of ["{", JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", roles: [{}] }] })]) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    const path = damaged === "record" ? recordPath : resolveMachineReportsPath(statePath);
+    await save(path, text);
+    assert.ok((await readMoveRefusal("gateways", statePath, environment))?.startsWith(`Can't read ${path}: `), `${damaged} ${text}`);
   }
 });
 

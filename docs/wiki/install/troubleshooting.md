@@ -308,6 +308,16 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 `Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
 
+## No move can start
+
+If the sidecar log says `no move can start: <machine> knows <gateway machine> for gateways`, that machine has
+followed a newer move than this host has in `host-record.json`. This usually means the host was restored from an
+old copy. The host refuses to move the gateways until its record has the same or a higher number. If that
+machine no longer belongs to the fleet, [revoke it](day-two.md#revoke-a-member) and it stops counting.
+
+If the message names a `machine-reports.json` file it can't read, delete that file and restart Cairn on
+the host. Each machine reports its number again when it connects.
+
 ## Revoke recovery
 
 A revoke from the member only counts once it prints `Registry revoked`. If it doesn't,

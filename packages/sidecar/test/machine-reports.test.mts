@@ -106,3 +106,39 @@ void test("a failed save is reported, keeps the value and is repeated by the sam
   await reports.written();
   assert.deepEqual(open().read(NODE), { os: "linux", build: "build-1" });
 });
+
+void test("a machine's highest number for each role outlives lower reports, a new hello, a failed save and a restart, but not its removal", async (context) => {
+  const { root, open, admitted, path } = world(context, join("state", "reports.json"));
+  const roles = (number: number | undefined, machine: string) => [{ role: "gateways" as const, machine, ...(number === undefined ? {} : { number }) }];
+  const stored = async (reports: MachineReports): Promise<unknown> => {
+    await reports.written();
+    return (JSON.parse(readFileSync(path, "utf8")) as { machines: { roles?: unknown }[] }).machines.map((row) => row.roles);
+  };
+  const reports = open();
+  assert.equal(reports.recordRoles(NODE, roles(2, "gw-a")), false, "a machine without a hello has no row yet");
+  reports.record(NODE, 1, { build: "build-1" });
+  assert.equal(reports.recordRoles(NODE, roles(undefined, "gw-a")), false);
+  assert.deepEqual(await stored(reports), [undefined]);
+  assert.equal(reports.recordRoles(NODE, roles(2, "gw-a")), true);
+  assert.equal(reports.recordRoles(NODE, roles(5, "gw-b")), true);
+  for (const report of [roles(5, "gw-b"), roles(3, "gw-a")]) assert.equal(reports.recordRoles(NODE, report), false);
+  reports.record(NODE, 1, { build: "build-2" });
+  assert.deepEqual(await stored(reports), [roles(5, "gw-b")]);
+
+  const restarted = open();
+  assert.equal(restarted.recordRoles(NODE, roles(4, "gw-a")), false, "the number did not survive the restart");
+  renameSync(join(root, "state"), join(root, "aside"));
+  writeFileSync(join(root, "state"), "");
+  assert.equal(restarted.recordRoles(NODE, roles(6, "gw-c")), true);
+  await restarted.written();
+  rmSync(join(root, "state"));
+  renameSync(join(root, "aside"), join(root, "state"));
+  assert.deepEqual(await stored(restarted), [roles(5, "gw-b")], "the save did not fail");
+  assert.equal(restarted.recordRoles(NODE, roles(6, "gw-c")), true, "the same report repeats a failed save");
+  assert.deepEqual(await stored(restarted), [roles(6, "gw-c")]);
+
+  admitted.set(NODE, 2);
+  assert.equal(restarted.recordRoles(NODE, roles(7, "gw-a")), false);
+  restarted.keepAdmitted();
+  assert.deepEqual(await stored(restarted), []);
+});

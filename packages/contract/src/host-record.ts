@@ -3,11 +3,11 @@ import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
+import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath, type ConfigEnvironment } from "./config.ts";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
-import { machineRoleSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
+import { compareRoleNumber, machineRoleSchema, recordedRolesSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
@@ -31,6 +31,8 @@ const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(en
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
     return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
   }), "each role's numbers rise, and only its last entry may be open");
+/** The part of the host's machine reports that says what each admitted machine knows about the roles. */
+const knownRolesSchema = z.object({ machines: z.array(z.object({ nodeId: machineSchema, roles: recordedRolesSchema.optional() })) });
 const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: recordNumberSchema, at: z.iso.datetime() });
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;
@@ -120,6 +122,26 @@ export async function readAnnouncedRole(role: RoleNumber["role"], environment: C
   const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
   const newest = record?.entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"));
   return newest === undefined ? undefined : { role, number: newest.number, machine: newest.machine };
+}
+
+/**
+ * Why no move of a role may start on this host, in one sentence, or undefined. A machine that knows a newer yes than the
+ * host's own record means that the host was restored from an old copy. `statePath` is the fleet state file, whose place
+ * the Cairn config can set.
+ */
+export async function readMoveRefusal(role: RoleNumber["role"], statePath: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  try {
+    const own = await readAnnouncedRole(role, environment);
+    const reports = await readHostFile(resolveMachineReportsPath(statePath), knownRolesSchema);
+    const known = (reports?.machines ?? []).flatMap(({ nodeId, roles = [] }) => roles.filter((one) => one.role === role).map((one) => ({ ...one, nodeId })));
+    const ahead = known.sort((one, other) => other.number - one.number).find((one) => ["newer", "same-number"].includes(compareRoleNumber(own, one)));
+    if (ahead === undefined) return undefined;
+    const here = own === undefined ? "has no entry" : `has ${own.machine} (number ${own.number})`;
+    return `${ahead.nodeId} knows ${ahead.machine} for ${role} (number ${ahead.number}); this host's record ${here}.`;
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return error.message;
+  }
 }
 
 /** Why this machine may not act as host, in one sentence. */

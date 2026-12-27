@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { reportedOs, type MachineOs } from "@cairn/contract/fleet";
+import { compareRoleNumber, recordedRolesOf, reportedOs, type MachineOs, type RecordedRole, type RoleReport } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
 export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string }>;
@@ -11,16 +11,19 @@ export type MachineReportsOptions = Readonly<{
   onDiagnostic: (message: string) => void;
 }>;
 
-type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number }>;
+type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number;
+  /** The highest number this machine reported for each role. */
+  roles?: readonly RecordedRole[] }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build } = value as Record<string, unknown>;
-  if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string") throw new Error("unknown format");
-  return { nodeId, credentialGeneration, ...reportedOs(os), build };
+  const { nodeId, credentialGeneration, os, build, roles } = value as Record<string, unknown>;
+  const known = recordedRolesOf(roles);
+  if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string" || (roles !== undefined && known === undefined)) throw new Error("unknown format");
+  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(known === undefined ? {} : { roles: known }) };
 }
 
 /**
- * The operating system and Cairn build each admitted machine last reported, refused machines included, in a file of
+ * The operating system, Cairn build and role numbers each admitted machine last reported, refused machines included, in a file of
  * the host so that an offline machine still has them after a restart. No method throws: a failed write is reported,
  * the value stays in memory, and the next report writes it again.
  */
@@ -44,21 +47,40 @@ export class MachineReports {
 
   /** The same answer for a live, a refused and an offline machine. */
   public read(nodeId: string): MachineReport | undefined {
-    const row = this.#rows.get(nodeId);
-    if (row === undefined || row.credentialGeneration !== this.#options.admittedGeneration(nodeId)) return undefined;
+    const row = this.#admitted(nodeId);
+    if (row === undefined) return undefined;
     const { os, build } = row;
     return { ...(os === undefined ? {} : { os }), build };
+  }
+
+  #admitted(nodeId: string): Row | undefined {
+    const row = this.#rows.get(nodeId);
+    return row?.credentialGeneration === this.#options.admittedGeneration(nodeId) ? row : undefined;
   }
 
   /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
   public record(nodeId: string, credentialGeneration: number, report: MachineReport): void {
     if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
-    const known = this.read(nodeId);
+    const known = this.#admitted(nodeId);
     const os = report.os ?? known?.os;
     const { build } = report;
     if (!this.#unsaved && known !== undefined && known.os === os && known.build === build) return;
-    this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build });
+    this.#rows.set(nodeId, { ...known, nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build });
     this.#save();
+  }
+
+  /** Keeps a higher number only. Whether a save was asked for. */
+  public recordRoles(nodeId: string, reports: readonly RoleReport[]): boolean {
+    const row = this.#admitted(nodeId);
+    if (row === undefined) return false;
+    const known = row.roles ?? [];
+    const newer = reports.flatMap(({ role, number, machine }) => number === undefined
+      || compareRoleNumber(known.find((one) => one.role === role), { number, machine }) !== "newer" ? [] : [{ role, number, machine }]);
+    if (newer.length === 0 && !this.#unsaved) return false;
+    const roles = [...known.filter((one) => !newer.some(({ role }) => role === one.role)), ...newer];
+    if (newer.length > 0) this.#rows.set(nodeId, { ...row, roles });
+    this.#save();
+    return true;
   }
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */
