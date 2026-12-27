@@ -81,3 +81,5 @@
 - 2026-12-25 | 12.91 | dependency | bug | It needs the types 12.90 adds, so it waits for it
 - 2026-12-26 | 12.91 | dependency | bug | Its Start button needs the start of 12.93
 - 2026-12-26 | 12.21 | dependency | operator | He named the leftover workspaces himself on Dec 25, so the wait for 20 new panes is over. It uses the saved switch of 12.90.
+- 2026-12-26 | 12.94 | added | operator | the director ordered it on Dec 26
+- 2026-12-26 | 12.87 | dependency | bug | it needs the start in PowerShell
