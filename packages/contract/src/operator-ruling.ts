@@ -23,7 +23,8 @@ export type OverrideEntry = {
   id: string;
   kind: RulingKind;
   rule: string;
-  raw: { words: string; at: string; session: string | null };
+  // words is what the operator typed; option is the text of an option they clicked. One of the two is present.
+  raw: { words?: string | undefined; option?: string | undefined; at: string; session: string | null };
   until?: string | undefined;
   work?: string[] | undefined;
   setAt: string;
@@ -113,8 +114,10 @@ function rulingTextProblem(entry: Record<string, unknown>, legacy: boolean): str
   if (!legacy && (CONTROL_CHARACTER_PATTERN.test(rule as string) || (rule as string).length > ONE_LINE_TEXT_CHARS)) return "has an invalid rule";
   const raw = (entry.raw ?? {}) as Record<string, unknown>;
   const session = legacy && raw.session === null ? "legacy" : raw.session;
-  if (isBlank(raw.words) || !(raw.words as string).isWellFormed() || !isTimestamp(raw.at) || isBlank(session)) return "has invalid raw words";
-  if (!legacy && (LINE_BREAK_PATTERN.test(raw.words as string) || CONTROL_CHARACTER_PATTERN.test(raw.session as string))) return "has invalid raw words";
+  const answers = [raw.words, raw.option].filter((answer) => answer !== undefined);
+  const badAnswer = (answer: unknown) => isBlank(answer) || !(answer as string).isWellFormed() || (!legacy && LINE_BREAK_PATTERN.test(answer as string));
+  if (answers.length === 0 || answers.some(badAnswer) || !isTimestamp(raw.at) || isBlank(session)) return "has invalid raw words";
+  if (!legacy && CONTROL_CHARACTER_PATTERN.test(raw.session as string)) return "has invalid raw words";
   return undefined;
 }
 
@@ -206,13 +209,15 @@ function digestOf(fields: unknown[]): string {
 // Hash the stored fields to keep confirmation tied to their exact values.
 export function cardDigest(card: CardFields): string {
   const { id, kind, rule, until, scope, unavailable, work, raw } = card;
-  return digestOf(["ruling-card-v2", id, kind, rule, until ?? null, scope ?? null, unavailable ?? null, work ?? null, raw.words, raw.at, raw.session]);
+  // Appended only when present, so a card without an option keeps its digest.
+  const option = raw.option === undefined ? [] : [raw.option];
+  return digestOf(["ruling-card-v2", id, kind, rule, until ?? null, scope ?? null, unavailable ?? null, work ?? null, raw.words ?? null, raw.at, raw.session, ...option]);
 }
 
-// Work-bound rulings require v2 because v1 omits the work list.
+// Work-bound rulings and clicked options require v2, because v1 omits both.
 export function cardMatches(entry: CardFields, card: string): boolean {
   if (card === cardDigest(entry)) return true;
   const { id, kind, rule, until, scope, unavailable, raw } = entry;
   const v1 = digestOf(["ruling-card-v1", id, kind, rule, until ?? null, scope ?? null, unavailable ?? null, raw.words, raw.at, raw.session]);
-  return kind !== "work-bound" && card === v1;
+  return kind !== "work-bound" && raw.option === undefined && card === v1;
 }

@@ -17,7 +17,7 @@ const migrated = { id: legacy.id, kind: "temporary", rule: legacy.text, until: l
   raw: { words: "(recorded before raw words were kept)", at, session: null }, setAt: at, setBy: "operator", legacy: true };
 
 void test("ruling cards match the shared v2 and v1 digests", () => {
-  assert.equal(vectors.length, 3);
+  assert.equal(vectors.length, 5);
   for (const { card, v2, v1, rejectedV1 } of vectors) {
     assert.equal(cardDigest(card), v2);
     assert.equal(cardMatches(card, v2), true);
@@ -43,6 +43,15 @@ void test("ruling validation accepts each entry kind and refuses invalid stored 
   assert.equal(v2EntryProblem({ ...migrated, earlierScopes: [] }), "has an invalid earlier scope list");
   assert.equal(legacyEntryProblem(legacy), undefined);
   assert.equal(legacyEntryProblem({ ...legacy, text: "" }), "has no text");
+});
+
+void test("a ruling answer needs typed words or a clicked option, and neither may be blank", () => {
+  const [both, optionOnly] = [entries[3]!, entries[4]!];
+  for (const valid of [both, optionOnly]) assert.equal(v2EntryProblem(valid), undefined);
+  for (const raw of [
+    { at, session: "session-2" }, { ...optionOnly.raw, words: "" }, { ...both.raw, option: " " }, { ...both.raw, option: "two\nlines" },
+  ]) assert.equal(v2EntryProblem({ ...both, raw }), "has invalid raw words");
+  assert.equal(v2EntryProblem({ ...optionOnly, raw: { ...optionOnly.raw, option: "Drop it" } }), "has a card that does not match its fields");
 });
 
 void test("ruling wire messages round trip actions, paging, provenance and refusals", () => {
