@@ -253,6 +253,7 @@ describe("write tools and the host's forwarder", () => {
 	});
 
 	it("a sha256 read through a member is accepted by the host's update", async () => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);
 		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
 		const root = realpathSync(aidbRoot);
