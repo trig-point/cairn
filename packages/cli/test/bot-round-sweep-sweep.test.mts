@@ -78,7 +78,7 @@ void test('unread check results are counted and warned about, and a commenting b
   const exitCode = await runBotRoundSweepCommand(['--since', '2026-10-01', '--repo', 'owner/repo', '--operator', operator, '--dry-run'],
     {environment: {}, print: line => {printed.push(line);}, warn: line => {warnings.push(line);}, source, store});
   assert.equal(exitCode, 0);
-  assert.deepEqual(warnings, ['Check results could not be read for 1 pull requests; a bot that left only a check result is missing there.']);
+  assert.deepEqual(warnings, ['Check results unread (PRs: 1); some bot rounds may be missing.']);
   const complete = JSON.parse(printed.at(-1) ?? '{}') as {checksUnread: number; candidates: number};
   assert.equal(complete.checksUnread, 1);
   assert.equal(complete.candidates, 1);

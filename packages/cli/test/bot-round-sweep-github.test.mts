@@ -171,6 +171,9 @@ void test('detail() reads past refused check runs and no other 403', async () =>
   assert.deepEqual(read.checkRuns, []);
   assert.equal(read.reviews.length, 1);
   await assert.rejects(detailClient('Must have admin rights').detail(entry), /status 403/);
+  const page = new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')),
+    request: async endpoint => endpoint.includes('/check-runs') ? 'HTTP/2.0 403 Forbidden\nx-ratelimit-remaining: 4000\n\n<html>Forbidden</html>' : response(restAnswer(endpoint))});
+  await assert.rejects(page.detail(entry), /status 403/);
 });
 void test('each owner is asked in its own query and every request names its repository', async () => {
   const repos: (string | undefined)[] = [];
@@ -181,8 +184,19 @@ void test('each owner is asked in its own query and every request names its repo
     const headRefOid = query.includes('owner:"other"') ? 'moved' : 'head';
     return {stdout: response({data: Object.fromEntries([...query.matchAll(/(p\d+):repository/g)].map(match => [String(match[1]), {pullRequest: {...graphqlPull(), headRefOid}}] as const))})};
   }});
-  const read = await client.batch([entry, {repo: 'other/repo', number: 7}, {repo: 'owner/second', number: 7}]);
-  assert.deepEqual(read.map(result => result === null ? null : (result as {repo: string}).repo), ['owner/repo', null, 'owner/second']);
+  const read = await client.batch([entry, {repo: 'other/repo', number: 7}, {repo: 'Owner/second', number: 7}]);
+  assert.deepEqual(read.map(result => result === null ? null : (result as {repo: string}).repo), ['owner/repo', null, 'Owner/second']);
   await client.detail({repo: 'other/repo', number: 7});
   assert.deepEqual(repos, ['owner/repo', 'other/repo', ...Array<string>(7).fill('other/repo')]);
+});
+void test("one owner's failed query fails its pull requests alone, and a STOP ends the whole read", async () => {
+  const client = (failure: string) => new GithubClient({stateDir: mkdtempSync(join(tmpdir(), 'sweep-github-')), runGh: async (_args, _options, repo) => {
+    if (repo?.startsWith('other/')) throw new Error(failure);
+    return {stdout: response({data: {p0: {pullRequest: graphqlPull()}}})};
+  }});
+  const entries = [{repo: 'other/repo', number: 7}, entry];
+  const [refused, read] = await client('token refused').batch(entries);
+  assert.ok(refused instanceof Error && read && !(read instanceof Error));
+  assert.equal(refused.message, 'token refused');
+  await assert.rejects(client('STOP: GitHub remaining 2000').batch(entries), /^Error: STOP: GitHub remaining/);
 });

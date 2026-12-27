@@ -1,12 +1,9 @@
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import {appendFileSync, writeFileSync, existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {GITHUB_API_ORIGIN} from '@cairn/contract/config';
 import type {PullRequestEvidence, Comparison, ReviewComment} from './recorder.ts';
 
-const execute = promisify(execFile);
 type Json = Record<string, unknown>;
 type Request = (endpoint: string, query?: string) => Promise<string>;
 export interface Entry {repo: string; number: number; mergedAt?: string}
@@ -127,14 +124,13 @@ class GithubStatusError extends Error {
   constructor(status: number, body: string) {super(`Unexpected GitHub status ${status}`); this.status = status; this.body = body;}
 }
 export class GithubClient {
-  private readonly transport: Request | undefined;
+  private readonly source: {request: Request} | {runGh: GhRunner};
   private readonly ledger: string;
-  private readonly runGh: GhRunner;
   private stopped = false;
   private readonly comparisons = new Map<string, Promise<Comparison>>();
-  constructor(options: {request?: Request; stateDir?: string; runGh?: GhRunner} = {}) {
-    this.transport = options.request;
-    this.runGh = options.runGh ?? ((args, settings) => execute('gh', args, {...settings, windowsHide: true}));
+  // No default reader: it would be this machine's full login.
+  constructor(options: {stateDir?: string} & ({request: Request} | {request?: never; runGh: GhRunner})) {
+    this.source = options.request ? {request: options.request} : {runGh: options.runGh};
     const state = options.stateDir ?? join(homedir(), '.local/state/cairn/bot-round-sweep');
     this.ledger = join(state, 'github-requests.jsonl');
   }
@@ -157,7 +153,7 @@ export class GithubClient {
     try {
       this.reserveRequest(endpoint);
       const args = ['api', '--include', endpoint, ...(query ? ['-f', `query=${query}`] : [])];
-      const stdout = this.transport ? await this.transport(endpoint, query) : (await this.runGh(args, {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'}, repo)).stdout;
+      const stdout = 'request' in this.source ? await this.source.request(endpoint, query) : (await this.source.runGh(args, {maxBuffer: 64 * 1024 * 1024, timeout: 60000, killSignal: 'SIGKILL'}, repo)).stdout;
       return this.parseResponse(stdout);
     } catch (error) {
       const failure = this.responseFailure(error, query !== undefined);
@@ -264,17 +260,22 @@ export class GithubClient {
   private async checkRuns(repo: string, sha: string): Promise<Pick<Lists, 'checks' | 'checksRefused'>> {
     try {return {checks: await this.pages(`repos/${repo}/commits/${sha}/check-runs`, 'check_runs', repo)};}
     catch (error) {
-      if (error instanceof GithubStatusError && error.status === 403 && object(JSON.parse(error.body)).message === CHECKS_REFUSAL) return {checks: [], checksRefused: true};
+      if (error instanceof GithubStatusError && error.status === 403 && error.body.includes(JSON.stringify(CHECKS_REFUSAL))) return {checks: [], checksRefused: true};
       throw error;
     }
   }
   /** One GraphQL request for up to BATCH_SIZE pull requests. Null means read that one with detail(). */
   async batch(entries: Entry[]): Promise<(PullRequestEvidence | Error | null)[]> {
     // One query per owner: a token reads one owner's repositories.
-    const owners = Map.groupBy(entries.keys(), index => String(entries[index]?.repo.split('/')[0]));
+    const owners = Map.groupBy(entries.keys(), index => String(entries[index]?.repo.split('/')[0]).toLowerCase());
     const results: (PullRequestEvidence | Error | null)[] = [];
     for (const indexes of owners.values()) {
-      const read = await this.ownerBatch(indexes.map(index => entries[index] as Entry));
+      // One owner's failure is not another's. A STOP ends the run.
+      const read = await this.ownerBatch(indexes.map(index => entries[index] as Entry)).catch((error: unknown) => {
+        const failure = error instanceof Error ? error : new Error(String(error), {cause: error});
+        if (failure.message.startsWith('STOP:')) throw failure;
+        return indexes.map(() => failure);
+      });
       for (const [position, index] of indexes.entries()) results[index] = read[position] ?? null;
     }
     return results;

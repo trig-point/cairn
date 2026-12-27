@@ -20,12 +20,6 @@ void test("an owner with a Cairn token is read by Cairn's gh, asked once for eac
   assert.deepEqual(asked, ['owner', 'bare']);
   assert.deepEqual(runs, [[laneGitHubCli('/state'), 'Owner/one'], [laneGitHubCli('/state'), 'owner/two'], ['gh', undefined]]);
 });
-void test("an install without a connector reads with this machine's gh", async () => {
-  const {run, runs, asked} = access({connector: async () => undefined});
-  await run([], settings, 'owner/one');
-  assert.deepEqual(asked, []);
-  assert.deepEqual(runs, [['gh', undefined]]);
-});
 void test("a token that cannot be checked or read never becomes a read with this machine's login", async () => {
   const unavailable = access({tokenKind: async () => 'unavailable'});
   await assert.rejects(unavailable.run([], settings, 'owner/one'), /cannot read its GitHub token for owner/);

@@ -25,7 +25,7 @@ async function sweepResult(args: readonly string[], context: SweepContext): Prom
   try {
     const result = await installWait({ progress: context.progress, elapsed: true }, "Sweeping bot review rounds", installProgressClock,
       endLine => runSweep(options, context.source ?? new GithubClient({ runGh: sweepGh(context.environment) }), store, value => { endLine(); context.print(JSON.stringify(value)); }, unreached));
-    if (result.checksUnread) context.warn(`Check results could not be read for ${result.checksUnread} pull requests; a bot that left only a check result is missing there.`);
+    if (result.checksUnread) context.warn(`Check results unread (PRs: ${result.checksUnread}); some bot rounds may be missing.`);
     if (!result.unreachable.length) return 0;
     context.warn(`Unreachable repos: ${result.unreachable.map(entry => entry.repo).join(", ")}`);
     return 1;

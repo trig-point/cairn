@@ -1,32 +1,27 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {laneGitHubCli, readGitHubTokenKind} from '@cairn/connector';
-import {loadConfig} from '@cairn/contract/config';
+import {configuredHistory} from '../review-panel/ship-review.ts';
 import type {GhRunner} from './github.ts';
 
 const execute = promisify(execFile);
 type Connector = Readonly<{stateRoot: string; credentialPath: string}>;
 export interface GhAccess {
-  connector: () => Promise<Connector | undefined>;
+  connector: () => Promise<Connector>;
   tokenKind: typeof readGitHubTokenKind;
   run: (executable: string, args: string[], options: Parameters<GhRunner>[1] & {env: NodeJS.ProcessEnv}) => Promise<{stdout: string}>;
-}
-async function installedConnector(environment: NodeJS.ProcessEnv): Promise<Connector | undefined> {
-  const {connector} = await loadConfig({environment});
-  return connector && {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
 }
 /**
  * Cairn's gh where Cairn holds a token for the owner, this machine's own gh where it holds none.
  * A read that cannot tell throws: it must never become a read with the machine's login.
  */
 export function sweepGh(environment: NodeJS.ProcessEnv, access: GhAccess = {
-  connector: () => installedConnector(environment), tokenKind: readGitHubTokenKind,
+  connector: configuredHistory, tokenKind: readGitHubTokenKind,
   run: (executable, args, options) => execute(executable, args, {...options, windowsHide: true}),
 }): GhRunner {
   const choices = new Map<string, Promise<Connector | undefined>>();
   async function holder(owner: string): Promise<Connector | undefined> {
     const connector = await access.connector();
-    if (!connector) return undefined;
     let kind: Awaited<ReturnType<typeof readGitHubTokenKind>>;
     try {kind = await access.tokenKind(connector.stateRoot, connector.credentialPath, owner);}
     catch (error) {throw new Error(`Cannot ask the Cairn connector for the GitHub token of ${owner}: ${String(error)}`, {cause: error});}
