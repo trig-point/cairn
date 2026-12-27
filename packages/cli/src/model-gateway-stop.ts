@@ -21,10 +21,10 @@ type AnswerProbe = (kind: ModelBalancerId, port: number, timeoutMilliseconds: nu
 export type GatewayStopContext = Pick<GatewayUpdateContext, "environment" | "print" | "adapter" | "stdinIsTerminal" | "loginPrompt" | "clock" | "progress">
   & Readonly<{ probe?: AnswerProbe }>;
 
-type ServerState = Readonly<{ id: string; name: string; restart: string; status: string; exitCode: number; outOfMemory: boolean; volumes: readonly string[] }>;
-type Server = Readonly<{ kind: ModelBalancerId; port: number; state: ServerState }>;
+export type ServerState = Readonly<{ id: string; name: string; restart: string; status: string; exitCode: number; outOfMemory: boolean; volumes: readonly string[] }>;
+export type Server = Readonly<{ kind: ModelBalancerId; port: number; state: ServerState }>;
 type StoppedServer = Readonly<{ server: Server; state: ServerState | undefined }>;
-type StopRun = Readonly<{
+export type StopRun = Readonly<{
   context: GatewayStopContext;
   gateway: ModelGatewayInstallRecord;
   /** Each call has a limit, and one that Ctrl+C ended is made again. */
@@ -61,8 +61,7 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
     return await withGatewayRecord(context, stopping ? STOP : START, async ({ record, clock, progress }) => {
       if (record.modelGateway === undefined) throw new MoveProblem("No gateway is installed here.");
       if (openGatewayMove(record.modelGateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
-      const adapter = survivingSignals({ context: { adapter: limited(context.adapter, clock) }, signals });
-      const run: StopRun = { context, gateway: record.modelGateway, adapter, clock, progress, elapsed: true, signals, failed };
+      const run = stopRun(context, { gateway: record.modelGateway, clock, progress }, signals, failed);
       return stopping ? await stop(run, agreed) : await start(run);
     });
   } catch (error) {
@@ -72,8 +71,15 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
   }
 }
 
-const names = (servers: readonly Server[]) => servers.map((server) => server.state.name).join(", ");
-const isUp = (state: ServerState) => ["running", "paused", "restarting", "removing"].includes(state.status);
+/** The caller holds the run lock, and counts Ctrl+C in `signals`. */
+export function stopRun(context: GatewayStopContext, { gateway, clock, progress }: Pick<StopRun, "gateway" | "clock" | "progress">,
+  signals: StopRun["signals"], failed: StopRun["failed"] = { line: NOTHING_STOPPED }): StopRun {
+  const adapter = survivingSignals({ context: { adapter: limited(context.adapter, clock) }, signals });
+  return { context, gateway, adapter, clock, progress, elapsed: true, signals, failed };
+}
+
+export const names = (servers: readonly Server[]) => servers.map((server) => server.state.name).join(", ");
+export const isUp = (state: ServerState) => ["running", "paused", "restarting", "removing"].includes(state.status);
 const endedBadly = (state: ServerState) => state.outOfMemory || state.exitCode !== 0;
 
 async function stop(run: StopRun, agreed: boolean): Promise<number> {
@@ -118,7 +124,7 @@ async function consent({ print, stdinIsTerminal, loginPrompt }: GatewayStopConte
 type Stopped = Readonly<{ ended: readonly StoppedServer[]; closing: readonly Server[] }>;
 
 /** One stop for all of them. Never a second in one run: another SIGTERM can end TeamClaude at once, with code 0. codex-lb goes on closing. */
-async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
+export async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
   const limit = Math.max(...up.map((server) => MODEL_GATEWAY_STOP_SECONDS[server.kind])) * 1000;
   return installWait(run, `closing ${names(up)}`, run.clock, async () => {
     const deadline = run.clock.now() + limit;
@@ -154,7 +160,7 @@ async function finish(run: StopRun, ran: readonly Server[], servers: readonly Se
   return 1;
 }
 
-function problemOf({ server: { state: { name } }, state }: StoppedServer): readonly string[] {
+export function problemOf({ server: { state: { name } }, state }: StoppedServer): readonly string[] {
   if (state === undefined) return [`${name} could not be checked.`];
   if (state.outOfMemory) return [`${name} ran out of memory.`];
   return state.exitCode !== 0 || state.status !== "exited" ? [`${name} did not close cleanly (exit code ${state.exitCode}).`] : [];
@@ -163,19 +169,9 @@ function problemOf({ server: { state: { name } }, state }: StoppedServer): reado
 /** Every server closed cleanly: saves WSL's files and gives the go-ahead. Otherwise the problems; an interruption is said by the caller. */
 async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promise<readonly string[] | undefined> {
   const { print } = run.context;
-  const synced = await installWait(run, "saving files", run.clock, async () => run.adapter.syncWsl?.())
-    .catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: String(error) }));
-  if (synced !== undefined && synced.exitCode !== 0 && run.signals.count === 0) return ["WSL could not save its files."];
-  // Saving can take a minute, and something else can start a server meanwhile.
-  const states = await installWait(run, "reading the gateways", run.clock, () => Promise.all(servers.map((server) => readState(run.adapter, server.state.id, true))));
-  if (run.signals.count > 0) return [];
-  const problems = servers.flatMap(({ state: { name } }, index) => {
-    const state = states[index];
-    if (typeof state !== "object") return [`${name} could not be checked.`];
-    return isUp(state) ? [`${name} was started during the stop.`] : [];
-  });
-  if (problems.length > 0) return problems;
-  if (synced === undefined) {
+  const { problems, inWsl } = await saveStoppedFiles(run, servers);
+  if (problems !== undefined) return problems;
+  if (!inWsl) {
     print("Gateways stopped.");
     print(`Start them with: ${START}`);
     return undefined;
@@ -184,6 +180,23 @@ async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promi
   const staysDown = servers.filter((server) => server.state.restart !== "always");
   if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
   return undefined;
+}
+
+/** Flushes WSL where Docker runs in it, then reads the stopped servers again. No `problems` means both passed. */
+export async function saveStoppedFiles(run: StopRun, servers: readonly Pick<Server, "state">[]): Promise<Readonly<{ problems?: readonly string[]; inWsl: boolean }>> {
+  const synced = await installWait(run, "saving files", run.clock, async () => run.adapter.syncWsl?.())
+    .catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: String(error) }));
+  const inWsl = synced !== undefined;
+  if (synced !== undefined && synced.exitCode !== 0 && run.signals.count === 0) return { inWsl, problems: ["WSL could not save its files."] };
+  // Saving can take a minute, and something else can start a server meanwhile.
+  const states = await installWait(run, "reading the gateways", run.clock, () => Promise.all(servers.map((server) => readState(run.adapter, server.state.id, true))));
+  if (run.signals.count > 0) return { inWsl, problems: [] };
+  const problems = servers.flatMap(({ state: { name } }, index) => {
+    const state = states[index];
+    if (typeof state !== "object") return [`${name} could not be checked.`];
+    return isUp(state) ? [`${name} was started during the stop.`] : [];
+  });
+  return problems.length > 0 ? { inWsl, problems } : { inWsl };
 }
 
 /** The servers whose data the end or the new start gives a reason to doubt. */
@@ -213,7 +226,7 @@ async function start(run: StopRun): Promise<number> {
 }
 
 /** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
-async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<readonly Server[]> {
+export async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<readonly Server[]> {
   const answers = (server: Server, limit: number) => (run.context.probe ?? answersOnPort)(server.kind, server.port, limit);
   const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map((server) => answers(server, PORT_CHECK_MILLISECONDS))));
   const silent = up.filter((_server, index) => !answering[index]);
@@ -234,7 +247,7 @@ async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<read
 }
 
 /** The servers that are not up, or do not answer on their port in time. A port alone proves nothing: another program can hold it. */
-async function startAndWait(run: StopRun, down: readonly Server[], expected: readonly Server[]): Promise<readonly Server[]> {
+export async function startAndWait(run: StopRun, down: readonly Server[], expected: readonly Server[]): Promise<readonly Server[]> {
   return installWait(run, `starting ${names(expected)}`, run.clock, async () => {
     const isRunning = async (server: Server) => {
       const state = await readState(run.adapter, server.state.id, true);
@@ -266,7 +279,7 @@ const answersOnPort: AnswerProbe = async (kind, port, timeoutMilliseconds) => (a
 
 type Servers = Readonly<{ servers: readonly Server[]; helpers: readonly ServerState[]; gone: readonly string[] }>;
 
-const readServers = (run: StopRun): Promise<Servers> => installWait(run, "reading the gateways", run.clock, () => findServers(run));
+export const readServers = (run: StopRun): Promise<Servers> => installWait(run, "reading the gateways", run.clock, () => findServers(run));
 
 /** Every recorded server that is still there, whether or not Cairn made it or still selects its kind. */
 async function findServers({ adapter, gateway }: StopRun): Promise<Servers> {
@@ -304,10 +317,10 @@ async function refuseForeignContainers(run: StopRun, found: Servers): Promise<vo
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Stop it first.`);
 }
 
-async function findForeign({ adapter, gateway }: StopRun, known: readonly ServerState[]): Promise<Readonly<{ name: string; volume: string }> | undefined> {
+export async function findForeign({ adapter, gateway }: StopRun, known: readonly ServerState[], stoppedToo = false): Promise<Readonly<{ name: string; volume: string }> | undefined> {
   const volumes = new Set(gateway.resources.map((entry) => entry.kind === "volume" ? entry.name : entry.volume));
   for (const volume of volumes) {
-    const listed = await docker(adapter, ["container", "ls", "--filter", `volume=${volume}`, "--format", "{{.Names}}"], "Docker could not be read.");
+    const listed = await docker(adapter, ["container", "ls", ...stoppedToo ? ["--all"] : [], "--filter", `volume=${volume}`, "--format", "{{.Names}}"], "Docker could not be read.");
     const name = listed.stdout.split(/\s+/u).find((candidate) => candidate !== "" && !known.some((state) => state.name === candidate));
     if (name !== undefined) return { name, volume };
   }
@@ -317,7 +330,7 @@ async function findForeign({ adapter, gateway }: StopRun, known: readonly Server
 const STATE_FORMAT = "{{.Id}}|{{.Name}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{range .Mounts}}{{.Name}} {{end}}";
 
 /** `gone` only when Docker itself lists no such container; undefined when it could not be read. */
-async function readState(adapter: ModelGatewayDockerAdapter, reference: string, byId: boolean): Promise<ServerState | "gone" | undefined> {
+export async function readState(adapter: ModelGatewayDockerAdapter, reference: string, byId: boolean): Promise<ServerState | "gone" | undefined> {
   const inspected = await docker(adapter, ["container", "inspect", "--format", STATE_FORMAT, reference], undefined);
   if (inspected.exitCode !== 0) {
     const listed = await docker(adapter, ["container", "ls", "--all", "--filter", byId ? `id=${reference}` : `name=^/${reference}$`, "--format", "{{.Names}}"], undefined);

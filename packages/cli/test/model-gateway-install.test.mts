@@ -15,7 +15,8 @@ import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
-import { runModelGatewayStopCommand, type GatewayStopContext } from "../src/model-gateway-stop.ts";
+import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
+import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src/install-shared-types.ts";
@@ -144,6 +145,7 @@ type FakeContainer = {
   /** How the last run ended, as `container inspect` reports it. */
   exitCode?: number;
   outOfMemory?: boolean;
+  startedAt?: string;
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
   extraMounts?: readonly Readonly<{ Type: string; Name?: string; Destination: string; RW: boolean }>[];
@@ -417,6 +419,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
     if (format.includes(".State.ExitCode")) return this.inspectState(container);
+    if (format.includes(".State.StartedAt")) return { exitCode: 0, stdout: `0|${container.startedAt ?? "first"}\n` };
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
     if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
@@ -6054,4 +6057,117 @@ void test("the Windows clipboard holds a copied key and is told to keep it out o
   assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), "not-copied");
   const held = await withPowerShellScript("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsText()", args => runToolProcess("powershell.exe", ["-STA", ...args]));
   assert.equal(held.stdout.trim(), "False");
+});
+
+/** The calls a move makes, with the saved list the caller would keep. */
+async function moveGateway(t: TestContext) {
+  const gateway = await stoppable(t);
+  const run = () => stopRun(gateway.context, { gateway: gateway.gateway, clock: gateway.clock, progress: gateway.context.progress! }, { count: 0 });
+  return { ...gateway, run };
+}
+const containerStates = ({ adapter }: Stoppable) => [...adapter.containers.values()]
+  .map(({ name, restart, running }) => `${name} ${restart} ${running ? "up" : "down"}`).sort();
+const BEFORE_MOVE = ["cliproxyapi always up", "codex-lb always up", "teamclaude always up"];
+const HELD = ["cliproxyapi-moving no down", "codex-lb-moving no down", "teamclaude-moving no down"];
+const isChange = (args: readonly string[]) => ["update", "rename", "stop", "start", "rm"].includes(args[1]!);
+
+void test("a move stop blocks and stops every gateway, releases twice, stops again and removes the containers", async (t) => {
+  const gateway = await moveGateway(t);
+  const { adapter, run } = gateway;
+  let saved: readonly HeldGateway[] = [];
+  let changesAtSave = -1;
+  const save = (held: readonly HeldGateway[]) => { saved = held; changesAtSave = adapter.calls.filter((call) => isChange(call.argumentsList)).length; return Promise.resolve(); };
+  assert.deepEqual((await stopGatewaysForMove(run(), save)).problems, []);
+  assert.equal(changesAtSave, 0);
+  assert.deepEqual(containerStates(gateway), HELD);
+  assert.deepEqual(gatewayStops(gateway).map((stop) => stop.length), [3]);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.deepEqual(await releaseGateways(run(), saved), []);
+    assert.deepEqual(containerStates(gateway), BEFORE_MOVE);
+  }
+  const again = await stopGatewaysForMove(run(), save);
+  assert.deepEqual([again.problems, containerStates(gateway)], [[], HELD]);
+  adapter.volumes.add("codex-lb-data");
+  assert.deepEqual(await removeHeldGateways(run(), again.held), { left: [] });
+  assert.deepEqual(await removeHeldGateways(run(), again.held), { left: [] });
+  assert.deepEqual([adapter.containers.size, [...adapter.volumes]], [0, ["codex-lb-data"]]);
+  assert.equal(adapter.calls.some(({ argumentsList }) => argumentsList[1] === "rm" && argumentsList.length !== 3), false);
+});
+
+void test("an unclean move stop names the gateway and starts nothing", async (t) => {
+  const gateway = await moveGateway(t);
+  gateway.adapter.endings.set("codex-lb-moving", { exitCode: 137 });
+  const { problems } = await stopGatewaysForMove(gateway.run(), () => Promise.resolve());
+  assert.deepEqual(problems, ["codex-lb-moving did not close cleanly (exit code 137)."]);
+  assert.deepEqual(containerStates(gateway), HELD);
+  assert.equal(gateway.adapter.calls.some(({ argumentsList }) => argumentsList[1] === "start"), false);
+});
+
+void test("release puts everything back after a break behind any single change of a move stop", async (t) => {
+  // Three policies, three names and one stop.
+  for (let last = 1; last <= 7; last += 1) {
+    const gateway = await moveGateway(t);
+    const run = gateway.adapter.run.bind(gateway.adapter);
+    let changes = 0;
+    let broken = false;
+    gateway.adapter.run = async (argumentsList, mode) => {
+      if (broken) throw new Error("break");
+      const result = await run(argumentsList, mode);
+      if (isChange(argumentsList) && ++changes === last) { broken = true; throw new Error("break"); }
+      return result;
+    };
+    let saved: readonly HeldGateway[] = [];
+    await stopGatewaysForMove(gateway.run(), (held) => { saved = held; return Promise.resolve(); }).then(
+      () => assert.fail(`break ${last} did not stop the move`), () => undefined);
+    assert.equal(changes, last);
+    gateway.adapter.run = run;
+    assert.deepEqual(await releaseGateways(gateway.run(), saved), [], `break ${last}`);
+    assert.deepEqual(containerStates(gateway), BEFORE_MOVE, `break ${last}`);
+  }
+});
+
+const moveRefusals: readonly Readonly<{ label: string; arrange: (gateway: Stoppable) => void; save?: () => Promise<void>; says: RegExp }>[] = [
+  { label: "the list cannot be saved", arrange: () => undefined, save: () => Promise.reject(new Error("disk full")), says: /disk full/u },
+  { label: "a stopped container of someone else holds a volume", arrange: ({ adapter, codex }) => {
+    adapter.containers.set("mine", { ...codex, name: "mine", containerId: "e".repeat(64), running: false });
+  }, says: /^mine uses the gateway volume codex-lb-data\. Remove it first\.$/u },
+  { label: "a name it needs is taken", arrange: ({ adapter, codex }) => {
+    adapter.containers.set("codex-lb-moving", { ...codex, name: "codex-lb-moving", containerId: "e".repeat(64), volume: "elsewhere", running: false });
+  }, says: /^A container named codex-lb-moving is already there\. Remove it first\.$/u },
+  { label: "a recorded server is gone", arrange: ({ adapter }) => { adapter.containers.delete("codex-lb"); }, says: /^codex-lb is gone\. Nothing was stopped\.$/u },
+];
+
+for (const { label, arrange, save = () => Promise.resolve(), says } of moveRefusals) {
+  void test(`a move stop changes nothing when ${label}`, async (t) => {
+    const gateway = await moveGateway(t);
+    arrange(gateway);
+    await assert.rejects(stopGatewaysForMove(gateway.run(), save), { message: says });
+    assert.equal(gateway.adapter.calls.some((call) => isChange(call.argumentsList)), false);
+  });
+}
+
+void test("a gateway that was down before a move stop is not judged and stays down on release", async (t) => {
+  const gateway = await moveGateway(t);
+  Object.assign(gateway.codex, { running: false, exitCode: 1 });
+  const { held, problems } = await stopGatewaysForMove(gateway.run(), () => Promise.resolve());
+  assert.deepEqual(problems, []);
+  assert.deepEqual(held.find((entry) => entry.name === "codex-lb")?.wasDown, { exitCode: 1 });
+  assert.deepEqual(await releaseGateways(gateway.run(), held), []);
+  assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always down", "teamclaude always up"]);
+});
+
+void test("removal refuses a gateway that ran since the move stop and leaves an owner's one unless named", async (t) => {
+  const gateway = await moveGateway(t);
+  const { adapter, codex, gemini, run } = gateway;
+  const owned = gateway.gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, containerId: "f".repeat(64), created: false } : entry);
+  Object.assign(gateway.gateway, { resources: owned });
+  const { held } = await stopGatewaysForMove(run(), () => Promise.resolve());
+  gemini.startedAt = "later";
+  await assert.rejects(removeHeldGateways(run(), held), { message: "cliproxyapi-moving has run since the stop. Nothing was removed." });
+  assert.equal(adapter.containers.size, 3);
+  delete gemini.startedAt;
+  assert.deepEqual(await removeHeldGateways(run(), held), { left: ["codex-lb-moving"] });
+  assert.deepEqual([...adapter.containers.values()], [codex]);
+  assert.deepEqual(await removeHeldGateways(run(), held, ["codex-lb"]), { left: [] });
+  assert.equal(adapter.containers.size, 0);
 });
