@@ -3711,7 +3711,7 @@ export class ActionExecutor {
     // Answered, not thrown: the host drops its claim only on a definite answer.
     const open = await this.openSwitches();
     if (open === undefined) throw new ActionRefusalError("busy", SWITCH_WORDS.unreadable, SWITCH_WORDS.unreadable);
-    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
+    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "open-switch" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }

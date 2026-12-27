@@ -79,12 +79,12 @@ void test("a move the source refuses for an open switch leaves no claim behind",
     legId: "leg", daemonGeneration: 1 });
   authority.bindDispatcher({ dispatch: (_node: string, _action: string, payload: { operationId: string }) => Promise.resolve({
     outcome: "ok", requestId: "request",
-    result: { operationId: payload.operationId, inventory: { kind: "unknown", reason: "switch-open" } },
+    result: { operationId: payload.operationId, inventory: { kind: "unknown", reason: "open-switch" } },
   }) } as never);
   const store = new BulkMoveStore(database);
   const moves = new BulkMoves(store, authority, () => null, 1000);
   const request = { principal: "operator", requestId: "move", sourceNodeId: nodeId, destinations: [], assignments: {} };
-  assert.deepEqual(await moves.begin(request), { kind: "switch-open" });
+  assert.deepEqual(await moves.begin(request), { kind: "open-switch" });
   assert.equal(store.active(nodeId), undefined);
   assert.equal(store.begin(request, () => true).kind, "accepted");
 });

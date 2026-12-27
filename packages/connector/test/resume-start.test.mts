@@ -2115,7 +2115,7 @@ void test("an open switch answers a move as refused and holds nothing, and an un
   await saveOpenSwitch(harness);
   harness.receive({ operationId: "move-1" }, "move-1", "bulk-move.hold");
   await harness.replied(1);
-  assert.deepEqual(harness.reply(0).result, { operationId: "move-1", inventory: { kind: "unknown", reason: "switch-open" } });
+  assert.deepEqual(harness.reply(0).result, { operationId: "move-1", inventory: { kind: "unknown", reason: "open-switch" } });
   assert.equal(harness.attempts?.sourceHold(), null);
   await writeFile(harness.path, "not json");
   harness.receive({ operationId: "move-1" }, "move-2", "bulk-move.hold");

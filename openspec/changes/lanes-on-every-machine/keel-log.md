@@ -83,3 +83,5 @@
 - 2026-12-26 | 12.21 | dependency | operator | He named the leftover workspaces himself on Dec 25, so the wait for 20 new panes is over. It uses the saved switch of 12.90.
 - 2026-12-26 | 12.94 | added | operator | the director ordered it on Dec 26
 - 2026-12-26 | 12.87 | dependency | bug | it needs the start in PowerShell
+- 2026-12-27 | 12.96 | added | split | The host's part of the saved permission switch is its own pull request, ahead of 12.87.
+- 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.96.

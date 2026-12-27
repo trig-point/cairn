@@ -43,7 +43,7 @@ export type SavedSwitchDependencies = Readonly<{
   onDiagnostic: (message: string, error?: unknown) => void;
 }>;
 
-export type SavedSwitchStop =
+type SavedSwitchStop =
   | "gone" | "connection-lost" | "operator-required" | "not-saved" | "unsent-text" | "screen-unread"
   | "write-failed" | "wrap-up-timeout" | "paid-key" | "end-refused" | "end-unconfirmed";
 
@@ -51,7 +51,7 @@ export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
   | Readonly<{ kind: "stopped"; reason: SavedSwitchStop; detail?: string }>;
 
-export function wrapUpPrompt(switchId: string): string {
+function wrapUpPrompt(switchId: string): string {
   return `Cairn is about to restart you with different permissions (switch ${switchId}). `
     + "Wait for a command that is running now, then wrap up your current step and stop. Background commands will be stopped.";
 }

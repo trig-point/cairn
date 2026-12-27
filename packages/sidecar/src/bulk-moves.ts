@@ -19,7 +19,7 @@ type InitialRequest = Readonly<{
 
 type Move = Readonly<{ operationId: string; sourceNodeId: string }>;
 type BeginResult = (Move & { kind: "accepted" | "source-busy" })
-  | Readonly<{ kind: "request-conflict" | "source-unavailable" | "restart-unsettled" | "switch-open" }>;
+  | Readonly<{ kind: "request-conflict" | "source-unavailable" | "restart-unsettled" | "open-switch" }>;
 
 type CheckResult = BulkMoveHoldResult["inventory"]
   | Readonly<{ kind: "unknown"; reason: "source-unavailable" | "stale-check" }>;
@@ -203,7 +203,7 @@ export class BulkMoves {
     const result = this.store.begin(request, () => this.connectorHold(request.sourceNodeId) === null);
     if (result.kind === "accepted" && !this.store.hasHoldReceipt(result.operationId, result.sourceNodeId)) {
       const inventory = await this.checkInventory(result.operationId, true);
-      if (inventory.reason === "switch-open") return { kind: "switch-open" };
+      if (inventory.reason === "open-switch") return { kind: "open-switch" };
     }
     return result;
   }
@@ -230,7 +230,7 @@ export class BulkMoves {
       return { kind: "unknown", reason: "stale-check" };
     }
     const inventory = settlement.result.inventory;
-    if (inventory.reason === "switch-open") {
+    if (inventory.reason === "open-switch") {
       // A later check of a move already held keeps its claim: the source still holds that one.
       if (initial) this.store.withdraw(operationId);
       return inventory;
