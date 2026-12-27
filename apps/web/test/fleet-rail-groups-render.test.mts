@@ -181,7 +181,7 @@ void test("a card's dot is wholly inside its card, off the arrow's button, and e
         const cards = await page.locator(".fleet-rail__group-header:has(.fleet-rail__card-dot:not(.fleet-rail__card-dot--spare) .fleet-rail__state-dot)").evaluateAll((headers) => headers.map((header) => {
           const box = (selector: string) => header.querySelector(selector)?.getBoundingClientRect();
           return { id: header.querySelector("[data-agent-id]")!.getAttribute("data-agent-id"), left: header.getBoundingClientRect().left,
-            arrow: box(".fleet-rail__group-toggle")!.right, dot: box(".fleet-rail__state-dot")!.left, dotEnd: box(".fleet-rail__state-dot")!.right,
+            arrow: box(".fleet-rail__group-toggle")!.right, row: box(".fleet-rail__group-row")!.left, dot: box(".fleet-rail__state-dot")!.left, dotEnd: box(".fleet-rail__state-dot")!.right,
             mark: box(".role-symbol")!.left, markEnd: box(".role-symbol")!.right, name: box(".fleet-rail__row-name")!.left };
         }));
         assert.deepEqual(cards.map((card) => card.id), ["boss", "deep", "unread"], where);
@@ -189,6 +189,8 @@ void test("a card's dot is wholly inside its card, off the arrow's button, and e
           assert.ok(card.left <= card.dot && card.arrow <= card.dot + 0.1, `${where}, ${card.id}: dot at ${card.dot}, card at ${card.left}, arrow's button ends at ${card.arrow}`);
           assert.ok(card.dotEnd <= card.mark + 0.1 && card.markEnd <= card.name + 0.1, `${where}, ${card.id}: dot, symbol, name`);
         }
+        // The selected card draws its 2 px bar at the row button's left edge.
+        for (const card of cards) assert.ok(card.dot - card.row >= 1.95, `${where}, ${card.id}: dot at ${card.dot}, row button at ${card.row}`);
         const names = await Promise.all(["boss", "unread", "term_e"].map(async (agentId) =>
           Math.round((await page.locator(`[data-agent-id="${agentId}"] .fleet-rail__row-name:not(.fleet-rail__hidden-text)`).boundingBox())!.x)));
         assert.equal(new Set(names).size, 1, `${where}: names begin at ${names.join(", ")}`);

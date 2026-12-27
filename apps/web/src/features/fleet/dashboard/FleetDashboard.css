@@ -140,11 +140,12 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: var(--spacing-2);
+  --fleet-dashboard-line-gap: var(--spacing-2);
+  gap: var(--fleet-dashboard-line-gap);
 }
 
 .fleet-dashboard__head .fleet-dashboard__line {
-  gap: var(--spacing-3);
+  --fleet-dashboard-line-gap: var(--spacing-3);
 }
 
 /* The name keeps a readable width; a long status word gives way first. */
@@ -398,5 +399,5 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__line > .role-mark {
   flex: none;
   order: -1;
-  margin-inline-end: calc(var(--spacing-1) - var(--spacing-3));
+  margin-inline-end: calc(var(--spacing-1) - var(--fleet-dashboard-line-gap));
 }

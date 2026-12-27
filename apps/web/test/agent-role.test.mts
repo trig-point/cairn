@@ -102,8 +102,23 @@ void test("the Fleet page's cards put a role's symbol before the name, and read 
     const card = nested.locator('[data-agent-name="codex-cairn-orch"]').first();
     await card.waitFor();
     assert.equal(await card.locator(".lucide-shield").count(), 1, "a nested orchestrator's card");
+    for (const line of [card, nested.locator("[data-dashboard-head]").first()]) {
+      const [mark, name] = await Promise.all([".role-symbol", ".fleet-dashboard__name"].map(async (selector) => (await line.locator(selector).first().boundingBox())!));
+      assert.equal(Math.round(name!.x - mark!.x - mark!.width), 4, "symbol to name");
+    }
   } finally {
     await closeDashboardPage(nested);
+  }
+  const orphaned = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "codex-cairn-orch"
+      ? { ...row, parentRef: { kind: "name", node: row.machine, name: "gone-orch" } as const } : row)),
+  });
+  try {
+    const head = orphaned.locator('[data-agent-name^="gone-orch ("]');
+    await head.waitFor();
+    assert.equal(await head.locator(".role-symbol").count(), 0, "a parent that is not there");
+  } finally {
+    await closeDashboardPage(orphaned);
   }
   const snapshot = storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "lane" as const } : row));
   const asLane = await openDashboardPage(browser, { width: 412, height: 915 }, { snapshot });

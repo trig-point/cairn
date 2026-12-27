@@ -103,9 +103,11 @@
 /* The gap before a name holds the dot and the role's symbol; the arrow's button gives up the room. */
 .fleet-rail {
   --fleet-rail-dot-size: var(--spacing-2);
-  --fleet-rail-mark-gap: calc(var(--fleet-rail-dot-size) + var(--step--1) + 4px);
+  --fleet-rail-mark-space: 1px;
+  --fleet-rail-selection-bar: 2px;
+  --fleet-rail-mark-gap: calc(var(--fleet-rail-dot-size) + var(--step--1) + var(--fleet-rail-mark-space) * 2);
   --fleet-rail-toggle-size: 20px;
-  --fleet-rail-name-shift: max(0px, var(--fleet-rail-mark-gap) - var(--fleet-rail-control-size) - var(--spacing-2) * 2 + var(--fleet-rail-toggle-size));
+  --fleet-rail-name-shift: max(0px, var(--fleet-rail-mark-gap) - var(--fleet-rail-control-size) - var(--spacing-2) * 2 + var(--fleet-rail-toggle-size) + var(--fleet-rail-selection-bar));
 }
 
 @media (pointer: coarse) {
@@ -196,7 +198,7 @@
 
 .fleet-rail__row.sel {
   background: var(--color-surface);
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  box-shadow: inset var(--fleet-rail-selection-bar) 0 0 var(--color-accent);
 }
 
 /* A hairline between agents in a box; the box itself frames its head. */
@@ -415,7 +417,7 @@
 .fleet-rail__card-head > .role-mark {
   position: absolute;
   align-self: center;
-  inset-inline-end: calc(100% + 2px);
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-space));
 }
 
 .fleet-rail__card-head:has(> .role-mark) > .fleet-rail__card-dot {
@@ -581,7 +583,7 @@
 
 .fleet-rail__row-primary > .fleet-rail__group-disclosure {
   position: absolute;
-  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap));
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap) + var(--fleet-rail-selection-bar));
   inline-size: var(--fleet-rail-toggle-size);
   align-self: center;
   text-align: center;
@@ -700,7 +702,7 @@
 /* Lanes under a card start in their orchestrator's name column, with the guide line in the arrow's. */
 .fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) {
   --group-box-guide-x: calc(var(--fleet-rail-toggle-size) / 2);
-  --group-box-lanes-start: calc(var(--fleet-rail-control-size) / 2 + 1px);
+  --group-box-lanes-start: calc(var(--fleet-rail-toggle-size) / 2 + 1px);
 }
 
 .fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) .fleet-rail__lane-row {
