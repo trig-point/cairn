@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath } from "@cairn/contract/config";
+import { recordFirstHost } from "@cairn/contract/host-record";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { readRegistrySnapshot } from "@cairn/sidecar/registry-install";
@@ -62,6 +63,7 @@ const target = windows ? { kind: "windows-task" as const, taskName: "cairn-smoke
   : { kind: "launchd" as const, label: "cairn-smoke-2788.sidecar" };
 const definitions = [{ path: join(root, "owned.plist"), text: "scratch child, no supervisor registration" }];
 await writeInstallRecord(paths.recordPath, { version: 1, services: { [serviceName(target)]: { target, recorded: definitions, pending: null, adopted: false, appliedDigest: digest(text) } }, pendingRestarts: [], tunnelDigest: null });
+await recordFirstHost("host", environment);
 const entry = join(repositoryRoot, "packages/sidecar/dist/bin.js");
 let child = spawn(process.execPath, [entry], { env: environment, stdio: "ignore", windowsHide: true });
 let exited = once(child, "exit");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,7 +32,7 @@ function insertAsk(database: DatabaseSync, id: string): void {
 }
 
 async function fixture(context: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), "tracked-work-rollback-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tracked-work-rollback-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const configPath = resolveConfigFilePath(environment);
@@ -75,6 +75,17 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   ] });
   previousReleaseOpens();
   assert.deepEqual(live(), hashes);
+});
+
+void test("a restore on a machine that is not the host leaves its stores alone", async (context) => {
+  const { run, statePath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const before = live();
+  await chmod(dirname(statePath), 0o700);
+  await writeFile(join(dirname(statePath), "host-record.json"), JSON.stringify({ version: 1, entries: [{ role: "host", number: 2, machine: "other",
+    previousMachine: "member", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "done" }] }), { mode: 0o600 });
+  assert.deepEqual(await run("restore", folder), { code: 1, lines: ["other is host (number 2)."] });
+  assert.deepEqual(live(), before);
 });
 
 void test("restoring asks from before image answers removes orphaned image files", async (context) => {

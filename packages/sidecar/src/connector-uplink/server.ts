@@ -202,6 +202,7 @@ export type ConnectorUplinkServerOptions = Readonly<{
   joinBucket?: Pick<JoinTokenBucket, "take">;
   /** The destination served at JOIN_DETAILS_PATH; absent serves nothing there. */
   joinDestination?: HostJoinDestination | undefined;
+  hostNumber?: number | undefined;
   helloTimeoutMs: number;
   reviewCapacityClock?: ReviewCapacityClock;
   providerUsage?: ProviderUsageReadings;
@@ -467,6 +468,7 @@ type UplinkTransportOptions = Readonly<{
   pendingJoins: PendingJoinStore;
   joinBucket?: Pick<JoinTokenBucket, "take">;
   joinDestination?: HostJoinDestination | undefined;
+  hostNumber?: number | undefined;
   onDiagnostic: UplinkDiagnostic;
   revokeReceipt: (secret: string, request: string | string[]) => RevokeReceiptLookup;
   qualifyMember?: (nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null) => MemberQualification | undefined;
@@ -1334,6 +1336,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       pendingJoins,
       ...(options.joinBucket === undefined ? {} : { joinBucket: options.joinBucket }),
       joinDestination: options.joinDestination,
+      hostNumber: options.hostNumber,
       onDiagnostic,
       revokeReceipt: (secret, request) => starting.server?.revokeReceipt(secret, request) ?? { check: "unavailable" },
       ...(options.incarnation === undefined || options.localNodeId === undefined ? {} : {
@@ -3034,7 +3037,7 @@ function upgradeMemberQualification(
 async function startHttpUplinkTransport(
   options: UplinkTransportOptions,
 ): Promise<UplinkTransport> {
-  const joinDetails = options.joinDestination === undefined ? undefined : joinDetailsBody(options.joinDestination);
+  const joinDetails = options.joinDestination === undefined ? undefined : joinDetailsBody(options.joinDestination, options.hostNumber);
   const httpServer = createServer((request, response) => {
     if (joinDetails !== undefined && request.method === "GET" && request.url !== undefined && pathOf(request.url) === JOIN_DETAILS_PATH) {
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(joinDetails);

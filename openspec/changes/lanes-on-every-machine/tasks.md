@@ -560,7 +560,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 - [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
-- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94)
+- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.96)
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
 - [x] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90) (merged: #1049)
 - [x] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73) (merged: #974)
@@ -568,6 +568,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.92 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 12.87, 12.66)
 - [x] 12.93 CAI-7069 The agent's own machine starts an agent again from its saved permission switch, once and in the same pane, whatever ended it (depends on: 12.90) (merged: #1052)
 - [x] 12.94 CAI-7156 On Windows a saved permission switch ends Claude cleanly and starts it again by itself in a PowerShell pane, once the shell stands at its prompt (depends on: 12.93) (merged: #1087)
+- [ ] 12.95 CAI-7279 A saved permission switch keeps its own login, its own mark and its true end before the page saves one (depends on: 12.93, 12.94)
+- [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
 
 ## Keel
 
@@ -822,14 +824,16 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
-    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.96"], "complexity": "judgment", "gate": "none" },
     { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
     { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90", "12.93"], "complexity": "standard", "gate": "none" },
     { "task": "12.92", "ticket": "CAI-7068", "noPr": null, "dependsOn": ["12.87", "12.66"], "complexity": "standard", "gate": "none" },
     { "task": "12.93", "ticket": "CAI-7069", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.94", "ticket": "CAI-7156", "noPr": null, "dependsOn": ["12.93"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.94", "ticket": "CAI-7156", "noPr": null, "dependsOn": ["12.93"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.95", "ticket": "CAI-7279", "noPr": null, "dependsOn": ["12.93", "12.94"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.96", "ticket": "CAI-7364", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

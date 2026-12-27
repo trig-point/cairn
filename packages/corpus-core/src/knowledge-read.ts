@@ -6,7 +6,7 @@ import {
 	type IdentityState, type KnowledgeLogs, type TermId, type TopicId,
 } from "@cairn/knowledge-model";
 
-import {shortHostname} from "./corpus-write-guard.ts";
+import {assertHostNotStopped, shortHostname} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
 import {CorpusReadRefusedError, ReadError} from "./errors.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
@@ -169,6 +169,7 @@ function readSubject(state: IdentityState, {topic, written_form}: KnowledgeReadI
 
 async function recordRead(directory: string, state: IdentityState, input: KnowledgeReadInput, result: object): Promise<void> {
 	try {
+		await assertHostNotStopped();
 		const {status, level} = result as {status: string; level?: string};
 		await appendKnowledgeRead(directory, {
 			time: new Date().toISOString(), subject: readSubject(state, input), status,

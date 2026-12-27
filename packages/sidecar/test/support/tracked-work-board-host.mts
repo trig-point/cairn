@@ -51,7 +51,7 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });
   const pool = LaneReservations.open(":memory:", { ceilings: { box: 9, laptop: 9 }, loadAllowsStart: () => true },
     () => ({ nodes: { box: { slotOccupancy: 0, launchCredits: [] }, laptop: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<typeof readFleetOccupancy>);
-  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START, readTakes: 0, renamed: {} as Readonly<Record<string, string>> };
+  const run = { store, pool, sessions: openSessions(), now: START, fleet: fleetOf() as FleetReading | undefined, refuses: false, blocker: undefined as string | undefined, blockerCategory: "started" as WorkflowCategory, descriptionWait: null as string | null | undefined, classes: ["standard"], check: undefined as ApproachCheck | undefined, changed: START, readTakes: 0, renamed: {} as Readonly<Record<string, string>> };
   // Windows cannot remove a folder while a database in it is open, and these hooks run in the order they were added.
   const readers: DatabaseSync[] = [];
   context.after(() => { for (const reader of readers) reader.close(); run.sessions.close(); if (!run.refuses) pool.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
@@ -65,7 +65,8 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
     commit(ref, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
     commit(ref, { role: "membership" }, { snapshot: { members: Object.entries(holds).map(([key, category]) => ({
       issueRef: issue(key), presence: "present", identifier: run.renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
-      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: "started", stateName: "started" }], classLabels: run.classes, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
+      priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: run.blockerCategory, stateName: run.blockerCategory }], classLabels: run.classes,
+      ...run.descriptionWait === undefined ? {} : { descriptionWait: run.descriptionWait }, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
     commit(ref, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: tasks.map((ticket, index) =>
       ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
   };
@@ -83,8 +84,8 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
       { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state, ...state === "merged" ? { deliveredRevision: HEAD } : {} } });
   };
   const fail = (subject: ExternalRef, scope: RefreshScope) => commit(subject, scope, { outcome: "failed", failure: "source-error" });
-  const outside = (key: string, category: WorkflowCategory, failed = false) => store.saveOutsideTickets("linear", new Map([[key, {
-    answer: { readAt: at(run.now), ticket: { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category } }, failure: failed ? { at: at(run.now), reason: "source-error" } : null }]]));
+  const outside = (key: string, category: WorkflowCategory, failed = false, extra: object = {}) => store.saveOutsideTickets("linear", new Map([[key, {
+    answer: { readAt: at(run.now), ticket: { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category, blockedBy: [], descriptionWait: null, ...extra } }, failure: failed ? { at: at(run.now), reason: "source-error" } : null }]]));
   /** The lanes as they are now, as the host's own pass stores them. */
   const see = (fleet: FleetReading) => { run.fleet = fleet; run.sessions.record(fleet, run.now); };
   const start = (nodeId: string, ticket?: string) => {
