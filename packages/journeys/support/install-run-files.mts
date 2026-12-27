@@ -70,11 +70,13 @@ export async function requireSetupCommandLog(path: string): Promise<number> {
 }
 
 export async function prepareRunAnswers(source: string, directory: string, answersFile = join(directory, "answers.json")): Promise<string> {
-  const document = JSON.parse(await readFile(source, "utf8")) as { answers: { agents?: string[]; gatewayKinds?: string[]; destination: { corpusRepository?: unknown; modelGatewayMachine?: unknown }; corpus?: { authoringRoot: string; databasePath: string } } };
+  const document = JSON.parse(await readFile(source, "utf8")) as { answers: { agents?: string[]; gatewayKinds?: string[]; destination: { corpusRepository?: unknown; modelGatewayMachine?: unknown }; cloudflare?: { relayHostname?: string }; corpus?: { authoringRoot: string; databasePath: string } } };
   delete document.answers.destination.corpusRepository;
   if (onlyClaude()) {
     Object.assign(document.answers, { agents: ["claude"], gatewayKinds: [] });
     document.answers.destination.modelGatewayMachine = null;
+    // Setup refuses a relay without a gateway.
+    delete document.answers.cloudflare?.relayHostname;
   }
   document.answers.corpus = { authoringRoot: join(directory, "authoring"), databasePath: join(directory, "corpus.db") };
   await writeFile(answersFile, JSON.stringify(document), { flag: "wx", mode: 0o600 });

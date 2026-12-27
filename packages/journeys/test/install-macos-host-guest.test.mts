@@ -855,6 +855,22 @@ void test("run answers use a local corpus on both platforms without a repository
   }
 });
 
+void test("with only Claude chosen, the setup answers name Claude and no gateway; otherwise they stay as they are", async context => {
+  const root = await mkdtemp(join(tmpdir(), "only-claude-answers-")), source = join(root, "source.json");
+  context.after(() => { delete process.env.CAIRN_INSTALLED_AGENT; return rm(root, { recursive: true, force: true }); });
+  const saved = { nodeId: "fixture", agents: ["claude", "codex"], gatewayKinds: ["codex"], destination: { modelGatewayMachine: "fixture" }, cloudflare: { domain: "localhost", relayHostname: "fixture" } };
+  await writeFile(source, JSON.stringify({ answers: saved }));
+  for (const [choice, expected] of [
+    ["claude", { nodeId: "fixture", agents: ["claude"], gatewayKinds: [], destination: { modelGatewayMachine: null }, cloudflare: { domain: "localhost" } }],
+    ["codex", saved], ["", saved],
+  ] as const) {
+    process.env.CAIRN_INSTALLED_AGENT = choice;
+    const { answers } = JSON.parse(await readFile(await prepareRunAnswers(source, root, join(root, `answers-${choice}.json`)), "utf8")) as { answers: Record<string, unknown> };
+    delete answers.corpus;
+    assert.deepEqual(answers, expected, choice);
+  }
+});
+
 void test("guest settings and the sweep prefix fail closed, the configured path leads PATH, and the sweep selects only this harness's guests and run folders", () => {
   // Runner settings from before the guest tool moved here still name a path for it.
   assert.equal(guestConfig({ ...config, tool: "/tools/install-guests.mts" }).agent, "codex");

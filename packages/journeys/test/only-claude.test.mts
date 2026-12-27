@@ -3,8 +3,7 @@ import test, { type TestContext } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareRunAnswers } from "../support/install-run-files.mts";
-import { onlyClaude, removeCodex, requireThrowawayGuest } from "../support/only-claude.mts";
+import { removeCodex, requireThrowawayGuest } from "../support/only-claude.mts";
 
 const environment = (context: TestContext, values: Record<string, string>) => {
   const before = Object.keys(values).map(name => [name, process.env[name]] as const);
@@ -47,6 +46,7 @@ void test("a Codex that npm can't remove, or a search that fails, stops the run 
     await assert.rejects(removeCodex(home, () => Promise.resolve(), () => Promise.resolve(answer), "darwin"), reason);
     assert.equal(await readFile(join(home, ".codex", "auth.json"), "utf8"), "{}");
   }
+  await assert.rejects(removeCodex(home, () => Promise.reject(new Error("npm exited 1")), () => Promise.resolve(at("/opt/homebrew/bin")), "darwin"), /^Error: npm exited 1$/u);
 });
 
 void test("outside a throwaway guest nothing is searched or removed, and the refusal names what is missing", async context => {
@@ -64,21 +64,4 @@ void test("outside a throwaway guest nothing is searched or removed, and the ref
     assert.equal(await readFile(join(home, ".codex", "auth.json"), "utf8"), "{}");
   }
   assert.doesNotThrow(() => requireThrowawayGuest(windowsGuest, "win32"));
-});
-
-void test("with only Claude chosen, the setup answers name Claude and no gateway; otherwise they stay as they are", async context => {
-  const root = await mkdtemp(join(tmpdir(), "only-claude-answers-")), source = join(root, "source.json");
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const saved = { nodeId: "fixture", agents: ["claude", "codex"], gatewayKinds: ["codex"], destination: { modelGatewayMachine: "fixture" } };
-  await writeFile(source, JSON.stringify({ answers: saved }));
-  for (const [choice, expected] of [
-    ["claude", { nodeId: "fixture", agents: ["claude"], gatewayKinds: [], destination: { modelGatewayMachine: null } }],
-    ["codex", saved], ["", saved],
-  ] as const) {
-    environment(context, { CAIRN_INSTALLED_AGENT: choice });
-    assert.equal(onlyClaude(), choice === "claude");
-    const { answers } = JSON.parse(await readFile(await prepareRunAnswers(source, root, join(root, `answers-${choice}.json`)), "utf8")) as { answers: Record<string, unknown> };
-    delete answers.corpus;
-    assert.deepEqual(answers, expected, choice);
-  }
 });
