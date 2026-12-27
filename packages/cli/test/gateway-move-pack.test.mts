@@ -17,10 +17,29 @@ const OLD_ID = { claude: "a".repeat(64), codex: "c".repeat(64) } as const;
 const STARTED = "2026-01-01T00:00:00Z";
 const STORE = JSON.stringify({ version: "1.0.0", revisions: ["r1"] });
 
+const answer = (stdout = "", exitCode = 0, stderr = "") => ({ exitCode, stdout, stderr });
+const freshState = () => ({ startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0, unread: "", stores: [] as string[], damaged: [] as string[], started: () => {}, tarFails: "" as "" | "pack" | "load", helperStays: false, listedExtra: "" });
+type State = ReturnType<typeof freshState>;
+type Volumes = Map<string, { content: string; label: string }>;
+
+/** The fake's answers to `docker volume` commands. */
+function volumeCommand(volumes: Volumes, state: State, line: string, name: string) {
+  if (line.startsWith("volume inspect")) {
+    if (name === state.unread) return answer("", 1, "Cannot connect to the Docker daemon");
+    const found = volumes.get(name);
+    return found === undefined ? answer("", 1, "Error: no such volume") : answer(line.includes("cairn.move") ? found.label : name);
+  }
+  if (line.startsWith("volume create")) { volumes.set(name, { content: "", label: /cairn\.move=(\w+)/u.exec(line)![1]! }); return answer(); }
+  // Docker keeps a volume that a running container holds.
+  if (state.loading > 0) return answer("", 1, "volume is in use");
+  volumes.delete(name);
+  return answer();
+}
+
 /** Volumes are one string each, which is also what `tar` reads and writes. */
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
-  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0, unread: "", stores: [] as string[], damaged: [] as string[], started: () => {}, tarFails: "" as "" | "pack" | "load", helperStays: false, listedExtra: "" };
+  const state: State = freshState();
   const asked: string[] = [];
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
   const adapter: ModelGatewayDockerAdapter = {
@@ -28,25 +47,16 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
     run: async (args) => {
       const line = args.join(" "), last = args.at(-1)!;
       asked.push(line);
-      const answer = (stdout = "", exitCode = 0, stderr = "") => ({ exitCode, stdout, stderr });
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
         return answer(format.includes("StartedAt") ? `0|${state.startedAt}` : `${id}|/held|no|${state.status}|0|false|`);
       }
-      if (line.startsWith("volume inspect") && last === state.unread) return answer("", 1, "Cannot connect to the Docker daemon");
       if (line.includes("quick_check")) {
         const named = args.slice(args.findIndex((argument) => argument.includes("quick_check")) + 1);
         state.stores.push(...named);
         return answer("", named.some((store) => state.damaged.includes(store)) ? 1 : 0);
       }
-      if (line.startsWith("volume inspect")) {
-        const found = volumes.get(last);
-        return found === undefined ? answer("", 1, "Error: no such volume") : answer(line.includes("cairn.move") ? found.label : last);
-      }
-      if (line.startsWith("volume create")) { volumes.set(last, { content: "", label: /cairn\.move=(\w+)/u.exec(line)![1]! }); return answer(); }
-      // Docker keeps a volume that a running container holds.
-      if (line.startsWith("volume rm") && state.loading > 0) return answer("", 1, "volume is in use");
-      if (line.startsWith("volume rm")) { volumes.delete(last); return answer(); }
+      if (line.startsWith("volume ")) return volumeCommand(volumes, state, line, last);
       if (args[0] === "rm" && state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
       if (line.includes("--entrypoint sh")) return answer(`${state.listedExtra}regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
