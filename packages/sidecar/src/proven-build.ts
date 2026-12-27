@@ -94,36 +94,40 @@ export class ProvenBuilds {
     let complete = true;
     for (const file of uploaded) {
       if (this.#stopping.signal.aborted) return;
-      const commit = buildProofCommit(file.name);
-      if (commit === undefined || isOrphanProof(file, files)) continue;
-      // A build is offered only with all four of its files, each from the build job.
-      const absent = absentBuildFiles(uploaded, commit);
-      if (absent.length > 0) {
-        complete = false;
-        this.#options.onDiagnostic(`${file.name} has no ${absent.join(", ")}`);
-        continue;
-      }
-      const known = this.#saved.proofs.find(kept => kept.digest === file.digest);
-      let text: string, digest: string;
-      try {
-        text = known === undefined ? await this.#download(file.name) : JSON.stringify(known.proof);
-        digest = known === undefined ? `sha256:${createHash("sha256").update(text).digest("hex")}` : known.digest;
-      } catch (error: unknown) {
-        if (this.#stopping.signal.aborted) return;
-        complete = false;
-        this.#options.onDiagnostic(`${file.name} could not be downloaded: ${(error as Error).message}`);
-        continue;
-      }
-      try { proofs.push({ digest, proof: checkedProof(file, uploaded, text, digest) }); }
-      catch (error: unknown) {
-        // Bytes that do not fit GitHub's digest arrived damaged, so they are asked for again.
-        complete &&= digest === file.digest;
-        this.#options.onDiagnostic((error as Error).message);
-      }
+      if (buildProofCommit(file.name) === undefined || isOrphanProof(file, files)) continue;
+      const { kept, retry } = await this.#readProof(file, uploaded);
+      if (kept !== undefined) proofs.push(kept);
+      complete &&= !retry;
     }
     if (this.#stopping.signal.aborted) return;
     // Without the ETag, the next check reads the list again and retries what failed.
     await this.#keep({ etag: complete ? response.headers.get("etag") ?? undefined : undefined, proofs });
+  }
+
+  /** One listed proof, from the saved answer or downloaded. `retry` asks the next check to try it again. */
+  async #readProof(file: ReleaseFile, uploaded: readonly ReleaseFile[]): Promise<Readonly<{ kept?: Kept; retry: boolean }>> {
+    // A build is offered only with all four of its files, each from the build job.
+    const absent = absentBuildFiles(uploaded, buildProofCommit(file.name)!);
+    if (absent.length > 0) {
+      this.#options.onDiagnostic(`${file.name} has no ${absent.join(", ")}`);
+      return { retry: true };
+    }
+    const known = this.#saved.proofs.find(entry => entry.digest === file.digest);
+    let text: string, digest: string;
+    try {
+      text = known === undefined ? await this.#download(file.name) : JSON.stringify(known.proof);
+      digest = known === undefined ? `sha256:${createHash("sha256").update(text).digest("hex")}` : known.digest;
+    } catch (error: unknown) {
+      if (!this.#stopping.signal.aborted) this.#options.onDiagnostic(`${file.name} could not be downloaded: ${(error as Error).message}`);
+      return { retry: true };
+    }
+    try {
+      return { kept: { digest, proof: checkedProof(file, uploaded, text, digest) }, retry: false };
+    } catch (error: unknown) {
+      this.#options.onDiagnostic((error as Error).message);
+      // Bytes that do not fit GitHub's digest arrived damaged, so they are asked for again.
+      return { retry: digest !== file.digest };
+    }
   }
 
   async #download(name: string): Promise<string> {

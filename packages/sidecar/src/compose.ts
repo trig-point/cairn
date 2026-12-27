@@ -1070,10 +1070,7 @@ async function composeStartedSidecar(
     lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
   });
   const restateHost = (): void => composedConsumer.current?.restateStatuses([config.daemon.nodeId]);
-  const provenBuilds = options.bootstrapUrl === undefined || options.commitCount === undefined ? undefined : new ProvenBuilds({
-    path: resolveProvenBuildsPath(statePath), bootstrapUrl: options.bootstrapUrl, commitCount: options.commitCount,
-    onChange: restateHost, onDiagnostic: (message) => diagnostics(message), request: options.buildsRequest,
-  });
+  const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
@@ -2579,6 +2576,14 @@ function composeOnboardingStarts(
   const starts = new OnboardingStarts({ ...options, maps, reservations, isConnected: nodeId => uplink.hasControlLeg(nodeId) });
   maps.useOnboardingStarts(starts);
   return starts;
+}
+
+/** Undefined for a host that cannot order builds: a checkout, or a release without its own commit count. */
+function composeProvenBuilds(options: ComposeSidecarOptions, statePath: string, onChange: () => void,
+  diagnostics: (message: string) => void): ProvenBuilds | undefined {
+  const { bootstrapUrl, commitCount, buildsRequest } = options;
+  if (bootstrapUrl === undefined || commitCount === undefined) return undefined;
+  return new ProvenBuilds({ path: resolveProvenBuildsPath(statePath), bootstrapUrl, commitCount, onChange, onDiagnostic: diagnostics, request: buildsRequest });
 }
 
 function composeLaneReservations(options: Readonly<{
