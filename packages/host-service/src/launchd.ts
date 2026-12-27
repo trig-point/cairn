@@ -70,7 +70,7 @@ const PROVEN_RUN_MILLISECONDS = 10_000;
 const RELEASE_START_MILLISECONDS = 45_000;
 
 /** `plist` is the whole job. With `start` it lies behind the link, and `start.file` is what launchd reads. */
-type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; start?: LaunchdStart; environment: ReturnType<typeof launchdServiceEnvironment>;
+type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; start?: LaunchdStart | undefined; environment: ReturnType<typeof launchdServiceEnvironment>;
   pair?: PreparedAntigravityPaths; agentWinners?: readonly AgentWinner[] }>;
 type EndedProcess = Readonly<{ pid?: number; runs?: number }>;
 type StepFailure = Readonly<{ step: string; message: string }>;
@@ -490,8 +490,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       await files.write(path, file);
       return undefined;
     }
-    const { start: _replaced, ...restored } = guardedJob;
-    const restore = { ...restored, plist: file };
+    const restore = { ...guardedJob, plist: file, start: undefined };
     const stagedPath = stagedPathFor(restore.label, true);
     const staged = await stage(restore, stagedPath, true);
     if (staged !== undefined) return staged;
@@ -920,6 +919,14 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     }
   }
 
+  /** Without a result the service file has to change, and may. */
+  async function replaceLinkOrAuthorize(job: PreparedJob, previous: string | undefined,
+    { migration, wasLoaded }: Readonly<{ migration: boolean; wasLoaded: boolean }>, hooks: LinkHooks): Promise<ServiceResult | undefined> {
+    if (job.start !== undefined && previous !== undefined && !migration && wasLoaded && installedAs.get(previous)?.file === job.start.file) return replaceBehindLink(job, previous, hooks);
+    const denied = await daemon?.authorize(migration ? undefined : UPDATE_NEEDS_SUDO);
+    return denied === undefined ? undefined : refused(job.label, "replacement-blocked", denied);
+  }
+
   const currentDomain = { definitionPathFor, readReplacedDefinition, readJob, bootOut, guardDefinition, restorePrevious,
     restoreMigratedAgent } satisfies PriorLaunchdDomain;
   async function replace(spec: ServiceSpec, beforeStop?: Parameters<ServiceManager["replace"]>[1], apply?: Parameters<ServiceManager["replace"]>[2],
@@ -940,11 +947,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (!wasLoaded && previous === undefined) return refused(job.label, "not-registered", `${job.label} is not registered; use register`);
     const accepted = apply?.expectedDefinitions;
     if (guarded && accepted === undefined) return refused(job.label, "replacement-blocked", "Guarded replacement needs an accepted prior definition");
-    if (job.start !== undefined && previous !== undefined && !migration && wasLoaded && installedAs.get(previous)?.file === job.start.file) {
-      return replaceBehindLink(job, previous, { beforeStop, apply, beforeRestore, guarded, accepted });
-    }
-    const denied = await daemon?.authorize(migration ? undefined : UPDATE_NEEDS_SUDO);
-    if (denied !== undefined) return refused(job.label, "replacement-blocked", denied);
+    const settled = await replaceLinkOrAuthorize(job, previous, { migration, wasLoaded }, { beforeStop, apply, beforeRestore, guarded, accepted });
+    if (settled !== undefined) return settled;
     const stagedPath = stagedPathFor(job.label, guarded);
     const staged = await stage(job, stagedPath, guarded);
     if (staged !== undefined) return failed(job.label, staged, undefined, "untouched");
@@ -1399,7 +1403,7 @@ export function processExited(pid: number, probe: (pid: number) => boolean = pid
   return false;
 }
 
-function runToolProcess(executable: string, argumentList: readonly string[], signal?: AbortSignal, input?: string): Promise<ToolRun> {
+export function runToolProcess(executable: string, argumentList: readonly string[], signal?: AbortSignal, input?: string): Promise<ToolRun> {
   return new Promise((settle) => {
     let inputError: Error | undefined;
     const child = execFile(executable, [...argumentList], { encoding: "utf8", ...(signal === undefined ? {} : { signal, killSignal: "SIGKILL" as const }), windowsHide: true }, (error, stdout, stderr) => {

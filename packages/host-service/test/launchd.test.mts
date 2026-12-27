@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import filesystem from "node:fs/promises";
@@ -36,6 +35,7 @@ import {
   type ServiceSpec,
   type ToolRun,
 } from "../src/index.ts";
+import { runToolProcess } from "../src/launchd.ts";
 
 const LABEL = "test.cairn.host-service";
 const USER_ID = 501;
@@ -93,8 +93,9 @@ function fakeLaunchdPrint(target: string | undefined, loaded: Set<string>, jobs:
   return job === undefined ? missing : { exitCode: 0, stderr: "", stdout: scopedJobReading(String(target), job) };
 }
 
+const ok = (stdout = ""): ToolRun => ({ exitCode: 0, stdout, stderr: "" });
+
 function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui = false): FakeLaunchd {
-  const ok = (stdout = ""): ToolRun => ({ exitCode: 0, stdout, stderr: "" });
   let nextPid = 123;
   const startAgain = (job: FakeJob) => {
     job.runs += 1;
@@ -121,14 +122,8 @@ function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui = false): Fak
         }
         return state.lintFails ? { exitCode: 1, stdout: `${String(operand)}: Encountered unknown tag`, stderr: "" } : ok(`${String(operand)}: OK`);
       }
-      if (basename(executable) === "start" && verb === "--check") {
-        const words = readLaunchdPlist(await readFile(join(dirname(executable), "service.plist"), "utf8"))?.get("ProgramArguments");
-        return ok(words?.kind === "array" ? words.items.map(word => word.kind === "string" ? `${word.value}\0` : "").join("") : "");
-      }
-      if (executable === "/bin/ps") {
-        const running = [...scopedJobs?.values() ?? []].some(job => String(job.pid) === argumentList.at(-1));
-        return running ? ok(`  ${USER_ID} Sat Dec 26 23:00:00 2026\n`) : { exitCode: 1, stdout: "", stderr: "" };
-      }
+      if (basename(executable) === "start") return checkedStart(executable);
+      if (executable === "/bin/ps") return fakeProcess(argumentList.at(-1), scopedJobs);
       if (verb === "print") {
         const reading = fakeLaunchdPrint(operand, state.loaded, scopedJobs, missingGui);
         const waiting = scopedJobs?.get(String(operand));
@@ -153,6 +148,16 @@ function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui = false): Fak
     },
   };
   return state;
+}
+
+async function checkedStart(program: string): Promise<ToolRun> {
+  const words = readLaunchdPlist(await readFile(join(dirname(program), "service.plist"), "utf8"))?.get("ProgramArguments");
+  return ok(words?.kind === "array" ? words.items.map(word => word.kind === "string" ? `${word.value}\0` : "").join("") : "");
+}
+
+function fakeProcess(pid: string | undefined, jobs: Map<string, FakeJob> | undefined): ToolRun {
+  const running = [...jobs?.values() ?? []].some(job => String(job.pid) === pid);
+  return running ? ok(`  ${USER_ID} Sat Dec 26 23:00:00 2026\n`) : { exitCode: 1, stdout: "", stderr: "" };
 }
 
 async function bootServices(context: TestContext, missingGui = false) {
@@ -418,8 +423,7 @@ void test("a start program that fails its check never gets the link", { skip: pr
   const options = bootOptions();
   const manager = createLaunchdServiceManager({ ...options, runTool(program, args, signal, input) {
     if (basename(program) !== "start") return options.runTool(program, args, signal, input);
-    const tried = spawnSync(program, [...args], { encoding: "utf8" });
-    return Promise.resolve({ exitCode: tried.status ?? 1, stdout: tried.stdout, stderr: tried.stderr });
+    return runToolProcess(program, args, signal, input);
   } });
   const apply = { expectedDefinitions: prior.definitions };
   const before = jobs.get("system/cairn.connector")!.pid;
