@@ -249,9 +249,9 @@ export class ReadyWaits {
   }
 
   /** An abandoned project has no waits. `loaded` hands over the reads this same synchronous pass took from the store; they also feed the kept index, so never pass older ones. */
-  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsAnswer {
+  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence, outside?: (connectionId: string) => OutsideEntries): ReadyWaitsAnswer {
     if (item.abandonment !== null) return { waits: [], cannotTell: [], switchedOff: [], judged: "yes" };
-    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded));
+    return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded, outside));
   }
 
   /** The current lanes when they differ from the last call's, so a repeated list skips a pass. */
@@ -277,8 +277,10 @@ export class ReadyWaits {
     this.#options.diagnostics?.(`Tracked work: the waits of ${itemId} ${what}.`);
   }
 
-  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded?: (item: TrackedItem) => Evidence): ReadyWaitsInput {
+  #load(item: TrackedItem, staleAfterMs: number | null, fleet: FleetReading | undefined, loaded?: (item: TrackedItem) => Evidence,
+    outsideOf?: (connectionId: string) => OutsideEntries): ReadyWaitsInput {
     const { store } = this.#options;
+    const outsideEntries = (outsideOf ?? ((connectionId: string) => store.outsideTickets(connectionId)))(item.projectRef.connectionId);
     const readsOf = loaded ?? ((wanted: TrackedItem) => evidenceOf(store, wanted));
     const now = this.#now();
     const board = this.#boardNow(readsOf);
@@ -293,7 +295,7 @@ export class ReadyWaits {
       holders.set(holder.itemId, current);
       return current;
     };
-    const { plan, readiness, outside = [] } = readinessOf(item, readsOf(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
+    const { plan, readiness, outside = [] } = readinessOf(item, readsOf(item), rows, board, outsideEntries, { now, staleAfterMs, holderIsCurrent });
     return { rows, plan, readiness, fleet, ...ticketNames(board, outside), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
   }

@@ -799,11 +799,11 @@ function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, pr
 }
 
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
-export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
+export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet"> & Readonly<{ blockerState: BlockerState }>, answer: ReadyWaitsAnswer): ReadyOrder {
   if (!hasPlan(item, evidence)) return answer.judged === "no-plan" ? "no-plan" : "not-judged";
   const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs)(item);
   const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
-    rowReads(input, item.projectRef.connectionId, blockerStateReader(input.items, input.outsideTickets)));
+    rowReads(input, item.projectRef.connectionId, input.blockerState));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
   const ready = (order ?? []).flatMap(({ task, step }) => {
@@ -902,10 +902,13 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
   });
   // The plan's order alone calls a ticket ready; its blockers and description can still hold it or be unread.
   const holds = new Map<string, string>();
+  const unreadWhy = new Map<string, KeelNotReadReason>();
   const shown = new Map(snapshot.tasks.map((entry): [string, KeelTaskState] => {
     const planState = states.get(entry.task)!;
     if (planState !== "ready" || entry.ticket === null) return [entry.task, planState];
     const verdict = rows.verdictOf(entry.ticket, entry);
+    // "earlier-task" is also the answer for a ticket whose own read went stale or last failed.
+    if (verdict.kind === "not-read") unreadWhy.set(entry.task, !rows.current || verdict.missing === "earlier-task" ? "too-old" : "never-read");
     if (verdict.kind !== "held") return [entry.task, verdict.kind];
     if (verdict.by === "description") holds.set(entry.task, verdict.wait);
     if (verdict.by === "blocker") holds.set(entry.task, wholeKeys(verdict.blockers));
@@ -943,7 +946,8 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
   const notRead = (task: string): Pick<PageKeel["tasks"][number], "notRead"> => {
     const gap = gaps.get(task);
     if (gap !== undefined) return gap.state === "not-read" ? { notRead: gap.notRead } : {};
-    return shown.get(task) === "not-read" ? { notRead: rows.current ? "never-read" : "too-old" } : {};
+    const why = unreadWhy.get(task);
+    return why === undefined ? {} : { notRead: why };
   };
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,

@@ -1103,6 +1103,19 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
   }
 });
 
+void test("CAI-7389: a ticket whose read went stale reads as too old on its row, not as never read", () => {
+  const ticketOf = (input: Parameters<typeof buildTrackedWorkPage>[0]) => detail(buildTrackedWorkPage(input)).keel!.tasks.map(({ state, notRead }) => [state, notRead]);
+  const referring = (ticket: string) => ({ item: keeled, evidence: crossKeel([ticket]) });
+  const holder = projectHolding("owner", [member("CAI-9", "todo")]);
+  const [membership] = holder.evidence.membership;
+  const stale = { ...holder, evidence: { ...holder.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, readAt: iso(-10) }, confirmed: { ...membership!.confirmed!, readAt: iso(-10) } }] } };
+  const strict = () => ({ ...policy, staleAfterMs: 5 * 60_000 });
+  assert.deepEqual(ticketOf({ ...crossInput([referring("CAI-9"), stale]), policyFor: strict }), [["not-read", "too-old"]], "another project's ticket");
+  const answer = answeredAt(0, "unstarted").get("PER-1")!.answer;
+  const failed: OutsideEntries = new Map([["PER-1", { answer, failure: { at: iso(0), reason: "offline" } }]]);
+  assert.deepEqual(ticketOf({ ...crossInput([referring("PER-1")]), outsideTickets: () => failed }), [["not-read", "too-old"]], "an outside ticket whose last read failed");
+});
+
 void test("CAI-7389: a row with more blockers than its line holds is cut after a whole key", () => {
   const keys = Array.from({ length: 30 }, (_slot, index) => `CAI-${100 + index}`);
   const members = [member("CAI-1", "todo", keys.map(blockedByLink)), ...keys.map((key) => member(key, "todo"))];

@@ -48,6 +48,16 @@ export const tooOld = (readAt: string, now: number, staleAfterMs: number | null)
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
  */
+/** One page or board pass asks for a connection's entries many times; the store is read for the first only. */
+export function readOncePerConnection(read: (connectionId: string) => OutsideEntries): (connectionId: string) => OutsideEntries {
+  const known = new Map<string, OutsideEntries>();
+  return (connectionId) => {
+    const entries = known.get(connectionId) ?? read(connectionId);
+    known.set(connectionId, entries);
+    return entries;
+  };
+}
+
 export function outsideCategories(entries: OutsideEntries, now: number, staleAfterMs: number | null): ReadonlyMap<string, WorkflowCategory> {
   return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
     if (answer === null || answer.ticket === null) return [];
