@@ -169,6 +169,13 @@ function renderStuckRow(
   );
 }
 
+/** Why a screen is unread is a hover on the word, so a screen reader gets it as text. */
+function renderUnreadReason(row: AgentRow, status: StatusWord): React.JSX.Element | null {
+  return row.assignment === "unknown" && row.feed === "live"
+    ? <span className="fleet-rail__hidden-text">{`: ${status.title}`}</span>
+    : null;
+}
+
 function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.JSX.Element {
   const run = waitingOnRun(status.word === "waiting on run", row.activeRun);
   if (run !== undefined) {
@@ -184,6 +191,7 @@ function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.
   return (
     <span className="fleet-rail__row-status">
       <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
+      {renderUnreadReason(row, status)}
       {/* A time with no room leaves whole, never cut to dots. */}
       {detail === null ? null : <span data-drop={1}> · {detail}</span>}
     </span>
@@ -361,12 +369,16 @@ function showsCounts({ lanes, waiting }: CardReading): boolean {
 }
 
 /** An orchestrator's own word as a dot in the gap. `spare` stays hidden while the word has room. */
-function renderCardDot(word: StatusWord, spare: boolean): React.JSX.Element {
+function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.JSX.Element {
   return (
     <span className={`fleet-rail__card-dot status--${word.tone}${spare ? " fleet-rail__card-dot--spare" : ""}`}
       title={word.title} aria-hidden={spare ? "true" : undefined}>
       <span className="fleet-rail__state-dot" aria-hidden="true" />
-      {spare ? null : <span className="fleet-rail__hidden-text">{word.word === "unknown" ? word.title : word.word}</span>}
+      {spare ? null : (
+        <span className="fleet-rail__hidden-text">
+          {word.word === "unknown" || (row.assignment === "unknown" && row.feed === "live") ? word.title : word.word}
+        </span>
+      )}
     </span>
   );
 }
@@ -378,15 +390,18 @@ function renderCardHead(card: CardReading): React.JSX.Element {
   const word = showsCounts(card) ? own : null;
   return (
     <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
-      {word === null ? null : renderCardDot(word, full)}
       {renderRowName(label, context.band, "name", hover.title)}
+      {/* After the name, so that it is read after it; it stands in the gap before the name. */}
+      {word === null || orchestrator === null ? null : renderCardDot(orchestrator, word, full)}
       {group.orchestrator?.role === "director" ? <span className="quieter" data-drop="1">Director</span> : null}
       {behavior.isNavigable ? null : (
         <span aria-hidden="true" className="fleet-rail__group-disclosure">
           {isExpanded ? "⌄" : "›"}
         </span>
       )}
-      {word !== null && full ? <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}</span> : null}
+      {word !== null && orchestrator !== null && full ? (
+        <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}{renderUnreadReason(orchestrator, word)}</span>
+      ) : null}
       {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
     </RailFittedLine>
   );

@@ -401,6 +401,13 @@ void test("at the narrowest rail and large text, what needs the operator is all 
       assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
     }
     assert.equal(await page.locator('[data-agent-id="boss"] .quieter.fleet-rail__hidden-text').textContent(), "Director", "the role gives way first");
+    // A screen reader hears the name before the dot's word, and why a screen is unread.
+    const unread = page.locator('[data-agent-id="unread"]');
+    assert.ok((await unread.locator(".fleet-rail__card-head").textContent())!.startsWith("release-orchestrator"), "the name is read first");
+    for (const [row, mark] of [[unread, ".fleet-rail__card-dot"], [page.locator('[data-agent-id="reads"]'), ".state"]] as const) {
+      const reason = (await row.locator(mark).getAttribute("title"))!;
+      assert.ok((await row.textContent())!.includes(reason), reason);
+    }
     // What the line has no room for, or says only in a hover, is in the button's name.
     assert.match(await page.locator('[data-agent-id="boss"]').textContent() ?? "", /Bypass/u);
     assert.match(await card.textContent() ?? "", /Paid key: work[^]*3 lanes:/u);

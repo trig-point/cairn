@@ -354,12 +354,12 @@
   overflow-wrap: anywhere;
 }
 
-[data-wrap] :not(.fleet-rail__hidden-text, .fleet-rail__hidden-text *) {
+.fleet-rail [data-wrap] :not(.fleet-rail__hidden-text, .fleet-rail__hidden-text *) {
   white-space: normal;
 }
 
-[data-wrap] > :not(.fleet-rail__hidden-text),
-[data-wrap] .fleet-rail__line-part:not(.fleet-rail__hidden-text) {
+.fleet-rail [data-wrap] > :not(.fleet-rail__hidden-text),
+.fleet-rail [data-wrap] .fleet-rail__line-part:not(.fleet-rail__hidden-text) {
   flex: 0 1 auto;
   min-width: 0;
 }
@@ -367,7 +367,7 @@
 /* The dot closes the part before it, so a wrapped row never begins with one. */
 .fleet-rail__line-part:not([data-part="lanes"], .fleet-rail__hidden-text):has(~ .fleet-rail__line-part:not(.fleet-rail__hidden-text))::after {
   color: var(--color-ink-3);
-  content: " ·";
+  content: "\a0·";
 }
 
 .fleet-rail__mark {

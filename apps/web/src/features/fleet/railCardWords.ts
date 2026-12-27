@@ -86,7 +86,11 @@ export function laneLineParts(
   const lead = counts.filter((part) => part.key === "question" || part.key === "blocked");
   const rest = counts.filter((part) => !lead.includes(part));
   const prefix: LinePart[] = lanes.length === 0 ? []
-    : [{ key: "lanes", text: `${String(lanes.length)} ${lanes.length === 1 ? "lane" : "lanes"}:`, drop: 0 }];
+    : [{
+      key: "lanes", text: `${String(lanes.length)} ${lanes.length === 1 ? "lane" : "lanes"}:`,
+      // It tells an orchestrator's count from the lanes' own, so it stays while one stands.
+      ...(orchestratorsBelow.length === 0 ? { drop: 0 } : {}),
+    }];
   const ranked = [...lead, ...rest].map(({ stays: held, ...part }, index, all): LinePart =>
     held ? part : { ...part, drop: all.length - index });
   const above: readonly LinePart[] = counted(orchestratorsBelow, "orchestrator-");

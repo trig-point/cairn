@@ -97,6 +97,7 @@ void test("a card's second line counts each lane once and sheds words from the e
     ["orchestrators below that ask stand before the lane total", laneLineParts([plain[0]!], [], undefined, above.filter(asksAbove)), 99, "1 question 1 stale 1 input unknown 1 lane: 1 live"],
     ["a run goes on by itself, and an unconfirmed lane counts by its word", laneLineParts([lane("r", { ...resting, activeRun: { label: "build", elapsedSeconds: null } }), lane("s", { rosterPending: true })]), 99, "2 lanes: 2 live"],
     ["no unread screen leaves, whatever it is called", laneLineParts([plain[0]!, ...(["screen-pending", "not-observed", "background-unread"] as const).map((inputUnknownReason) => lane(inputUnknownReason, { assignment: "unknown", inputUnknownReason }))]), 1, "1 checking the screen 1 input unknown, screen not read 1 activity unknown"],
+    ["the lane total stays between an orchestrator's count and the lanes' own", laneLineParts([lane("t", { assignment: "question" })], [], undefined, [above[0]!]), 1, "1 question 1 lane: 1 question"],
     ["one lane", laneLineParts([plain[0]!]), 99, "1 lane: 1 live"],
     ["stubs and directors are no lanes", laneLineParts([...uncounted, plain[0]!]), 99, "1 lane: 1 live"],
     ["no lanes", laneLineParts([]), 99, ""],

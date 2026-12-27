@@ -118,7 +118,8 @@ stay still doesn't fit, the line continues in a second row. Only a name ever end
 time that has no room is left out whole. A director's line counts every lane below it, and on a closed
 director a count ahead of `lanes:` is about orchestrators below that ask, are blocked or stale, or
 need you to read an unknown state. A card without
-lanes shows its own word and age there.
+lanes shows its own word and age there. The hover of an agent link elsewhere in the app says
+`N lanes working` instead.
 
 `Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
 conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
