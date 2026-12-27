@@ -26,7 +26,7 @@ import {PINNED_DENSE_MODEL, ensureModelFiles} from "./model-source.ts";
 export const EMBED_DIM = 384;
 export const EMBED_MODEL_ID = "bge-small-en-v1.5";
 /** onnxruntime keeps the memory of its largest batch, so this bounds what a long-lived process holds. */
-export const EMBED_BATCH_SIZE = 4;
+const EMBED_BATCH_SIZE = 4;
 
 /** Bound on the one-time model load (CAI-135). The load downloads the ONNX model
  *  on a cold cache, so the default is generous: it exists to convert a genuine

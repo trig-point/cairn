@@ -85,7 +85,7 @@ describe("how many passages the model takes at once", () => {
 	it("hands the model four passages at a time", async () => {
 		vi.resetModules();
 		queryEmbed.mockImplementationOnce(() => Promise.resolve([1]) as never);
-		embed.mockImplementationOnce(async function* () { yield [[1, 0]]; });
+		embed.mockImplementationOnce(function* () { yield [[1, 0]]; });
 		process.env.CAIRN_DISABLE_DENSE = "0";
 		const fresh = await import("./embed.ts");
 
