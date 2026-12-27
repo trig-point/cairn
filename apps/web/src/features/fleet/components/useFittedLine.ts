@@ -5,7 +5,7 @@ import { fitParts } from "../railCardWords.ts";
 /** True when something on the line reaches past its edge, or the name has given way. */
 function isCut(element: HTMLElement): boolean {
   const last = [...element.children].findLast((child) => child instanceof HTMLElement
-    && !child.matches(".fleet-rail__hidden-text, .fleet-rail__card-dot"));
+    && !child.matches(".fleet-rail__hidden-text, .fleet-rail__card-dot, .role-mark"));
   // scrollWidth is rounded, so a part past the edge by a fraction of a pixel is measured by its box.
   return element.scrollWidth > element.clientWidth
     || (last !== undefined && last.getBoundingClientRect().right > element.getBoundingClientRect().right + 0.1);

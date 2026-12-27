@@ -397,6 +397,17 @@
   inset-inline-end: calc(100% + var(--spacing-1));
 }
 
+/* The role's symbol hangs in the gap too, and the dot moves left of it. */
+.fleet-rail__card-head > .role-mark {
+  position: absolute;
+  align-self: center;
+  inset-inline-end: calc(100% + 2px);
+}
+
+.fleet-rail__card-head:has(> .role-mark) > .fleet-rail__card-dot {
+  inset-inline-end: calc(100% + var(--step--1) + var(--spacing-1));
+}
+
 .fleet-rail__card-head:not(:has(> .state[data-fit-hidden])) > .fleet-rail__card-dot--spare {
   display: none;
 }

@@ -123,8 +123,9 @@ lanes shows its own word and age there. The hover of an agent link elsewhere in 
 
 `Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
 conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
-line; hover for the whole note. A director's row is labelled `Director` where the line has room;
-the hover always says it.
+line; hover for the whole note. A crown before the name marks a director and a shield marks an
+orchestrator; a lane has neither. The same symbols stand on the Fleet page's cards, on the agent's
+page and, beside their words, in the **Set role** menu. Hover a symbol for its word.
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or

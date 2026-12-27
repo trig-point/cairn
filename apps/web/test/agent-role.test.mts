@@ -68,6 +68,15 @@ void test("Set role stores the chosen role, keeps it on a refusal, and Use name 
     assert.deepEqual(await sidecar(), { action: "list" });
     assert.equal(await markedRole(page), "Lane");
 
+    // The menu is where a symbol is learned: each stands beside its word, and a lane has none.
+    await openRoles(page);
+    for (const [role, symbols] of [["Director", ".lucide-crown"], ["Orchestrator", ".lucide-shield"], ["Lane", "svg"]] as const) {
+      assert.equal(await page.getByRole("menuitem", { name: role, exact: true }).locator(symbols).count(), role === "Lane" ? 0 : 1, role);
+    }
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+
     await choose(page, "Director");
     assert.deepEqual(await sidecar(), { action: "set", ref: cairn, role: "director" });
     assert.equal(await markedRole(page), "Director");

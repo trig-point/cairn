@@ -1,4 +1,5 @@
 import { hasDuplicateMachineName } from "../../shared/fleet/derive.ts";
+import { markedRole, type MarkedRole } from "../../shared/fleet/roleMarks.ts";
 import type { AgentRow } from "../../shared/fleet/model.js";
 
 export function machineLabel(nodeId: string, machineNames?: ReadonlyMap<string, string>): string {
@@ -17,11 +18,13 @@ function parentText(agent: AgentRow, machineNames?: ReadonlyMap<string, string>)
   return reference.node === agent.machine ? referenced : `${referenced} (${machineLabel(reference.node, machineNames)})`;
 }
 
-export function lineageLabel(agent: AgentRow, machineNames?: ReadonlyMap<string, string>): string {
-  if (agent.role === "director") return "director";
+/** Where an agent stands: the role that has a symbol, and what is written beside it. */
+export function lineageLabel(agent: AgentRow, machineNames?: ReadonlyMap<string, string>): Readonly<{ role: MarkedRole | undefined; text: string }> {
+  const role = markedRole(agent.role);
+  if (role === "director") return { role, text: "" };
   const parent = parentText(agent, machineNames);
   if (parent !== null) {
-    return `under ${parent}`;
+    return { role, text: `under ${parent}` };
   }
-  return agent.role === "orchestrator" ? "orchestrator" : "no orchestrator";
+  return { role, text: role === undefined ? "no orchestrator" : "" };
 }

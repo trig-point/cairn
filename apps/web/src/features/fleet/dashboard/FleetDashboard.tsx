@@ -29,6 +29,7 @@ import {
 import "../components/FleetRail.css";
 import "../components/RailRowMenu.css";
 import "./FleetDashboard.css";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
 
 export interface FleetDashboardProps {
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
@@ -167,7 +168,7 @@ function RoleLine({ head, laneCount }: { readonly head: DashboardCard; readonly 
   }
   return (
     <span className="fleet-dashboard__role" data-head-role="">
-      {label ? <span data-head-label="">{head.row.role === "director" ? "Director" : "Orchestrator"}</span> : null}
+      {label ? <span data-head-label=""><RoleMark role={head.row.role === "director" ? "director" : "orchestrator"} /></span> : null}
       {lanes.length === 0 ? null : <span className="fleet-dashboard__role-lanes" data-head-lanes="">{lanes}</span>}
     </span>
   );

@@ -83,6 +83,15 @@ void test("lineage shows the name of the remote parent's machine", () => {
   assert.match(markup, /data-agent-lineage=""[^>]*>under parent-orch \(Parent host\)/u);
 });
 
+void test("lineage marks a director and an orchestrator with its symbol and word, a lane with neither", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const lineage = (role: "director" | "orchestrator" | "lane") => /data-agent-lineage=""[^>]*>[\s\S]*?<\/p>/u
+    .exec(renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...props.agent, role, parentRef: undefined, parentId: null } })))![0];
+  assert.match(lineage("director"), /title="Director">[\s\S]*lucide-crown[\s\S]*<span class="sr-only">Director<\/span>/u);
+  assert.match(lineage("orchestrator"), /title="Orchestrator">[\s\S]*lucide-shield[\s\S]*<span class="sr-only">Orchestrator<\/span>/u);
+  assert.match(lineage("lane"), /title="no orchestrator">no orchestrator<\/p>/u);
+});
+
 void test("the degraded feed tooltip shows the machine name", () => {
   const props = surfaceStories.LeaseYours.args;
   const machineFeed = { ...props.machineFeed, feed: "dropped" as const };

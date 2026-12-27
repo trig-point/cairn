@@ -26,6 +26,8 @@ export interface RailRowMenuItem {
   readonly title?: string;
   /** Marks the current choice among a submenu's items. */
   readonly checked?: boolean;
+  /** Drawn before the label. Null keeps a symbol's room, so labels in one menu line up. */
+  readonly symbol?: React.ReactNode;
 }
 
 export interface RailRowSubmenu {
@@ -86,6 +88,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
       }}
     >
       {item.checked === true ? <span aria-hidden="true">✓ </span> : null}
+      {item.symbol === undefined ? null : <span className="rail-row-menu__symbol">{item.symbol}</span>}
       {item.label}
     </ContextMenuItem>
   );
