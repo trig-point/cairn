@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { isResumeSessionId } from "@cairn/contract";
 
 import { heldByLsof, openFilesFromLsof } from "./gemini-lock.ts";
-import { readProcessTable } from "./process-table.ts";
+import type { ProcessTableRead } from "./process-table.ts";
 
 /** The conversation the Muse in a pane holds. `unknown` covers a failed reading and any disagreement. */
 export type MuseConversation = Readonly<{ conversation: string; pid: number }> | "none" | "unknown";
@@ -14,7 +14,6 @@ export interface MuseProofOptions {
   readonly dataHome?: string;
   readonly lsofPath?: string;
   readonly timeoutMs?: number;
-  readonly readProcesses?: typeof readProcessTable;
   readonly onDiagnostic?: (message: string, error: unknown) => void;
 }
 
@@ -83,12 +82,12 @@ export async function readMuseConversationHeld(conversation: string, options: Mu
 }
 
 /** Whether a Muse lives anywhere under the pane's shell, so a suspended one counts; undefined where it cannot be told. */
-export async function readPaneRunsMuse(processInfo: unknown, options: MuseProofOptions = {}): Promise<boolean | undefined> {
+export async function readPaneRunsMuse(
+  processInfo: unknown, readProcesses: () => Promise<ProcessTableRead>, options: MuseProofOptions = {},
+): Promise<boolean | undefined> {
   const shell = (processInfo as { shell_pid?: unknown } | undefined)?.shell_pid;
   if (typeof shell !== "number" || !Number.isSafeInteger(shell) || shell <= 0) return undefined;
-  const table = await (options.readProcesses ?? readProcessTable)({
-    platform: "posix", timeoutMs: options.timeoutMs ?? 2_000, maxBufferBytes: 4 * 1_048_576,
-  });
+  const table = await readProcesses();
   // A table without the pane's shell says nothing about what runs under it.
   if (table.kind !== "ok" || !table.rows.some((row) => row.pid === shell)) {
     options.onDiagnostic?.("Muse processes not read.", new Error(table.kind === "ok" ? "shell not listed" : table.detail));

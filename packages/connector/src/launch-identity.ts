@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MUSE_UNCHECKED_REFUSALS } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 
@@ -422,7 +423,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   if (request.kind === "muse" && request.museHeld !== undefined) {
     const held = await request.museHeld(request.sessionId);
     if (held === true) throw live();
-    if (held === undefined) throw request.refuse("session-live", "Could not check whether that Muse conversation is running");
+    if (held === undefined) throw request.refuse("session-live", MUSE_UNCHECKED_REFUSALS.resume);
   }
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     assertPriorLaunch(request.priorLaunch, undefined, live);

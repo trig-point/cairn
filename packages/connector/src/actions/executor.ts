@@ -1,7 +1,8 @@
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
-import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+import {
+  MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
@@ -995,7 +996,6 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
 ]);
 
-const MUSE_UNCHECKED = "Could not check whether Muse is still running";
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
 const PAID_NOT_THIS_AGENT = "Paid conversation: resume it in Cairn Web";
 const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
@@ -3688,7 +3688,6 @@ export class ActionExecutor {
     return { kind: "pane_closed" };
   }
 
-  /** The daemon no longer holds the pane, so only the roster entry is left to drop. */
   /** Herdr lists no session for a Muse pane, so its processes say whether closing the pane would end one. */
   private async museLives(entry: PendingAction, listed: Readonly<Record<string, unknown>>, paneId: string): Promise<boolean> {
     if (this.museProof === undefined || this.platform !== "darwin" || listed.agent !== herdrAgentKindFor("muse")) return false;
@@ -3701,10 +3700,11 @@ export class ActionExecutor {
       if (isDaemonNotFound(error, "pane_not_found")) return false;
       this.onDiagnostic("Muse pane processes not read", error);
     }
-    if (runs === undefined) throw new ActionRefusalError("internal", MUSE_UNCHECKED, MUSE_UNCHECKED);
+    if (runs === undefined) throw new ActionRefusalError("internal", MUSE_UNCHECKED_REFUSALS.forget, MUSE_UNCHECKED_REFUSALS.forget);
     return runs;
   }
 
+  /** The daemon no longer holds the pane, so only the roster entry is left to drop. */
   private async forgetUnlistedRecord(
     entry: PendingAction,
     rosterMutation: ActionRosterMutation,
@@ -7293,7 +7293,8 @@ export class ActionExecutor {
       ...(this.museProof === undefined || this.platform !== "darwin" ? {} : { museHeld: this.museProof.held }),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
-      refuse: (code, message) => new ActionRefusalError(code, message),
+      refuse: (code, message) => new ActionRefusalError(code, message,
+        message === MUSE_UNCHECKED_REFUSALS.resume ? message : undefined),
       ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityWriteFailed = true; } }),
       onDiagnostic: (message) => this.onDiagnostic(message),
     });

@@ -1927,7 +1927,9 @@ export class FleetConnector {
     const options = { onDiagnostic: this.onDiagnostic };
     return {
       held: async (conversation) => await readMuseConversationHeld(conversation, options),
-      paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, options),
+      paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
+        ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
+        : await this.readPosixPaneTable(this.options.processTable), options),
     };
   }
 
