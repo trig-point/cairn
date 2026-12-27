@@ -31,6 +31,17 @@ export function labelPrNumbers(label: string): number[] {
   return [...label.matchAll(forms)].map((match) => Number(match[1] ?? match[2] ?? match[3]));
 }
 
+/** The PR numbers the parts of a round key name. */
+export function roundKeyPrNumbers(roundKey: string): number[] {
+  let parts: unknown;
+  try {
+    parts = JSON.parse(roundKey);
+  } catch {
+    return [];
+  }
+  return Array.isArray(parts) ? parts.flatMap((part: unknown) => typeof part === "string" ? labelPrNumbers(part) : []) : [];
+}
+
 function prMatch(round: Round, pr: number): "recorded-pr" | "pr-literal" | "slug" | "round-key" | null {
   const recorded = (JSON.parse(round.payload_json) as { pr?: unknown }).pr;
   if (recorded !== undefined) {
@@ -39,14 +50,7 @@ function prMatch(round: Round, pr: number): "recorded-pr" | "pr-literal" | "slug
   }
   if (round.correlation_id === `pr:${pr}`) return "pr-literal";
   if (labelPrNumbers(round.correlation_id).includes(pr)) return "slug";
-  let parts: unknown;
-  try {
-    parts = JSON.parse(round.round_key);
-  } catch {
-    return null;
-  }
-  return Array.isArray(parts) && parts.some((part: unknown) => typeof part === "string" && labelPrNumbers(part).includes(pr))
-    ? "round-key" : null;
+  return roundKeyPrNumbers(round.round_key).includes(pr) ? "round-key" : null;
 }
 
 export function activeReviewRoundClause(alias: "round" | "rr"): string {
