@@ -11,6 +11,7 @@ import { cairnKeyPaths, changedOwnedFiles, existingPaths, keychainLabels, launch
 import { atomicJson, checked, destroy, packHarness, execute, guestAgents, guestConfig, guestPath, guestReport, guestSignInHistory, identity, inGuest, memberConfig, names, privateFile, privateIn, readGuest, required,
   stopGuestTask, prepareMacRunner, macGuestReadiness, tart, tartList, tool, launchFailed, launchPhase, launchReceipt, launchTerminalTask, waitForMacGuest, GUEST_START_MS, type GuestConfig, type GuestReport } from "./install-macos-host-guest.mts";
 import { installBootstrapArguments, redactStageError } from "./install-macos.mts";
+import { previousReleaseMode } from "./install-previous-release.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { confirmedInstallCommit, keepUninstallCommandLog } from "./install-run-files.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
@@ -42,9 +43,8 @@ export { memberConfig };
 
 /** The published build the host guest installs; the member has no previous-release form. */
 export function memberBootstrap(environment = process.env): string[] {
-  const bootstrap = installBootstrapArguments(environment);
-  if (!bootstrap.includes("--downloads")) throw new Error("The member installs only a published build");
-  return bootstrap;
+  if (previousReleaseMode(environment)) throw new Error("The member installs only a published build");
+  return installBootstrapArguments(environment);
 }
 
 export function firstMemberUninstallError(stdout: string, stderr: string, credentialReadable: boolean): string {

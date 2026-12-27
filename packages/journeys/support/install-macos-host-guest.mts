@@ -15,7 +15,7 @@ import { driverInputChecks, machineNotTested, machineReady, machineSkipReported,
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
-import { createNightlyRepository, deleteNightlyRepository, nightlyRepository, previousReceipt, previousReleaseMode, previousRepositoryOwner, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
+import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
 import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
 import { publishedBuild } from "./install-download.mts";
 import { installStages, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
@@ -442,12 +442,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
   await launchPhase(folder, "start");
-  let previous: PreviousInstall | undefined;
-  if (previousReleaseMode()) {
-    await validatePreviousArchive(checked);
-    previous = { head: publishedBuild().build, repository: await createNightlyRepository(previousRepositoryOwner(), id.run, "macos-guest", checked) };
-    await atomicJson(join(folder, previousReceipt), previous);
-  }
+  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild(), checked) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
     platform: "macos", run: id.run, attempt: id.attempt, image: config.image, instance: randomUUID(), build: publishedBuild().build,
   });
@@ -532,7 +527,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     ...(process.env.CAIRN_INSTALL_REINSTALL === "true" ? { CAIRN_INSTALL_REINSTALL: "true" } : {}),
     ...(deployedSignInEnabled() ? { CAIRN_DEPLOYED_JOURNEY_SIGN_IN: "1" } : {}),
     CAIRN_INSTALL_BUILD: required("CAIRN_INSTALL_BUILD"), CAIRN_INSTALL_DOWNLOADS: required("CAIRN_INSTALL_DOWNLOADS"),
-    ...(previous ? { CAIRN_MACOS_TEST_REPOSITORY_PREFIX: required("CAIRN_MACOS_TEST_REPOSITORY_PREFIX"), CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
+    ...(previous ? { CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
     CAIRN_MACOS_GUEST: "1", ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }) } };
   for (const [target, contents] of [[work(config, "workspace.tar.gz"), await readFile(archive)],
     [work(config, "answers.json"), JSON.stringify(answers)], [work(config, "cloudflare-token"), await privateFile(inputs.cloudflareTokenFile ?? process.env.CAIRN_CLOUDFLARE_FILE ?? required("NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE"))],
@@ -967,25 +962,11 @@ export async function finishMemberBeforeTeardown(
   }
 }
 
-async function teardownHostGuest(config: GuestConfig, id: Identity, folder: string, failures: string[], started: number, destroyAt: number): Promise<void> {
-  try {
-    if (previousReleaseMode()) {
-      const repository = nightlyRepository(previousRepositoryOwner(), id.run, "macos-guest");
-      try {
-        const previous = JSON.parse(await readFile(join(folder, previousReceipt), "utf8")) as PreviousInstall;
-        await deleteNightlyRepository(previous.repository, previousRepositoryOwner(), id.run, "macos-guest", (program, args) => {
-          const left = destroyAt - Date.now();
-          if (left <= 0) throw new DeadlinePassed();
-          return checked(program, args, { timeoutMs: Math.min(60_000, left) });
-        }, required("GITHUB_STEP_SUMMARY"));
-      } catch (error) { failures.push(`Run repository not deleted: ${repository}: ${error instanceof Error ? error.message : "cleanup failed"}`); }
-    }
-  } finally {
-    const count = failures.length;
-    await destroy(config, folder, failures, started + DESTROY_WITHIN_MS);
-    if ((process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_INSTALL_REINSTALL === "true") && failures.length === count)
-      await appendFile(required("GITHUB_OUTPUT"), "fixture_clean=true\n");
-  }
+async function teardownHostGuest(config: GuestConfig, folder: string, failures: string[], started: number): Promise<void> {
+  const count = failures.length;
+  await destroy(config, folder, failures, started + DESTROY_WITHIN_MS);
+  if ((process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_INSTALL_REINSTALL === "true") && failures.length === count)
+    await appendFile(required("GITHUB_OUTPUT"), "fixture_clean=true\n");
 }
 
 async function readMacGuestReceiptRows(config: GuestConfig, id: Identity, stages: readonly string[]) {
@@ -1039,7 +1020,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
     finally {
       console.log(`Launch receipt: ${await launchReceipt(folder).catch(() => undefined) ?? "none recorded"}`);
       const started = Date.now();
-      await teardownHostGuest(config, id, folder, failures, started, started + 9 * 60_000);
+      await teardownHostGuest(config, folder, failures, started);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
     return;
@@ -1072,7 +1053,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
       await flush();
     } finally {
       const receiptElapsed = Date.now() - receiptStarted;
-      await teardownHostGuest(config, id, folder, failures, started + receiptElapsed, destroyAt + receiptElapsed);
+      await teardownHostGuest(config, folder, failures, started + receiptElapsed);
     }
   }
   const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...carried, ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
