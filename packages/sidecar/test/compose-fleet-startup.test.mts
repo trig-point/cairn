@@ -603,7 +603,7 @@ void test("the move route reads the state folder the sidecar was given", async (
     const assertion = await new SignJWT({ type: "app", email: operatorEmail }).setProtectedHeader({ alg: "RS256", kid: "move-key" })
       .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(pair.privateKey);
     const base = world.configWith([world.rowA]);
-    const stateHome = join(world.statePath, "..", "move-state");
+    const stateHome = join(world.statePath, "..", "..", "move-state");
     await mkdir(join(stateHome, "cairn"), { recursive: true, mode: 0o700 });
     // Damaged on purpose: 503 means that this file was read, "none" that another folder was.
     await writeFile(join(stateHome, "cairn", HOST_MOVE_FILE_NAME), "damaged", { mode: 0o600 });
