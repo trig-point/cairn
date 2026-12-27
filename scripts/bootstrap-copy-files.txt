@@ -7,6 +7,7 @@ packages/cli/src/release-link.ts
 packages/cli/src/setup-prerequisites.ts
 packages/cli/src/setup-selection.ts
 packages/cli/src/setup-tool-registry.ts
+packages/contract/src/cairn-folders.ts
 packages/contract/src/config-values.ts
 packages/contract/src/fleet/join-details.ts
 packages/contract/src/install-receipt.ts

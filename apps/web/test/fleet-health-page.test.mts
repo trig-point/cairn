@@ -66,3 +66,36 @@ void test("an absent key check reads as not checked where a gateway is configure
     await closeDashboardPage(page);
   }
 });
+
+const memberFeed = (nodeId: string): FleetHealthSnapshotMessage["readings"][number] =>
+  ({ kind: "member-feed", nodeId, source: "feed-authority", state: "live", ...fresh });
+const sections = async (route: string, rows: FleetHealthSnapshotMessage["readings"]) => {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route, health: true });
+  try {
+    await page.waitForFunction(() => window.publishStoryHealth !== undefined);
+    await page.evaluate((readingRows) => window.publishStoryHealth!(readingRows), rows);
+    await page.getByRole("heading", { name: "Services" }).waitFor();
+    return {
+      headings: await page.locator("main h2, main h3").allInnerTexts(),
+      allMembers: await page.getByRole("link", { name: "All members" }).count(),
+      missed: await page.getByText("No health section").count(),
+    };
+  } finally {
+    await closeDashboardPage(page);
+  }
+};
+
+void test("one computer stands on Fleet Health as the host, with no Members section", async () => {
+  const shown = await sections("/fleet/health", [readings[0]!, memberFeed("test-host")]);
+  assert.deepEqual(shown.headings, ["Services", "Host", "test-host"]);
+});
+
+void test("beside other machines the host comes first under Host, and the member filter and the hash still reach it", async () => {
+  const rows = [memberFeed("another"), readings[0]!, memberFeed("test-host")];
+  assert.deepEqual((await sections("/fleet/health", rows)).headings, ["Services", "Host", "test-host", "Members", "another"]);
+  assert.deepEqual(await sections("/fleet/health?member=test-host", rows),
+    { headings: ["Services", "Host", "test-host"], allMembers: 1, missed: 0 });
+  assert.deepEqual(await sections("/fleet/health?member=another", rows),
+    { headings: ["Services", "Members", "another"], allMembers: 1, missed: 0 });
+  assert.equal((await sections("/fleet/health#test-host", rows)).missed, 0);
+});

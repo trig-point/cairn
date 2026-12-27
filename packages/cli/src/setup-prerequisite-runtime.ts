@@ -6,7 +6,8 @@ import { GITHUB_CLI_NOT_FOUND, requireWindowsGitLongPaths, resolvePosixGitHubCli
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { createSetupCliResolver, createSetupCommandRunner } from "./setup-command-runner.ts";
-import { hasCairnConfig, missingPrerequisites, requirePrerequisites } from "./setup-prerequisites.ts";
+import { missingPrerequisites, requirePrerequisites } from "./setup-prerequisites.ts";
+import { hasCairnConfig } from "./setup-selection.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import { checkOlderCorpusInstall, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { preflightLegacyCorpus } from "./corpus-preflight.ts";

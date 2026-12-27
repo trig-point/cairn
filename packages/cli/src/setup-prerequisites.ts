@@ -1,16 +1,13 @@
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
-import { installProgressClock, installStep, installWait } from "./install-progress.ts";
+import { installProgressClock, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
-import { setupSelectionPath } from "./setup-selection.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
-const CLAUDE_SETUP_GUIDE = "https://code.claude.com/docs/en/setup";
+export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
 const AGENTS = {
-  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, guide: CLAUDE_SETUP_GUIDE },
-  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u, guide: "https://developers.openai.com/codex/cli/" },
+  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u },
+  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u },
 };
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
@@ -28,11 +25,6 @@ type Runtime = Readonly<{
   updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;
-
-/** A rerun on a machine with a Cairn config is an update. */
-export function hasCairnConfig(environment: NodeJS.ProcessEnv): boolean {
-  return existsSync(join(dirname(setupSelectionPath(environment)), "config.json"));
-}
 
 export function wslDockerPermissionHint(output: string): string | undefined {
   if (/permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
@@ -73,7 +65,7 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
 function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
   const old = claudeRefusal(version.split(" ")[0]);
   if (old === undefined) return [];
-  if (updating === undefined) return [`${old}. ${CLAUDE_SETUP_GUIDE}`];
+  if (updating === undefined) return [`${old}. ${AGENT_SOURCES.claude}`];
   updating.warn(`${old}, or it can't review.`);
   return [];
 }
@@ -132,8 +124,8 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
     let version = "";
-    const { name, reply, guide } = AGENTS[agent];
-    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${guide}` : guide);
+    const { name, reply } = AGENTS[agent], source = AGENT_SOURCES[agent];
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source);
     if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {
@@ -144,6 +136,21 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   }
   if (runtime.platform === "win32" && runtime.visualCppPresent?.() !== true) missing.push("Microsoft Visual C++ Runtime: missing. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");
   return missing;
+}
+
+/** The agents confirmed missing. A lookup that fails says nothing about its agent, so that one is left out. */
+export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<("claude" | "codex")[]> {
+  const lookup = async (agent: "claude" | "codex"): Promise<AgentCliResolution> => {
+    try { return await resolve(agent); }
+    catch (error) { context.signal.throwIfAborted(); return { found: false, command: agent, detail: String(error) }; }
+  };
+  const agents = ["claude", "codex"] as const;
+  const found = await installWait(context, "looking for Claude Code and Codex", installProgressClock, () => Promise.all(agents.map(lookup)));
+  return agents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
+}
+
+export function requireOneAgent(): never {
+  throw new Error(`Install one of these, then rerun:\n  - Claude Code: missing. ${AGENT_SOURCES.claude}\n  - Codex: missing. ${AGENT_SOURCES.codex}`);
 }
 
 export function requirePrerequisites(missing: readonly string[]): void {

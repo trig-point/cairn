@@ -298,7 +298,7 @@ function useBuildRevisionBanner(): ReactNode {
 }
 
 interface ShellHeaderProps {
-  /** The desktop shows Cairn as plain text; the phone and inner screen link it home. */
+  /** The desktop shows Tidewaiter as plain text; the phone and inner screen link it home. */
   readonly homeLink: boolean;
   readonly backToAgents: boolean;
   readonly corpusSearch: ReturnType<typeof useRememberedCorpusSearch>;
@@ -307,7 +307,7 @@ interface ShellHeaderProps {
   readonly menuItems: readonly ShellMenuItem[];
 }
 
-/** The app bar in every range: Cairn, the page's counts, and the menu. */
+/** The app bar in every range: Tidewaiter, the page's counts, and the menu. */
 function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerContent, menuItems }: ShellHeaderProps): React.JSX.Element {
   const auth = useOptionalAuth();
   const showSignOut = canSignOut(auth);
@@ -315,10 +315,10 @@ function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerCo
     <header className="cairn-app-bar">
       {backToAgents ? <BackToAgents hasRouter={hasRouter} walk="back-to-agents" /> : null}
       {!homeLink
-        ? <span className={HOME_CLASS_NAME}>Cairn</span>
+        ? <span className={HOME_CLASS_NAME}>Tidewaiter</span>
         : hasRouter
-          ? <Link aria-label="Cairn home" className={HOME_CLASS_NAME} to="/">Cairn</Link>
-          : <a aria-label="Cairn home" className={HOME_CLASS_NAME} href="/">Cairn</a>}
+          ? <Link aria-label="Tidewaiter home" className={HOME_CLASS_NAME} to="/">Tidewaiter</Link>
+          : <a aria-label="Tidewaiter home" className={HOME_CLASS_NAME} href="/">Tidewaiter</a>}
       <div className="cairn-app-bar__content">{headerContent}</div>
       <AppBarMenu
         corpusSearch={corpusSearch}
