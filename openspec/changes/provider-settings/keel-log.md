@@ -103,3 +103,4 @@
 - 2026-12-27 | 5.6 | added | operator | He wants Muse to run through the gateway.
 - 2026-12-27 | 5.7 | added | split | The gateway has to pass Muse's paths.
 - 2026-12-27 | 5.8 | added | split | A Muse lane has to use the gateway.
+- 2026-12-27 | 4.77 | added | operator | He wants to see how much of the Gemini account's limits is used.

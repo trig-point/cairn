@@ -296,11 +296,11 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Before anything changes, the caller saves what each container was. Every gateway container then loses its restart policy and its name, and all stop as one group. Nothing starts by itself. Release puts name and policy back and starts what ran; removal keeps the volumes.
 
-- [ ] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
+- [x] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
 
   Functions for the move program, with no new command. They read the old machine, refuse by name and change nothing where the move cannot succeed, bring the same images to the new machine while the old gateways run, and plan each new container stopped.
 
-- [ ] 4.64 Two machines swap the gateway role, and every changed file can be put back exactly (CAI-7297)
+- [x] 4.64 Two machines swap the gateway role, and every changed file can be put back exactly (CAI-7297)
 
   Functions the move program calls on each machine, with no command of their own. Each machine checks its planned files before it writes, keeps the old bytes, and restarts its sidecar, relay and connector through their supervisors.
 
@@ -333,6 +333,8 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 - [ ] 4.75 The host lists the agents that are busy before a gateway move, and those it stopped (CAI-7412)
 
 - [ ] 4.76 While the gateways move, the gateway commands on the old and the new machine refuse before their first change (CAI-7417)
+
+- [ ] 4.77 The Usage page and the director's tool show how much of the Gemini account's five hours and week is used (CAI-7430)
 
 ## 5. Muse lanes
 
@@ -776,6 +778,7 @@ Their numbers are not used again.
     { "task": "4.74", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
     { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
+    { "task": "4.77", "ticket": "CAI-7430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
