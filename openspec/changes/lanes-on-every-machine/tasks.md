@@ -573,7 +573,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 - [ ] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
 - [ ] 12.99 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 12.98)
-- [ ] 12.100 CAI-7509 A managed start takes a ticket of any team a connected Linear workspace has, the host refuses a team that none has, and a computer without start checks of its own runs none
+- [ ] 12.100 CAI-7510 A refusal for a missing GitHub token gives the address of the host's Settings, in the same words from git and gh
 
 ## Keel
 
@@ -841,7 +841,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.97", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.98", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["12.89", "12.90", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
     { "task": "12.99", "ticket": "CAI-7410", "noPr": null, "dependsOn": ["12.98"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.100", "ticket": "CAI-7509", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.100", "ticket": "CAI-7510", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

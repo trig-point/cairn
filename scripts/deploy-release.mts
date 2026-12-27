@@ -24,14 +24,16 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
+type Listed = { tag_name: string; draft: boolean; prerelease: boolean };
+
 export function publicReleases(command: ReadCommand, repo = repository): PublicRelease[] {
-  return stableReleases<Omit<PublicRelease, "body"> & { body: string | null }>(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"]))
+  return stableReleases((JSON.parse(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"])) as (Listed & Omit<PublicRelease, "body"> & { body: string | null })[][]).flat())
     .map(release => ({ ...release, body: release.body ?? "" }));
 }
 
-/** The public vX.Y.Z releases in GitHub's paged release list, highest version first. */
-export function stableReleases<Listed extends { tag_name: string }>(pages: string): Listed[] {
-  return (JSON.parse(pages) as (Listed & { draft: boolean; prerelease: boolean })[][]).flat()
+/** The public vX.Y.Z releases in GitHub's release list, highest version first. */
+export function stableReleases<Release extends Listed>(releases: readonly Release[]): Release[] {
+  return releases
     .filter(release => release.draft === false && release.prerelease === false && stableTag.test(release.tag_name))
     .sort((left, right) => compareVersions(left.tag_name, right.tag_name));
 }
