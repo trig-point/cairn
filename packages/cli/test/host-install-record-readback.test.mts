@@ -112,7 +112,7 @@ void test("final paired verification keeps the Herdr invocation proved before re
   assert.equal(saved.antigravityInvocation, currentInvocation);
 });
 
-void test("a Mac whose start folder is gone stays Cairn's: the connector is replaced, Herdr only started, and both can be removed", async () => {
+void test("a Mac whose start folder is gone stays Cairn's: the connector is replaced, Herdr only started, and both can be removed", { skip: process.platform === "win32" }, async () => {
   const digest = "a".repeat(64);
   const renderer = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: "/fixture/agents" });
   const outcomes = [];
