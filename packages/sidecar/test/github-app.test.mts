@@ -206,6 +206,7 @@ void test("GitHub app finish tries the same code again after a 5xx or a time-out
   github.answers.conversion = () => Response.json(conversion(), { status: 201 });
   assert.equal((await finish(state)).status, 200);
 
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   const second = await begin("other-owner");
   github.answers.conversion = () => new Response("down", { status: 500 });
   for (let attempt = 0; attempt < GITHUB_APP_EXCHANGE_ATTEMPTS; attempt++) await finish(second);
