@@ -162,3 +162,10 @@ void test("the machine's line and its settings offer the host's command, and not
   for (const markup of shown("sh install.sh")) assert.match(markup, />Copy update command</u);
   for (const markup of shown()) assert.doesNotMatch(markup, /update command/u);
 });
+
+void test("the host's settings row says a build is available, or which machine to update first", () => {
+  const shown = (hostUpdate: { build: string; updateFirst?: string[]; unchecked?: string[] }) => renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection,
+    { view: fleetSettingsView([{ machine: "host", feed: "live" as const, hostUpdate }]), initialScope: "host" }));
+  assert.match(shown({ build: "abcdef1".padEnd(40, "0"), unchecked: ["spare"] }), /title="spare not checked"[^>]*>Update available abcdef1</u);
+  assert.match(shown({ build: "abcdef1".padEnd(40, "0"), updateFirst: ["m1"] }), />Update m1 first</u);
+});

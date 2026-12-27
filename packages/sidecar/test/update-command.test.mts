@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { updateCommands, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
+import { hostUpdate, updateCommands, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
 
 const BUILD = "a".repeat(40);
 const OLD_BUILD = "b".repeat(40);
@@ -86,4 +86,11 @@ void test("a machine gets a command only while it is behind or its update failed
   for (const [name, machine, os] of cases) {
     assert.deepEqual(updateOf(machine), os === undefined ? undefined : { command: updateCommandText(os, URL), build: BUILD }, name);
   }
+});
+
+void test("the host's row names members below the build's protocol floor, and those that never reported one", () => {
+  const proof = { commit: BUILD, needs: { connectorProtocolMin: 60 } } as Parameters<typeof hostUpdate>[0];
+  const protocols = new Map([["old", 59], ["fits", 60]]);
+  const update = hostUpdate(proof, ["old", "fits", "retired"], (nodeId) => protocols.has(nodeId) ? { build: OLD_BUILD, connectorProtocol: protocols.get(nodeId) } : undefined, (nodeId) => nodeId);
+  assert.deepEqual(update, { build: BUILD, updateFirst: ["old"], unchecked: ["retired"] });
 });

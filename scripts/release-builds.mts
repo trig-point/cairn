@@ -7,8 +7,9 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { buildProofCommit, buildProofName, parseBuildProof, type BuildProof } from "../packages/contract/src/build-proof.ts";
+import { buildProofCommit, buildProofName, type BuildProof } from "../packages/contract/src/build-proof.ts";
 import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import { buildFileNames, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "../packages/contract/src/proven-build.ts";
 import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { isMainModule } from "./main-module.mts";
@@ -25,7 +26,7 @@ const ATTEMPTS = 10;
 const WAIT_MS = 3_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
 
-export type ReleaseFile = Readonly<{ id: number; name: string; state: string; digest: string | null; created_at: string; uploader: { login: string } | null }>;
+export { buildFileNames, type ReleaseFile };
 export type Request = (url: string, init: RequestInit) => Promise<Response>;
 export type GitHub = Readonly<{ repository: string; token?: string | undefined; api?: string | undefined; request?: Request; author?: string; wait?: () => Promise<unknown> }>;
 
@@ -34,11 +35,6 @@ type Release = Readonly<{ id: number; uploads: string }>;
 
 const sha256 = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const pause = (github: GitHub) => (github.wait ?? (() => delay(WAIT_MS)))();
-
-/** A build's files in upload order: each checksum follows its archive, so a checksum never names a file that is not there. */
-export function buildFileNames(commit: string): string[] {
-  return [archiveName(commit), bootstrapName(commit)].flatMap(name => [name, `${name}.sha256`]);
-}
 
 /** When a build was last published: the date of the newest of its four files. */
 export const buildDate = (files: readonly ReleaseFile[], commit: string) =>
@@ -228,29 +224,15 @@ export async function readPushRuns(github: GitHub, workflow: string, commit: str
 
 export type ProvenBuild = Readonly<{ commit: string; built: number; proof: BuildProof; file: ReleaseFile }>;
 
-/** A proof whose build has lost a file, left when a build is deleted while it is being proven. It proves nothing, so the clean-up deletes it. */
-function isOrphanProof(file: ReleaseFile, files: readonly ReleaseFile[]): boolean {
-  const commit = buildProofCommit(file.name), names = new Set(files.map(entry => entry.name));
-  return commit !== undefined && buildFileNames(commit).some(name => !names.has(name));
-}
-
 /** Every proof the workflow uploaded for a build that is still there, newest build first. One that cannot be read or does not fit its build throws. */
 export async function readProofs(github: GitHub, files: readonly ReleaseFile[]): Promise<ProvenBuild[]> {
-  const uploaded = files.filter(file => file.state === "uploaded" && file.uploader?.login === (github.author ?? WORKFLOW_AUTHOR));
-  const digestOf = (name: string) => uploaded.find(file => file.name === name)?.digest;
+  const uploaded = uploadedBy(files, github.author ?? WORKFLOW_AUTHOR);
   const proven: ProvenBuild[] = [];
   for (const file of uploaded) {
     const commit = buildProofCommit(file.name);
     if (commit === undefined || isOrphanProof(file, files)) continue;
     const bytes = await downloadPublic(github, file.name);
-    let proof: BuildProof | undefined;
-    try { proof = parseBuildProof(JSON.parse(bytes.toString("utf8"))); }
-    catch (error) { throw new Error(`Cannot read ${file.name}: ${(error as Error).message}`, { cause: error }); }
-    if (proof === undefined || file.digest !== sha256(bytes)) throw new Error(`Cannot read ${file.name}: it is not a valid proof`);
-    if (proof.commit !== commit || digestOf(archiveName(commit)) !== `sha256:${proof.archiveSha256}` || digestOf(bootstrapName(commit)) !== `sha256:${proof.bootstrapSha256}`) {
-      throw new Error(`${file.name} does not match the build's files`);
-    }
-    proven.push({ commit, built: buildDate(uploaded, commit), proof, file });
+    proven.push({ commit, built: buildDate(uploaded, commit), proof: checkedProof(file, uploaded, bytes.toString("utf8"), sha256(bytes)), file });
   }
   return proven.toSorted((left, right) => right.built - left.built);
 }

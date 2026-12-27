@@ -1,4 +1,5 @@
 import type { AgentFeedStatusMessage } from "@cairn/contract";
+import type { BuildProof } from "@cairn/contract/build-proof";
 import { CONFIRM_SAVED_ANSWERS_FLAG } from "@cairn/contract/config-values";
 import type { HarnessStatusField } from "./harness-status.ts";
 import type { MachineReport } from "./machine-reports.ts";
@@ -63,4 +64,18 @@ export function updateCommands(options: MachineUpdateOptions): (nodeId: string) 
     if (!isOffered(nodeId, reported)) return undefined;
     return { command: updateCommandText(os, bootstrapUrl), build };
   };
+}
+
+export type HostUpdate = NonNullable<AgentFeedStatusMessage["hostUpdate"]>;
+
+/** What the host's own row says about a proven build. */
+export function hostUpdate(proof: BuildProof, members: Iterable<string>, reportFor: MachineUpdateOptions["reportFor"], nameOf: (nodeId: string) => string): HostUpdate {
+  const updateFirst: string[] = [], unchecked: string[] = [];
+  // Node and Herdr are not compared: the installer brings its own Node and keeps a managed Herdr.
+  for (const nodeId of members) {
+    const protocol = reportFor(nodeId)?.connectorProtocol;
+    if (protocol === undefined) unchecked.push(nameOf(nodeId));
+    else if (protocol < proof.needs.connectorProtocolMin) updateFirst.push(nameOf(nodeId));
+  }
+  return { build: proof.commit, ...(updateFirst.length === 0 ? {} : { updateFirst }), ...(unchecked.length === 0 ? {} : { unchecked }) };
 }

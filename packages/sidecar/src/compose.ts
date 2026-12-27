@@ -45,7 +45,8 @@ import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
-import { updateCommands } from "./update-command.ts";
+import { hostUpdate, updateCommands } from "./update-command.ts";
+import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
@@ -263,6 +264,10 @@ export type ComposeSidecarOptions = Readonly<{
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
   bootstrapUrl?: string | undefined;
+  /** The release's own commit count; without it no proven build is offered. */
+  commitCount?: number | undefined;
+  /** Overrides the requests for proof files. */
+  buildsRequest?: ((url: string, init: RequestInit) => Promise<Response>) | undefined;
   readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
@@ -1060,6 +1065,11 @@ async function composeStartedSidecar(
     feed: () => composedConsumer.current,
     lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
   });
+  const restateHost = (): void => composedConsumer.current?.restateStatuses([config.daemon.nodeId]);
+  const provenBuilds = options.bootstrapUrl === undefined || options.commitCount === undefined ? undefined : new ProvenBuilds({
+    path: `${statePath}.proven-builds.json`, bootstrapUrl: options.bootstrapUrl, commitCount: options.commitCount,
+    onChange: restateHost, onDiagnostic: (message) => diagnostics(message), request: options.buildsRequest,
+  });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
@@ -1112,6 +1122,7 @@ async function composeStartedSidecar(
           machineReports.record(nodeId, generation, report);
           reportedBuilds.set(nodeId, report.build);
           machineUpdates.current?.reported(nodeId, report.build);
+          restateHost();
         },
         joinDestination: hostJoinDestination(config),
         incarnation: sidecarIncarnation,
@@ -1280,6 +1291,10 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
+    hostUpdateFor: (nodeId) => {
+      const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
+      return proof && hostUpdate(proof, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
+    },
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {
       harnessStatus.inputsChanged();
@@ -2162,6 +2177,7 @@ async function composeStartedSidecar(
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
+  provenBuilds?.start();
   agentConfigPoll.head = startAgentConfigHeadPoll({ source: agentConfigHeadSource(uplink, github), stopping: lookupsStopping.signal,
     onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2221,6 +2237,7 @@ async function composeStartedSidecar(
         terminalRecord.close();
         clearInterval(loadTimer);
         hostPushChecks.close();
+        await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
           await trackedWork.stop();

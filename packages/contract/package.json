@@ -44,6 +44,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./build-proof": {
+      "types": "./dist/build-proof.d.ts",
+      "import": "./dist/build-proof.js"
+    },
+    "./proven-build": {
+      "types": "./dist/proven-build.d.ts",
+      "import": "./dist/proven-build.js"
+    },
     "./config": {
       "types": "./dist/config.d.ts",
       "import": "./dist/config.js"

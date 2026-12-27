@@ -48,11 +48,22 @@ function RunUpdate({ nodeId }: Readonly<{ nodeId: string }>): React.JSX.Element 
   );
 }
 
+/** The host has no update button yet, so its row only says what stands. */
+function HostUpdate({ update }: Readonly<{ update: NonNullable<UpdatableMachine["hostUpdate"]> }>): React.JSX.Element {
+  const { build, updateFirst, unchecked } = update;
+  return (
+    <span className="text-step--1 text-ink-2" title={unchecked === undefined ? undefined : `${unchecked.join(", ")} not checked`}>
+      {updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`}
+    </span>
+  );
+}
+
 /** Update, or the command to copy for a machine that cannot open a terminal. `withCommand` shows both. */
 export function UpdateCairn({ machine, withCommand = false }: Readonly<{ machine: UpdatableMachine; withCommand?: boolean }>): React.JSX.Element | null {
   const client = useMachineUpdateClient();
   const run = useMachineUpdateView()?.runs.find(({ nodeId }) => nodeId === machine.machine);
   const offer = updateOffer(machine, run);
+  if (machine.hostUpdate !== undefined) return <HostUpdate update={machine.hostUpdate} />;
   if (offer === undefined || machine.machine === undefined || machine.updateCommand === undefined) return null;
   const canRun = offer === "run" && client !== undefined;
   return (
