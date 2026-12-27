@@ -448,6 +448,7 @@ async function runCli(): Promise<number> {
   });
   if (argumentList[0] === "uninstall") return runUninstallCommand(argumentList.slice(1), {
     environment: process.env, platform: process.platform, git: gitGlobalConfig(process.env), userPath: windowsUserPath, userEnvironment: windowsUserEnvironment, docker: createLoggedDockerAdapter(commandContext),
+    gatewayDocker: (endpoint) => createLoggedDockerAdapter(commandContext, undefined, () => endpoint),
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
     github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
