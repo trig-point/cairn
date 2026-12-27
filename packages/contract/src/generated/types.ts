@@ -92,6 +92,7 @@ export type TerminalCloseMessage = {
   type: "terminal.close";
   requestId: string;
   id: string;
+  stopUpdate?: true | undefined;
 };
 
 export type TerminalListSubscribeMessage = {
@@ -706,6 +707,7 @@ export type MachineUpdateRunMessage = {
   requestId: string;
   nodeId: string;
   runId: string;
+  build: string;
   endedRunId?: string | undefined;
 };
 
@@ -2349,6 +2351,8 @@ export type AgentFeedStatusMessage = {
     };
   } | undefined;
   updateCommand?: string | undefined;
+  updateBuild?: string | undefined;
+  updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;
   hostUpdate?: {
     build: string;
     updateFirst?: Array<string> | undefined;

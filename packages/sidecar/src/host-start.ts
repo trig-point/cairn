@@ -27,6 +27,8 @@ export type HostStartOptions = Readonly<{
 
 export type HostStart = Readonly<{
   number: number;
+  /** When the operator's yes for this machine was recorded. */
+  since: string;
   /** Asks again until the first answer or shutdown; resolves to the fault if the answer is one. */
   untilAnswered: () => Promise<NotHostError | undefined>;
 }>;
@@ -67,9 +69,9 @@ async function restingReason(environment: ConfigEnvironment): Promise<string | u
 export async function requireHostStart(options: HostStartOptions): Promise<HostStart> {
   const standing = await readHostStanding(options.environment, options.nodeId);
   if (standing.kind !== "host") throw new NotHostError(hostStandingProblem(standing));
-  const { number } = standing;
+  const { number, at: since } = standing;
   const { uplinkHostname } = options;
-  if (uplinkHostname === undefined) return { number, untilAnswered: () => Promise.resolve(undefined) };
+  if (uplinkHostname === undefined) return { number, since, untilAnswered: () => Promise.resolve(undefined) };
   let reported: string | undefined;
   const ask = async (): Promise<Answer> => {
     const resting = await restingReason(options.environment);
@@ -83,6 +85,7 @@ export async function requireHostStart(options: HostStartOptions): Promise<HostS
   const clock = options.clock ?? systemRetryClock;
   return {
     number,
+    since,
     untilAnswered: async () => {
       for (let delay = FIRST_REPEAT_MILLISECONDS; ; delay = Math.min(delay * 2, LONGEST_REPEAT_MILLISECONDS)) {
         if (answer === "start") return undefined;

@@ -90,6 +90,7 @@ export const terminalCloseSchema = zod.object({
   "type": zod.literal("terminal.close"),
   "requestId": zod.string().min(1),
   "id": zod.string().regex(new RegExp("^[A-Za-z0-9-]{1,64}$", "u")),
+  "stopUpdate": zod.literal(true).optional(),
 }).strip();
 export const terminalListSubscribeSchema = zod.object({
   "type": zod.literal("terminal.list.subscribe"),
@@ -682,6 +683,7 @@ export const machineUpdateRunSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "runId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+  "build": zod.string().min(1),
   "endedRunId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
 }).strip();
 export const machineUpdateOutputSchema = zod.object({
@@ -2402,6 +2404,8 @@ export const agentFeedStatusSchema = zod.object({
     }).strip(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
+  "updateBuild": zod.string().min(1).optional(),
+  "updateBlocked": zod.enum(["mac-password", "no-terminal", "updating"]).optional(),
   "hostUpdate": zod.object({
     "build": zod.string().min(1),
     "updateFirst": zod.array(zod.string().min(1)).optional(),

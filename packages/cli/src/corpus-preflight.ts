@@ -72,7 +72,7 @@ export async function preflightCorpusBootstrapInputs(context: CorpusInitContext)
   return { paths, config, configText, publisher, publisherText, root, nodeId, command };
 }
 
-function refuseCorpusOverrides(environment: NodeJS.ProcessEnv): void {
+export function refuseCorpusOverrides(environment: NodeJS.ProcessEnv): void {
   if (Object.keys(environment).some((key) => key.startsWith("AIDB_") && environment[key] !== undefined)) throw new Error("CORPUS_OVERRIDES_REFUSED: unset AIDB_*; supervised readers do not receive them");
 }
 

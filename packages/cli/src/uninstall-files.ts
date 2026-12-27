@@ -1,6 +1,7 @@
-import { constants } from "node:fs";
+import { constants, realpath } from "node:fs";
 import { open, chmod, lstat, readdir, readlink, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 
 export function contains(parent: string, child: string): boolean {
   const tail = relative(parent, child);
@@ -20,6 +21,28 @@ export async function entryAt(path: string) {
   }
 }
 
+/** Resolves links but keeps a mapped Windows drive's letter, which the native call can turn into its server path. */
+export const plainRealpath = promisify(realpath);
+
+/** `path` with its links resolved as far as it exists, by the native or the plain realpath. */
+export async function resolvedPath(path: string, resolveLinks: (path: string) => Promise<string>): Promise<string> {
+  try { return await resolveLinks(path); }
+  catch (error) {
+    if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    const parent = dirname(path);
+    return parent === path ? path : join(await resolvedPath(parent, resolveLinks), basename(path));
+  }
+}
+
+/** Why a path could not be used, in the words of a line to the person. */
+export function pathErrorReason(error: unknown): string {
+  if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return "no permission";
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A path refused only because it is in a checkout of the person's. */
+export class CheckoutRetained extends Error {}
+
 export async function qualifyPath(path: string, protectedRoots: readonly string[], pointerRoot?: string): Promise<void> {
   if (!isAbsolute(path) || resolve(path) !== path || protectedRoots.some((root) => overlaps(root, path))) throw new Error(`unsafe uninstall path ${path}`);
   for (let current = path; ; current = dirname(current)) {
@@ -27,7 +50,7 @@ export async function qualifyPath(path: string, protectedRoots: readonly string[
     if (entry?.isSymbolicLink()) {
       if (current !== path || pointerRoot === undefined || !overlaps(pointerRoot, resolve(dirname(path), await readlink(path)))) throw new Error(`symlinked uninstall path ${current}`);
     }
-    if (entry?.isDirectory() && await isGitCheckout(current)) throw new Error(`Git checkout or worktree retained: ${current}`);
+    if (entry?.isDirectory() && await isGitCheckout(current)) throw new CheckoutRetained(`Git checkout or worktree retained: ${current}`);
     if (current === dirname(current)) break;
   }
 }
