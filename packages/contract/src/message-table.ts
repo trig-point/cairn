@@ -765,7 +765,7 @@ const directorInboxEntry: FieldDefinition = {
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
-    wakeProblem: { kind: "string", minLength: 1, maxLength: DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, optional: true },
+    wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
   },
 };
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
