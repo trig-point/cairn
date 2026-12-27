@@ -7,8 +7,8 @@
  * the conventions forbid. This is the one sanctioned path past the generic
  * `_topics/` write refusal (sanitize.ts / update.ts): it stages a
  * `_topics/<slug>.md` manifest into `_inbox/` marked `inbox_op: create-topic`,
- * so the human-reviewed promote step (Tauri) mints the topic: nothing goes live
- * unreviewed.
+ * so the human-reviewed promote step (Tauri) mints the topic. With the approval
+ * switched off the topic is published live instead (publishTopic).
  *
  * The manifest is built by @cairn/core's topic writer (never hand-rolled YAML)
  * and validated by `parseTopic`, NOT `validateDocConvention`: a topic manifest
@@ -148,13 +148,21 @@ async function waitingProposalLine(root: string, slug: string): Promise<string |
 	);
 }
 
-/** How to get a live document into a topic it did not reach. */
-async function repeatAdvice(root: string, slug: string, docPath: string): Promise<string> {
-	return isLiveDocument(root, topicRel(slug)).then(
-		(exists) => exists
-			? `Repeat with aidb_update of ${docPath}: replace_section with a section's current text, expected_sha256 from aidb_get, and topics ["${slug}"].`
-			: `Repeat with aidb_propose_topic: slug "${slug}", seed_docs ["${docPath}"].`,
-		(error: NodeJS.ErrnoException) => `Could not check whether topic "${slug}" exists (${error.code}); look with aidb_topics before repeating.`,
+/** What the topic file says after a failed write. Asked after the document is live, so it never throws. */
+async function topicState(root: string, slug: string, docPath: string): Promise<string> {
+	const rel = topicRel(slug);
+	const unread = (code: string) => `Could not read topic "${slug}" to see whether the document is in it (${code}); check with aidb_topics before repeating.`;
+	const rewrite = `It is not in topic "${slug}". Repeat with aidb_update of ${docPath}: mode "replace", content the document's current body without frontmatter, ` +
+		`expected_sha256 from aidb_get, and topics ["${slug}"].`;
+	return readFile(join(root, rel), "utf8").then(
+		(text) => {
+			const topic = parseTopic(rel, text, 0);
+			if (topic === null) return unread("malformed");
+			return topic.docs.includes(docPath) ? `Topic "${slug}" lists the document; check it with aidb_topics.` : rewrite;
+		},
+		(error: NodeJS.ErrnoException) => error.code === "ENOENT"
+			? `It is not in topic "${slug}". Repeat with aidb_propose_topic: slug "${slug}", title "${titleFromSlug(slug)}", seed_docs ["${docPath}"].`
+			: unread(error.code ?? "unknown"),
 	);
 }
 
@@ -178,8 +186,8 @@ async function publishProposal(
 	});
 	const waiting = await waitingProposalLine(root, slug);
 	if (waiting !== undefined) lines.push(waiting);
-	const {created, ...saved} = published;
-	if (!created) lines.push("The topic was there already; the documents were added, title and description were not used.");
+	const {kind, ...saved} = published;
+	if (kind !== "create") lines.push("The topic was there already; the documents were added, title and description were not used.");
 	return {
 		...saved, stagedRelativePath: topicRel(slug), promotesTo: topicRel(slug),
 		...(lines.length === 0 ? {} : {topicWarning: lines.join("\n")}),
@@ -202,6 +210,18 @@ export async function checkTopicText(root: string, docPath: string, topics: read
 	}
 }
 
+/** Records why a topic was not written and words it for the live document's answer. */
+async function topicFailureLine(
+	root: string, slug: string, docPath: string, error: unknown, failed: (slug: string, code: string, cause: string) => void,
+): Promise<string> {
+	const code = error instanceof WriteError ? error.code : "IO_ERROR";
+	const cause = redactSecrets(error instanceof Error ? error.message : String(error)).text;
+	failed(slug, code, cause);
+	const reason = code === "DURABILITY_UNCONFIRMED" ? "The save is unconfirmed: it may have been published." :
+		error instanceof WriteError ? `[${code}] ${cause}` : `[${code}]`;
+	return `The document is live at ${docPath}. Topic "${slug}": ${reason} ${await topicState(root, slug, docPath)}`;
+}
+
 /** Publishes a live document's topics, after the document's lock is released. */
 export async function publishDocumentTopics(
 	root: string,
@@ -212,6 +232,7 @@ export async function publishDocumentTopics(
 		admission: DirectPublishAdmission;
 		deadline?: WriteDeadline | undefined;
 		published: (slug: string, topic: PublishedTopic) => void;
+		failed: (slug: string, code: string, cause: string) => void;
 	},
 	warnings: string[],
 ): Promise<void> {
@@ -224,19 +245,14 @@ export async function publishDocumentTopics(
 				deadline: options.deadline,
 				reportReleaseFailure: () => { warnings.push("A topic write lock could not be released."); },
 			});
-			options.published(slug, topic);
+			// A topic that already listed the document was not written, so there is nothing to record.
+			if (topic.kind !== "unchanged") options.published(slug, topic);
 			if (!minting) continue;
 			warnings.push(`Topic "${slug}" is live at ${topicRel(slug)}.`);
 			const waiting = await waitingProposalLine(root, slug);
 			if (waiting !== undefined) warnings.push(waiting);
 		} catch (error) {
-			if (error instanceof WriteError && error.code === "DURABILITY_UNCONFIRMED") {
-				warnings.push(`Topic "${slug}" may have been published. Check it with aidb_topics, slug "${slug}", before repeating.`);
-				continue;
-			}
-			const reason = error instanceof WriteError ? `[${error.code}] ${redactSecrets(error.message).text}` : "[IO_ERROR]";
-			const repeat = await repeatAdvice(root, slug, docPath);
-			warnings.push(`The document is live at ${docPath}. It is not in topic "${slug}": ${reason} ${repeat}`);
+			warnings.push(await topicFailureLine(root, slug, docPath, error, options.failed));
 		}
 	}
 }
@@ -300,7 +316,7 @@ export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<Propos
 			ts: now.toISOString(),
 			tool: "aidb_propose_topic",
 			source: req.source,
-			requested: `_topics/${req.slug}.md`,
+			requested: topicRel(req.slug.trim()),
 			resolved: result.absolutePath,
 			sha256: result.contentSha256,
 			...(req.directPublish === undefined ? {outcome: "created"}
@@ -313,7 +329,7 @@ export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<Propos
 			ts: now.toISOString(),
 			tool: "aidb_propose_topic",
 			source: req.source,
-			requested: `_topics/${req.slug}.md`,
+			requested: topicRel(req.slug.trim()),
 			resolved: null,
 			sha256: null,
 			outcome: unconfirmed ? "published-unconfirmed" : "rejected",

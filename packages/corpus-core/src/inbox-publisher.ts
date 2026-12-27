@@ -17,7 +17,7 @@ import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {liveTopicManifest} from "./inbox/inbox-actions.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
-import {assertTimeLeft, publishToLive, type WriteDeadline} from "./stage-live.ts";
+import {assertTimeLeft, lockWaitWithin, publishToLive, type WriteDeadline} from "./stage-live.ts";
 import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {
 	addDocPath,
@@ -350,8 +350,7 @@ interface TopicWrite {
 }
 
 export interface PublishedTopic {
-	/** False when the topic was there already. */
-	created: boolean;
+	kind: TopicWrite["kind"];
 	absolutePath: string;
 	bytesWritten: number;
 	contentSha256: string;
@@ -426,8 +425,9 @@ export async function publishTopic(
 ): Promise<PublishedTopic> {
 	const resource = `${TOPICS_DIR}/${slug}.md`;
 	const {seed, admission, deadline} = options;
+	const lockWaitMs = lockWaitWithin(deadline);
 	return withCorpusWriteLock(
-		new NodeCorpusWriteLock(),
+		new NodeCorpusWriteLock(lockWaitMs === undefined ? {} : {busyTimeoutMs: lockWaitMs}),
 		resource,
 		async () => {
 			const isLive = async (docRel: string) => await readTextOrNull(join(realRoot, docRel)) !== null;
@@ -436,16 +436,19 @@ export async function publishTopic(
 			if (kind === "create") {
 				const {absolutePath, bytesWritten, contentSha256} =
 					await publishToLive(resource, content, realRoot, {deadline, ...(admission === undefined ? {} : {admission})});
-				return {created: true, absolutePath, bytesWritten, contentSha256};
+				return {kind, absolutePath, bytesWritten, contentSha256};
 			}
 			if (kind === "add") {
 				assertTimeLeft(deadline, `replacing ${resource}`);
 				await writeReplacing(realRoot, manifestPath, content);
 			}
-			return {created: false, absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
+			return {kind, absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
 		},
 		(error) => options.reportReleaseFailure(error instanceof Error ? error.message : String(error)),
-	);
+	).catch((error: unknown) => {
+		if (lockWaitMs === undefined || !(error instanceof CorpusWriteLockError) || error.code !== "BUSY") throw error;
+		throw new WriteError("DEADLINE_EXCEEDED", `the write deadline passed while waiting for the lock of ${resource}.`, {cause: error});
+	});
 }
 
 export async function applyTopicMemberships(

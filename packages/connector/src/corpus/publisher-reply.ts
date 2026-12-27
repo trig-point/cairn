@@ -269,7 +269,9 @@ function auditedSha256(toolName: string, facts: StagingFacts, stderr: string): A
       return { kind: "unreadable", reason: "An audit line is not a JSON object" };
     }
     const { tool, requested, resolved, sha256, outcome, publicationMode, bytesWritten } = entry as Readonly<Record<string, unknown>>;
-    if (tool !== toolName || typeof resolved !== "string" || !endsAtRelativePath(resolved, auditedPath)) {
+    // A write's topic lines can end like a root document of the same name.
+    const topicLine = typeof requested === "string" && requested.startsWith("_topics/") && !auditedPath.includes("_topics/");
+    if (tool !== toolName || topicLine || typeof resolved !== "string" || !endsAtRelativePath(resolved, auditedPath)) {
       continue;
     }
     if (publishedBytes !== undefined && (

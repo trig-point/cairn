@@ -3,6 +3,8 @@
  * the same reply format on either machine.
  */
 import {mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync} from "node:fs";
+import filesystem from "node:fs/promises";
+import {syncBuiltinESMExports} from "node:module";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
@@ -280,6 +282,35 @@ describe("write tools and the host's forwarder", () => {
 		const result = await host.callTool({name: "aidb_propose_topic", arguments: {slug: "macro", title: "Macro", seed_docs: ["_global/personal/cairn/notes.md"]}});
 
 		expect(getResponseText(result)).toContain("Published topic to _topics/macro.md");
+		await host.close();
+	});
+
+	it.skipIf(process.platform === "win32")("says a topic may have been written when its save is unconfirmed", async () => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		const root = realpathSync.native(aidbRoot);
+		mkdirSync(join(root, "_topics"), {recursive: true});
+		writeFileSync(join(root, "notes.md"), "# Notes\n");
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		const {dev, ino} = statSync(root);
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
+			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+		const open = filesystem.open;
+		vi.spyOn(filesystem, "open").mockImplementation(async (...args) => {
+			if (String(args[0]).endsWith(join("/", "_topics"))) throw Object.assign(new Error("refused"), {code: "EIO"});
+			return open(...args);
+		});
+		syncBuiltinESMExports();
+
+		const result = await host.callTool({name: "aidb_propose_topic", arguments: {slug: "macro", title: "Macro", seed_docs: ["notes.md"]}});
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+
+		expect(getResponseText(result)).toBe("[delivery-unconfirmed] The topic may have been written. Check it before retrying.");
 		await host.close();
 	});
 

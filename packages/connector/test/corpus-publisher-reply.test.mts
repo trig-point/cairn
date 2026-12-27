@@ -492,3 +492,13 @@ void test("a topic published live reads as written only when its audit line reco
     bytesWritten: 42, contentSha256: sha256, writeResult: {topicWarning: "Left out, not found: a.md."}, updateResult: null, handoffResult: null}});
   for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}]) assert.equal(parse(wrong).outcome, "unreadable");
 });
+
+void test("a root document named like its topic is read from its own audit line", () => {
+  const path = "macro.md";
+  const [sha256, other] = ["a".repeat(64), "b".repeat(64)];
+  const line = (requested: string, resolved: string, hash: string) => `[cairn-mcp audit] ${JSON.stringify({tool: "aidb_write", requested, resolved,
+    sha256: hash, outcome: "published", publicationMode: "direct", bytesWritten: 42})}`;
+  const result = interpretPublisherReply("write", {isError: false, text: `Published to ${path} (42 bytes). sha256=${sha256}.`,
+    stderr: [line(path, "/corpus/macro.md", sha256), line("_topics/macro.md", "/corpus/_topics/macro.md", other)].join("\n")});
+  assert.equal(result.outcome, "written");
+});

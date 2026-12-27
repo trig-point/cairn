@@ -347,6 +347,9 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 				if (!audit("published", {requested: `_topics/${slug}.md`, resolved: redactSecrets(topic.absolutePath).text,
 					sha256: topic.contentSha256, bytesWritten: topic.bytesWritten})) warnings.push("The write audit could not be recorded.");
 			},
+			failed: (slug, code, cause) => {
+				audit("topic-membership-failed", {requested: `_topics/${slug}.md`, code, error: cause});
+			},
 		}, warnings);
 		return {...result, publicationMode, ...(warnings.length === 0 ? {} : {topicWarning: warnings.join("\n")})};
 	} catch (error) {

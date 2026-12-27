@@ -285,9 +285,9 @@ function forwardedDocumentResult(
 	return outcome.outcome === "written" ? withWrittenDocumentUrl(result, outcome.written) : result;
 }
 
-function documentWriteError(error: unknown) {
+function documentWriteError(error: unknown, written = "document") {
 	if (error instanceof WriteError && error.code === "LIVE_DURABILITY_UNCONFIRMED") {
-		return {isError: true as const, content: [{type: "text" as const, text: "[delivery-unconfirmed] The document may have been written. Check it before retrying."}]};
+		return {isError: true as const, content: [{type: "text" as const, text: `[delivery-unconfirmed] The ${written} may have been written. Check it before retrying.`}]};
 	}
 	return writeError(error);
 }
@@ -561,7 +561,7 @@ registerTool(
 			});
 			return {content: [{type: "text" as const, text: topicProposalSuccessText(result)}]};
 		} catch (error) {
-			return writeError(error);
+			return documentWriteError(error, "topic");
 		}
 	},
 );
