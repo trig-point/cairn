@@ -727,6 +727,33 @@ void test("behind a link, what is no longer Cairn's is named without a command t
   assert.equal(await readFile(join(theirs, "cairn-setup.txt", "notes.txt"), "utf8"), "mine\n");
 }));
 
+for (const [writer, install] of [["bootstrap", "a full install"], ["bootstrap-cli-only", "a CLI-only install"]] as const) for (const [folder, place, checkout] of [["a link to a folder of the person's", "home", false], ["a link into a checkout", "home", true],
+  ["a link to a folder outside the home folder", "outside", false], ["a link into a checkout outside the home folder", "outside", true], ["itself a checkout", "itself", true]] as const) {
+  void test(`uninstall after ${install} finishes when the launcher folder is ${folder}`, { skip: process.platform === "win32" ? "Simulates macOS paths" : false }, () => bareHome(async (root, home) => {
+    const output: string[] = [], context = bareUninstall(root, home, output);
+    const bin = join(home, ".local", "bin"), linked = place !== "itself";
+    const dotfiles = linked ? join(place === "outside" ? root : home, "dotfiles") : bin, theirs = linked ? join(dotfiles, "bin") : bin, tools = join(home, ".local/share/cairn/tools");
+    const names = ["cairn", "cairn.mjs", "cairn-connector"];
+    const [edited, ...owned] = names;
+    if (checkout) await put(join(dotfiles, ".git", "HEAD"), "mine\n");
+    await put(join(theirs, "their-tool"), "mine\n");
+    await mkdir(dirname(bin), { recursive: true });
+    if (linked) await linkDirectory(theirs, bin);
+    for (const name of names) await put(join(theirs, name), name === edited ? "the person's own launcher\n" : "cairn's\n");
+    await put(join(tools, "launcher.json"), JSON.stringify(Object.fromEntries(names.map((name) => [join(bin, name), [sha256("cairn's\n")]]))));
+    await writeReceipt(home, [{ kind: "begin", writer }, { kind: "folder", path: bin, writer, ownership: "shared" }, { kind: "folder", path: tools, writer, ownership: "created" },
+      ...names.map((name) => ({ kind: "file", path: join(bin, name), writer, ownership: "created" })), { kind: "end", writer }]);
+    assert.equal(await runUninstallCommand(["--yes"], context), 0, output.join("\n"));
+    assert.equal(await exists(dirname(tools)), false, output.join("\n"));
+    assert.deepEqual((await readdir(theirs)).filter((name) => name !== ".git").sort(), [...checkout ? names : [edited], "their-tool"].sort(), output.join("\n"));
+    assert.equal((await lstat(bin)).isSymbolicLink(), linked);
+    assert.equal(await readFile(join(theirs, "cairn"), "utf8"), "the person's own launcher\n");
+    const lines = output.join("\n").split("\n").filter((line) => line.includes(`${bin}/`) || line.includes(`${theirs}/`));
+    assert.deepEqual(lines.sort(), [`Kept ${join(bin, "cairn")}: it is not the launcher Cairn wrote.`, ...owned.map((name) => checkout
+      ? `Kept ${join(theirs, name)}: Git checkout or worktree retained: ${dotfiles}. Remove it with: rm -rf '${join(theirs, name)}'` : `Removed ${join(theirs, name)}.`)].sort());
+  }));
+}
+
 const commandExtension = fixtureInstallPlatform === "win32" ? ".cmd" : "";
 for (const changed of ["neither", `cairn${commandExtension}`, "cairn.mjs", `cairn-connector${commandExtension}`, "no ownership record"]) {
   void test(`CAI-3269: the replay keeps a recorded launcher today's uninstall keeps by its digest, and names it (${changed})`, async () => bareHome(async (root, home) => {

@@ -20,6 +20,7 @@ import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasIns
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
+import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
 import { PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy, type FixtureProxy } from "./install-fixture-identity.mts";
 import { pathToFileURL } from "node:url";
@@ -788,8 +789,16 @@ export async function approveMacMember(run: string, profileHome: string, environ
   });
 }
 
+async function reportRestore(line: string): Promise<void> {
+  console.log(line);
+  await appendFile(required("GITHUB_STEP_SUMMARY"), `${line}\n`);
+}
+
 async function reinstallAndRestoreSignIns(state: State): Promise<void> {
   await reinstall(state);
+  await proveCorpusRestore({ drivers: harnessRoot, configPath: join(required("XDG_CONFIG_HOME"), "cairn/config.json"), environment: process.env,
+    restore: folder => command(join(home, ".local", "bin", "cairn"), ["corpus", "restore", folder], undefined, undefined, RESTORE_CEILING_MS),
+    setup: () => reinstall(state), report: reportRestore });
   if (await balancerSkipped(state.inputs.answersFile)) return;
   await restoreBalancerSignIns(stateDirectory, state.archives, checked, true);
   await checkBalancerSignIns(state);

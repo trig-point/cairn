@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { SIDECAR_HEALTHZ_PATH, missingLaunchdService } from "@cairn/contract";
-import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
 import { readReceipt, receiptPath, type ReceiptRun } from "@cairn/contract/install-receipt";
 import { RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
@@ -17,6 +16,7 @@ import { FIXTURE_EMAIL } from "./install-fixture-identity.mts";
 import { captureCommandOutput, fetchPublished, publishedCli, type PublishedBuild } from "./install-download.mts";
 import { oneLine, type HostedOutcome, type HostedStage } from "./install-hosted-result.mts";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, existingPaths, keychainLabels, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type CheckStage, type Planted } from "./install-inventory.mts";
+import { managedCodexInstall } from "./managed-codex.mts";
 import { isInstallMachine, writeInstallJson, writeReceiptFile, type InstallMachine, type InstallPlatform } from "./install-stage-receipts.mts";
 
 export const ELEVATED_REFUSAL = "Open a normal PowerShell window and rerun.";
@@ -174,7 +174,7 @@ const ran = (name: string, result: { code: number; output: string }) => {
 
 async function setup({ state, selected, work, home, launcher, signal }: Context): Promise<void> {
   // One agent CLI at the managed version passes the prerequisite check; a failed npm install fails setup with its reason.
-  ran("npm install codex", await run("npm", ["install", "--global", "--ignore-scripts", `@openai/codex@${MANAGED_CODEX_VERSION}`], { signal }));
+  ran("npm install codex", await run("npm", managedCodexInstall(), { signal }));
   const answers = join(work, "answers.json");
   await writeFile(answers, JSON.stringify(hostAnswers(state.nodeId)), { mode: 0o600 });
   const before = (await installRuns(home)).map(({ writer, run: id }) => `${writer}/${id}`);
