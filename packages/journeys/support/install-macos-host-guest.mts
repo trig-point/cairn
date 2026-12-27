@@ -243,7 +243,7 @@ export function chooseGuestAgent(config: Pick<GuestConfig, "agent">, environment
   if (environment.CAIRN_PRODUCT_BROWSER_FAILURE) config.agent = "both";
   if (withoutCodex(environment)) config.agent = "claude";
 }
-/** Which agents the guest has, and apart from that whether this run chose to remove Codex. */
+/** Which agents the guest has, and separately whether this run chose to remove Codex. */
 export const guestAgentEnvironment = (config: Pick<GuestConfig, "agent">) => ({ ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }),
   CAIRN_RUN_WITHOUT_CODEX: String(withoutCodex()) });
 export const names = (config: GuestConfig) => ({ base: `${config.namePrefix}base`, guest: `${config.namePrefix}run` });
@@ -1530,8 +1530,8 @@ if (isEntry(import.meta.url, "install-macos-host-guest") && process.argv[2] === 
     else {
       if (process.platform !== "darwin") throw new Error("The Mac guest controller requires macOS");
       const config = await loadConfig("CAIRN_MACOS_GUEST_CONFIG");
-      chooseGuestAgent(config);
       if (process.argv[2] === "run") {
+        chooseGuestAgent(config);
         const id = identity();
         await runLeg(config, id).catch(async (error: unknown) => { await launchFailed(jobFolder(config, id), error); throw error; });
       }

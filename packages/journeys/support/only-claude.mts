@@ -4,7 +4,7 @@ import type { AgentCliResolution } from "@cairn/host-service";
 
 type GuestCommand = (program: string, args: string[]) => Promise<unknown>;
 
-/** The run's own choice to set up a machine without Codex. GitHub passes an input that nobody set as an empty string. */
+/** The run's own choice to set up a machine without Codex. GitHub passes an unset input as an empty string. */
 export function withoutCodex(environment = process.env): boolean {
   const choice = environment.CAIRN_RUN_WITHOUT_CODEX || "false";
   if (choice !== "true" && choice !== "false") throw new Error(`CAIRN_RUN_WITHOUT_CODEX must be true or false, not ${choice}`);
