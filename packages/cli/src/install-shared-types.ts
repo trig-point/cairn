@@ -296,7 +296,7 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
-  /** The volumes a moved gateway left on this machine, and their Docker address. */
+  /** The containers and volumes moved gateways left, one entry for each Docker address. */
   movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */
   fleetModelGateway?: "gateway" | "own-logins";

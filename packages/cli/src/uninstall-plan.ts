@@ -245,7 +245,6 @@ function producerRemedy(location: string, target: { taskName: string } | { label
   return `Left ${location}: producer ${label} remains registered. Run ${command}`;
 }
 
-/** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */
 function recordedGateways({ record, config, paths }: ArtifactInputs, context: UninstallContext) {
   if (record.member?.retainedAdmission !== undefined) return { gateway: undefined, keptGateways: [] };
   const block = config?.connector?.modelGateway;
@@ -254,6 +253,7 @@ function recordedGateways({ record, config, paths }: ArtifactInputs, context: Un
     : context.gatewayDocker?.(host) ?? createModelGatewayDockerAdapter(context.platform, undefined, undefined, undefined, undefined, () => host));
 }
 
+/** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */
 /** The record's gateway CA path is never planned: install writes it inside `model-gateway`, which the layout covers. */
 async function planNamedState(inputs: ArtifactInputs, context: UninstallContext, recordRemovals: readonly string[] = [], producerKeys = false): Promise<StatePlan> {
   const producer = resolveSnapshotProducerPaths(inputs.paths, process.platform);

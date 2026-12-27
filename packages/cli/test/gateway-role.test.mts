@@ -112,7 +112,7 @@ void test("an undo after a break at any single file gives the old bytes, a remov
   assert.ok(plan.files.some((file) => file.before === null), "a file that did not exist is planned");
   const before = await bytes(plan);
   for (let written = 0; written <= plan.files.length; written += 1) {
-    await applyGatewayRoleFiles({ ...plan, files: plan.files.slice(0, written) }, "darwin");
+    assert.equal((await applyGatewayRoleFiles({ ...plan, files: plan.files.slice(0, written) }, "darwin")).status, "written", `partial write of ${written} files`);
     await writeFile(plan.savedPath, JSON.stringify(plan));
     await undoGatewayRoleFiles(fixture.context.environment, "darwin");
     assert.deepEqual(await bytes(plan), before, `break after ${written} files`);
@@ -204,6 +204,7 @@ void test("an old machine with unfinished gateway work is refused with what to f
     ["missing image", { missingImages: { codex: MODEL_GATEWAY_IMAGES.codex.reference } }, /container.*cairn install/u],
     ["removal", { removingGemini: true }, /Gemini.*cairn install/u],
     ["open TeamClaude update", { move: openMove }, /TeamClaude update is not finished/u],
+    ["accepted TeamClaude update", { move: { ...openMove, step: "accepted", newId: ID("2") } }, /TeamClaude update is not finished/u],
     ["Codex sign-in owed", { codexOnboarding: undefined }, /codex-lb sign-in.*cairn model-gateway login/u],
   ];
   for (const [name, work, reason] of cases) {

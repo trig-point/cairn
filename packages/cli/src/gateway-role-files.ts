@@ -11,7 +11,7 @@ import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts
 import { digest, readInstallRecord } from "./host-install-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { parseEffectiveMemberConfigText, renderMemberConfig } from "./member-config-render.ts";
-import { carryingCreated, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN, mergedResources, openGatewayMove, resourcesBeyond, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { carryingCreated, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN, mergedResources, resourcesBeyond, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { parseSetupAnswers } from "./setup-answer-schema.ts";
@@ -197,7 +197,8 @@ function needFinished({ modelGateway }: InstallRecord, balancers: readonly Model
   const unfinished = modelGateway?.unfinished ?? [], missing = Object.keys(modelGateway?.missingImages ?? {});
   need(unfinished.length === 0, `The sign-in or setup of ${unfinished.join(", ")} is not finished. Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(missing.length === 0, `A gateway container is missing: ${missing.join(", ")}. Run cairn install on this machine first.`);
-  need(openGatewayMove(modelGateway) === undefined, GATEWAY_MOVE_OPEN);
+  // An accepted update still records one when its old container could not be removed.
+  need(modelGateway?.move === undefined, GATEWAY_MOVE_OPEN);
   const owed = modelGateway !== undefined && balancers.includes("codex") && modelGateway.codexOnboarding === undefined;
   need(!owed, `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(modelGateway?.removingGemini !== true, "Gemini's removal is not finished. Run cairn install on this machine first.");
