@@ -11,6 +11,7 @@ import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
 import { FleetGatewayFollower, type FleetGatewayFollowerOptions } from "../src/fleet-gateway-follower.ts";
+import { finishFleetGatewayChange, fleetGatewayChangeSteps, type FleetGatewayChange } from "../src/fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
 import { gatewayCaFingerprint, inspectGatewayCaFile, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "../src/gateway-ca.ts";
 
@@ -346,6 +347,93 @@ void test("a different gateway machine or mode never rewrites the route at runti
   assert.equal(await readFile(path, "utf8"), before);
   assert.equal(diagnostics.length, 3, diagnostics.join("\n"));
   assert.ok(diagnostics.some((line) => line.includes("not-ca") && line.includes(gatewayCaFingerprint(LEAF))));
+}));
+
+const numbered = (gatewayNodeId: string, number: number, claudeCa?: string): Extract<Fleet, { mode: "gateway" }> =>
+  ({ ...gatewayFleet(gatewayNodeId, claudeCa), recorded: { role: "gateways", number } });
+const gatewayRecord = (gatewayNodeId: string, number?: number) =>
+  ({ mode: "gateway", gatewayNodeId, relayUrl: RELAY_URL, ...(number === undefined ? {} : { recorded: [{ role: "gateways", number }] }) });
+
+void test("a member follows only a higher number for the gateways' machine", async () => {
+  const rows: ReadonlyArray<Readonly<{ name: string; known?: number; fleet: Fleet; machine: string; number?: number; refused?: string }>> = [
+    { name: "higher number, another machine", known: 2, fleet: numbered("gateway-b", 3, CA_B), machine: "gateway-b", number: 3 },
+    { name: "no number yet, same machine", fleet: numbered("gateway-a", 2, CA_A), machine: "gateway-a", number: 2 },
+    { name: "same number, same machine", known: 2, fleet: numbered("gateway-a", 2, CA_A), machine: "gateway-a", number: 2 },
+    { name: "lower number", known: 3, fleet: numbered("gateway-b", 2, CA_B), machine: "gateway-a", number: 3, refused: "older" },
+    { name: "no number from a host that had one", known: 3, fleet: gatewayFleet("gateway-b", CA_B), machine: "gateway-a", number: 3, refused: "older" },
+    { name: "same number, another machine", known: 3, fleet: numbered("gateway-b", 3, CA_B), machine: "gateway-a", number: 3, refused: "same-number" },
+    { name: "higher number, certificate not reported yet", known: 2, fleet: numbered("gateway-b", 3), machine: "gateway-a", number: 2, refused: "no-certificate" },
+  ];
+  for (const row of rows) await scratch(async (directory) => {
+    const caPath = join(directory, "fleet-claude-ca.pem");
+    const recordPath = fleetModeRecordPath(directory);
+    const answersPath = join(directory, "setup-answers.json");
+    writeGatewayCaFile(caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+    await writeRecord(recordPath, gatewayRecord("gateway-a", row.known));
+    await writeRecord(answersPath, { role: "member", destination: { modelGatewayMachine: "gateway-a" } });
+    const follower = follow(directory, clientRoute(caPath), { nodeId: "member", answersPath });
+    follower.acknowledged(row.fleet);
+    await follower.settled();
+    assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), gatewayRecord(row.machine, row.number), row.name);
+    assert.equal(readGatewayCaFile(caPath)?.gatewayNodeId, row.machine, row.name);
+    assert.deepEqual(JSON.parse(await readFile(answersPath, "utf8")), { role: "member", destination: { modelGatewayMachine: row.machine } }, row.name);
+    assert.equal(follower.roles(true)?.[0]?.refused?.reason, row.refused, row.name);
+    assert.deepEqual(follower.roles(false), row.number === undefined ? undefined : [{ role: "gateways", machine: row.machine, number: row.number }], `${row.name}: the next hello repeated a refusal`);
+    assert.equal((await launcher(follower).launch()).accepted, row.refused === undefined, row.name);
+  });
+});
+
+void test("a member that waits for the new certificate follows as soon as the host has it", () => scratch(async (directory) => {
+  const caPath = join(directory, "fleet-claude-ca.pem");
+  writeGatewayCaFile(caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  await writeRecord(fleetModeRecordPath(directory), gatewayRecord("gateway-a", 2));
+  const follower = follow(directory, clientRoute(caPath), { nodeId: "member" });
+  for (const fleet of [numbered("gateway-b", 3), numbered("gateway-b", 3, CA_B)]) { follower.acknowledged(fleet); await follower.settled(); }
+  assert.deepEqual(follower.roles(true), [{ role: "gateways", machine: "gateway-b", number: 3 }]);
+  assert.deepEqual(await launcher(follower).launch(), accepted);
+}));
+
+void test("the old and the new gateway machine wait for their install, and a held member for its own", () => scratch(async (directory) => {
+  const caPath = join(directory, "fleet-claude-ca.pem");
+  writeGatewayCaFile(caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  const before = gatewayRecord("gateway-a", 2);
+  for (const [nodeId, route, record] of [["gateway-a", gatewayRoute(caPath), before], ["gateway-b", clientRoute(caPath), before],
+    ["member", clientRoute(caPath), { mode: "pending", gatewayNodeId: "gateway-a", recorded: before.recorded }]] as const) {
+    await writeRecord(fleetModeRecordPath(directory), record);
+    const follower = follow(directory, route, { nodeId });
+    follower.acknowledged(numbered("gateway-b", 3, CA_B));
+    await follower.settled();
+    assert.deepEqual(JSON.parse(await readFile(fleetModeRecordPath(directory), "utf8")), record, nodeId);
+    assert.equal(readGatewayCaFile(caPath)?.gatewayNodeId, "gateway-a", nodeId);
+    assert.equal((await launcher(follower).launch()).accepted, false, nodeId);
+  }
+}));
+
+void test("a stop after any write of a move is finished by the next start", async () => {
+  const change = { record: gatewayRecord("gateway-b", 3), claudeCa: bundle(CA_B) } as FleetGatewayChange;
+  const count = fleetGatewayChangeSteps(change, { recordPath: "", caPath: undefined, answersPath: undefined, onDiagnostic: () => undefined }).length;
+  for (let written = 0; written <= count; written += 1) await scratch(async (directory) => {
+    const places = { recordPath: fleetModeRecordPath(directory), caPath: join(directory, "fleet-claude-ca.pem"), answersPath: join(directory, "setup-answers.json"), onDiagnostic: () => undefined };
+    writeGatewayCaFile(places.caPath, { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+    await writeRecord(places.recordPath, gatewayRecord("gateway-a", 2));
+    await writeRecord(places.answersPath, { nodeId: "member", destination: { hostNodeId: "host", modelGatewayMachine: "gateway-a" } });
+    for (const step of fleetGatewayChangeSteps(change, places).slice(0, written)) await step();
+    await finishFleetGatewayChange(places);
+    const machine = written === 0 ? "gateway-a" : "gateway-b";
+    const name = `stopped after ${String(written)} of ${String(count)} writes`;
+    assert.deepEqual(JSON.parse(await readFile(places.recordPath, "utf8")), gatewayRecord(machine, written === 0 ? 2 : 3), name);
+    assert.equal(readGatewayCaFile(places.caPath)?.gatewayNodeId, machine, name);
+    assert.deepEqual(JSON.parse(await readFile(places.answersPath, "utf8")), { nodeId: "member", destination: { hostNodeId: "host", modelGatewayMachine: machine } }, name);
+    assert.equal(existsSync(join(directory, "fleet-gateway-change.json")), false, name);
+  });
+});
+
+void test("an unfinished move never undoes a newer one that an install has written", () => scratch(async (directory) => {
+  const places = { recordPath: fleetModeRecordPath(directory), caPath: undefined, answersPath: undefined, onDiagnostic: () => undefined };
+  await fleetGatewayChangeSteps({ record: gatewayRecord("gateway-b", 3) } as FleetGatewayChange, places)[0]!();
+  await writeRecord(places.recordPath, gatewayRecord("gateway-c", 4));
+  await finishFleetGatewayChange(places);
+  assert.deepEqual(JSON.parse(await readFile(places.recordPath, "utf8")), gatewayRecord("gateway-c", 4));
 }));
 
 void test("every gateway launch refuses a missing identity or a former local gateway, even at the same relay", async () => scratch(async (directory) => {

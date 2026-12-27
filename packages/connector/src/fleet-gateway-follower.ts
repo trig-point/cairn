@@ -1,13 +1,14 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { MODEL_BALANCER_IDS, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, compareRoleNumber, type RoleReport, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
 import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
-import type { DurableWrite } from "./durable-write.ts";
+import { errorText, type DurableWrite } from "./durable-write.ts";
 import type { LaunchAccount } from "./paid-conversations.ts";
-import { readFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
+import { applyFleetGatewayChange, type FleetGatewayChange, type FleetGatewayPlaces } from "./fleet-gateway-change.ts";
+import { keepingRecorded, knownGateways, readFleetModeRecord, type FleetModeReading, type FleetModeRecord, type FleetRoute } from "./fleet-mode-record.ts";
 import {
   gatewayCaFingerprint, inspectGatewayCaFile, validatedGatewayCa, writeGatewayCaFile,
   type GatewayCaFileProblem, type GatewayCaFileReading, type StoredGatewayCa,
@@ -21,6 +22,7 @@ export type NewGeminiStart =
   | Readonly<{ route: "own-sign-in" }>
   | Readonly<{ route: "refused"; reason: GeminiGatewayRefusalReason }>;
 type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
+type RoleRefusal = NonNullable<RoleReport["refused"]>["reason"];
 type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
 
 export type FleetGatewayFollowerOptions = Readonly<{
@@ -30,6 +32,8 @@ export type FleetGatewayFollowerOptions = Readonly<{
   /** This machine's fleet mode record, read at every spawn decision; see fleetModeRecordPath. */
   recordPath: string;
   onDiagnostic: (message: string) => void;
+  answersPath?: FleetGatewayPlaces["answersPath"];
+  windowsPrivacy?: FleetGatewayPlaces["windowsPrivacy"];
   now?: () => number;
   readRecord?: (path: string) => FleetModeReading;
   inspectCa?: (path: string, nowMilliseconds: number) => GatewayCaFileReading;
@@ -64,6 +68,8 @@ export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
+  #refused: RoleReport["refused"];
+  #following: Promise<void> = Promise.resolve();
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
@@ -103,6 +109,18 @@ export class FleetGatewayFollower {
     try { this.#acknowledge(fleet); }
     catch (error) { this.#options.onDiagnostic(`model gateway: the acknowledgment's gateway choice was not applied (${error instanceof Error ? error.message : String(error)})`); }
   }
+
+  /** What this machine tells the host about who runs the gateways; undefined with nothing to say. A hello comes before this host announced anything, so it is no `answer` and names no refusal. */
+  public roles(answer: boolean): readonly RoleReport[] | undefined {
+    const known = knownGateways(this.#readRecord());
+    const refused = answer ? this.#refused : undefined;
+    if (known === undefined || known.number === undefined && refused === undefined) return undefined;
+    return [{ role: "gateways", machine: known.machine, ...(known.number === undefined ? {} : { number: known.number }),
+      ...(refused === undefined ? {} : { refused }) }];
+  }
+
+  /** Resolves once every change an acknowledgment started is saved or refused. */
+  public async settled(): Promise<void> { await this.#following; }
 
   /** Wraps a launch route so a gateway fleet never falls back to own logins and never launches Claude on an untrusted CA. */
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
@@ -257,14 +275,61 @@ export class FleetGatewayFollower {
 
   #acknowledge(fleet: FleetModelGateway | undefined): void {
     this.#acknowledgedGateway = fleet;
+    this.#refused = undefined;
     if (fleet === undefined) return;
     const reading = this.#readRecord();
+    if (fleet.mode === "gateway" && this.#takesOverRoute(fleet, reading)) return;
     this.#logMismatch(fleet, reading);
     const route = this.#options.route;
     if (fleet.mode !== "gateway" || fleet.claudeCa === undefined || route?.mode !== "client" || route.claude === undefined || reading.kind === "invalid") return;
     // A rotation comes only from the gateway machine the record names; with no record, the one the CA file names.
     if (reading.kind === "record" && (reading.record.mode !== "gateway" || reading.record.gatewayNodeId !== fleet.gatewayNodeId)) return;
     this.#followCa(route.claude.caCertPath, fleet, fleet.claudeCa);
+  }
+
+  /** True when the operator's record settles this acknowledgment: a move was followed, or refused. */
+  #takesOverRoute(fleet: GatewayChoice, reading: FleetModeReading): boolean {
+    const standing = compareRoleNumber(knownGateways(reading), { machine: fleet.gatewayNodeId, number: fleet.recorded?.number });
+    if (standing === "older" || standing === "same-number") {
+      this.#refuse(fleet, standing);
+      return true;
+    }
+    if (standing !== "newer" || fleet.recorded === undefined || reading.kind !== "record" || reading.record.mode !== "gateway") return false;
+    const { record } = reading;
+    const route = this.#options.route;
+    if (route?.relayUrl !== fleet.relayUrl || record.relayUrl !== fleet.relayUrl) return false;
+    const next = keepingRecorded({ mode: "gateway" as const, gatewayNodeId: fleet.gatewayNodeId, relayUrl: fleet.relayUrl, recorded: [fleet.recorded] }, reading);
+    if (record.gatewayNodeId === fleet.gatewayNodeId) {
+      this.#follow(fleet, { record: next });
+      return false;
+    }
+    // The old and the new gateway machine change what they run, which only their install does.
+    if (route.mode !== "client" || fleet.gatewayNodeId === this.#options.nodeId) return false;
+    const ca = route.claude === undefined ? undefined : validatedGatewayCa(fleet.claudeCa ?? "", this.#now());
+    if (ca?.kind === "refused") this.#refuse(fleet, "no-certificate");
+    else this.#follow(fleet, { record: next, ...(ca === undefined ? {} : { claudeCa: ca.bundle }) });
+    return true;
+  }
+
+  #follow(fleet: GatewayChoice, change: FleetGatewayChange): void {
+    const { recordPath, answersPath, windowsPrivacy, route, onDiagnostic } = this.#options;
+    this.#following = this.#following.then(async () => {
+      try {
+        await applyFleetGatewayChange(change, { recordPath, answersPath, windowsPrivacy, onDiagnostic, caPath: route?.claude?.caCertPath });
+        onDiagnostic(`model gateway: now using ${fleet.gatewayNodeId} (number ${String(fleet.recorded?.number)})`);
+      } catch (error) {
+        if (this.#acknowledgedGateway === fleet) this.#refuse(fleet, "not-saved", errorText(error));
+      }
+    });
+  }
+
+  #refuse(fleet: GatewayChoice, reason: RoleRefusal, detail: string = reason): void {
+    const number = fleet.recorded?.number;
+    this.#refused = { machine: fleet.gatewayNodeId, reason, ...(number === undefined ? {} : { number }) };
+    const known = knownGateways(this.#readRecord());
+    const named = (machine: string | undefined, count: number | undefined) => `${String(machine)} (${count === undefined ? "no number" : `number ${String(count)}`})`;
+    this.#logOnce(`refused-move:${reason}:${fleet.gatewayNodeId}:${String(number)}`,
+      `model gateway: did not follow ${named(fleet.gatewayNodeId, number)}, stays with ${named(known?.machine, known?.number)}: ${detail}`);
   }
 
   #logMismatch(fleet: FleetModelGateway, reading: FleetModeReading): void {
@@ -328,7 +393,7 @@ function routeAgainstRecord(route: ModelGatewayConfig | undefined, record: Fleet
   return route.relayUrl === record.relayUrl ? undefined : ROUTE_MISMATCH;
 }
 
-function recordAgrees(record: FleetModeRecord, fleet: FleetModelGateway): boolean {
+function recordAgrees(record: FleetRoute, fleet: FleetModelGateway): boolean {
   if (fleet.mode === "own-logins") return record.mode === "own-logins";
   if (record.mode === "gateway") return record.gatewayNodeId === fleet.gatewayNodeId && record.relayUrl === fleet.relayUrl;
   return record.mode === "pending" && record.gatewayNodeId === fleet.gatewayNodeId;

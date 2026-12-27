@@ -13,6 +13,7 @@ import {
   type LaneCalibrationSample,
   type FleetSettings,
   type GatewayKeyReport,
+  type RoleReport,
   type GatewayHealth,
   type LaneCredentials,
   type ReviewCredentials,
@@ -36,6 +37,7 @@ type HeartbeatFields = Readonly<{
   memberLaunchVersions?: MemberLaunchVersions;
   slashCommands?: MachineSlashCommands;
   gatewayKey?: GatewayKeyReport;
+  roles?: readonly RoleReport[];
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
   reviewCredentials?: ReviewCredentials;

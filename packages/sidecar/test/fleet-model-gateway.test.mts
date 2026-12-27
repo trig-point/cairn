@@ -32,6 +32,7 @@ import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig } from "@cairn/contract/install-config";
+import type { AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -88,6 +89,32 @@ void test("only the gateway machine's CA is kept, it survives a restart, and gar
     assert.equal(restarted.current(), bundle);
     assert.ok(diagnostics.some((line) => line.includes(gatewayCaFingerprint(bundle))));
     assert.equal(diagnostics.some((line) => line.includes(["BEGIN", "CERTIFICATE"].join(" "))), false, "a diagnostic carried the certificate itself");
+  } finally { await close(); }
+});
+
+void test("the host announces the machine and number of its record, and exactly today's choice while the record names no gateways", async () => {
+  const { directory, close } = await scratch();
+  try {
+    await writeFile(join(directory, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+    const said: string[] = [];
+    const announce = (announced?: AnnouncedRole) => {
+      const gateway = composeFleetModelGateway({ cairnState: directory, localNodeId: "host-node", gatewayNodeId: GATEWAY.nodeId, relayHostname: RELAY_HOSTNAME,
+        onDiagnostic: (line) => said.push(line), announced });
+      gateway.onGatewayCa(GATEWAY.nodeId, CA);
+      return gateway;
+    };
+    const today = { ...GATEWAY_FLEET, claudeCa: normalizedCaBundle(CA) };
+    assert.deepEqual(announce().modelGatewayFor(), today);
+    const recorded = { role: "gateways", number: 3 } as const;
+    assert.deepEqual(announce({ ...recorded, machine: GATEWAY.nodeId }).modelGatewayFor(), { ...today, recorded });
+    assert.equal(said.some((line) => line.includes("announcing")), false);
+    const elsewhere = announce({ ...recorded, machine: "other-node" });
+    assert.deepEqual(elsewhere.modelGatewayFor(), { ...GATEWAY_FLEET, gatewayNodeId: "other-node", recorded }, "the configured machine's certificate went out under another name");
+    assert.equal(said.filter((line) => line.includes("announcing other-node")).length, 1);
+    const refused = [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: "other-node", reason: "older" } }] as const;
+    said.length = 0;
+    for (const reports of [refused, refused, [{ role: "gateways", number: 4, machine: "newest-node" }] as const]) elsewhere.onRoleReports(CLIENT.nodeId, reports);
+    assert.deepEqual(said, ["model gateway: client-node did not follow other-node (number 3): older"]);
   } finally { await close(); }
 });
 

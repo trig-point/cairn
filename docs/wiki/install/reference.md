@@ -241,8 +241,13 @@ Once the gateway machine is connected, rerun the same member install.
 Each member keeps its route in `fleet-mode.json` in its connector's state directory, and the
 connector reads that file before every spawn. On a member's first install, spawns wait until
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
-keeps refusing spawns until a rerun writes the route. Only an install changes that file; nothing
-the host says while the fleet is running does.
+keeps refusing spawns until a rerun writes the route.
+
+When you move the gateways to another machine, the host sends every member the new machine and the
+number of the move. A connected member follows a higher number by itself: it changes its route, its
+gateway certificate and its saved setup answers, and you rerun no install. It refuses a lower number,
+and the same number for another machine. Its connector log and the log of the host then say
+`did not follow <gateway node>`.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay

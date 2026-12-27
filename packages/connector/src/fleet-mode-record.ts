@@ -1,14 +1,17 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isFleetRelayUrl, isGatewayKeyNodeId } from "@cairn/contract/fleet";
+import { isFleetRelayUrl, isGatewayKeyNodeId, roleNumbersOf, type RoleHolder, type RoleNumber } from "@cairn/contract/fleet";
 import { errorText, writeFileDurably, type DurableWrite, type DurableWriteOperations } from "./durable-write.ts";
 
 /**
  * How this machine reaches models, as its install last applied it. `pending` means the install has
  * not applied a route yet: either the fleet uses the gateway and this machine has no route
  * (gatewayNodeId names the gateway machine), or a first install has not yet heard the fleet's choice.
+ * `recorded` keeps the highest number of the operator's yes this machine has taken for each role.
  */
-export type FleetModeRecord =
+export type FleetModeRecord = FleetRoute & Readonly<{ recorded?: readonly RoleNumber[] }>;
+
+export type FleetRoute =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; gatewayNodeId: string; relayUrl: string }>
   | Readonly<{ mode: "pending"; gatewayNodeId?: string }>;
@@ -38,7 +41,14 @@ export function readFleetModeRecord(path: string, read: (target: string) => stri
 /** The record parsed with the same validators the wire uses; undefined for anything else. */
 function fleetModeRecordOf(value: unknown): FleetModeRecord | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const fields = value as Record<string, unknown>;
+  const { recorded: numbers, ...fields } = value as Record<string, unknown>;
+  const recorded = numbers === undefined ? undefined : roleNumbersOf(numbers);
+  if (numbers !== undefined && recorded === undefined) return undefined;
+  const route = fleetRouteOf(fields);
+  return route === undefined || recorded === undefined ? route : { ...route, recorded };
+}
+
+function fleetRouteOf(fields: Record<string, unknown>): FleetRoute | undefined {
   const keys = Object.keys(fields).sort().join(",");
   if (fields.mode === "own-logins") return keys === "mode" ? { mode: "own-logins" } : undefined;
   if (fields.mode === "gateway") {
@@ -52,6 +62,20 @@ function fleetModeRecordOf(value: unknown): FleetModeRecord | undefined {
 
 function nodeId(value: unknown): value is string {
   return typeof value === "string" && isGatewayKeyNodeId(value);
+}
+
+/** Every writer goes through this, so a rewritten record keeps the numbers this machine already took. */
+export function keepingRecorded<Next extends FleetModeRecord>(record: Next, before: FleetModeReading): Next {
+  const taken = record.recorded ?? [];
+  const known = before.kind === "record" ? before.record.recorded ?? [] : [];
+  const recorded = [...known.filter(({ role }) => !taken.some((next) => next.role === role)), ...taken];
+  return recorded.length === 0 ? record : { ...record, recorded };
+}
+
+/** The machine this one knows for the gateways, with its number; undefined when the record names none. */
+export function knownGateways(reading: FleetModeReading): RoleHolder | undefined {
+  if (reading.kind !== "record" || reading.record.mode === "own-logins" || reading.record.gatewayNodeId === undefined) return undefined;
+  return { machine: reading.record.gatewayNodeId, number: reading.record.recorded?.find(({ role }) => role === "gateways")?.number };
 }
 
 /** Refuses a record that would not read back, so an invalid choice never reaches the file. */

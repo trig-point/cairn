@@ -32,6 +32,7 @@ import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
 import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
 import { homedir, hostname } from "node:os";
@@ -109,6 +110,7 @@ import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutCl
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
+import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
@@ -438,7 +440,10 @@ export async function buildConnector(
     ? new CorpusReader({ canonicalNodeId: config.corpus.canonicalNodeId, nodeId: credential.nodeId,
       command: connectorConfig.corpusPublisher, environment, onDiagnostic })
     : undefined;
-  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), onDiagnostic: writeDiagnostic });
+  const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
+  const gatewayPlaces = { recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
+  await finishFleetGatewayChange({ ...gatewayPlaces, caPath: connectorConfig.modelGateway?.claude?.caCertPath });
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, route: connectorConfig.modelGateway, ...gatewayPlaces });
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
@@ -500,7 +505,6 @@ export async function buildConnector(
   let resetServer: Awaited<ReturnType<typeof startSettingsResetServer>> | undefined;
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
-  const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const claudeSettingsFiles = new ClaudeSettingsFiles({
     routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     onDiagnostic,
@@ -843,6 +847,7 @@ export async function buildConnector(
       undefined, managed, requireGateway,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),

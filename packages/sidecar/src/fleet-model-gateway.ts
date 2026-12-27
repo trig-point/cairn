@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type DurableWrite, type StoredGatewayCa } from "@cairn/connector";
 import type { ModelBalancerId } from "@cairn/contract/config";
-import type { ConnectorHelloAckFrame } from "@cairn/contract/fleet";
+import type { ConnectorHelloAckFrame, RoleNumber, RoleReport } from "@cairn/contract/fleet";
+import type { AnnouncedRole } from "@cairn/contract/host-record";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
@@ -70,6 +71,7 @@ export type FleetModelGatewayInputs = Readonly<{
   gatewayNodeId: string | undefined;
   claudeCa: string | undefined;
   balancers?: readonly ModelBalancerId[];
+  recorded?: RoleNumber | undefined;
 }>;
 
 /** What every hello acknowledgment says about the fleet's gateway; undefined says nothing. */
@@ -85,6 +87,7 @@ export function fleetModelGatewayAck(inputs: FleetModelGatewayInputs): FleetMode
     gatewayNodeId: inputs.gatewayNodeId,
     ...(balancers === undefined ? {} : balancers.length === 0 ? { balancersUnavailable: true } : { balancers }),
     ...(inputs.claudeCa === undefined ? {} : { claudeCa: inputs.claudeCa }),
+    ...(inputs.recorded === undefined ? {} : { recorded: inputs.recorded }),
   };
 }
 
@@ -97,14 +100,24 @@ export type FleetModelGatewayComposition = Readonly<{
   balancers?: readonly ModelBalancerId[] | undefined;
   /** False when the CA's folder could not be made private, so no CA is saved into it. */
   caDirectoryPrivate?: boolean;
+  /** The gateways' machine as host-record.json had it at start; undefined while it has no such entry. */
+  announced?: AnnouncedRole | undefined;
 }>;
 
 /** The uplink's two gateway hooks: keep the gateway machine's CA, and say the fleet's choice on every ack. */
 export function composeFleetModelGateway(options: FleetModelGatewayComposition): Readonly<{
   onGatewayCa: (nodeId: string, bundle: string) => void;
   modelGatewayFor: () => FleetModelGateway | undefined;
+  onRoleReports: (nodeId: string, reports: readonly RoleReport[]) => void;
 }> {
-  const { gatewayNodeId } = options;
+  const { gatewayNodeId, announced } = options;
+  const recorded = announced === undefined ? undefined : { role: announced.role, number: announced.number };
+  // The saved CA belongs to the machine the config names, so it never goes out under another name.
+  const configured = announced === undefined || announced.machine === gatewayNodeId;
+  if (!configured && gatewayNodeId !== undefined) {
+    options.onDiagnostic(`model gateway: the config names ${gatewayNodeId}, the record names ${announced.machine} (number ${String(announced.number)}); announcing ${announced.machine}`);
+  }
+  const refusals = new Map<string, string>();
   const recordPath = hostInstallRecordPath(options.cairnState);
   const store = gatewayNodeId === undefined ? undefined
     : new FleetGatewayCa({ gatewayNodeId, path: fleetGatewayCaPath(options.cairnState), onDiagnostic: options.onDiagnostic,
@@ -114,7 +127,15 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
     : store?.current();
   return {
     onGatewayCa: (nodeId, bundle) => store?.report(nodeId, bundle),
-    modelGatewayFor: () => fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname, gatewayNodeId, claudeCa: claudeCa(), ...(options.balancers === undefined ? {} : { balancers: options.balancers }) }),
+    modelGatewayFor: () => fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname,
+      gatewayNodeId: gatewayNodeId === undefined ? undefined : announced?.machine ?? gatewayNodeId, claudeCa: configured ? claudeCa() : undefined, recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) }),
+    onRoleReports: (nodeId, reports) => {
+      const refused = reports.find(({ role }) => role === "gateways")?.refused;
+      const said = refused === undefined ? "" : `${nodeId} did not follow ${refused.machine} (${refused.number === undefined ? "no number" : `number ${String(refused.number)}`}): ${refused.reason}`;
+      if ((refusals.get(nodeId) ?? "") === said) return;
+      refusals.set(nodeId, said);
+      if (said !== "") options.onDiagnostic(`model gateway: ${said}`);
+    },
   };
 }
 

@@ -167,6 +167,7 @@ import {
   type ConnectorFenceAckFrame,
   type ConnectorFenceFrame,
   type ConnectorHelloAckFrame,
+  type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
   type MachineCredential,
@@ -436,6 +437,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
+  roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** Windows only: the access list reads a Gemini launch is proven with, and where agy is. */
   windowsPrivacy?: StarterRecordPrivacy;
@@ -1657,6 +1660,7 @@ export class FleetConnector {
           ...(token !== undefined && token === this.activeControlToken && this.options.corpusReader !== undefined
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
+          ...this.rolesField(true),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -2206,7 +2210,7 @@ export class FleetConnector {
     if (capabilities.length === 0) {
       return {
         ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.sessionTokensHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
-        ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
+        ...attachments, ...gatewayKey, ...gatewayCa, ...this.rolesField(false), ...sessionStatus, ...harness,
       };
     }
     return {
@@ -2232,10 +2236,16 @@ export class FleetConnector {
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
+      ...this.rolesField(false),
       ...sessionStatus,
       ...this.closeCaptureFields(capabilities),
       ...harness,
     };
+  }
+
+  private rolesField(answer: boolean): { roles?: readonly RoleReport[] } {
+    const roles = this.options.roles?.(answer);
+    return roles === undefined ? {} : { roles };
   }
 
   private noteVersionMismatch(closeReason: string): void {
