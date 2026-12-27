@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolv
 import { backup, DatabaseSync } from "node:sqlite";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/fleet-revocation";
-import { HOST_STATE, hostStatePath, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
+import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
 import { existingDatabaseUri, nodeRevocationStateFilesystem } from "@cairn/sidecar";
@@ -18,7 +18,7 @@ import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } fr
 /** The parts of a host's state that are not files. */
 export type HostSystem = Readonly<{
   readTasks: (names: readonly string[]) => Promise<Readonly<Record<string, string>>>;
-  /** Registers `tasks`, which switches them on; removes `gone` and switches `off` off, each if it is there. */
+  /** Registers `tasks`, on or off as their definition says, and starts none; removes `gone` and switches `off` off, each if it is there. */
   putTasks: (tasks: Readonly<Record<string, string>>, gone: readonly string[], off: readonly string[]) => Promise<void>;
   /** Which of these tasks still have a program running; a task that is switched off can have one too. */
   running: (names: readonly string[]) => Promise<readonly string[]>;
@@ -66,6 +66,8 @@ const SQLITE_BUSY = 5;
 /** The lock file of a key folder. */
 const FOLDER_LOCK = /^write\.sqlite(?:-wal|-shm|-journal)?$/u;
 
+const LEFT_BESIDE = new RegExp(`${LEFT_BY_A_RESTORE}$`, "u");
+
 /** Only "it does not exist" counts as absent. Any other answer would make a set that lacks a file without saying so. */
 function present(path: string, name: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; }
@@ -85,7 +87,7 @@ function unlistedNow({ fleetStatePath, roots }: HostStatePaths): SavedSet["unlis
 
 /** The files on the list that exist now, without what a restore left beside them. */
 export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
-  const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !/\.(?:original|restore|changed-\d+(?:-wal|-shm|-journal)?)$/u.test(name);
+  const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !LEFT_BESIDE.test(name);
   return HOST_STATE.flatMap((entry) => [entry.path, ...entry.also ?? []].flatMap((place): StateFile[] => {
     const root = entry.root === "fleet" ? fleetStatePath : roots[entry.root];
     if (root === undefined) return [];
@@ -325,6 +327,8 @@ type Plan = Readonly<Record<"back" | "extra" | "inPlace", readonly Omit<StateFil
   /** The release and the digests of all that goes back, as the restore found them. */
   from: string | null;
   found: Readonly<Record<string, readonly (string | null)[]>>;
+  /** The tasks and variables that go back. */
+  settings: readonly string[];
   lines: readonly string[];
   /** Where a file goes that somebody changed after an earlier run stopped. */
   kept?: Readonly<Record<string, string>>;
@@ -435,33 +439,46 @@ async function planTasks(set: SavedSet, { system }: Host, lines: string[]): Prom
 
 const both = (one: readonly string[], other: readonly string[]): string[] => [...new Set([...one, ...other])];
 
-async function planRestore(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined): Promise<Plan> {
-  const { system } = host, files = await filesToRestore(set, folder), warnings = await checkFree(set, files, host);
-  const now = await planTasks(set, host, warnings), started = await startedSince(set, folder);
-  // An earlier run may have switched tasks off or removed them already.
-  const tasks = earlier === undefined ? now
-    : { changed: earlier.tasks.changed, gone: both(earlier.tasks.gone, now.gone), off: both(earlier.tasks.off, now.off), put: both(earlier.tasks.put, now.put) };
+/** What goes back now, with every line that is not about a file. */
+async function lookAround(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined) {
+  const { system } = host, files = await filesToRestore(set, folder), notes = await checkFree(set, files, host);
+  const now = await planTasks(set, host, notes), started = await startedSince(set, folder);
+  // An earlier run may have switched tasks off or removed them already. Herdr's stays on, so a change there is somebody's.
+  const tasks = earlier === undefined ? now : { changed: both(earlier.tasks.changed, now.changed.filter(isHerdrService)),
+    gone: both(earlier.tasks.gone, now.gone), off: both(earlier.tasks.off, now.off), put: both(earlier.tasks.put, now.put) };
   const variables = system === undefined ? {} : await readVariables(system);
   const settings = [...tasks.changed, ...tasks.gone, ...Object.keys(set.variables).filter((name) => system !== undefined && variables[name] !== set.variables[name])];
-  const { back, extra, inPlace, missing, reformed, appeared } = files;
-  const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
+  notes.push(...files.appeared.length > 0 ? [`Came after the save, not removed: ${files.appeared.join(", ")}.`] : [], ...started, ...unlistedLine(set), ...await unfinishedLines(set, folder, system));
+  return { files, tasks, settings, notes };
+}
+
+type Moved = Pick<Files, "back" | "extra" | "inPlace">;
+
+const movedLines = ({ back, extra, inPlace }: Moved, settings: readonly string[]): string[] => [
+  ...inPlace.map(({ entry }) => `Put back ${entry.name}.`),
+  ...back.length > 0 ? [`Put back: ${names(back).join(", ")}.`] : [],
+  ...settings.length > 0 ? [`Tasks and settings put back: ${settings.join(", ")}.`] : [],
+  ...extra.length > 0 ? [`Removed what the update added: ${names(extra).join(", ")}.`] : [],
+];
+
+/** Every file that the plan moves has its digest here, or a later run could not tell that somebody changed it. */
+function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, inPlace }: Moved, tasks: Plan["tasks"], settings: readonly string[], lines: readonly string[]): Plan {
   const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
   const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
+  const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
   return {
-    back: plain(back), extra: plain(extra), inPlace: plain(inPlace), tasks, from: system?.readRelease() ?? null,
+    back: plain(back), extra: plain(extra), inPlace: plain(inPlace), tasks, settings, from: system?.readRelease() ?? null,
     found: Object.fromEntries([...compared, ...back, ...extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, digests(live)])),
-    lines: [
-      ...warnings, ...inPlace.map(({ entry }) => `Put back ${entry.name}.`),
-      ...missing.map((name) => `${name} was missing. The saved one is used.`),
-      ...reformed.map((name) => `${name} went back. The update changed its form.`),
-      ...back.length > 0 ? [`Put back: ${names(back).join(", ")}.`] : [],
-      ...settings.length > 0 ? [`Tasks and settings put back: ${settings.join(", ")}.`] : [],
-      ...extra.length > 0 ? [`Removed what the update added: ${names(extra).join(", ")}.`] : [],
-      ...appeared.length > 0 ? [`Came after the save, not removed: ${appeared.join(", ")}.`] : [],
-      ...started,
-      ...unlistedLine(set), ...await unfinishedLines(set, folder, system), ...herdr ? [HERDR_WENT_BACK] : [],
-    ],
+    lines: [...new Set([...lines.filter((line) => line !== HERDR_WENT_BACK), ...herdr ? [HERDR_WENT_BACK] : []])],
   };
+}
+
+async function planRestore(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined): Promise<Plan> {
+  const { files, tasks, settings, notes } = await lookAround(set, folder, host, earlier);
+  return planFor(set, host.system, files, tasks, settings, [
+    ...files.missing.map((name) => `${name} was missing. The saved one is used.`),
+    ...files.reformed.map((name) => `${name} went back. The update changed its form.`), ...movedLines(files, settings), ...notes,
+  ]);
 }
 
 /** A file and its side files, null for one that is not there. */
@@ -486,15 +503,19 @@ const otherRelease = (set: SavedSet, plan: Plan, system: HostSystem | undefined)
 
 /** The same plan, going on over what was changed since. Such a file moves beside, under a name of its own. */
 async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan): Promise<Plan> {
-  const now = await planRestore(set, folder, host, earlier);
-  const byPath = (one: Plan["back"], other: Plan["back"]): Plan["back"] => [...new Map([...one, ...other].map((file) => [file.live, file])).values()];
-  const back = byPath(earlier.back, now.back), extra = byPath(earlier.extra, now.extra), kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
-  const replaced = new Set([...back, ...extra].map(({ live }) => live));
-  if (otherRelease(set, earlier, host.system)) lines.push("The current release was changed since. The saved one is back.");
+  const now = await lookAround(set, folder, host, earlier);
+  const merged = (one: Plan["back"], other: readonly StateFile[]): StateFile[] => [...new Map([...planned(one), ...other].map((file) => [file.live, file])).values()];
+  const all = { back: merged(earlier.back, now.files.back), extra: merged(earlier.extra, now.files.extra), inPlace: merged(earlier.inPlace, now.files.inPlace) };
+  const before = new Set([...earlier.back, ...earlier.extra, ...earlier.inPlace].map(({ live }) => live)), named = new Set<string>();
   // A file that the first run did not know came since.
-  const found = { ...Object.fromEntries(Object.keys(now.found).map((live) => [live, [null, null, null, null]])), ...earlier.found };
-  for (const live of changedSinceStop(set, { ...earlier, found }, folder).filter((each) => replaced.has(each))) {
-    if (!["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side))) {
+  const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
+  const changed = new Set(changedSinceStop(set, { ...earlier, found }, folder)), kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
+  if (otherRelease(set, earlier, host.system)) lines.push("The current release was changed since. The saved one is back.");
+  for (const { live, entry } of [...all.back, ...all.extra]) {
+    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+    named.add(live);
+    if (!there) {
       lines.push(`${live} was deleted since. The saved one is back.`);
       continue;
     }
@@ -504,7 +525,9 @@ async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan
     kept.set(live, own);
     lines.push(`${live} was changed since. It is kept as ${own}`);
   }
-  return { ...now, back, extra, inPlace: byPath(earlier.inPlace, now.inPlace), lines, kept: Object.fromEntries(kept), step: "begun" };
+  const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
+  lines.push(...movedLines({ back: fresh(all.back), extra: fresh(all.extra), inPlace: fresh(all.inPlace) }, now.settings.filter((name) => !earlier.settings.includes(name))), ...now.notes);
+  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines), kept: Object.fromEntries(kept), step: "begun" };
 }
 
 /** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
@@ -571,18 +594,30 @@ async function putCommandsBack(plan: Plan, folder: string, { output, renamer = n
   }
 }
 
+/** The restore registers the tasks as they were at the save and starts none, so the person has to know. */
+async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSystem | undefined): Promise<string[]> {
+  const ours = put.filter((name) => !isHerdrService(name)), running = await system?.running(ours) ?? ours, idle = ours.filter((name) => !running.includes(name));
+  if (idle.length === 0) return [];
+  const off = idle.filter((name) => /<Settings>(?:(?!<\/Settings>)[\s\S])*<Enabled>false<\/Enabled>/u.test(set.tasks[name]!));
+  const each = "ForEach-Object { Enable-ScheduledTask -TaskPath '\\' -TaskName $_; Start-ScheduledTask -TaskPath '\\' -TaskName $_ }";
+  return [...off.length > 0 ? [`Switched off at the save, and still off: ${off.join(", ")}.`] : [],
+    `${idle.length === ours.length ? "Cairn is" : `${idle.join(", ")} ${idle.length === 1 ? "is" : "are"}`} not started. In PowerShell: ${idle.map((name) => `'${name}'`).join(", ")} | ${each}`];
+}
+
 /** With `replaceChanged`, a stopped restore goes on over what somebody changed since. It does nothing for a first run. */
 export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
-  let tasks: "may be off" | "are off" | "are on again" | undefined, wayOn = `Run it again: ${again}`;
+  let tasks: "may be off" | "are off" | "are registered again" | undefined, wayOn = `Run it again: ${again}${replaceChanged ? " --replace-changed" : ""}`;
   const over = `To put the saved files back and keep the changed ones beside them, run: ${again} --replace-changed`;
   const finish = async (plan: Plan, set: SavedSet): Promise<number> => {
     tasks = "may be off";
+    // An install that stopped in its own switch can leave no link at all.
+    if (system !== undefined && set.release !== null && system.readRelease() === undefined) await system.switchRelease(set.release);
     await system?.putTasks(Object.fromEntries(plan.tasks.put.map((name) => [name, set.tasks[name]!])), [], []);
-    tasks = "are on again";
+    tasks = "are registered again";
     await putCommandsBack(plan, folder, host);
-    plan.lines.forEach(output.print);
+    [...plan.lines, ...await startLines(set, plan.tasks, system)].forEach(output.print);
     rmSync(planPath);
     return 0;
   };

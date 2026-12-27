@@ -43,6 +43,7 @@ const quoted = (value: unknown): string => `'${JSON.stringify(value).replaceAll(
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const ask = (id: string, more: object = {}) => ({ id, machine: "host-a", owner: "owner", title: id, body: "body", postHash: hash(["posted", id]), crew: "crew", options: [], status: "open", createdAt: "1", updatedAt: "1", answer: null, ...more });
 const asked = (position: number, record: { id: string }): string => `INSERT OR REPLACE INTO asks VALUES ('${record.id}', ${String(position)}, ${quoted(record)});`;
+const answer = (more: object, unread: 0 | 1): string => `INSERT OR REPLACE INTO answers VALUES ('answer', 1, ${String(unread)}, ${quoted({ id: "answer", machine: "host-a", owner: "owner", postHash: "hash", crew: "crew", title: "title", question: "question", body: "body", createdAt: "1", readAt: null, ...more })});`;
 const startup = { nodeId: "host-a", agentId: "terminal", occurrenceId: "one" }, command = { nodeId: "host-a", folder: "/", text: "cairn lane resume" };
 const answered = (more: object = {}) => ask("ask", { status: "answered", answer: "Yes", delivery: "sending", ...more });
 const groups = (...each: object[]): string => `INSERT OR REPLACE INTO rail_groups VALUES (1, ${quoted(each)});`;
@@ -71,7 +72,8 @@ void test("what a person or an agent entered after the save stops the restore, i
     ["the first group", "operator-asks", "", groups(group), "rail_groups."],
     ["a start released", "lane-attempts", lane(), lane({ phase: "done", operatorRelease: { by: "person", at: "2" } }), "lane_attempts."],
     ["an onboarding released", "lane-attempts", lane(), lane({ onboarding: undefined }), "lane_attempts."],
-    ["an onboarding briefed", "lane-attempts", lane(), lane({ briefed: true }), "lane_attempts."],
+    ["a new answer", "operator-asks", "", answer({}, 1), "answers."],
+    ["an answer posted again with other words", "operator-asks", answer({}, 1), answer({ body: "other" }, 1), "answers."],
     ["a field that no list names", "lane-attempts", lane(), lane({ later: 1 }), "lane_attempts."],
     ["a new lane", "lane-attempts", "", lane(), "lane_attempts."],
     ["a launch without a lane released", "lane-attempts", launch("launch", 1, 1, "uncertain", 2), launch("launch", 0, 1, "ended", 2), "launches."],
@@ -97,6 +99,10 @@ void test("what the host writes by itself does not stop the restore", () => {
       asked(1, answered({ reviewReceipt: "saved", reviewWriteStarted: true, owner: "new", deliveryCheckedAt: "2", delivery: "delivered", directorDelivery: { deliveryReason: "Gone", delivery: "not-delivered", updatedAt: "1" } }))],
     ["runs that ended", "operator-asks", ran("ask_runs", "one") + ran("update_runs", "one"), `UPDATE ask_runs SET record = '{"state":"ended"}'; UPDATE update_runs SET record = '{"state":"ended","reportedBuild":"b"}'`],
     ["an agent that started again twice", "operator-asks", groups(group), groups(followed)],
+    ["an answer read", "operator-asks", answer({}, 1), answer({ readAt: "2" }, 1)],
+    ["an answer no longer unread", "operator-asks", answer({}, 1), answer({}, 0)],
+    ["an answer opened under a new credential", "operator-asks", answer({}, 1), answer({ owner: "new" }, 1)],
+    ["a brief that reached its onboarding", "lane-attempts", lane(), lane({ briefed: true })],
     ["a lane found again", "lane-attempts", lane(), lane({ phase: "live", binding: {}, position: {}, live: {}, launchOccurrence: "two", liveAt: "2", refusal: "Gone" })],
     ["launches that a start ends", "lane-attempts", launch("early", 1, 0, "pending", 2) + launch("held", 1, 1, "uncertain", 2), launch("early", 0, 0, "ended", 2) + launch("check", 0, 0, "ended", 2)],
     ["the start of an open lane that the host settles", "lane-attempts", lane() + launch("lane", 1, 1, "uncertain", 2), launch("lane", 0, 1, "ended", 2)],

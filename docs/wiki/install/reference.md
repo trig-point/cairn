@@ -615,27 +615,30 @@ On a host, `cairn host-state save <new absolute folder>` saves everything an upd
 are stopped. The folder holds keys: delete it when you no longer need it.
 
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
-pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The restore
-refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox, lane starts
-or the machine list changed after the save. What Cairn itself writes there does not count. It also refuses a set
-from another machine and a damaged one.
+pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
+restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
+lane starts or the machine list changed after the save. What Cairn itself writes there does not count, and neither
+does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
 
 The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
-tasks off first and on again last. If it stops halfway, also through a restart of Windows, Cairn stays off: run the same
-restore again. It goes on where it stopped.
+tasks off, puts everything back and registers the tasks as they were at the save. It starts none of them, and a task that
+was off at the save stays off. Its last line names what is not started and prints the command that starts Cairn.
 
-If somebody changed a file or installed a release in between, it changes nothing, names what changed and prints the way on:
-the same command with `--replace-changed`. That puts the saved files back and keeps each changed file beside them as
-`<file>.changed-1`. A credential that was deleted in between comes back too, and the restore names it: remove it again if
-that machine must not connect. If a newer release was installed after all files were back, that release counts, and the
-restore only asks you to delete its plan.
+If it stops halfway, also through a restart of Windows, Cairn stays off: run the same restore again. It goes on where it
+stopped.
+
+If somebody changed a file or installed a release after it stopped, the next run changes nothing, names what changed
+and prints the way on: the same command with `--replace-changed`. That puts the saved files back and keeps each
+changed file beside them as `<file>.changed-1`. A credential that was deleted in between comes back too, and the
+restore names it: remove it again if that machine must not connect. If a newer release was installed after all files
+were back, that release counts, and the restore only asks you to delete its plan.
 
 If the saved folder itself was damaged after such a stop, Cairn stays off, but nothing is lost: the saved folder and the
 host's own files are both there. Delete neither, and open an issue in Cairn's GitHub repository with the lines that the
 restore printed. Never attach files from those folders.
 
-A restore that says `Restore blocked by changes in <store>.` before its first change leaves the new release as it is. Start
-Cairn's tasks again to stay on it.
+A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
+the new release. `--replace-changed` does not help there: it only goes on with a restore that stopped.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside

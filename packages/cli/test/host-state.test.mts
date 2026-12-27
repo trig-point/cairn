@@ -45,6 +45,7 @@ async function until(done: () => boolean): Promise<void> {
   }
 }
 const STAYS = "Nothing was changed. To stay on this release, start Cairn's tasks.";
+const NOT_STARTED = "Cairn is not started. In PowerShell: 'cairn.sidecar' | ForEach-Object { Enable-ScheduledTask -TaskPath '\\' -TaskName $_; Start-ScheduledTask -TaskPath '\\' -TaskName $_ }";
 /** Changes the tables too, so the store cannot stay. */
 const reshape = (path: string): void => { run(path, "ALTER TABLE kept ADD COLUMN added TEXT; UPDATE kept SET words = 'new'"); };
 
@@ -102,7 +103,7 @@ function host(context: TestContext) {
   const { paths, live } = layout(root);
   const tasks = new Map([["cairn.herdr", "<Task>old</Task>"], ["cairn.sidecar", "<Task>old</Task>"], ["other.task", "<Task>other</Task>"]]);
   const variables = new Map([["HERDR_SOCKET_PATH", "old"]]);
-  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"], off = new Set<string>(), running = new Set<string>();
+  const link: { release: string | undefined; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"], off = new Set<string>(), running = new Set<string>();
   const system: HostSystem = {
     readTasks: (names) => Promise.resolve(Object.fromEntries([...tasks].filter(([name]) => names.includes(name)))),
     putTasks: (put, gone, disable) => {
@@ -180,9 +181,9 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
   assert.deepEqual([existsSync(added), existsSync(ownPicture)], [false, true]);
   assert.deepEqual([Object.fromEntries(tasks), Object.fromEntries(variables), link], [{ "cairn.herdr": "<Task>old</Task>", "cairn.sidecar": "<Task>old</Task>", "other.task": "<Task>other</Task>" }, { HERDR_SOCKET_PATH: "old" }, { release: "cairn-old" }]);
   assert.deepEqual(leftovers(root), []);
-  assert.match(lines.at(-4) ?? "", /^Put back: .*\bconfig, config-before-upgrade\b.*\.$/u);
-  assert.equal(lines.at(-3), "Tasks and settings put back: cairn.sidecar, cairn.extra, HERDR_SOCKET_PATH, HERDR_CONFIG_PATH.");
-  assert.equal(lines.at(-2), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
+  assert.match(lines.at(-5) ?? "", /^Put back: .*\bconfig, config-before-upgrade\b.*\.$/u);
+  assert.equal(lines.at(-4), "Tasks and settings put back: cairn.sidecar, cairn.extra, HERDR_SOCKET_PATH, HERDR_CONFIG_PATH.");
+  assert.equal(lines.at(-3), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
   assert.equal(new Set(hostStateFiles(paths).map(({ entry }) => entry.name)).size, HOST_STATE.length);
 }));
 
@@ -216,7 +217,7 @@ cases.push(suite.test("a file that stays goes back, and is named, when the updat
   assert.deepEqual([existsSync(`${live("terminals")}-wal`), existsSync(herdrBackup)], [false, false]);
   assert.deepEqual(lines.filter((line) => !/^(?:Put back|Removed)/u.test(line)).sort(), [
     ...["agent-identities", "herdr-config", "model-settings", "sender-identity", "terminals"].map((name) => `${name} went back. The update changed its form.`),
-    "lane-templates was missing. The saved one is used.", "Sent images were not checked. They have no checksum."].sort());
+    "lane-templates was missing. The saved one is used.", "Sent images were not checked. They have no checksum.", NOT_STARTED].sort());
   assert.deepEqual(leftovers(root), []);
 }));
 
@@ -234,7 +235,7 @@ cases.push(suite.test("a restore removes or names what came after the save, and 
   assert.deepEqual(absent.map((name) => existsSync(live(name))), [false, true, true, true]);
   assert.deepEqual(lines.filter((line) => !line.startsWith("Put back:")), [
     "Removed what the update added: glossary.", "Came after the save, not removed: operator-asks, webhooks, credentials.", "Sent images were not checked. They have no checksum.",
-    "Cairn's MCP server is gone from codex. Run cairn setup to add it.", "An install of cairn-half had not finished before the save."]);
+    "Cairn's MCP server is gone from codex. Run cairn setup to add it.", "An install of cairn-half had not finished before the save.", NOT_STARTED]);
 }));
 
 cases.push(suite.test("a corpus that was set up after the save blocks the restore, a corpus folder that an install wrote does not", async (context) => {
@@ -395,7 +396,7 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   assert.equal(await restoreHostState(whole.host, folder), 0, lines.join("\n"));
   const said = [...lines];
   assert.deepEqual(state(), before);
-  assert.equal(said.at(-1), HERDR_WENT_BACK);
+  assert.deepEqual(said.slice(-2), [HERDR_WENT_BACK, NOT_STARTED]);
   const last = whole.done(), tasksOn = whole.order.lastIndexOf("tasks") + 1;
   assert.deepEqual([whole.order.length, whole.order.slice(tasksOn - 2)], [last, ["release", "tasks", ...commands]], "the commands go back last, cairn.mjs last of all");
   assert.ok(last > 10, `only ${String(last)} changes`);
@@ -404,7 +405,7 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   for (const [when, after] of [...changes.map((when) => [when, false] as const), ...[1, tasksOn - 1, tasksOn, last].map((when) => [when, true] as const)]) {
     update();
     assert.equal(await restoreHostState(stopping(each, when, after).host, folder), 1);
-    const tasks = when === 1 || when === tasksOn ? "may be off" : when < tasksOn ? "are off" : "are on again";
+    const tasks = when === 1 || when === tasksOn ? "may be off" : when < tasksOn ? "are off" : "are registered again";
     assert.deepEqual(lines, ["The restore stopped halfway: stopped", `Cairn's tasks ${tasks}.`, `Run it again: cairn host-state restore "${folder}"`], String(when));
     assert.equal(readFileSync(commands.at(-1)!, "utf8") === "new command", !(when === last && after), "only the new command knows this restore");
     assert.ok(commands.every((path) => existsSync(path)), "the command always starts");
@@ -452,6 +453,77 @@ cases.push(suite.test("the way that a stopped restore names over changed files e
     }
     assert.deepEqual(state(), before, `stopped before change ${String(when)}`);
   }
+}));
+
+/** Stops at the first change after `path` is in its place. */
+const stoppingAfter = (saved: ReturnType<typeof host>["host"], path: string) => {
+  let there = false;
+  return { ...saved, renamer: { renameTemporaryDocument: async (from: string, to: string) => {
+    if (there && from !== to) throw new Error("stopped");
+    await nodeRevocationStateFilesystem.renameTemporaryDocument(from, to);
+    there ||= from !== to && to === path;
+  } } };
+};
+
+cases.push(suite.test("a restore that goes on over changes watches every file that it moves, and keeps each change under a name of its own", async (context) => {
+  const each = smallHost(context, []), { live, lines, folder, host: saved } = each, templates = live("lane-templates"), config = live("config");
+  assert.equal(await saveHostState(saved, folder), 0);
+  rmSync(templates);
+  for (const name of ["config", "install-record"]) writeFileSync(live(name), "{}");
+  assert.equal(await restoreHostState(stoppingAfter(saved, templates), folder), 1);
+  writeFileSync(config, "first");
+  lines.length = 0;
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder, true), 1);
+  assert.equal(lines.at(-1), `Run it again: cairn host-state restore "${folder}" --replace-changed`);
+  writeFileSync(templates, "my words");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 1, lines.join("\n"));
+  assert.equal(lines[0], `Changed since this restore stopped: ${templates}`);
+  assert.equal(await restoreHostState(stoppingAfter(saved, config), folder, true), 1);
+  writeFileSync(config, "second");
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  assert.deepEqual([templates, `${templates}.changed-1`, config, `${config}.changed-1`, `${config}.changed-2`].map((path) => readFileSync(path, "utf8")),
+    ["old lane-templates.json", "my words", "old config.json", "first", "second"]);
+}));
+
+cases.push(suite.test("a restore that goes on over changes names what it puts back that the first run did not", async (context) => {
+  const each = smallHost(context, []), { live, tasks, variables, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  assert.equal(await restoreHostState(stopping(each, 2, false).host, folder), 1);
+  rmSync(live("github-access"));
+  writeFileSync(live("fleet-mode"), "written since");
+  tasks.set("cairn.herdr", "<Task>since</Task>");
+  variables.set("HERDR_SOCKET_PATH", "since");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  for (const line of [`${live("github-access")} was deleted since. The saved one is back.`, "Put back: fleet-mode.", "Tasks and settings put back: cairn.herdr, HERDR_SOCKET_PATH.", HERDR_WENT_BACK]) assert.ok(lines.includes(line), `${line}\n\n${lines.join("\n")}`);
+}));
+
+cases.push(suite.test("a restore whose files are back puts a lost release link back before the tasks", async (context) => {
+  const each = smallHost(context, []), { live, off, link, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  assert.equal(await restoreHostState(stopping(each, 4, false).host, folder), 1);
+  link.release = undefined;
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.deepEqual([link.release, [...off]], ["cairn-old", []]);
+}));
+
+cases.push(suite.test("a restore ends by saying which tasks are off and how Cairn starts, unless it runs", async (context) => {
+  const each = smallHost(context, []), { live, tasks, running, lines, folder, host: saved } = each;
+  tasks.set("cairn.sidecar", "<Task><Settings>\n<Enabled>false</Enabled></Settings></Task>");
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.deepEqual(lines.slice(-2), ["Switched off at the save, and still off: cairn.sidecar.",
+    NOT_STARTED]);
+  writeFileSync(live("config"), "new config");
+  assert.equal(await restoreHostState(stopping(each, 4, false).host, folder), 1);
+  running.add("cairn.sidecar");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.ok(!lines.some((line) => /Switched off|not started/u.test(line)), lines.join("\n"));
 }));
 
 cases.push(suite.test("a restore names the agents that started after the save, and what it could not read, also when it runs again", async (context) => {
@@ -794,7 +866,7 @@ cases.push(suite.test("a key file comes back byte for byte, and a key folder's l
 cases.push(suite.test("a path on neither list is named, and one that stays alone is not", async (context) => {
   const { root, lines, folder, host: saved } = host(context);
   const unknown = ["state/new-store.sqlite", "state/fleet-revocation.json.new-store", "connector/new-folder/file", "launcher/tools/newtool/file"];
-  for (const path of [...unknown, "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
+  for (const path of [...unknown, "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "12345");
   }

@@ -50,6 +50,9 @@ function trackedWorkExclusions(liveVersion: number): Readonly<Record<string, str
 }
 
 const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  "answers.record.owner": "Opening an answer under the machine's new credential records it. The next opening records it again.",
+  "answers.record.readAt": "Opening an answer stamps it. A restore puts back the older state, and the answer shows as unread again.",
+  "answers.unread": "Opening an answer clears it. A restore puts back the older state, and the answer shows as unread again.",
   "ask_runs.record": "The host writes how a run went. A new run is a new row, which is compared.",
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
   "update_runs.record": "The host writes how a machine's update went and which build the machine reports. A new update is a new row, which is compared.",
@@ -63,7 +66,7 @@ const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freez
 
 /** What a start and each list of agents write into a lane's row (reservations.ts). Every other field counts, a new one too. */
 const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
-  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced"]
+  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced", "briefed"]
     .map((field) => [`lane_attempts.state.${field}`, "The next list of agents settles it again."])));
 
 const EXCLUSIONS: Readonly<Partial<Record<Store["name"], Readonly<Record<string, string>>>>> = {
