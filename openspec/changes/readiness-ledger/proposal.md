@@ -17,7 +17,7 @@ It has to be worth something for one person with one computer and one Claude log
 - On one Claude login a review counts with two different Claude models, and the answer says that all reviewers came from one company. Setup leaves the computer ready to review, and Cairn brings the instructions an agent needs.
 - While the ledger can't be read, no commit gets a new yes, and the merge command stops. GitHub's own merge button still works for a commit that already had one; no check on GitHub can take that back.
 
-Two questions are open: what a merge needs after a repaired review, and when the ledger starts to stop work. The tasks that depend on them name them as a wait. Everything else can start.
+After a repaired review one model that isn't the author's reads what changed, and the host keeps one receipt for that commit. The ledger starts to stop work when it has earned it: 200 merges in a row, at most two wrong stops, every planted mistake caught, and the operator's yes.
 
 ## Capabilities
 

@@ -52,6 +52,10 @@ Decided by the operator on Dec 27, 2026:
 
 **10. One Claude login is enough.** Today's rule needs a verdict from Codex, so a person with one Claude login would never get a result. The new rule asks for verdicts from two different models, and from two companies where two are set up. Two models, because then at least one of them didn't write the change, whoever wrote it. An installation can name a reviewer that must be among them; ours names Codex and loses nothing. What is set up is judged for the whole installation; otherwise a computer without Codex would lower the bar for everybody. The answer always says when all reviewers came from one company, and that line stops nothing. Rejected: never calling such a review "full", because then no risky change could turn green there.
 
+**11. One model reads a repair, and the host keeps one receipt.** Until now nothing shows that anyone other than the repairing agent has read the repair. The check is stateless and binary, as the operator asked: the findings and the difference go in, pass or fail comes out. Rejected: a record of each finding's repair, which would be a second small tracker inside the review store; the quick panel on the changes, which costs three models for what one can answer; and a whole new review, which would find new things forever. The review service's own part of the ledger stays within four pull requests: 1.1, 1.2, 1.3 and 1.5.
+
+**12. The ledger earns the right to stop.** 200 merges in a row, at most two wrong stops, every planted mistake caught, and then the operator's yes. At today's pace the merges take about 40 hours. Rejected: a fixed day, which says nothing about wrong stops.
+
 ## Risks / Trade-offs
 
 - **[A machine sends made-up reviewer answers]** → Accepted on one person's machines. The texts are stored and can be read.
@@ -70,13 +74,8 @@ Decided by the operator on Dec 27, 2026:
 1. Record and read (tasks 1.1 to 1.3, 2.1 to 2.3, 3.1, 3.2). Nothing changes for anybody who merges.
 2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing.
 3. The last 200 merges run through the part about required checks. They have no stored reviews, so for that part the count starts with the first stored one. Then it only watches, with one planted mistake every day.
-4. The operator makes the check required, one repository at a time, a private one only once its checks can be read by name, and switches on the refusal at a start.
+4. Once the condition of decision 12 is met, the operator makes the check required, one repository at a time, a private one only once its checks can be read by name, and switches on the refusal at a start.
 
 Way back: until step 4 nothing stops, so there is nothing to undo. After it, the host goes back to the version before. The records stay.
 
 A person who installs Cairn gets step 2. They switch the stops on themselves.
-
-## Open Questions
-
-- **What does a merge need after a review passed and its findings were repaired?** One independent model that reads everything that changed, the quick panel on the changes, or a whole new review. Tasks 1.4, 1.5 and 4.1 wait for it.
-- **When does the ledger start to stop?** After it has earned it with numbers, on a fixed day, or when it feels right. Tasks 3.3 and 5.4 wait for it.
