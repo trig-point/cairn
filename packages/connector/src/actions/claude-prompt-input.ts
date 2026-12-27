@@ -1,6 +1,6 @@
 import {
   ATTACHMENT_LINE_PREFIX,
-  codexPasteMarkerText,
+  codexPasteMarker,
   dimSuggestionGlyph,
   stripControlsForPaste,
   styledCharacters,
@@ -45,11 +45,27 @@ const RESULT_MARKER = /^\s*⎿/u;
 const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
 /** Claude Code writes some of these hints in lower case. */
 const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
+/** Codex and agy show lowercase `esc` while working, so menu matching stays narrower there. */
+const AGENT_MENU_MARKERS = [
+  /^\s*[›❯>]\s*\d+\.\s/u,
+  /Do you want to proceed\?/iu,
+  /Run this command\?/u,
+  /Requesting permission for:/u,
+  /Would you like to run/u,
+  /Press enter to confirm/iu,
+  /enter select\s*·\s*esc back/iu,
+  /↑\/↓ Navigate/u,
+  /Do you trust the contents/u,
+  /Select login method:/u,
+  /Enter to select/u,
+  /Esc to cancel/u,
+];
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
+const AGY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+ (\d+) chars\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -182,44 +198,107 @@ export function readInputLine(screen: string): InputLineReading {
   return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
 }
 
+export type DeliveryScreenReading =
+  | Readonly<{ state: "empty" | "blocked" | "unclear" }>
+  | Readonly<{ state: "draft"; rows: readonly string[] }>;
+
+export type PromptLineState = "empty" | "held" | "unclear";
+
 /**
  * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
- * Supports both ruled and unruled Codex boxes.
+ * Only accepts the lowest active box above the footer so scrollback cannot mask a screen change.
  */
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
   if (kind === "claude") return readInputLine(screen);
-  const marker = kind === "codex" ? "›" : kind === "gemini" || kind === "agy" ? ">" : undefined;
-  if (marker === undefined) return { state: "unclear" };
+  const reading = readDeliveryScreenForKind(kind, screen);
+  if (reading.state === "draft") return { state: "text", rows: reading.rows };
+  return reading.state === "empty" ? { state: "empty" } : { state: "unclear" };
+}
+
+/**
+ * Reads the active input area for delivery sends: differentiates an open menu/approval (`blocked`),
+ * a ready empty box (`empty`), a standing draft (`draft`), and anything unreadable (`unclear`).
+ */
+export function readDeliveryScreen(kind: PromptDeliveryAgentKind, screen: string): DeliveryScreenReading {
+  if (kind === "claude") {
+    const composerReading = readComposer(screen);
+    if (composerReading === "menu") return { state: "blocked" };
+    if (composerReading === "unconfirmed") return { state: "unclear" };
+    const line = readInputLine(screen);
+    return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
+  }
+  return readDeliveryScreenForKind(kind, screen);
+}
+
+function readDeliveryScreenForKind(kind: string | undefined, screen: string): DeliveryScreenReading {
+  const family = kind === "codex" ? "codex" : kind === "gemini" || kind === "agy" ? "gemini" : undefined;
+  if (family === undefined) return { state: "unclear" };
   const styled = screenLines(screen).map((line) => styledCharacters(line));
   if (styled.includes(undefined)) return { state: "unclear" };
   const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
-  const bottomRuleIndex = lines.findLastIndex((line) => RULE_PATTERN.test(line));
-  const topRuleIndex = lines.slice(0, Math.max(0, bottomRuleIndex)).findLastIndex((line) => RULE_PATTERN.test(line));
-  if (bottomRuleIndex !== -1 && topRuleIndex !== -1 && bottomRuleIndex > topRuleIndex + 1) {
-    return readMarkerBoxContent(lines, styled, topRuleIndex + 1, bottomRuleIndex, marker);
+  const box = lowestAgentBox(lines, family);
+  if (box === undefined) {
+    const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
+    return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
   }
-  if (kind !== "codex") return { state: "unclear" };
-  const unruled = unruledCodexBounds(lines);
-  return unruled === undefined ? { state: "unclear" } : readMarkerBoxContent(lines, styled, unruled.startIndex, unruled.endIndex, marker);
+  if (lines.slice(box.topRuleIndex).some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
+    return { state: "blocked" };
+  }
+  const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
+  return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
 }
 
-function unruledCodexBounds(lines: readonly string[]): Readonly<{ startIndex: number; endIndex: number }> | undefined {
-  let end = lines.length;
-  while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
-  const footer = lines[end - 1]?.trim() ?? "";
-  const hint = /^(?:← for agents · )?\?\s+for shortcuts(?:\s|$)/u.test(footer);
-  if (!hint && !/\bContext\s+\d+%\s+used\b/u.test(footer)) return undefined;
-  const statusIndex = hint ? end - 2 : end - 1;
-  if (statusIndex < 2 || !/^ {2,}[^\s›❯>]/u.test(lines[statusIndex] ?? "")) return undefined;
-  const markerIndex = lines.slice(0, statusIndex).findLastIndex((line) => /^ ?›(?:[\u00a0 ]|$)/u.test(line));
-  if (markerIndex < 1 || lines[markerIndex - 1]?.trim() !== "") return undefined;
-  const continuation = lines.slice(markerIndex + 1, statusIndex);
-  if (continuation.some((line) => line.trim() !== "" && (!line.startsWith(CONTINUATION_INDENT) || /^\s*(?:[›❯>]|Select\b)/iu.test(line)))) {
-    return undefined;
+function lowestAgentBox(
+  lines: readonly string[],
+  family: "codex" | "gemini",
+): Readonly<{ topRuleIndex: number; bottomRuleIndex: number; markerOffset: number }> | undefined {
+  const marker = family === "codex" ? "›" : ">";
+  const lastNonEmpty = lines.findLastIndex((line) => line.trim().length > 0);
+  if (lastNonEmpty === -1) return undefined;
+  const rules: number[] = [];
+  for (let index = 0; index <= lastNonEmpty; index += 1) {
+    if (RULE_PATTERN.test(lines[index] ?? "")) rules.push(index);
   }
-  let endIndex = statusIndex;
-  while (endIndex > markerIndex + 1 && lines[endIndex - 1]!.trim() === "") endIndex -= 1;
-  return { startIndex: markerIndex, endIndex };
+  const candidates = family === "gemini" ? [rules.length - 1, rules.length - 2] : [rules.length - 1];
+  for (const rulePos of candidates) {
+    if (rulePos < 1) continue;
+    const bottomRuleIndex = rules[rulePos]!;
+    const topRuleIndex = rules[rulePos - 1]!;
+    if (bottomRuleIndex <= topRuleIndex + 1) continue;
+    if (!validBoxFooter(lines, bottomRuleIndex, lastNonEmpty, family, rulePos < rules.length - 1)) continue;
+    const contentLines = lines.slice(topRuleIndex + 1, bottomRuleIndex);
+    const markerOffset = boxMarkerOffset(contentLines, marker);
+    if (markerOffset !== -1) return { topRuleIndex, bottomRuleIndex, markerOffset };
+  }
+  return undefined;
+}
+
+function validBoxFooter(
+  lines: readonly string[],
+  bottomRuleIndex: number,
+  lastNonEmpty: number,
+  family: "codex" | "gemini",
+  hasTaskStrip: boolean,
+): boolean {
+  const below = lines.slice(bottomRuleIndex + 1, lastNonEmpty + 1).filter((line) => line.trim().length > 0);
+  if (below.some((line) => /^\s*[›❯>]/u.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) return false;
+  if (!hasTaskStrip) return below.length <= 3 && !below.some((line) => RULE_PATTERN.test(line));
+  if (family !== "gemini" || below.length > 6) return false;
+  const stripRuleIndex = below.findIndex((line) => RULE_PATTERN.test(line));
+  if (stripRuleIndex < 1 || stripRuleIndex > 4 || below.slice(stripRuleIndex + 1).length > 2) return false;
+  return below.slice(0, stripRuleIndex).every((line) => /^\s{2,}●\s/u.test(line))
+    && !below.slice(stripRuleIndex + 1).some((line) => RULE_PATTERN.test(line));
+}
+
+function boxMarkerOffset(contentLines: readonly string[], marker: string): number {
+  const firstLine = contentLines[0] ?? "";
+  const markerOffset = firstLine.startsWith(marker) ? 0 : firstLine.startsWith(` ${marker}`) ? 1 : -1;
+  if (markerOffset === -1) return -1;
+  const afterMarker = firstLine[markerOffset + 1];
+  if (afterMarker !== undefined && afterMarker !== " " && afterMarker !== "\u00a0") return -1;
+  const validContinuation = contentLines.slice(1).every((line) =>
+    line.trim().length === 0 || (line.startsWith(CONTINUATION_INDENT) && !/^\s*[●•⎿›❯>]/u.test(line)));
+  return validContinuation ? markerOffset : -1;
 }
 
 function readMarkerBoxContent(
@@ -227,14 +306,9 @@ function readMarkerBoxContent(
   styled: readonly (ReturnType<typeof styledCharacters>)[],
   startIndex: number,
   endIndex: number,
-  marker: string,
+  markerOffset: number,
 ): InputLineReading {
   const contentLines = lines.slice(startIndex, endIndex);
-  const firstLine = contentLines[0] ?? "";
-  const markerOffset = firstLine.startsWith(marker) ? 0 : firstLine.startsWith(` ${marker}`) ? 1 : -1;
-  if (markerOffset === -1) return { state: "unclear" };
-  const afterMarker = firstLine[markerOffset + 1];
-  if (afterMarker !== undefined && afterMarker !== " " && afterMarker !== "\u00a0") return { state: "unclear" };
   const typed = contentLines.some((_, offset) => styled[startIndex + offset]!
     .filter(({ character }) => character.trim() !== "")
     .slice(offset === 0 ? 1 : 0)
@@ -250,32 +324,55 @@ function readMarkerBoxContent(
   };
 }
 
-export function promptStandsInLine(kind: PromptDeliveryAgentKind, screen: string, promptText: string): boolean {
+export function promptStandsInLine(
+  kind: PromptDeliveryAgentKind,
+  screen: string,
+  promptText: string,
+  imagePrompt?: ClaudeImagePrompt,
+): PromptLineState {
+  const reading = readDeliveryScreen(kind, screen);
+  if (reading.state === "empty") return "empty";
+  if (reading.state !== "draft") return "unclear";
+  if (kind === "claude" && imagePrompt !== undefined) {
+    return claudeImageDraftHeld(reading.rows, promptText, imagePrompt) ? "held" : "unclear";
+  }
   const safe = stripControlsForPaste(promptText);
   const compactExpected = withoutWhitespace(safe);
-  if (compactExpected.length === 0) return false;
-  const line = readAgentInputLine(kind, screen);
-  if (line.state !== "text") return false;
-  const joined = line.rows.join("\n");
+  if (compactExpected.length === 0) return "unclear";
+  const joined = reading.rows.join("\n");
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
-  if (expectedWords.length > 0 && endsWithPromptWords(actualWords, expectedWords)) return true;
-  if (withoutWhitespace(joined).endsWith(compactExpected)) return true;
+  if (expectedWords.length > 0 && endsWithPromptWords(actualWords, expectedWords)) return "held";
+  if (withoutWhitespace(joined).endsWith(compactExpected)) return "held";
   if (kind === "codex") {
-    const marker = codexPasteMarkerText(safe);
-    return endsWithPromptWords(actualWords, marker) || actualWords.includes(marker);
+    const marker = codexPasteMarker(safe);
+    return endsWithPromptWords(actualWords, marker) || actualWords.includes(marker) ? "held" : "unclear";
   }
-  if (kind === "claude") {
-    const placeholder = ANY_PASTED_TEXT_PLACEHOLDER.exec(joined.trim());
-    if (placeholder === null) return false;
-    const extraLines = placeholder[1] === undefined ? 0 : Number(placeholder[1]);
-    return extraLines > 0 ? extraLines === safe.split("\n").length - 1 : !safe.includes("\n") && safe.length >= 200;
-  }
-  return false;
+  if (kind === "claude") return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
+  const agyPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(joined.trim());
+  return agyPlaceholder !== null && Number(agyPlaceholder[1]) === [...safe].length ? "held" : "unclear";
 }
 
-export function codexPromptStandsInLine(screen: string, promptText: string): boolean {
-  return promptStandsInLine("codex", screen, promptText);
+function matchesClaudePaste(trimmed: string, safe: string): boolean {
+  const placeholder = ANY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
+  if (placeholder === null) return false;
+  const extraLines = placeholder[1] === undefined ? 0 : Number(placeholder[1]);
+  return extraLines > 0 ? extraLines === safe.split("\n").length - 1 : !safe.includes("\n") && safe.length >= 200;
+}
+
+function claudeImageDraftHeld(rows: readonly string[], stagedText: string, prompt: ClaudeImagePrompt): boolean {
+  if (sameSend(rows, prompt) !== undefined) return true;
+  const compact = withoutWhitespace(rows.join(""));
+  const imageNumbers = imageNumbersIn(compact);
+  if (prompt.imageNumbers !== undefined && (imageNumbers.length !== prompt.imageNumbers.length
+    || imageNumbers.some((number, index) => number !== prompt.imageNumbers?.[index]))) return false;
+  if (imageNumbers.length !== prompt.imagePaths.length) return false;
+  const stripImageTokens = (value: string) => value.replace(/\[Image\s*#\d+\]/gu, "").trim();
+  const remainder = stripImageTokens(rows.join("\n"));
+  const captionRemainder = stripImageTokens(rows.filter((row) => withoutWhitespace(row) !== ATTACHMENT_LINE).join("\n"));
+  const safeCaption = stripControlsForPaste(prompt.text);
+  const safeStaged = stripControlsForPaste(stagedText);
+  return matchesClaudePaste(remainder, safeStaged) || matchesClaudePaste(captionRemainder, safeCaption);
 }
 
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */

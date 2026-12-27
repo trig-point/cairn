@@ -584,23 +584,30 @@ void test("submitPrompt forwards delivery, skips verifySubmission for queue, and
   assert.equal(sent[1]?.verifySubmission, true);
 });
 
-void test("submitPrompt treats submission held on a delivery prompt as delivery-unconfirmed without nothingTyped", async () => {
-  const authority = { dispatch: () => ({
-    kind: "dispatched",
-    settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, submission: "held" } } }),
-  }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
-  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
-    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
-  const admission: InputAdmissionValidator = {
-    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
-    admit: () => ({ kind: "ok" }),
-  };
+void test("submitPrompt treats submission held and unconfirmed on delivery prompts without nothingTyped", async () => {
+  for (const [submission, expectedMessage] of [
+    ["held", "Prompt not submitted"],
+    ["unconfirmed", "Prompt submission unconfirmed"],
+  ] as const) {
+    for (const delivery of ["now", "queue"] as const) {
+      const authority = { dispatch: () => ({
+        kind: "dispatched",
+        settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, submission } } }),
+      }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+      const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+        capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
+      const admission: InputAdmissionValidator = {
+        inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+        admit: () => ({ kind: "ok" }),
+      };
 
-  await assert.rejects(
-    remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue this", admission, undefined, undefined, { composerGuard: false, delivery: "queue" }),
-    (failure: Error & { nothingTyped?: boolean; routerCode?: string }) =>
-      failure.routerCode === "delivery-unconfirmed" && failure.nothingTyped !== true && failure.message === "Prompt not submitted",
-  );
+      await assert.rejects(
+        remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "prompt text", admission, undefined, undefined, { composerGuard: false, delivery }),
+        (failure: Error & { nothingTyped?: boolean; routerCode?: string }) =>
+          failure.routerCode === "delivery-unconfirmed" && failure.nothingTyped !== true && failure.message === expectedMessage,
+      );
+    }
+  }
 });
 
 void test("submitPrompt requests inputLineCheck with delivery even without clearLine and forwards non-clearable rows", async () => {

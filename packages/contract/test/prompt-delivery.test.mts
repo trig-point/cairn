@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PROMPT_DELIVERY_MODES,
-  codexPasteMarkerText,
+  codexPasteMarker,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,
@@ -62,23 +62,38 @@ void test("resolvePromptDelivery refuses unproven OS, unknown kind, and unproven
 
   const claudeLinux = resolvePromptDelivery("claude", "now", "linux", false);
   assert.equal(claudeLinux.kind, "refused");
-  if (claudeLinux.kind === "refused") assert.match(claudeLinux.reason, /not proven/u);
+  if (claudeLinux.kind === "refused") {
+    assert.match(claudeLinux.reason, /not proven/u);
+    assert.ok(claudeLinux.reason.trim().split(/\s+/u).length <= 12);
+  }
 
   const codexLinux = resolvePromptDelivery("codex", "queue", "linux", false);
   assert.equal(codexLinux.kind, "refused");
-  if (codexLinux.kind === "refused") assert.match(codexLinux.reason, /not proven/u);
+  if (codexLinux.kind === "refused") {
+    assert.match(codexLinux.reason, /not proven/u);
+    assert.ok(codexLinux.reason.trim().split(/\s+/u).length <= 12);
+  }
 
   const unknownKind = resolvePromptDelivery("other", "now", "win32", false);
   assert.equal(unknownKind.kind, "refused");
-  if (unknownKind.kind === "refused") assert.match(unknownKind.reason, /not proven/u);
+  if (unknownKind.kind === "refused") {
+    assert.match(unknownKind.reason, /not proven/u);
+    assert.ok(unknownKind.reason.trim().split(/\s+/u).length <= 12);
+  }
 
   const codexPhoto = resolvePromptDelivery("codex", "now", "darwin", true);
   assert.equal(codexPhoto.kind, "refused");
-  if (codexPhoto.kind === "refused") assert.match(codexPhoto.reason, /not proven/u);
+  if (codexPhoto.kind === "refused") {
+    assert.match(codexPhoto.reason, /not proven/u);
+    assert.ok(codexPhoto.reason.trim().split(/\s+/u).length <= 12);
+  }
 
   const geminiPhoto = resolvePromptDelivery("gemini", "now", "win32", true);
   assert.equal(geminiPhoto.kind, "refused");
-  if (geminiPhoto.kind === "refused") assert.match(geminiPhoto.reason, /not proven/u);
+  if (geminiPhoto.kind === "refused") {
+    assert.match(geminiPhoto.reason, /not proven/u);
+    assert.ok(geminiPhoto.reason.trim().split(/\s+/u).length <= 12);
+  }
 });
 
 void test("session.prompt and agent.prompt accept optional delivery now or queue and reject others", () => {
@@ -111,7 +126,7 @@ void test("wrapBracketedPaste strips unsafe controls, normalizes newlines, and c
   assert.equal(wrapBracketedPaste(dirty), `\u001b[200~${cleaned}\u001b[201~`);
 
   const fiveThousand = `${"a".repeat(4980)}\nEND5K`;
-  assert.equal(codexPasteMarkerText(fiveThousand), "[Pasted Content 4986 chars]");
+  assert.equal(codexPasteMarker(fiveThousand), "[Pasted Content 4986 chars]");
 });
 
 void test("inputLineRows and wire schemas preserve clearable false for non-Claude refusals", () => {

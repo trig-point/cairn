@@ -250,7 +250,7 @@ export {
   PROMPT_DELIVERY_MODES,
   PROMPT_DELIVERY_SYSTEMS,
   PROMPT_DELIVERY_WAYS,
-  codexPasteMarkerText,
+  codexPasteMarker,
   isPromptDeliveryAgentKind,
   resolvePromptDelivery,
   stripControlsForPaste,

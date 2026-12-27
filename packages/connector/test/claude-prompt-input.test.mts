@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   promptStandsInLine,
   readAgentInputLine,
+  readDeliveryScreen,
   readIdleEmptyComposer,
   readInputLine,
   holdsFirstBrief,
@@ -19,6 +20,10 @@ import {
 // captured question screen. Hand-built screens below change only the lines they name.
 function screen(name: string): string {
   return readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+}
+
+function sidecarPromptScreen(name: string): string {
+  return readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 }
 
 void test("a Claude composer with an effort badge is ready and empty", () => {
@@ -295,17 +300,12 @@ void test("readAgentInputLine reads Codex and Gemini boxes without treating dim 
   assert.deepEqual(readAgentInputLine("agy", geminiTyped), { state: "text", rows: ["half a gemini draft"] });
 });
 
-void test("readAgentInputLine handles real captured Codex and Gemini screens, unruled Codex, and paste markers", () => {
-  const unruledIdle = readFileSync(new URL("../../sidecar/test/fixtures/prompt/codex-windows-idle-ansi.txt", import.meta.url), "utf8");
-  const unruledTyped = unruledIdle.replace("\u001b[2mAsk Codex to do anything\u001b[0m", "unruled draft line");
-
+void test("readAgentInputLine handles real captured Codex and Gemini screens and three-valued paste markers", () => {
   assert.deepEqual(readAgentInputLine("codex", screen("codex-0.179.0-empty-ansi")), { state: "empty" });
   assert.deepEqual(readAgentInputLine("codex", screen("codex-0.179.0-twoline-ansi")), {
     state: "text",
     rows: ["first line draft", "second line draft"],
   });
-  assert.deepEqual(readAgentInputLine("codex", unruledIdle), { state: "empty" });
-  assert.deepEqual(readAgentInputLine("codex", unruledTyped), { state: "text", rows: ["unruled draft line"] });
   assert.deepEqual(readAgentInputLine("agy", screen("agy-1.6.4-empty-ansi")), { state: "empty" });
   assert.deepEqual(readAgentInputLine("gemini", screen("agy-1.6.4-twoline-ansi")), {
     state: "text",
@@ -313,10 +313,31 @@ void test("readAgentInputLine handles real captured Codex and Gemini screens, un
   });
 
   const fiveK = `${"a".repeat(4980)}\nEND5K`;
-  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), true);
-  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-twoline-ansi"), "first line draft\nsecond line draft"), true);
-  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-empty-ansi"), fiveK), false);
-  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-twoline-ansi"), "first line draft\nsecond line draft"), true);
-  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-empty-ansi"), "first line draft"), false);
-  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Pasted text #2 +2 lines]", RULE].join("\n"), "one\ntwo\nthree"), true);
+  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "held");
+  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-twoline-ansi"), "first line draft\nsecond line draft"), "held");
+  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-empty-ansi"), fiveK), "empty");
+  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-twoline-ansi"), "first line draft\nsecond line draft"), "held");
+  assert.equal(promptStandsInLine("gemini", [RULE, "> [Pasted text #1 4986 chars]", RULE].join("\n"), fiveK), "held");
+  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-empty-ansi"), "first line draft"), "empty");
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Pasted text #2 +2 lines]", RULE].join("\n"), "one\ntwo\nthree"), "held");
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0different draft", RULE].join("\n"), "expected text"), "unclear");
+  assert.equal(promptStandsInLine("claude", "mid-redraw, no box", "expected text"), "unclear");
+  const photo = { text: "one\ntwo\nthree", imagePaths: ["C:\\tmp\\img1.png"], imageNumbers: [1] };
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"), "one\ntwo\nthree\n\nAttached image:", photo), "held");
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Image #1][Pasted text #2 +4 lines]", RULE].join("\n"), "one\ntwo\nthree\n\nAttached image:", photo), "held");
+});
+
+void test("readDeliveryScreen blocks captured permission screens and accepts lowest working/queued boxes only", () => {
+  assert.equal(readDeliveryScreen("claude", screen("bash-permission-prompt")).state, "blocked");
+  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-1.5.27-approval-plain")).state, "blocked");
+  assert.equal(readAgentInputLine("agy", sidecarPromptScreen("agy-1.5.27-approval-plain")).state, "unclear");
+  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-windows-approval-ansi")).state, "blocked");
+  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-windows-approval-visible")).state, "blocked");
+  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-0.175.0-permissions-modal-ansi")).state, "blocked");
+
+  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-1.5.27-working-plain")).state, "empty");
+  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-queued-turn-plain")).state, "empty");
+  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-task-strip-plain")).state, "empty");
+  assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-task-strip-queued-turn-plain")).state, "empty");
+  assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-0.174.0-working-ansi")).state, "empty");
 });

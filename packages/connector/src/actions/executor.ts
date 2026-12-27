@@ -42,7 +42,7 @@ import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
-import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
+import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
@@ -204,12 +204,13 @@ import {
   imageDraftNumbers,
   promptBaseline,
   promptStandsInLine,
-  readAgentInputLine,
   readComposer,
+  readDeliveryScreen,
   readClaudeStopScreen,
   readIdleEmptyComposer,
   readInputLine,
   type InputLineReading,
+  type PromptLineState,
   holdsFirstBrief,
   latestTextTurn,
   readPromptScreen,
@@ -3053,31 +3054,36 @@ export class ActionExecutor {
   private async resolvePromptDeliveryTarget(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ target: Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay }>; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const occupant = payload.expectedAgent !== undefined
       ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent)
       : asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
-    return await this.verifyDeliveryTargetForAgent(occupant, payload.delivery!, payload.attachments !== undefined, false);
+    return await this.verifyDeliveryTargetForAgent(entry, payload.paneId, occupant, payload.delivery!, payload.attachments !== undefined, false);
   }
 
   private async verifyDeliveryTargetForAgent(
+    entry: PendingAction,
+    paneId: string,
     agent: unknown,
     way: PromptDeliveryWay,
     hasAttachments: boolean,
     geminiSettingChecked: boolean,
-  ): Promise<Readonly<{ target: Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay }>; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const kind = deliveryKindOfAgent(agent);
     const resolved = resolvePromptDelivery(kind, way, this.platform, hasAttachments);
     if (resolved.kind === "refused") {
       throw new ActionRefusalError("prompt-delivery-not-proven", resolved.reason);
     }
+    if (asOptionalRecord(agent)?.agent_status === "blocked") {
+      throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
+    }
     let checked = geminiSettingChecked;
     if (kind === "gemini" && !checked) {
-      const setting = await this.readGeminiQueueSetting();
+      const setting = await this.readGeminiQueueSetting(entry, paneId);
       if (!setting.ok) throw new ActionRefusalError("prompt-delivery-setting-changed", setting.reason);
       checked = true;
     }
-    return { target: { kind: kind!, spec: resolved.spec, way }, geminiSettingChecked: checked };
+    return { target: { kind: kind!, spec: resolved.spec, way, initialAgent: agent }, geminiSettingChecked: checked };
   }
 
   private async executePromptOccupant(
@@ -3116,19 +3122,23 @@ export class ActionExecutor {
       ? await this.resolvePromptDeliveryTarget(entry, payload)
       : undefined;
     const images = !hasImages ? undefined : await this.writePromptImages(entry, payload);
-    const verifyText = !hasImages && payload.verifySubmission === true && payload.delivery !== "queue";
+    const verifyText = !hasImages && payload.verifySubmission === true && payload.delivery === undefined;
     const textBaseline = verifyText ? await this.textPromptBaseline(entry, payload.paneId) : undefined;
     let prompted: Readonly<Record<string, unknown>>;
     let guard: Readonly<{ transcriptMark?: number | undefined; firstBriefTarget?: ClaudeOccupant | undefined }>;
     try {
-      // Always re-verify the live occupant right before writing, after image staging and baseline reads.
-      const agent = await this.executePromptOccupant(entry, payload, hasImages);
+      // Only await occupant or guard reads when requested so plain prompts write in the same turn.
+      const agent = payload.expectedAgent !== undefined || hasImages || payload.delivery !== undefined
+        ? await this.executePromptOccupant(entry, payload, hasImages)
+        : undefined;
       const deliveryTarget = payload.delivery === undefined
         ? undefined
-        : (await this.verifyDeliveryTargetForAgent(agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false)).target;
+        : (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false)).target;
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
-      guard = await this.prepareExecutePromptGuard(entry, payload, claudeImages);
+      guard = payload.requireIdleEmpty !== undefined || (payload.composerGuard === true && !claudeImages)
+        ? await this.prepareExecutePromptGuard(entry, payload, claudeImages)
+        : {};
       if (claudeImages) {
         const result = await this.executeClaudeImagePrompt(entry, payload, images!.result, occupant, deliveryTarget);
         return guard.transcriptMark === undefined ? result : { ...result, transcriptMark: guard.transcriptMark };
@@ -3143,18 +3153,20 @@ export class ActionExecutor {
     }
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
     const mark = guard.transcriptMark === undefined ? {} : { transcriptMark: guard.transcriptMark };
-    if (prompted.submission === "held") {
-      return { ...images?.result ?? { accepted: true }, submission: "held", ...mark };
+    if (prompted.submission === "confirmed" || prompted.submission === "held" || prompted.submission === "unconfirmed") {
+      return { ...images?.result ?? { accepted: true }, submission: prompted.submission, ...mark };
     }
     return verifyText
       ? { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark }
       : { ...images?.result ?? { accepted: true }, ...mark };
   }
 
-  private promptWriteHooks(entry: PendingAction, paneId: string) {
+  private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
-    const checkLine = entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true;
+    const hasDelivery = entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined;
+    const checkLine = !skipEmptyBoxCheck
+      && (hasDelivery || (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true));
     return checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
@@ -3168,10 +3180,11 @@ export class ActionExecutor {
     entry: PendingAction,
     paneId: string,
     text: string,
-    deliveryTarget?: Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay }>,
+    deliveryTarget?: PromptDeliveryTarget,
+    imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<Record<string, unknown>>> {
     return deliveryTarget !== undefined
-      ? this.writeAgentPromptWithKeys(entry, paneId, text, deliveryTarget.spec.keys, deliveryTarget.kind, deliveryTarget.way)
+      ? this.writeAgentPromptWithKeys(entry, paneId, text, deliveryTarget, imagePrompt)
       : this.writeAgentPrompt(entry, paneId, text);
   }
 
@@ -3179,139 +3192,172 @@ export class ActionExecutor {
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, this.promptWriteHooks(entry, paneId));
   }
 
-  private async waitForCodexDraft(entry: PendingAction, paneId: string, text: string): Promise<boolean> {
+  private async waitForDeliveryDraftBeforeKey(
+    entry: PendingAction,
+    paneId: string,
+    delivery: PromptDeliveryTarget,
+    text: string,
+    imagePrompt?: ClaudeImagePrompt,
+  ): Promise<boolean> {
     const pastedLength = stripControlsForPaste(text).length;
-    // ConPTY streams large pastes into Codex over several seconds; scale wait within the action budget.
+    const waitLimitMs = delivery.kind === "codex" ? Math.max(2_000, pastedLength * 4) : 2_000;
     const deadline = Deadline.after(
-      Math.min(
-        Math.max(2_000, pastedLength * 4),
-        Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
-      ),
+      Math.min(waitLimitMs, Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS)),
       this.clock,
     );
-    while (!deadline.expired() && !entry.abort.signal.aborted) {
-      await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
-      try {
-        const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-        if (promptStandsInLine("codex", screen, text)) return true;
-      } catch (error: unknown) {
-        this.onDiagnostic("Could not read Codex input line before submit key", safeErrorName(error));
-        return false;
+    const verifyReady = async (checkAgent: boolean): Promise<"ready" | "wait" | "abort"> => {
+      if (checkAgent) {
+        const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+        if (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked") {
+          return "abort";
+        }
       }
+      const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+      if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
+      return promptStandsInLine(delivery.kind, screen, text, imagePrompt) === "held" ? "ready" : "wait";
+    };
+    try {
+      const first = await verifyReady(true);
+      if (first !== "wait") return first === "ready";
+      while (!deadline.expired() && !entry.abort.signal.aborted) {
+        await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
+        const step = await verifyReady(false);
+        if (step === "abort") return false;
+        if (step === "ready") return await verifyReady(true) === "ready";
+      }
+    } catch (error: unknown) {
+      this.onDiagnostic("Pre-key delivery check stopped", safeErrorName(error));
     }
     return false;
   }
 
-  private async codexQueueIdleEnterFallback(
+  private async confirmDeliveryPostKey(
     entry: PendingAction,
     paneId: string,
+    delivery: PromptDeliveryTarget,
     text: string,
-  ): Promise<Readonly<{ agent: unknown; submission?: "held" }>> {
-    try {
-      const currentAgent = await this.paneAgent(entry, paneId, { readOnly: true });
-      const status = asOptionalRecord(currentAgent)?.agent_status;
-      // Only press Enter fallback when Codex is already idle; pressing Enter while working would steer instead of queue.
-      if (status !== "idle" && status !== "done") return { agent: currentAgent, submission: "held" };
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["enter"] }, "ok");
-      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-      const afterEnter = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
-      return promptStandsInLine("codex", afterEnter, text)
-        ? { agent: currentAgent, submission: "held" }
-        : { agent: currentAgent };
-    } catch (error: unknown) {
-      this.onDiagnostic("Could not confirm Codex Enter fallback after Tab", safeErrorName(error));
-      return { agent: undefined, submission: "held" };
+    imagePrompt?: ClaudeImagePrompt,
+  ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
+    const checkDelaysMs = [100, 200, 400] as const;
+    const nowMs = this.clock();
+    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
+    const readAtOnce = replyCutoffMs - nowMs <= checkDelaysMs[0];
+    const deadline = readAtOnce ? entry.deadline
+      : Deadline.at(Math.min(nowMs + TEXT_PROMPT_VERIFY_LIMIT_MS, replyCutoffMs), this.clock);
+    let lastState: PromptLineState = "unclear";
+    let latestAgent: unknown;
+    for (const delayMs of readAtOnce ? [0] : checkDelaysMs) {
+      if (deadline.remainingMs() <= delayMs) break;
+      if (delayMs > 0) {
+        await this.pause(delayMs, entry.abort.signal);
+      }
+      try {
+        latestAgent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+        if (!sameDeliveryOccupant(delivery.initialAgent, latestAgent)) {
+          return { agent: latestAgent, submission: "unconfirmed" };
+        }
+        const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+        lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt);
+        if (lastState === "empty") {
+          if (imagePrompt !== undefined) this.panesWithImageDrafts.delete(paneId);
+          return { agent: latestAgent, submission: "confirmed" };
+        }
+      } catch (error: unknown) {
+        this.onDiagnostic("Could not read input line after delivery key", safeErrorName(error));
+        return { agent: latestAgent, submission: "unconfirmed" };
+      }
     }
-  }
-
-  private async confirmPromptPostKey(
-    entry: PendingAction,
-    paneId: string,
-    kind: PromptDeliveryAgentKind,
-    way: PromptDeliveryWay,
-    text: string,
-  ): Promise<Readonly<{ agent: unknown; submission?: "held" }> | undefined> {
-    await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-    let screen: string;
-    try {
-      screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
-    } catch (error: unknown) {
-      this.onDiagnostic("Could not read input line after delivery key", safeErrorName(error));
-      return { agent: undefined, submission: "held" };
-    }
-    if (!promptStandsInLine(kind, screen, text)) return undefined;
-    return kind === "codex" && way === "queue"
-      ? await this.codexQueueIdleEnterFallback(entry, paneId, text)
-      : { agent: undefined, submission: "held" };
+    return { agent: latestAgent, submission: !readAtOnce && lastState === "held" ? "held" : "unconfirmed" };
   }
 
   private async writeAgentPromptWithKeys(
     entry: PendingAction,
     paneId: string,
     text: string,
-    keys: readonly string[],
-    kind: PromptDeliveryAgentKind,
-    way: PromptDeliveryWay,
-    options?: Readonly<{ checkPostKey?: boolean }>,
-  ): Promise<Readonly<{ agent: unknown; submission?: "held" }>> {
-    await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId));
-    if (kind === "codex" && !(await this.waitForCodexDraft(entry, paneId, text))) {
+    delivery: PromptDeliveryTarget,
+    imagePrompt?: ClaudeImagePrompt,
+  ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
+    if (imagePrompt === undefined) await this.checkInputLine(entry, paneId);
+    await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId, true));
+    if (!(await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt))) {
       return { agent: undefined, submission: "held" };
     }
     try {
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...keys] }, "ok");
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...delivery.spec.keys] }, "ok");
     } catch (error: unknown) {
-      // Text has already been typed; never turn a post-type failure into a refusal claiming nothing was typed.
+      // Held only when the key was certainly refused; lost or ambiguous sends may have submitted.
       this.onDiagnostic("Could not send delivery key after typing prompt", safeErrorName(error));
-      return { agent: undefined, submission: "held" };
+      const unsent = failureDisposition("pane.keys", error).kind === "refused";
+      return { agent: undefined, submission: unsent ? "held" : "unconfirmed" };
     }
-    if (options?.checkPostKey !== false) {
-      const held = await this.confirmPromptPostKey(entry, paneId, kind, way, text);
-      if (held !== undefined) return held;
-    }
-    try {
-      return { agent: await this.paneAgent(entry, paneId) };
-    } catch (error: unknown) {
-      this.onDiagnostic("Could not read pane agent after keyed prompt", safeErrorName(error));
-      return { agent: undefined };
-    }
+    return await this.confirmDeliveryPostKey(entry, paneId, delivery, text, imagePrompt);
   }
 
-  private async readGeminiQueueSetting(): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>> {
-    const geminiHome = this.geminiHome
-      ?? join(this.environment.USERPROFILE ?? this.environment.HOME ?? homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
-    const settingsPath = join(geminiHome, "settings.json");
+  private async readSettingsRecord(path: string, required: boolean): Promise<Record<string, unknown> | "error" | undefined> {
     let raw: string;
     try {
-      raw = await readFile(settingsPath, "utf8");
+      raw = await readFile(path, "utf8");
     } catch (error: unknown) {
-      if ((error as { code?: string }).code === "ENOENT") return { ok: true };
+      if ((error as { code?: string }).code === "ENOENT" && !required) return undefined;
       this.onDiagnostic("Could not read Gemini settings file", safeErrorName(error));
+      return "error";
+    }
+    const parsed = parseJsonObject(raw, (error) => this.onDiagnostic("Could not parse Gemini settings file", safeErrorName(error)));
+    return parsed ?? "error";
+  }
+
+  private geminiSettingsSources(processInfo: unknown): ReadonlyArray<Readonly<{ object?: Record<string, unknown>; path?: string; required: boolean }>> | "error" {
+    const pathOps = this.platform === "win32" ? win32 : posix;
+    const argv = harnessArgv(processInfo) ?? [];
+    const settingsArg = flagValues(argv, ["--settings"]).at(-1);
+    const inlineRaw = settingsArg !== undefined && settingsArg.trimStart().startsWith("{") ? settingsArg : undefined;
+    const inlineObject = inlineRaw === undefined
+      ? undefined
+      : parseJsonObject(inlineRaw, (error) => this.onDiagnostic("Could not parse inline Gemini settings", safeErrorName(error)));
+    if (inlineRaw !== undefined && inlineObject === undefined) return "error";
+    const fileArg = settingsFilePath(argv);
+    const cwd = harnessCwd(processInfo, this.platform);
+    let paneSettingsPath: string | undefined;
+    if (fileArg !== undefined) {
+      if (pathOps.isAbsolute(fileArg)) paneSettingsPath = fileArg;
+      else if (cwd !== undefined) paneSettingsPath = pathOps.resolve(cwd, fileArg);
+      else return "error";
+    }
+    const geminiHome = this.geminiHome
+      ?? join(this.environment.USERPROFILE ?? this.environment.HOME ?? homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+    return [
+      ...(inlineObject === undefined ? [] : [{ object: inlineObject, required: false }]),
+      ...(paneSettingsPath === undefined ? [] : [{ path: paneSettingsPath, required: true }]),
+      { path: join(geminiHome, "settings.json"), required: false },
+    ];
+  }
+
+  private async readGeminiQueueSetting(
+    entry: PendingAction,
+    paneId: string,
+  ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>> {
+    let processInfo: unknown;
+    try {
+      processInfo = (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", undefined, { readOnly: true })).process_info;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read Gemini pane process info", safeErrorName(error));
       return { ok: false, reason: "Gemini Queued Messages setting could not be read" };
     }
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return { ok: false, reason: "Gemini Queued Messages setting is not readable" };
-      }
-      const record = parsed as Readonly<Record<string, unknown>>;
-      for (const key of ["queuedMessages", "queuedMessageDeliveryStrategy"] as const) {
-        const value = record[key];
-        if (value === undefined) continue;
-        if (typeof value !== "string" || !/^(?:queue|QUEUED_MESSAGE_DELIVERY_STRATEGY_QUEUE)$/iu.test(value)) {
-          return { ok: false, reason: "Gemini Queued Messages setting is not the default Queue mode" };
-        }
-      }
-      return { ok: true };
-    } catch (error: unknown) {
-      this.onDiagnostic("Could not parse Gemini settings file", safeErrorName(error));
-      return { ok: false, reason: "Gemini Queued Messages setting is invalid JSON" };
+    const sources = this.geminiSettingsSources(processInfo);
+    if (sources === "error") return { ok: false, reason: "Gemini Queued Messages setting could not be read" };
+    for (const source of sources) {
+      const record = source.object ?? await this.readSettingsRecord(source.path!, source.required);
+      if (record === "error") return { ok: false, reason: "Gemini Queued Messages setting could not be read" };
+      if (record === undefined) continue;
+      const verdict = geminiQueuedMessagesVerdict(record);
+      if (verdict !== undefined) return verdict;
     }
+    return { ok: true };
   }
 
   /**
-   * Refuses, with nothing typed, when a Claude pane's input line holds text (or Codex/Gemini when
-   * delivery is set). A read that is late, fails or stays unclear lets the message go.
+   * With `delivery`, reads strictly until ready and empty (refuses blocked, draft, unclear, or unreadable).
+   * Without `delivery`, preserves plain Claude `inputLineCheck`: unclear or failed reads let the message go.
    */
   private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
     entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
@@ -3321,21 +3367,19 @@ export class ActionExecutor {
   private async readInputLineBeforeTyping(entry: PendingAction, paneId: string): Promise<string | undefined> {
     const startedAt = this.clock();
     const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    if (entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined) {
+      return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
+    }
     let screen: string | undefined;
-    let lineKind: PromptDeliveryAgentKind | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
-      const hasDelivery = entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined;
-      // Plain inputLineCheck stays Claude-only because Clear line only clears Claude composers.
-      lineKind = hasDelivery ? deliveryKindOfAgent(agent) : classifyPaneAgent(agent) === "claude" ? "claude" : undefined;
-      if (deadline.expired() || lineKind === undefined) return undefined;
+      if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readAgentInputLine(lineKind, screen);
-        // A redraw reads unclear for a moment.
+        line = readInputLine(screen);
         if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
@@ -3346,7 +3390,45 @@ export class ActionExecutor {
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
     if (line.state !== "text") return screen;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, lineKind === "claude");
+    throw new InputLineRefusalError(line.rows, true);
+  }
+
+  private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline): Promise<string> {
+    let screen: string | undefined;
+    let lineKind: PromptDeliveryAgentKind | undefined;
+    let reading: { state: "empty" | "blocked" | "unclear" } | { state: "draft"; rows: readonly string[] } = { state: "unclear" };
+    let outcome: string = "failed";
+    try {
+      const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+      if (deadline.expired()) throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+      lineKind = deliveryKindOfAgent(agent);
+      if (lineKind === undefined) throw new ActionRefusalError("prompt-delivery-not-proven", "Delivery is not proven for this agent");
+      if (asOptionalRecord(agent)?.agent_status === "blocked") {
+        outcome = "blocked";
+        throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
+      }
+      for (;;) {
+        screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+        entry.composerReads += 1;
+        reading = readDeliveryScreen(lineKind, screen);
+        if (reading.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
+      outcome = reading.state;
+    } catch (error: unknown) {
+      this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
+      if (error instanceof ActionRefusalError) throw error;
+      this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
+      throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+    }
+    this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
+    if (reading.state === "blocked") throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");
+    if (reading.state === "draft") {
+      entry.composerReading = "draft";
+      throw new InputLineRefusalError(reading.rows, lineKind === "claude");
+    }
+    if (reading.state !== "empty" || screen === undefined) throw new ActionRefusalError("prompt-composer-unconfirmed", "no ready input line was recognised");
+    return screen;
   }
 
   private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
@@ -3363,10 +3445,12 @@ export class ActionExecutor {
 
   private async executeClaudeImagePrompt(entry: PendingAction, payload: PromptInputActionPayload, result: PromptActionResult,
     occupant: ClaudeOccupant | undefined,
-    deliveryTarget?: Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay }>): Promise<PromptActionResult> {
+    deliveryTarget?: PromptDeliveryTarget): Promise<PromptActionResult> {
     const { paneId } = payload;
     await this.resizesSettled(entry, paneId);
-    const screen = payload.inputLineCheck === true ? await this.checkInputLine(entry, paneId) : undefined;
+    const screen = deliveryTarget !== undefined || payload.inputLineCheck === true
+      ? await this.checkInputLine(entry, paneId)
+      : undefined;
     const baseline = screen === undefined ? await this.promptBaselineOf(entry, paneId) : promptBaseline(screen);
     this.refuseHeldImageDraft(paneId, baseline);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
@@ -3374,10 +3458,11 @@ export class ActionExecutor {
     const imageNumbers = await this.pasteClaudeImages(entry, occupant, imagePaths, baseline);
     if (imageNumbers === undefined) return { ...result, submission: "held" };
     const text = [payload.text, imagePaths.map(() => ATTACHMENT_LINE_PREFIX).join("\n")].filter(Boolean).join("\n\n");
+    const imagePrompt: ClaudeImagePrompt = { text: payload.text, imagePaths, imageNumbers };
     let prompted: Readonly<Record<string, unknown>>;
     try {
       prompted = deliveryTarget !== undefined
-        ? await this.writeAgentPromptWithKeys(entry, paneId, text, deliveryTarget.spec.keys, deliveryTarget.kind, deliveryTarget.way, { checkPostKey: false })
+        ? await this.writePromptDelivery(entry, paneId, text, deliveryTarget, imagePrompt)
         : await this.writeAgentPrompt(entry, paneId, text);
     } catch (error: unknown) {
       if (failureDisposition("agent.prompt", error).kind !== "refused") throw error;
@@ -3385,23 +3470,14 @@ export class ActionExecutor {
       entry.sent = false;
       throw error;
     }
-    if (prompted.submission === "held") return { ...result, submission: "held" };
-    if (payload.delivery === "queue") {
-      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-      try {
-        const afterQueue = await this.visibleScreen(entry, paneId, { readOnly: true });
-        if (readPromptScreen(afterQueue, { text: payload.text, imagePaths, imageNumbers }, baseline) === "held") {
-          return { ...result, submission: "held" };
-        }
-      } catch (error: unknown) {
-        this.onDiagnostic("Could not check Claude composer after queued photo", safeErrorName(error));
-        return { ...result, submission: "held" };
-      }
-      this.panesWithImageDrafts.delete(paneId);
-      return { ...result, submission: "confirmed" };
+    if (deliveryTarget !== undefined) {
+      const submission = prompted.submission;
+      return submission === "confirmed" || submission === "held" || submission === "unconfirmed"
+        ? { ...result, submission }
+        : result;
     }
     const submission = sameClaudeOccupant(prompted.agent, occupant)
-      ? await this.confirmClaudeImagePrompt(entry, paneId, occupant, baseline, { text: payload.text, imagePaths, imageNumbers })
+      ? await this.confirmClaudeImagePrompt(entry, paneId, occupant, baseline, imagePrompt)
       : "unconfirmed";
     if (submission === "confirmed") this.panesWithImageDrafts.delete(paneId);
     return { ...result, submission };
@@ -9150,11 +9226,47 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 }
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
+type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
 
 function deliveryKindOfAgent(agent: unknown): "claude" | "codex" | "gemini" | undefined {
   const kind = asOptionalRecord(agent)?.agent;
   if (kind === "claude" || kind === "codex") return kind;
-  return kind === "gemini" || kind === "agy" ? "gemini" : undefined;
+  return kind === "agy" ? "gemini" : undefined;
+}
+
+function sameDeliveryOccupant(expected: unknown, current: unknown): boolean {
+  const first = asOptionalRecord(expected);
+  const second = asOptionalRecord(current);
+  if (first === undefined || second === undefined) return false;
+  if (deliveryKindOfAgent(first) !== deliveryKindOfAgent(second)) return false;
+  if (first.pane_id !== undefined && second.pane_id !== first.pane_id) return false;
+  if (first.terminal_id !== undefined && second.terminal_id !== first.terminal_id) return false;
+  const firstSession = asOptionalRecord(first.agent_session)?.value;
+  const secondSession = asOptionalRecord(second.agent_session)?.value;
+  return firstSession === undefined || secondSession === firstSession;
+}
+
+function parseJsonObject(raw: string, onParseError: (error: unknown) => void): Record<string, unknown> | undefined {
+  try {
+    return asOptionalRecord(JSON.parse(raw) as unknown);
+  } catch (error: unknown) {
+    onParseError(error);
+    return undefined;
+  }
+}
+
+function geminiQueuedMessagesVerdict(
+  record: Record<string, unknown>,
+): Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }> | undefined {
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) continue;
+    if (key !== "queuedMessages" && key !== "queuedMessageDeliveryStrategy" && !/queued.*message/iu.test(key)) continue;
+    if (typeof value === "string" && /^(?:queue|QUEUED_MESSAGE_DELIVERY_STRATEGY_QUEUE)$/iu.test(value)) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "Gemini Queued Messages setting is not the default Queue mode" };
+  }
+  return undefined;
 }
 
 function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown): ClaudeOccupant | undefined {

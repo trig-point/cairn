@@ -61,7 +61,7 @@ export function wrapBracketedPaste(text: string): string {
   return `\u001b[200~${stripControlsForPaste(text)}\u001b[201~`;
 }
 
-export function codexPasteMarkerText(text: string): string {
+export function codexPasteMarker(text: string): string {
   const safe = stripControlsForPaste(text);
   return `[Pasted Content ${String([...safe].length)} chars]`;
 }
@@ -73,14 +73,14 @@ export function resolvePromptDelivery(
   hasAttachments = false,
 ): PromptDeliveryResolution {
   if (!isPromptDeliveryAgentKind(kind)) {
-    return { kind: "refused", reason: `Prompt delivery "${way}" is not proven for ${kind ?? "this agent"} on ${platform}` };
+    return { kind: "refused", reason: `Delivery "${way}" not proven for ${kind ?? "agent"} on ${platform}` };
   }
   const spec: PromptDeliverySpec = PROMPT_DELIVERY_MODES[kind][way];
   if (!(spec.provenOn as readonly string[]).includes(platform)) {
-    return { kind: "refused", reason: `Prompt delivery "${way}" is not proven for ${kind} on ${platform}` };
+    return { kind: "refused", reason: `Delivery "${way}" not proven for ${kind} on ${platform}` };
   }
   if (hasAttachments && !(spec.photosProvenOn as readonly string[]).includes(platform)) {
-    return { kind: "refused", reason: `Photo delivery "${way}" is not proven for ${kind} on ${platform}` };
+    return { kind: "refused", reason: `Photo "${way}" not proven for ${kind} on ${platform}` };
   }
   return { kind: "ok", spec };
 }
