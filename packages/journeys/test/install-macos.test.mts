@@ -102,11 +102,26 @@ void test("installed health checks the authenticated tunnel response without a b
     assert.deepEqual(options?.headers, { "CF-Access-Client-Id": secret.clientId, "CF-Access-Client-Secret": secret.clientSecret });
     return Promise.resolve(url.pathname === "/healthz"
       ? Response.json({ status: "ok", accessVerification: "on" })
-      : new Response('<title>Cairn</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
+      : new Response('<title>Tidewaiter</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
   };
   await requireAuthenticatedHealth(origin, secret, healthy);
   assert.deepEqual(paths, ["/healthz", "/"]);
   await assert.rejects(requireAuthenticatedHealth(origin, secret, () => Promise.resolve(Response.json({ status: "ok", accessVerification: "off" }))), /ACCESS_HEALTH_RESPONSE/u);
+});
+
+const appRootTitled = (title: string): typeof fetch => url => {
+  assert.ok(url instanceof URL);
+  return Promise.resolve(url.pathname === "/healthz"
+    ? Response.json({ status: "ok", accessVerification: "on" })
+    : new Response(`<title>${title}</title><div id="root"></div>`, { headers: { "content-type": "text/html" } }));
+};
+
+void test("installed health accepts the app page of a build from before the rename", async () => {
+  await requireAuthenticatedHealth("https://localhost", { clientId: "fixture-id", clientSecret: "fixture-secret" }, appRootTitled("Cairn"));
+});
+
+void test("installed health refuses an app page with another title", async () => {
+  await assert.rejects(requireAuthenticatedHealth("https://localhost", { clientId: "fixture-id", clientSecret: "fixture-secret" }, appRootTitled("Sign in")), /ACCESS_APP_RESPONSE/u);
 });
 
 void test("installed health fails when the authenticated app root returns 503", async context => {
