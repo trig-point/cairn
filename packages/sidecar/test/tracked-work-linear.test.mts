@@ -75,7 +75,7 @@ void test("the captured Tracked work board read stores all 21 members once with 
       return { ...body, data: { ...body.data, project: { ...project, id: PROJECT_UUID, externalLinks: { nodes: [] }, issues: withLabels(project.issues) } } };
     }
     return { ...body, data: Object.fromEntries(Object.entries(body.data).map(([alias, entry]) =>
-      [alias, typeof entry === "object" && entry !== null ? { description: null, ...entry as object } : entry])) };
+      [alias, typeof entry === "object" && entry !== null ? { description: null, ...entry } : entry])) };
   };
   const replies = (call: { name: string }, count: number) => call.name === "ClassLabels" ? undefined
     : withProjectId((captured[`${call.name}${count}`] as { body: { data?: Record<string, unknown> } }).body);

@@ -279,11 +279,14 @@ export function blockerStateReader(
     const cached = outsideByConnection.get(connectionId);
     if (cached !== undefined) return cached;
     const newest = new Map<string, Known>();
-    for (const { answer } of (outsideTickets?.(connectionId) ?? new Map()).values()) {
-      if (answer === null || answer.ticket === null) continue;
-      const readAt = Date.parse(answer.readAt);
-      const { issueId, category, key: identifier } = answer.ticket;
-      if (readAt > (newest.get(issueId)?.readAt ?? -Infinity)) newest.set(issueId, { readAt, category, identifier });
+    const entries = outsideTickets?.(connectionId);
+    if (entries !== undefined) {
+      for (const { answer } of entries.values()) {
+        if (answer === null || answer.ticket === null) continue;
+        const readAt = Date.parse(answer.readAt);
+        const { issueId, category, key: identifier } = answer.ticket;
+        if (readAt > (newest.get(issueId)?.readAt ?? -Infinity)) newest.set(issueId, { readAt, category, identifier });
+      }
     }
     outsideByConnection.set(connectionId, newest);
     return newest;
