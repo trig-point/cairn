@@ -883,6 +883,20 @@ Emit @{ tasks = $tasks }`;
 }
 
 /**
+ * Registers each definition for this user, who needs no password for their own task, removes the tasks in `gone` and switches
+ * those in `off` off. One that is not there is passed over, so a stopped call can run again.
+ */
+export async function putTaskXml(tasks: Readonly<Record<string, string>>, gone: readonly string[], off: readonly string[] = [], runTool: ToolRunner = runToolProcess): Promise<StepFailure | undefined> {
+  const register = Object.entries(tasks).map(([name, xml]) =>
+    `Register-ScheduledTask -TaskPath '\\' -TaskName ${quote(name)} -Xml ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(xml).toString("base64")}'))) -Force | Out-Null`);
+  const each = (names: readonly string[], change: string) => `foreach ($name in @(${names.map(quote).join(", ")})) { if ($present -contains $name) { ${change} } }`;
+  const others = ["$present = @(Get-ScheduledTask -TaskPath '\\' | ForEach-Object { $_.TaskName })",
+    each(gone, "Unregister-ScheduledTask -TaskPath '\\' -TaskName $name -Confirm:$false"), each(off, "Disable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null")];
+  const outcome = await runScript(runTool, "put-task-xml", `${[...register, ...gone.length + off.length > 0 ? others : []].join("\n")}\nEmit @{ status = 'done' }`, undefined, [...Object.keys(tasks), ...gone, ...off]);
+  return "failure" in outcome ? outcome.failure : undefined;
+}
+
+/**
  * The user Path entries inside `root`, as written (unexpanded). With `remove`, they are also taken out of the user Path,
  * keeping its value kind, and the change is announced so new windows see it.
  */
