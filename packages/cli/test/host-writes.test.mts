@@ -8,8 +8,7 @@ import { after, test } from "node:test";
 import { openAsks, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { checkUnchanged } from "../src/tracked-work-rollback.ts";
 
-const STORES = ["operator-asks", "lane-attempts", "tracked-work"] as const;
-type Name = typeof STORES[number];
+type Name = "operator-asks" | "lane-attempts" | "tracked-work";
 const root = mkdtempSync(join(tmpdir(), "host-writes-")), empty = join(root, "empty");
 after(() => { rmSync(root, { recursive: true, force: true }); });
 mkdirSync(empty);
