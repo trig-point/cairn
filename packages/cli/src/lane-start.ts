@@ -297,6 +297,11 @@ function checkOneShot(kind: string | undefined, name: string, { "one-shot": oneS
   if (refusal !== undefined) throw new LaneStartRefusal(refusal);
 }
 
+function checkOrchestrator(kind: string | undefined, values: Readonly<{ orchestrator?: boolean | undefined; resume?: string | undefined; "one-shot"?: boolean | undefined }>): void {
+  if (values.orchestrator !== true || (kind !== "muse" && values.resume === undefined && values["one-shot"] !== true)) return;
+  throw new LaneStartRefusal("--orchestrator does not work with --resume, --one-shot or Muse");
+}
+
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
   const { values, positionals, tokens } = parseArgs({
     args: [...args], strict: true, allowPositionals: true, tokens: true,
@@ -322,9 +327,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
-  if (values.orchestrator === true && (normalizedKind === "muse" || values.resume !== undefined || values["one-shot"] === true)) {
-    throw new LaneStartRefusal("--orchestrator does not work with --resume, --one-shot or Muse");
-  }
+  checkOrchestrator(normalizedKind, values);
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }
@@ -339,7 +342,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(values.resume === undefined ? {} : { resumeSessionId: values.resume }),
     ...(values.bypass === true ? { permissionMode: "bypass" } : {}),
     oneShot: values["one-shot"] === true,
-    ...(values.orchestrator === true ? { orchestrator: true } : {}),
+    orchestrator: values.orchestrator,
   }));
   const { relay, firstPrompt, profile, placement, ticket, ...launch } = { placement: undefined, ticket: undefined, ...request };
   void relay; void firstPrompt; void profile; void placement; void ticket;
@@ -620,6 +623,10 @@ function senderPaneReader(options: LaneStartOptions, endLine: () => void): () =>
   };
 }
 
+/** With --orchestrator the send itself proves and names the pane. */
+const startPaneReader = (command: LaneStartArguments, options: LaneStartOptions, endLine: () => void) =>
+  command.orchestrator === true ? () => Promise.resolve({}) : senderPaneReader(options, endLine);
+
 /** An --orchestrator start cannot send from a pane it cannot prove. */
 class OrchestratorPaneError extends Error {}
 
@@ -716,8 +723,7 @@ async function runGuardedLaneStart(
       let committedStart: PlacementRequest | undefined;
       setStage("spawn-relay-unavailable");
       let attempts = 0;
-      // With --orchestrator the send itself proves and names the pane.
-      const readSenderPane = command.orchestrator === true ? () => Promise.resolve({}) : senderPaneReader(options, endLine);
+      const readSenderPane = startPaneReader(command, options, endLine);
       // The sidecar spends a start ID as soon as it creates a pane; a stale-fence retry takes a new ID and a fresh offer.
       const result = await retryStaleFence(() => {
         const attempt = attempts++ === 0 ? request : { ...request, placement: lanePlacement(nodeId) };
@@ -923,7 +929,7 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           : await observeManagedGrouping(connector.uplink, credential, { name: parentName, node: launch.parentNode }, targetNode, options.signal);
         try {
           stage = "spawn-relay-unavailable";
-          const readSenderPane = command.orchestrator === true ? () => Promise.resolve({}) : senderPaneReader(options, endLine);
+          const readSenderPane = startPaneReader(command, options, endLine);
           const result = await sendAfterStaleFence(socket, key, options, async () => send({ ...request, ...await readSenderPane() }));
           const reply = replayedLane(result);
           const observedParent = grouping === undefined || !("agentId" in reply) ? parentName

@@ -43,6 +43,9 @@ type Options = Readonly<{
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
+const orchestratorField = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? {} : { orchestrator };
+const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? [] : [{ orchestrator }];
+
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
   if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
@@ -422,11 +425,11 @@ export class SpawnRelay {
   private async startManaged(source: string, frame: ManagedRelayFrame,
     ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
-    void type;
+    void type; void orchestrator;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
     const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
-      ...(parentNode === undefined ? [] : [parentNode]), ...(orchestrator === undefined ? [] : [{ orchestrator }])] as const;
+      ...(parentNode === undefined ? [] : [parentNode]), ...orchestratorPayload(frame)] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
       const supplied = Buffer.from(resumeOfferProof ?? "", "hex");
@@ -442,7 +445,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
-      ...(orchestrator === undefined ? {} : { orchestrator }),
+      ...orchestratorField(frame),
       ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
@@ -497,7 +500,7 @@ export class SpawnRelay {
     ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      oneShot: frame.oneShot, ...(frame.orchestrator === undefined ? {} : { orchestrator: frame.orchestrator }), ...this.codexSignInCheck(frame) };
+      oneShot: frame.oneShot, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
