@@ -4,6 +4,7 @@ export type { DirectorReport, DirectorStatus } from "./director-report.ts";
 
 export const DIRECTOR_INBOX_MAX_UNREAD_ENTRIES = 20;
 export const DIRECTOR_INBOX_MAX_UNREAD_BYTES = 8 * 1024;
+export const DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS = 200;
 
 // The sidecar supplies the actual posting time when it accepts a blocked report.
 export const directorInboxReportSchema = z.unknown().transform((value, context): DirectorReport => {

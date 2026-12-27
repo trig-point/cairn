@@ -11,7 +11,7 @@ import {
 } from "../../../shared/chromeFormat.js";
 import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../shared/railWidth.js";
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
-import { driftedMachines } from "../../../shared/fleet/harness.ts";
+import { driftedMachines, type DriftBadge } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
 import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
@@ -48,6 +48,8 @@ import {
   selectionForRow,
   type AgentSelection,
 } from "../../../shared/fleet/selection.js";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
+import { markedRole, ROLE_MARKS } from "../../../shared/fleet/roleMarks.ts";
 import { asksAbove, laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
 import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
 import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
@@ -384,16 +386,17 @@ function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.J
 }
 
 function renderCardHead(card: CardReading): React.JSX.Element {
-  const { group, isExpanded, context, behavior, label, hover, orchestrator, own } = card;
+  const { isExpanded, context, behavior, label, hover, orchestrator, own } = card;
   const full = context.band === "full";
+  const role = markedRole(orchestrator?.role);
   // Over a line of counts, the orchestrator's own word is a dot, or a word on the widest rail.
   const word = showsCounts(card) ? own : null;
   return (
     <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
       {renderRowName(label, context.band, "name", hover.title)}
-      {/* After the name, so that it is read after it; it stands in the gap before the name. */}
+      {/* After the name, so that they are read after it; both stand in the gap before the name. */}
+      {role === undefined ? null : <RoleMark role={role} hiddenClassName="fleet-rail__hidden-text" />}
       {word === null || orchestrator === null ? null : renderCardDot(orchestrator, word, full)}
-      {group.orchestrator?.role === "director" ? <span className="quieter" data-drop="1">Director</span> : null}
       {behavior.isNavigable ? null : (
         <span aria-hidden="true" className="fleet-rail__group-disclosure">
           {isExpanded ? "⌄" : "›"}
@@ -501,9 +504,10 @@ function renderGroupRow(
   const own = orchestrator === null ? null : ownWord(orchestrator);
   const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
-  // The hover keeps the role when the line has no room for the word.
-  const hover = group.orchestrator?.role === "director" && named.title !== undefined
-    ? { ...named, title: `${named.title}\nDirector` }
+  // The symbol is in the gap, outside the button's own hover, so the hover says the word too.
+  const role = markedRole(orchestrator?.role);
+  const hover = role !== undefined && named.title !== undefined
+    ? { ...named, title: `${named.title}\n${ROLE_MARKS[role].word}` }
     : named;
   const card: CardReading = {
     group, isExpanded, context, behavior: groupRowBehavior, label: groupLabel, hover, orchestrator, own, permission, lanes,
@@ -748,7 +752,7 @@ function getFeedDescription(machineFeed: MachineFeed): string {
 function renderFeedFoot(
   machineFeeds: readonly MachineFeed[],
   band: RailWidthBand,
-  drifted: ReadonlyMap<string, string>,
+  drifted: ReadonlyMap<string, DriftBadge>,
 ): React.JSX.Element | null {
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
@@ -762,13 +766,11 @@ function renderFeedFoot(
     <footer className="fleet-rail__foot" aria-label="Machine feeds">
       {feedsToShow.map((machineFeed) => {
         const remedy = machineRemedyInstruction(machineFeed);
-        const driftSummary = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
+        const badge = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
         return (
           <p className="fleet-rail__foot-line" key={machineFeed.machine}>
-            <span title={driftSummary ?? machineFeed.reason}>
-              {machineFeed.machineName ?? machineFeed.machine}: {driftSummary !== undefined
-                ? "software out of date"
-                : getFeedDescription(machineFeed)}
+            <span title={badge?.summary ?? machineFeed.reason}>
+              {machineFeed.machineName ?? machineFeed.machine}: {badge?.headline ?? getFeedDescription(machineFeed)}
               {machineFeed.feed !== "live"
                   && machineFeed.unavailable !== "never-connected"
                   && band !== "narrow"
