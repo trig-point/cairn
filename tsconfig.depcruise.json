@@ -33,6 +33,7 @@
       "@cairn/contract/config": ["packages/contract/src/config.ts"],
       "@cairn/contract/config-writer": ["packages/contract/src/config-writer.ts"],
       "@cairn/contract/connect-retry": ["packages/contract/src/connect-retry.ts"],
+      "@cairn/contract/host-state-list": ["packages/contract/src/host-state-list.ts"],
       "@cairn/contract/install-config": ["packages/contract/src/install-config.ts"],
       "@cairn/contract/fleet": ["packages/contract/src/fleet.ts"],
       "@cairn/contract/protocol": ["packages/contract/src/protocol.ts"],
