@@ -47,6 +47,8 @@ export type TrackedWorkAccess = Readonly<{
   store: () => TrackedWorkStore | undefined;
   /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
+  /** True while the Settings key store has not been read, so an empty `connections` does not mean there is no key. */
+  connectionsUnread?: boolean;
   policyFor: (connectionId: string) => ConnectionPolicy;
   refreshItem: (itemId: string) => void;
   /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
@@ -178,12 +180,12 @@ const denied = (requestId: string): Reply => refuse(requestId, "unauthorized", "
 const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.connections.length === 0 && store.listItems().length === 0;
 
 /**
- * Not configured while no Linear connection exists, from config or Settings, and no item is stored. Otherwise a missing
- * store could not open or has closed.
+ * Not configured while no Linear connection exists, from config or Settings, and no item is stored. Otherwise the saved
+ * keys are not read yet, or a store could not open or has closed.
  */
-const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || access.connections.length === 0
+const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || (access.connections.length === 0 && access.connectionsUnread !== true)
   ? { type: "error", requestId, code: "not-configured", message: "Linear is not connected", configKey: LINEAR_CONFIG_KEY }
-  : refuse(requestId, "internal", "Tracked work store is unavailable");
+  : refuse(requestId, "internal", access.connectionsUnread === true && access.store() !== undefined ? "Linear connections are not read" : "Tracked work store is unavailable");
 
 type Refusal = Readonly<{ refused: string; message: string }>;
 const noConnection: Refusal = { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: no Linear connection has this name" };

@@ -150,6 +150,50 @@ void test("ship refuses a moved head and names the finished reviews", posix, asy
   assert.equal(existsSync(join(fixture.reviews, "musewonder-1.0.json")), true);
 });
 
+void test("ship lists the files left out, refuses the run ID under other paths, and starts nothing for a refused path", posix, async context => {
+  const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
+  mkdirSync(repo);
+  const commit = (message: string) => gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "-qm", message]);
+  gitIn(repo, ["init", "-q"]);
+  commit("base");
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", gitIn(repo, ["rev-parse", "HEAD"]).trim()]);
+  for (const name of ["generated.txt", "[id].txt", "kept.txt"]) writeFileSync(join(repo, name), `${name}\n`);
+  gitIn(repo, ["add", "."]);
+  commit("reviewed");
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(prompt, "Review the fixture");
+  const admission = join(root, "admission");
+  await provisionReviewAdmission("fixture", admission);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  const errors: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  context.mock.method(process.stderr, "write", (text: string) => { errors.push(text); return write(text); });
+  const execution = { artifactRoot, openAdmission: () => ReviewAdmission.open(admission, {
+    boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
+  }) };
+  const attempt = (...paths: string[]) => run(["run", "--expected-head", head, "--request-id", "leave-out-run", "--repo", repo,
+    "--prompt-file", prompt, "--include", "musewonder-1.0", ...paths.flatMap(path => ["--leave-out", path])], execution);
+  const refused = async (paths: string[], reason: RegExp) => {
+    errors.length = 0;
+    assert.equal((await attempt(...paths)).code, 2);
+    assert.match(errors.join(""), reason);
+  };
+  await refused(["generated.txt", "absent.txt"], /--leave-out matches no changed file: absent\.txt/u);
+  await refused(["generated.*"], /matches no changed file/u);
+  await refused(["generated.txt", "[id].txt", "kept.txt"], /--leave-out leaves no changed file to review/u);
+  assert.equal(existsSync(join(artifactRoot, "leave-out-run")), false);
+  const first = await attempt("generated.txt", "[id].txt");
+  assert.equal(first.code, 0, JSON.stringify(first.result));
+  assert.deepEqual(first.result.envelope.filesNotInPatch, ["[id].txt", "generated.txt"]);
+  assert.deepEqual(await attempt("[id].txt", "generated.txt"), first);
+  await refused(["generated.txt"], /Request ID was used for a different review/u);
+  await refused([], /Request ID was used for a different review/u);
+});
+
 void test("ship reads linked records through the authenticated local route", posix, async context => {
   const stateRoot = scratch(context), credentialPath = join(stateRoot, "credential.json");
   const credential = { nodeId: "ship-fixture", secret: "synthetic-review-secret" };

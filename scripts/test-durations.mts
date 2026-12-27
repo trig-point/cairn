@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiText, isCiTestJob, percentile, readPages } from "./ci-timing-report.mts";
 import { commandOptions, latestJobs, recentRuns, runEvidence, timestamp, type ActionJob, type RunEvidence } from "./ci-timing.mts";
@@ -226,7 +227,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
     const options = commandOptions(process.argv.slice(2));
     let linux: Map<string, number> | undefined;
     process.exitCode = await durationsCommand(async () => {
-      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as DurationInput : await collectDurations(process.env.GITHUB_REPOSITORY ?? "trig-point/cairn");
+      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as DurationInput : await collectDurations(process.env.GITHUB_REPOSITORY ?? CAIRN_SOURCE_REPOSITORY);
       if (options["--capture"]) writeFileSync(options["--capture"], `${JSON.stringify(input)}\n`);
       return input;
     }, (report) => {
@@ -241,7 +242,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
       process.stderr.write(`::error::${message}\n`);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
     });
-    const { GITHUB_RUN_ID: runId, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_REPOSITORY: repository = "trig-point/cairn" } = process.env;
+    const { GITHUB_RUN_ID: runId, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_REPOSITORY: repository = CAIRN_SOURCE_REPOSITORY } = process.env;
     if (runId && summaryPath && !await writeNightlySummary(repository, runId, summaryPath, linux)) process.exitCode = 1;
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("test-durations.mts", started, Number(process.exitCode ?? 0), process.env);

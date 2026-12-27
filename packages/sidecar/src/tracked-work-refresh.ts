@@ -1761,6 +1761,7 @@ export async function startTrackedWork(options: Readonly<{
     access: {
       store: () => (open ? store : undefined),
       get connections() { return snapshot.connections; },
+      get connectionsUnread() { return !settled; },
       policyFor: (connectionId) => snapshot.policies.get(connectionId) ?? unconfigured,
       refreshItem: (itemId) => refresher?.refreshAdded(itemId),
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
