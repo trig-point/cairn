@@ -58,7 +58,7 @@ const ORCHESTRATOR_CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const RESUMED_SESSION = "11111111-1111-4111-8111-111111111111";
 
 async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ parentAgentId: string | null; resumeSessionId?: string }>,
-  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"]) {
+  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"], orchestrator?: true) {
   const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null }>> = [];
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
@@ -86,7 +86,7 @@ async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ par
   });
   const response = await handler.handleClientMessage({
     type: "agent.spawn", requestId: "placement", nodeId: "machine-a", name: "boss", kind: "claude", workingDirectory: "/repo", ...spawn,
-  });
+  }, orchestrator === undefined ? undefined : { ownerId: "node:machine-a", orchestrator });
   assert.equal(response.type, "agent.spawned", JSON.stringify(response));
   return started;
 }
@@ -110,6 +110,11 @@ void test("a spawn's role and parent on the wire follow the evidence: found, nul
     assert.deepEqual(await startedPlacement(parent, spawn, storedRoleLookup(store, () => undefined)), [expected], label);
     store.close();
   }
+});
+
+void test("the director's new orchestrator starts with that role, whatever its name", async () => {
+  const [placed] = await startedPlacement(orchestrator, { parentAgentId: null }, undefined, true);
+  assert.equal(placed?.agentRole, "orchestrator");
 });
 
 void test("an unknown or cross-machine parent is refused before dispatch", () => {

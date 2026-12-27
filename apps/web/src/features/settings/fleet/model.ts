@@ -30,6 +30,7 @@ export interface FleetSettingsFeedInput {
   readonly unavailable?: MachineFeed["unavailable"];
   readonly actionCapabilities?: MachineFeed["actionCapabilities"];
   readonly updateCommand?: MachineFeed["updateCommand"];
+  readonly hostUpdate?: MachineFeed["hostUpdate"];
 }
 
 interface FleetSettingDefault {

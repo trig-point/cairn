@@ -44,7 +44,10 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "tracked-work.director.request",
   // A change is the named director's only; the list holds no key and names no pane.
   "director.gateway.request",
+  // The named director's only; it names the caller's pane and the target.
   "director.role.request",
+  // The named director's only; it names the caller's pane and the crew.
+  "director.crew.request",
   "tracked-work.page.get",
   "tracked-work.summary.get",
   "tracked-work.slice.get",

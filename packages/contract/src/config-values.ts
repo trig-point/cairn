@@ -9,6 +9,17 @@ export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 /** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */
 export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";
 export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
+/** The one GitHub pre-release that holds every build's files. */
+export const BUILDS_TAG = "builds";
+/** Who the build job uploads as. A file anyone else put there counts for nothing. */
+export const BUILD_UPLOADER = "github-actions[bot]";
+export function archiveName(commit: string): string {
+  if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error(`Not a full commit SHA: ${commit}`);
+  return `cairn-${commit}.tar.gz`;
+}
+export function bootstrapName(commit: string): string {
+  return archiveName(commit).replace("cairn-", "cairn-bootstrap-");
+}
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
 export const CONFIRM_SAVED_ANSWERS_OPTION = "confirm-saved-answers";

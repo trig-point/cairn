@@ -3,10 +3,11 @@ import { writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
+import { readAnnouncedRole } from "@cairn/contract/host-record";
 import { requireHostStart } from "./host-start.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
@@ -109,8 +110,10 @@ async function main(): Promise<void> {
     const { readLocalPushChecks } = await import("@cairn/connector");
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
+      announcedGateways: await readAnnouncedRole("gateways"),
       releaseBuild,
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
+      commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
       readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal),
     });

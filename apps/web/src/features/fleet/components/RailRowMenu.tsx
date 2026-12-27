@@ -35,6 +35,8 @@ export interface RailRowSubmenu {
   readonly items: readonly RailRowMenuItem[];
   readonly disabled?: boolean;
   readonly title?: string;
+  /** A line under the items that cannot be chosen. */
+  readonly note?: string;
 }
 
 export interface RailRowMenuProps {
@@ -148,6 +150,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
             <ContextMenuPortal>
               <ContextMenuSubContent className="rail-row-menu">
                 {submenu.items.map(renderItem)}
+                {submenu.note === undefined ? null : <div className="rail-row-menu__note">{submenu.note}</div>}
               </ContextMenuSubContent>
             </ContextMenuPortal>
           </ContextMenuSub>

@@ -5,7 +5,7 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -63,7 +63,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"not-the-director": "This session is not the named director.",
 	"no-director-named": "No director is named on the Operator asks page.",
 	"not-signed-in-as-lane": "The host no longer accepts this machine's credential.",
-	"invalid-project-address": "Give the full Linear address of a project.",
+	"invalid-project-address": "Give the full Linear address of a project or initiative.",
 	"workspace-not-connected": "That Linear workspace is not connected to Cairn.",
 	"invalid-name": "That is not a valid agent name.",
 	"project-not-found": "No tracked project has that item ID.",
@@ -98,6 +98,8 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 	switch (result.kind) {
 		case "added": return line(`Added as item ${result.itemId}; Linear is not read yet.`);
 		case "already-tracked": return line(`Already on the board as item ${result.itemId}.`);
+		case "initiative-added": return line(`Added initiative ${result.initiativeId}; Linear is not read yet.`);
+		case "initiative-already-tracked": return line(`Initiative already on the board as ${result.initiativeId}.`);
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
@@ -185,7 +187,7 @@ function commandAnswer(reply: ServerMessage) {
 }
 
 /** The agent's place in the fleet, or a line that says why there is none. */
-async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}: AgentCommandInput) {
+async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}: Pick<AgentCommandInput, "agent" | "machine" | "sendId">) {
 	const link = await connectHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS);
 	if (typeof link === "string") return failure(link);
 	try {
@@ -221,6 +223,30 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 	// With a send ID an earlier send may have typed, so only the host may say "refused".
 	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
 	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
+}
+
+function roleAnswer(reply: ServerMessage, action: "set" | "clear") {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+	}
+	if (reply.type !== "director.role.result") return failure("invalid-reply");
+	if (reply.outcome === "refused") return {...line(`refused: ${reply.reason ?? "no reason given"}`), isError: true as const};
+	// The host gives a reason with "done" only when a clear found nothing of the director's.
+	if (action === "clear" && reply.reason !== undefined) return line("No role to take back.");
+	return line(`${action === "set" ? "Orchestrator set." : "Your role was taken back."} ${ROLE_TOOLS_NOTE}`);
+}
+
+async function setRole(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorRoleToolInputSchema.parse>) {
+	// The shared server of a Mac host cannot prove which session asks.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		const named = machine === undefined ? "" : ` --machine ${machine}`;
+		return {...line(`[pane-proof-needed] Run \`cairn director role ${action} ${agent}${named}\` instead.`), isError: true as const};
+	}
+	const target = await findTarget(options, {agent, machine});
+	return "content" in target ? target : await askAsSession(
+		paneId => ({type: "director.role.request", requestId: randomUUID(), paneId, operation: {action, ...target}}),
+		reply => roleAnswer(reply, action), "unconfirmed", {undoable: false}, options);
 }
 
 function usageAnswer(reply: ServerMessage) {
@@ -484,9 +510,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
-		title: "Add a project to the Tracked work board",
-		description: `Adds a Linear project to the Tracked work board. ${FOR_WHOM} ` +
-			"url is the project's full Linear address. The answer gives the item ID. Adding a tracked project again changes nothing.",
+		title: "Add a project or initiative to the Tracked work board",
+		description: `Adds a Linear project or initiative to the Tracked work board. ${FOR_WHOM} ` +
+			"url is its full Linear address. The answer gives the item ID, or the initiative ID; an initiative brings its unfinished projects. Adding a tracked one again changes nothing.",
 		inputSchema: add.omit({action: true}),
 	}, ({url}) => askHost({action: "add", url}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_set_orchestrator", {
@@ -617,6 +643,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"The answer is done, refused (nothing typed) or not-confirmed (do not send it again). agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: agentCommandToolInputSchema,
 	}, input => commandAgent(options, input));
+	registrar.registerTool("director_role_set", {
+		roles: ROLES,
+		title: "Give an agent the role Orchestrator, or take it back",
+		description: `Sets or clears an agent's role, the same as cairn director role. ${FOR_WHOM} It gives Orchestrator only, ` +
+			"never to yourself, and a role the operator set stays. A running agent's rights change at once and its MCP tools only after a new start. " +
+			"agent is the agent's exact name; machine defaults to this one.",
+		inputSchema: directorRoleToolInputSchema,
+	}, input => setRole(options, input));
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
