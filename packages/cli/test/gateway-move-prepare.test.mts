@@ -82,7 +82,8 @@ void test("the old machine is read with environment values that only their own m
 
 void test("the old machine refuses by name", async (t) => {
   const unfinished: readonly (readonly [string, object])[] = [
-    ["update-unfinished", { move: { step: "creating" } }], ["setup-unfinished", { unfinished: ["codex"] }], ["removal-unfinished", { removingGemini: true }],
+    ["update-unfinished", { move: { step: "creating" } }], ["update-unfinished", { move: { step: "accepted" } }],
+    ["setup-unfinished", { unfinished: ["codex"] }], ["removal-unfinished", { removingGemini: true }],
   ];
   for (const [code, changes] of unfinished) {
     await t.test(code, async () => assert.deepEqual(codes(await read(oldContainer(), { gateway: { ...record, ...changes } })), [code]));

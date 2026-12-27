@@ -3,7 +3,7 @@ import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
-import { gatewayName, openGatewayMove, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
 /** Environment values of a container. JSON and `inspect` show the names only; `entries` is the one way to the values. */
@@ -66,7 +66,8 @@ export const GATEWAY_MOVE_HEADROOM_BYTES = 1024 ** 3;
 
 function recordRefusals(gateway: ModelGatewayInstallRecord): GatewayMoveRefusal[] {
   return [
-    ...(openGatewayMove(gateway) === undefined ? [] : [refusal("update-unfinished", "A TeamClaude update is not finished. Run: cairn model-gateway update")]),
+    // "accepted" is recorded only when the old container could not be removed, and that one still mounts the data.
+    ...(gateway.move === undefined ? [] : [refusal("update-unfinished", "A TeamClaude update is not finished. Run: cairn model-gateway update")]),
     ...(gateway.unfinished === undefined ? [] : [refusal("setup-unfinished", `Setup is not finished for: ${gateway.unfinished.map(gatewayName).join(", ")}.`)]),
     ...(gateway.removingGemini === undefined ? [] : [refusal("removal-unfinished", "Gemini's removal is not finished.")]),
   ];
