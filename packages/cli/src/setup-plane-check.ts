@@ -74,8 +74,8 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
 const GEMINI_NOT_SET_UP = "Gemini is not set up on the gateway.";
 
 const ADD_GEMINI_ACCOUNT = `On the gateway machine, run: ${GATEWAY_LOGIN_COMMAND} gemini`;
-const GEMINI_NO_ACCOUNT = `The Gemini gateway has no account or key, so Gemini was not checked. ${ADD_GEMINI_ACCOUNT}`;
-const GEMINI_ACCOUNT_UNREAD = "Could not tell whether the Gemini gateway has an account or key. Gemini is checked anyway.";
+const GEMINI_NO_ACCOUNT = `Gemini skipped: no account or key. ${ADD_GEMINI_ACCOUNT}`;
+const GEMINI_ACCOUNT_UNREAD = "Gemini account unknown; checking it anyway.";
 /** The host answers from a cache and says "reading" until its first read of the gateway lands. */
 const GEMINI_READ_ATTEMPTS = 15;
 
@@ -126,8 +126,9 @@ function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway): 
   }
   if (kinds.length === 0) {
     if (notice === undefined) return { kind: "unknown", reason: "No installed agent kinds are reported." };
-    const reason = "Gemini is not set up on the gateway, and no other agent is installed.";
-    return { kind: "gemini", reason: gemini === "no-account" ? `${reason} ${ADD_GEMINI_ACCOUNT}` : reason };
+    return { kind: "gemini", reason: gemini === "no-account"
+      ? `The Gemini gateway has no account or key, and no other agent is installed. ${ADD_GEMINI_ACCOUNT}`
+      : "Gemini is not set up on the gateway, and no other agent is installed." };
   }
   return { kinds, notice };
 }

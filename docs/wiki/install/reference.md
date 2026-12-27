@@ -186,7 +186,7 @@ A host install takes three optional port flags. Leave them out to keep the ports
 
 Ports must be from 1024 to 65535, and no two can be the same. In a gateway fleet they also can't be
 a port the model gateway can hold on this machine, whichever kinds you chose: on the gateway machine,
-the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and 8317 (Gemini). On a client host, the client
+the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and, with Gemini, 8317. On a client host, the client
 ports default to 13456, 12455 and 18317. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
 Members take none of the flags in the table.
 

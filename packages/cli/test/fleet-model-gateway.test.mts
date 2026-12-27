@@ -852,7 +852,7 @@ void test("a conversion interrupted after the choice was recorded but before the
   await writeFile(host.recordPath, JSON.stringify({ ...record, fleetModelGateway: "gateway" }));
   const plain = await runInstall(hostRequest(), host.context);
   assert.equal(plain.status, "refused");
-  assert.match(plain.status === "refused" ? plain.reason : "", /rerun with --model-gateway-machine, --relay-hostname, --model-gateway-kinds and --overwrite/u);
+  assert.match(plain.status === "refused" ? plain.reason : "", /rerun `cairn install --role host` with --model-gateway-machine, --relay-hostname, --model-gateway-kinds and --overwrite/u);
   const noOverwrite = await runInstall(hostRequest(gatewayFlags), host.context);
   assert.equal(noOverwrite.status, "refused");
   // A first install takes all three kinds, so a fleet that chose two has to name them again.

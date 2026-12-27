@@ -58,6 +58,7 @@ import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
+import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
 import { NO_AGENT_CLI } from "./installed-agent-commands.ts";
@@ -220,6 +221,8 @@ async function selectHostGatewayKinds(request: HostInstallRequest, paths: HostPa
       try { savedConfig = configSchema.parse(JSON.parse(text)); }
       catch { return { status: "refused", reason: `invalid config ${paths.configPath}` }; }
     }
+    // A half-finished conversion saved no kinds and is refused without the flag, so don't ask for them first.
+    if (request.modelGatewayKinds === undefined && savedConfig?.modelRelay === undefined && readFleetModelGatewayMode(paths.recordPath) === "gateway") return { request };
     const kinds = await chooseGatewayKinds(savedConfig?.modelRelay?.balancers ?? MODEL_BALANCER_IDS, request.modelGatewayKinds);
     // The kinds in the flag, not the recorded ones: --overwrite alone deletes nothing.
     const removeGemini = request.overwrite && request.modelGatewayKinds?.includes("gemini") === false;
