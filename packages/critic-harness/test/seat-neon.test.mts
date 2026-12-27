@@ -115,6 +115,15 @@ void test("the Neon seat reviews a checkout of any owner, or with no remote, and
   assert.equal(fixture.started(), false);
 });
 
+void test("a Git that fails is named by the Neon seat, which starts nothing", neonSkip, async context => {
+  const fixture = neonFixture(context, `${neonGithub}/other/cairn.git`);
+  appendFileSync(join(fixture.repo, ".git", "config"), "[\n");
+  const { outcome } = await fixture.launch("answer");
+  assert.equal(outcome.status, "config_error", JSON.stringify(outcome));
+  assert.match((outcome as { reason: string }).reason, /^The Neon review folder could not be prepared/u);
+  assert.equal(fixture.started(), false);
+});
+
 void test("the Neon seat is left out with its reason at the limit and removes its folder after a stop", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   assert.deepEqual((await fixture.launch("limit")).outcome, { status: "unavailable", reason: "The Neon account is at its usage limit" });

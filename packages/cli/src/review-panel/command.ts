@@ -692,7 +692,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
       const { discarded, cannotRunHere, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
-      // A seat this machine or checkout can never run stays named and raises no bar.
+      // A seat this machine can never run stays named and raises no bar.
       const outcome: PanelSeatResult = { seat: cannotRunHere ? { ...seat, voteWeight: 0 as const } : seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
