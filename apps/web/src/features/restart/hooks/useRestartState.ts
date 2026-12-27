@@ -159,6 +159,9 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const sessionId = subject?.sessionId ?? null;
   const agentKind = subject?.agentKind;
   const agentName = subject?.name ?? "";
+  const agentSwitch = subject?.agentSwitch;
+  const away = subject?.away;
+  const bypass = subject?.bypass ?? false;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -183,6 +186,15 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
       leaseTransport.claimLease(key);
     }
   }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
+  useEffect(() => {
+    if (machine === undefined || agentId === undefined || record?.status !== "switching") {
+      return;
+    }
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
+    if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
+      leaseTransport.claimLease(key);
+    }
+  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record?.status, sessionId, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {

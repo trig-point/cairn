@@ -4,18 +4,20 @@ import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, RawAgentSnaps
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
 import { recognizeEmptyPrompt } from "../answer/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
-import type { RestartCaller, RestartPort, RestartStep, RestartTimer } from "./index.ts";
+import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 
 export type SwitchStep =
   | Readonly<{ kind: "done"; switch: AgentSwitch }>
-  | Readonly<{ kind: "refused"; code: string }>
+  /** `words` is the machine's own reason, where it gave one. */
+  | Readonly<{ kind: "refused"; code: string; words?: string }>
   | Readonly<{ kind: "unknown" }>;
 
 export type SwitchPromptStep =
   | Readonly<{ kind: "done"; submission: "confirmed" | "held" | "unconfirmed" }>
   | Exclude<RestartStep, Readonly<{ kind: "done" }>>;
 
-export interface SavedSwitchPort extends Pick<RestartPort, "readScreen"> {
+export interface SavedSwitchPort {
+  readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   /** Changes whenever the machine's connection does; undefined while there is none. */
   connection(nodeId: string): object | undefined;
   switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload, link: object): Promise<SwitchStep>;
@@ -45,11 +47,13 @@ export type SavedSwitchDependencies = Readonly<{
   schedule: RestartTimer;
   wrapUpWaitMs: number;
   onDiagnostic: (message: string, error?: unknown) => void;
+  /** False once a move holds the machine, or its Herdr or connection is another one. */
+  canWrite?: () => boolean;
 }>;
 
 type SavedSwitchStop =
   | "gone" | "connection-lost" | "operator-required" | "not-saved" | "unsent-text" | "screen-unread"
-  | "write-failed" | "wrap-up-timeout" | "paid-key" | "end-refused" | "end-unconfirmed" | "switch-closed";
+  | "write-failed" | "wrap-up-timeout" | "paid-key" | "end-refused" | "end-unconfirmed" | "switch-closed" | "held" | "failed";
 
 export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
@@ -115,13 +119,16 @@ async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, 
     ...(target.paidKey === undefined ? {} : { paidKey: target.paidKey }),
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    // Possibly saved from the moment it is sent, so a throw cancels too.
+    const before = progress.saved;
+    progress.saved = true;
     const saved = await deps.port.switchStep(nodeId, caller, payload, link);
+    if (saved.kind === "refused") progress.saved = before;
     const waiting = saved.kind === "done" && saved.switch.id === switchId && saved.switch.state === "waiting";
-    if (waiting || saved.kind === "unknown") progress.saved = true;
-    else if (saved.kind === "done") progress.saved = false;
+    if (saved.kind === "done") progress.saved = waiting;
     if (deps.port.connection(nodeId) !== link) return stopped("connection-lost");
     if (!waiting) {
-      return stopped("not-saved", saved.kind === "done" ? saved.switch.state : saved.kind === "refused" ? saved.code : undefined);
+      return stopped("not-saved", saved.kind === "done" ? saved.switch.state : saved.kind === "refused" ? saved.words ?? saved.code : undefined);
     }
   }
   return undefined;
@@ -208,7 +215,8 @@ async function paidKeyStop(deps: SavedSwitchDependencies, nodeId: string, snapsh
 /** Why the run may not go on, asked again after every wait. */
 function interrupted({ deps, request, link }: Run): Stopped | undefined {
   if (deps.port.connection(request.nodeId) !== link) return stopped("connection-lost");
-  return request.caller.operatorCurrent?.() === false ? stopped("operator-required") : undefined;
+  if (request.caller.operatorCurrent?.() === false) return stopped("operator-required");
+  return deps.canWrite?.() === false ? stopped("held") : undefined;
 }
 
 /** Every write into the pane: the record is read again right before it, and nothing earlier counts after it. */
@@ -278,10 +286,12 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   if (latest === undefined) return stopped("gone");
   // Asked last, with nothing to wait for before the end goes out.
   if (!restingStatus(latest.agent_status) || !events.settled()) return undefined;
+  // Without a message, a command begun since the last list still has to be asked about.
+  if (!run.progress.sent && latest.claude_session_status !== "idle") return undefined;
   const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, run.link);
   if (ended.kind === "unknown") return stopped("end-unconfirmed");
   // The machine refuses only an end that touched nothing; anything else it answers as unknown.
-  if (ended.kind === "refused") return stopped("end-refused", ended.code);
+  if (ended.kind === "refused") return stopped("end-refused", ended.words ?? ended.code);
   return ended.switch.state === "waiting" ? { kind: "end-requested", switch: ended.switch } : stopped("switch-closed");
 }
 
@@ -329,6 +339,16 @@ async function carryOut(run: Run): Promise<SavedSwitchOutcome> {
   }
 }
 
+async function listenAndCarryOut(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object,
+  progress: Progress): Promise<SavedSwitchOutcome> {
+  const events = listen(deps, request, target, progress);
+  try {
+    return await carryOut({ deps, request, target, link, progress, events });
+  } finally {
+    events.close();
+  }
+}
+
 /** Where the run stops without cancelling: the saved switch decides, or the cancel could not be sent. */
 const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lost", "operator-required", "end-unconfirmed", "switch-closed"]);
 
@@ -358,14 +378,12 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
   const unpaid = await paidKeyStop(deps, request.nodeId, snapshot, target.paidKey);
   if (unpaid !== undefined) return unpaid;
   const progress: Progress = { saved: false, named: false, sent: false, taken: false, restingLists: 0, asked: false };
-  let outcome: SavedSwitchOutcome | undefined = await save(deps, request, target, link, progress);
-  if (outcome === undefined) {
-    const events = listen(deps, request, target, progress);
-    try {
-      outcome = await carryOut({ deps, request, target, link, progress, events });
-    } finally {
-      events.close();
-    }
+  let outcome: SavedSwitchOutcome;
+  try {
+    outcome = await save(deps, request, target, link, progress) ?? await listenAndCarryOut(deps, request, target, link, progress);
+  } catch (error: unknown) {
+    deps.onDiagnostic(`Switch ${request.switchId} failed`, error);
+    outcome = stopped("failed");
   }
   if (progress.saved && outcome.kind === "stopped" && !LEFT_SAVED.has(outcome.reason)) await cancel(deps, request, link);
   return outcome;

@@ -1132,7 +1132,7 @@ export class FleetConnector {
     const processReader = identities.processes?.reader;
     const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
-      complete: async (switchId: string) => await completeSwitch(switchId),
+      complete: async (switchId: string, launched: Parameters<typeof completeSwitch>[1]) => await completeSwitch(switchId, launched),
       readBirth: async (pid: number) => await processReader.readBirth(pid),
       read: async (switchId: string) => {
         const store = await identities.port.read();

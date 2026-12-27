@@ -29,6 +29,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   const tell = () => { for (const watcher of watchers) watcher({ record: agent }); };
   let expire = () => {};
   let operator = true;
+  let held = false;
   const seen = {
     writes: [] as string[], saves: 0, reads: 0, readsAtEnd: 0, box: EMPTY_BOX, keyRefusal: options.keyRefusal,
     /** The switch as the machine holds it. */
@@ -113,6 +114,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
       return () => {};
     },
     wrapUpWaitMs: 1,
+    canWrite: () => !held,
   });
   const list = (row: Readonly<{ away?: true; unnamed?: true; partial?: true }> = {}) => listed?.({
     nodeId: NODE, receivedAt: "2026-12-26T00:00:00.000Z", listed: new Set(), complete: row.partial !== true,
@@ -129,6 +131,8 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     listening: () => watchers.length + (listed === undefined ? 0 : 1),
     expire: () => expire(),
     signOut: () => { operator = false; },
+    record: () => agent,
+    hold: () => { held = true; },
     leave: () => {
       gone = true;
       tell();
@@ -428,4 +432,28 @@ void test("a run that ends nothing cancels its saved switch, unless the agent, t
   signedOut.signOut();
   signedOut.list();
   assert.deepEqual([await signedOut.outcome, signedOut.seen.writes], [stoppedBy("operator-required"), ["prompt"]]);
+});
+
+void test("a throw after the save cancels the switch and reports the run as failed", async () => {
+  const rig = await started(world({ agent_status: "working" }));
+  rig.seen.duringRead = () => { throw new Error("screen broke"); };
+  rig.list();
+  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("failed"), ["cancel"]]);
+  assert.equal(rig.listening(), 0);
+});
+
+void test("a command begun since the last list holds back an end that would carry no message", async () => {
+  const rig = await started(world({ ...QUIET, paid_key: "key-a" }));
+  await next(rig);
+  // While the key is asked about, and without a status event, as between two listings.
+  rig.seen.duringKey = () => { Object.assign(rig.record(), { claude_session_status: "shell" }); };
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, []);
+});
+
+void test("a move that takes the machine during the wrap-up ends nothing and cancels the switch", async () => {
+  const rig = await prompted();
+  rig.hold();
+  rig.list();
+  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("held"), ["prompt", "cancel"]]);
 });

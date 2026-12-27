@@ -63,7 +63,7 @@ void test("a failure after the stop says so and tells how to resume by hand", ()
   const store = new RestartStateStore();
   const fixture = bridgeFixture(store);
   fixture.hello(PROTOCOL_VERSION_MIN);
-  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.begin(target, "bypass", "gemini", "scratch-lane");
   fixture.bridge.sendRestart(target, 2, "bypass");
   const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
   fixture.deliver({
@@ -71,7 +71,7 @@ void test("a failure after the stop says so and tells how to resume by hand", ()
     outcome: "start-failed", sessionId: SESSION_ID, startCode: "bypass-unrecorded",
   });
   assert.equal(restartNotice(store.get(target)), "Stopped, not relaunched");
-  assert.equal(restartDetail(store.get(target)), `Resume by hand: claude --resume ${SESSION_ID} (bypass-unrecorded)`);
+  assert.equal(restartDetail(store.get(target)), `Resume by hand: agy --conversation ${SESSION_ID} (bypass-unrecorded)`);
 });
 
 void test("a paid agent gets no line that would resume it on the subscriptions", () => {
@@ -93,7 +93,7 @@ void test("a row's paid key, or its unreadable record, reaches the restart state
     const store = new RestartStateStore();
     const fixture = bridgeFixture(store);
     fixture.hello(PROTOCOL_VERSION_MIN);
-    const row = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID, agentKind: "claude",
+    const row = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID, agentKind: "gemini",
       name: "scratch-lane", ...mark } as unknown as AgentRow;
     beginSwitch(store, target, "bypass", restartSubjectOf(row), { nodeId: target.nodeId, sessionId: SESSION_ID });
     fixture.bridge.sendRestart(target, 2, "bypass");
@@ -101,17 +101,17 @@ void test("a row's paid key, or its unreadable record, reaches the restart state
     fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass", outcome: "start-failed", sessionId: SESSION_ID });
     return restartDetail(store.get(target));
   });
-  assert.deepEqual(said, ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Cairn Web", `Resume by hand: claude --resume ${SESSION_ID}`]);
+  assert.deepEqual(said, ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Cairn Web", `Resume by hand: agy --conversation ${SESSION_ID}`]);
 });
 
 void test("a stop not confirmed says only that, and tells how to resume if the agent is gone", () => {
   const store = new RestartStateStore();
-  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.begin(target, "bypass", "gemini", "scratch-lane");
   store.markSending(target, "restart-1");
   store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
     outcome: "stop-timeout", sessionId: SESSION_ID });
   assert.equal(restartNotice(store.get(target)), "Agent stop not confirmed");
-  assert.equal(restartDetail(store.get(target)), `If it is not running: claude --resume ${SESSION_ID}`);
+  assert.equal(restartDetail(store.get(target)), `If it is not running: agy --conversation ${SESSION_ID}`);
 });
 
 void test("a switch refused for the home folder says so on the row", () => {
@@ -155,7 +155,7 @@ void test("a switch that fails on an expired lease says Restart failed, not that
 
 void test("a failed switch shows the server's message in the tooltip, not in the label", () => {
   const store = new RestartStateStore();
-  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.begin(target, "bypass", "gemini", "scratch-lane");
   store.markSending(target, "restart-1");
   store.receive({ type: "error", requestId: "restart-1", code: "spawn-failed", message: "Gemini launch route unusable" });
   assert.equal(restartNotice(store.get(target)), "Restart failed");
@@ -176,4 +176,51 @@ void test("the lease is claimed back once, and only after the page lists the rel
   assert.equal(store.takeLeaseToReclaim(target, { ...relaunch, sessionId: null }), undefined, "the relaunch is listed before its session");
   assert.deepEqual(store.takeLeaseToReclaim(target, relaunch), { nodeId: target.nodeId, sessionId: SESSION_ID });
   assert.equal(store.takeLeaseToReclaim(target, relaunch), undefined, "a second render claims nothing");
+});
+
+const switching = (permissionMode: "bypass" | "default" = "bypass") => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  store.begin(target, permissionMode, "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID });
+  fixture.bridge.sendRestart(target, 2, permissionMode);
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+  fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode, outcome: "switching",
+    sessionId: SESSION_ID, switchId: "switch-1" });
+  return store;
+};
+const saved = (state: "waiting" | "starting" | "stopped" | "closed", id = "switch-1") => ({ id, permissionMode: "bypass" as const, state });
+const row = (changes: Partial<Parameters<RestartStateStore["settleSwitch"]>[1]> = {}) =>
+  ({ sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: true, ...changes });
+
+void test("a switch that is done gives the input back once, also where the launch is the same one", () => {
+  const store = switching();
+  assert.equal(restartNotice(store.get(target)), null);
+  for (const waiting of [row({ agentSwitch: saved("starting") }), row({ agentSwitch: saved("stopped") }), row({ away: true }),
+    row({ sessionId: null })]) {
+    assert.equal(store.settleSwitch(target, waiting), undefined);
+    assert.equal(store.get(target)?.status, "switching");
+  }
+  assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
+  assert.equal(store.settleSwitch(target, row()), undefined);
+});
+
+void test("a switch that ended without switching says so and claims nothing", () => {
+  for (const ended of [row({ bypass: false }), row({ sessionId: "9d3b0c1e-0000-4000-8000-000000000000" }),
+    row({ agentSwitch: saved("closed"), bypass: false })]) {
+    const store = switching();
+    assert.equal(store.settleSwitch(target, ended), undefined);
+    assert.equal(restartNotice(store.get(target)), "Not switched");
+  }
+});
+
+void test("a refused Claude switch shows the machine's reason as its one line", () => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  fixture.bridge.sendRestart(target, 2, "bypass");
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+  fixture.deliver({ type: "error", requestId: sent.requestId, code: "spawn-failed", message: "A switch is already open" });
+  assert.equal(restartNotice(store.get(target)), "A switch is already open");
 });

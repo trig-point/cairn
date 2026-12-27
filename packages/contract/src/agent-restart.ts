@@ -5,6 +5,7 @@
  */
 export const AGENT_RESTART_OUTCOMES = [
   "restarted",
+  "switching",
   "unsent-text",
   "same-mode",
   "no-conversation",

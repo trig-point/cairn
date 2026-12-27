@@ -84,5 +84,7 @@ export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
 /** What a switch ends besides the turn, said before the click. */
 export function restartCosts({ agentKind, assignment }: Pick<AgentRow, "agentKind" | "assignment">): string[] {
   if (agentKind !== "claude") return [];
+  // A working agent may be running a command, and its switch ends what runs in the background.
+  if (assignment === "working") return ["Background commands will stop."];
   return assignment === "question" || assignment === "blocked" ? ["The open question will be declined"] : [];
 }

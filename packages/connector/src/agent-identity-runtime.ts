@@ -143,7 +143,7 @@ export function createAgentIdentities(options: Readonly<{
       cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
       peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
-      completeSwitch: async (switchId) => await completeAgentSwitch(options.path, switchId),
+      completeSwitch: async (switchId, launched) => await completeAgentSwitch(options.path, switchId, launched),
       newClaudeSessionId: () => randomUUID(),
       openCodexThread: async ({ configArgs, invocation, ...request }) => await openCodexThread({
         ...request,

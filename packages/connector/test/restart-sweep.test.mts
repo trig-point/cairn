@@ -157,7 +157,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-      complete: async (switchId) => await completeAgentSwitch(path, switchId),
+      complete: async (switchId, launched) => await completeAgentSwitch(path, switchId, launched),
       readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
@@ -1687,7 +1687,10 @@ void test("a process on the conversation ends the switch: done in the wanted mod
     const { switch: now, launchSettings, permissionMode } = await made.stored();
     assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected);
     // Done removes the switch and records the new mode in the same write.
+    const { launchTerminalId, launchProcess } = await made.stored();
     if (expected === undefined) assert.deepEqual([launchSettings?.permissionMode, permissionMode], ["bypass", "bypass"]);
+    // Without the found launch a resting bypass agent carries no mark.
+    if (expected === undefined) assert.deepEqual([launchTerminalId, launchProcess], ["new-1", { pid: 20, startedAtMs: 500 }]);
     assert.equal(made.state.started.length, 0);
   }
 });

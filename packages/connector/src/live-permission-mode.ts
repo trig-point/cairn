@@ -177,6 +177,8 @@ export class LivePermissionModeReader {
     const agents = event.agents.map((agent): RawAgentSnapshot => {
       const { live_permission_mode: previousMode, ...withoutMode } = agent;
       void previousMode;
+      // While a switch is open the process may be replaced, so no reading of this row outlives it.
+      if (agent.agent_switch !== undefined && agent.agent_switch.state !== "closed") return withoutMode;
       const session = agent.agent_session;
       const readGemini = this.#options.readGeminiProcessInfo;
       let key: string;

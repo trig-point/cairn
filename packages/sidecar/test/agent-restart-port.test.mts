@@ -276,12 +276,6 @@ void test("a refused relaunch gives its launch slot back", (context) => {
   assert.throws(() => tracking.requireLaunchSlot?.(NODE_ID), "a start with no answer keeps the slot");
 });
 
-void test("a machine that does not offer the settings read is sent none", async () => {
-  const target = world({ capabilities: ["pane.input"] });
-  assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
-  assert.equal(target.sentFrames.length, 0);
-});
-
 void test("the paid model question passes on its machine's answer, and is unreadable when the machine gives none", async () => {
   const question = { name: "work", model: "gpt-5.5" };
   const old = world();

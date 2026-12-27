@@ -44,7 +44,7 @@ import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
+import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -534,7 +534,7 @@ export type AgentIdentityPort = Readonly<{
   cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
-  completeSwitch?: (switchId: string) => Promise<void>;
+  completeSwitch?: (switchId: string, launched: SwitchedLaunch) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -4234,6 +4234,7 @@ export class ActionExecutor {
         list,
         newestList,
         onError: (message, error) => this.onDiagnostic(message, error),
+        log: this.onDiagnostic,
         readBirth: async (pid) => await startProcessReader.readBirth(pid),
         processExists: (pid) => {
           try { return process.kill(pid, 0); }
@@ -4267,6 +4268,7 @@ export class ActionExecutor {
         writes: this.switchEndWrites,
       },
       onError: this.onDiagnostic,
+      log: this.onDiagnostic,
       listAgents: async () => await this.listStartAgents(entry),
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,

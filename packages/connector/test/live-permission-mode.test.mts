@@ -280,3 +280,18 @@ void test("a mode recorded after the process started wins over the launched mode
     assert.equal(await listedMode(), "plan");
   });
 });
+
+void test("an open switch drops the live mode, and the old process's reading does not come back after it", async () => {
+  const answers: ((info: unknown) => void)[] = [];
+  const reader = geminiReader(() => new Promise((resolve) => { answers.push(resolve); }));
+  reader.apply(geminiList);
+  answers[0]?.(paneInfo("pane", ["agy", "--dangerously-skip-permissions"]));
+  await reader.settled();
+  assert.equal(firstLiveMode(reader.apply(geminiList)), "bypass");
+  const switching = geminiList.event !== "agent.list" ? geminiList : { ...geminiList,
+    agents: geminiList.agents.map((agent) => ({ ...agent, agent_switch: { id: "switch", permissionMode: "default" as const, state: "starting" as const } })) };
+  assert.equal(firstLiveMode(reader.apply(switching)), undefined);
+  assert.equal(firstLiveMode(reader.apply(geminiList)), undefined);
+  for (const answer of answers) answer(paneInfo("pane", ["agy"]));
+  await reader.settled();
+});

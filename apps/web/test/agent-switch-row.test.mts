@@ -29,7 +29,7 @@ void test("each state of a saved switch has its one line, or none once it is don
 });
 
 void test("only a Claude agent's open question is named before a switch", () => {
-  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "working" }), []);
+  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "working" }), ["Background commands will stop."]);
   assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "question" }), ["The open question will be declined"]);
   assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "blocked" }), ["The open question will be declined"]);
   assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "waiting" }), []);

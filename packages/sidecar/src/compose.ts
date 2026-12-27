@@ -1679,6 +1679,9 @@ async function composeStartedSidecar(
     feed: consumer,
     leases,
     port: restartPort,
+    switchPort: restartPort,
+    expectedRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.claude?.route === "configured"
+      ? uplink.managedRoutesFor(nodeId)?.claude : undefined,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),

@@ -606,17 +606,22 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
   return copy;
 }
 
+/** Where the switched agent was found running. */
+export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
+
 /** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
-export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+export async function completeAgentSwitch(path: string, switchId: string, launched: SwitchedLaunch): Promise<void> {
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     const chosen = permissionMode === "bypass" ? { permissionMode } : { defaultModeSession: found[1].switch.sessionId };
+    // The Bypass mark follows the launch's process, which a start the sweep only found has not written.
+    const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen });
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }

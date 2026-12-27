@@ -1203,7 +1203,7 @@ void test("every start Cairn makes of a conversation switched to default names t
     const saved = way === "ordinary default record" ? {} : { switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
       process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } };
     await recordLaunch(harness.path, "claude", undefined, saved);
-    await completeAgentSwitch(harness.path, "switch-1");
+    await completeAgentSwitch(harness.path, "switch-1", { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
     harness.daemon.cwd = harness.directory;
     await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);

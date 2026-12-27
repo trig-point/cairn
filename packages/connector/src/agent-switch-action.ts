@@ -44,6 +44,8 @@ export type AgentSwitchDependencies = Readonly<{
     writes: SwitchEndWrites;
   }>;
   onError?: (message: string, error: unknown) => void;
+  /** One line when a switch is saved and one when it is cancelled. */
+  log?: (message: string) => void;
   refuse(code: "unsupported-action" | "not-found" | "busy" | "launch-precondition-failed", words: typeof WORDS[keyof typeof WORDS]): Error;
   /** Throws where the caller no longer waits for the answer. */
   assertWanted?: () => void;
@@ -70,7 +72,10 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const candidate = await switchCandidate(payload, deps, stored.records);
   const hadRecord = stored.records.some((record) => sameConversation(record, candidate.tuple.value));
   const outcome = await saveSwitch(candidate, { hadRecord, assertWanted });
-  if (outcome.kind === "saved") return { switch: shownSwitch(outcome.switch) };
+  if (outcome.kind === "saved") {
+    deps.log?.(`switch ${outcome.switch.id}: saved, to ${outcome.switch.permissionMode}`);
+    return { switch: shownSwitch(outcome.switch) };
+  }
   if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
   if (outcome.kind === "conversation-changed") throw refuse("launch-precondition-failed", WORDS.changed);
   throw refuse("launch-precondition-failed", outcome.kind === "session-held-twice" ? WORDS.twice : WORDS.unreadable);
@@ -88,7 +93,10 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
   if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
   const outcome = await cancelSwitch(switchId, assertWanted);
-  if (outcome.kind === "cancelled") return shownSwitch(outcome.switch);
+  if (outcome.kind === "cancelled") {
+    deps.log?.(`switch ${switchId}: cancelled`);
+    return shownSwitch(outcome.switch);
+  }
   if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
   if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
   throw refuse("launch-precondition-failed", WORDS.unreadable);
@@ -255,6 +263,7 @@ export type SwitchSettleDependencies = Readonly<{
   list: number;
   newestList(): number;
   onError(message: string, error: unknown): void;
+  log?: (message: string) => void;
   endWrites?: SwitchEndWrites;
 }>;
 
@@ -315,6 +324,11 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
       return;
     }
   }
-  await updateSwitch(saved.id, (current) => deps.endWrites?.get(saved.id) === "sending" || !isDeepStrictEqual(current, saved) ? undefined
-    : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
+  let closed = false;
+  await updateSwitch(saved.id, (current) => {
+    if (deps.endWrites?.get(saved.id) === "sending" || !isDeepStrictEqual(current, saved)) return undefined;
+    closed = alive;
+    return alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() };
+  });
+  if (closed) deps.log?.(`switch ${saved.id}: closed (not-stopped)`);
 }

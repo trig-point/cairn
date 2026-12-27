@@ -14,8 +14,11 @@ export interface RestartTarget {
   readonly occurrenceId: string;
 }
 
-/** "sending": the switch is on the wire and runs until the sidecar answers, minutes for a busy agent. */
-type RestartStatus = "claiming" | "sending" | "restarted" | "refused" | "failed";
+/**
+ * "sending": the switch is on the wire and runs until the sidecar answers, minutes for a busy agent.
+ * "switching": the agent's machine has the switch saved, and the row says how it goes. "ended": it did not switch.
+ */
+type RestartStatus = "claiming" | "sending" | "switching" | "restarted" | "refused" | "failed" | "ended";
 
 type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "not-connected";
 
@@ -29,6 +32,8 @@ export interface RestartRecord extends RestartTarget {
   readonly status: RestartStatus;
   readonly requestId?: string;
   readonly outcome?: AgentRestartOutcome;
+  /** The saved switch this click made. */
+  readonly switchId?: string;
   readonly errorCode?: RestartErrorCode;
   readonly errorMessage?: string;
   readonly sessionId?: string;
@@ -51,6 +56,7 @@ export const RESTART_MENU_LABELS = {
 /** The operator's words for each outcome; the Record type refuses a missing or extra one. */
 const RESTART_OUTCOME_WORDS = {
   restarted: "Restarted",
+  switching: "Switching",
   "unsent-text": "Input box has unsent text",
   "same-mode": "Already in that mode",
   "no-conversation": "No conversation to resume",
@@ -109,12 +115,17 @@ export interface RestartSubject {
   readonly name: string;
   readonly paidKey: string | undefined;
   readonly paidRecord: AgentRow["paidRecord"];
+  readonly agentSwitch: AgentRow["agentSwitch"];
+  readonly away: AgentRow["away"];
+  /** The mode the row is marked with. */
+  readonly bypass: boolean;
 }
 
 /** What a switch needs from a fleet row. The paid fields are required keys, so no hand-off can leave one out. */
 export function restartSubjectOf(row: AgentRow): RestartSubject {
   return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
-    name: row.name, paidKey: row.paidKey, paidRecord: row.paidRecord };
+    name: row.name, paidKey: row.paidKey, paidRecord: row.paidRecord, agentSwitch: row.agentSwitch, away: row.away,
+    bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
@@ -131,12 +142,18 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "claiming":
     case "sending":
       return "Restarting";
+    case "switching":
+      return null;
+    case "ended":
+      return "Not switched";
     case "restarted":
       return record.droppedFlags !== undefined && record.droppedFlags.length > 0 ? RESTART_OUTCOME_WORDS.restarted : null;
     case "refused":
       return record.outcome === undefined ? null : RESTART_OUTCOME_WORDS[record.outcome];
     case "failed":
-      return failureWords(record.errorCode);
+      // A Claude refusal comes as one plain line of its own.
+      return record.agentKind === "claude" && record.errorCode === "spawn-failed" && record.errorMessage !== undefined
+        ? record.errorMessage : failureWords(record.errorCode);
   }
 }
 
@@ -152,13 +169,14 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
   if (record.status === "failed") {
     return record.errorMessage;
   }
-  if (record.sessionId === undefined) {
+  if (record.sessionId === undefined || record.status === "switching" || record.status === "ended") {
     return undefined;
   }
   if (record.paid === true && (record.outcome === "start-failed" || record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout")) {
     return record.outcome === "start-failed" ? "Paid conversation: resume it in Cairn Web" : "If it is not running: resume it in Cairn Web";
   }
-  const command = record.agentKind === "gemini" ? "agy --conversation" : "claude --resume";
+  // Only a Gemini switch can leave its agent for a person to start.
+  const command = "agy --conversation";
   if (record.outcome === "start-failed") {
     const code = record.startCode === undefined ? "" : ` (${record.startCode})`;
     return `Resume by hand: ${command} ${record.sessionId}${code}`;
@@ -257,8 +275,9 @@ export class RestartStateStore {
     }
     this.set({
       ...record,
-      status: message.outcome === "restarted" ? "restarted" : "refused",
+      status: message.outcome === "restarted" || message.outcome === "switching" ? message.outcome : "refused",
       outcome: message.outcome,
+      ...(message.switchId === undefined ? {} : { switchId: message.switchId }),
       ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
       ...(message.startCode === undefined ? {} : { startCode: message.startCode }),
       ...(message.droppedFlags === undefined ? {} : { droppedFlags: message.droppedFlags }),
@@ -284,6 +303,32 @@ export class RestartStateStore {
       return undefined;
     }
     this.set({ ...record, leaseReclaimed: true });
+    return { nodeId: record.nodeId, sessionId: record.sessionId };
+  }
+
+  /**
+   * Judges a saved switch from its row once the switch is gone: done only where the same conversation is
+   * back in the wanted mode. Returns the lease to claim back then, at most once. The launch is no sign:
+   * a fast start can keep it.
+   */
+  public settleSwitch(
+    target: Pick<RestartTarget, "nodeId" | "agentId">,
+    row: Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass">>,
+  ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
+    const record = this.get(target);
+    if (record?.status !== "switching" || record.sessionId === undefined) {
+      return undefined;
+    }
+    const saved = row.agentSwitch;
+    const mine = saved !== undefined && saved.id === record.switchId;
+    if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
+      return undefined;
+    }
+    if (mine || row.sessionId !== record.sessionId || row.bypass !== (record.permissionMode === "bypass")) {
+      this.set({ ...record, status: "ended" });
+      return undefined;
+    }
+    this.set({ ...record, status: "restarted", leaseReclaimed: true });
     return { nodeId: record.nodeId, sessionId: record.sessionId };
   }
 

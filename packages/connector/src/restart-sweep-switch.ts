@@ -1,7 +1,7 @@
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
-import { without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
+import { without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
@@ -13,7 +13,7 @@ export type RestartLists = Readonly<{ generation: number; panes: readonly Listed
 export type SwitchStartOptions = Readonly<{
   update(switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined): Promise<void>;
   /** Removes the switch and records the new mode, in one write. */
-  complete(switchId: string): Promise<void>;
+  complete(switchId: string, launched: SwitchedLaunch): Promise<void>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
   /** The switch as the store holds it now. */
   read(switchId: string): Promise<SavedSwitch | undefined>;
@@ -182,8 +182,8 @@ export class SwitchStarts {
     // Ready once Herdr lists it in the pane.
     if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) return;
     if (!await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
-    await this.sweep.switches.complete(saved.id);
-    this.sweep.log(`restart sweep: pane ${pane.paneId}: switched`);
+    await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
+    this.sweep.log(`switch ${saved.id}: switched`);
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
@@ -316,11 +316,14 @@ export class SwitchStarts {
   private async end(saved: SavedSwitch, state: "stopped" | "closed", reason: NonNullable<SavedSwitch["reason"]>, detail?: string): Promise<void> {
     // Start on the row begins with a fresh count.
     this.progress.delete(saved.id);
+    let closed = false;
     await this.sweep.switches.update(saved.id, (current) => {
       // Cancelled or moved on since it was judged.
       if (current.state !== saved.state) return undefined;
+      closed = state === "closed";
       return { ...without(current, "detail"), state, reason, ...(detail === undefined ? {} : { detail }) };
     });
+    if (closed) this.sweep.log(`switch ${saved.id}: closed (${reason})`);
   }
 
   private pause(progress: Progress): void {
