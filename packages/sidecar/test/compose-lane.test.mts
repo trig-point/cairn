@@ -1024,6 +1024,9 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
+  const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
+  assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
+  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true }]);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });

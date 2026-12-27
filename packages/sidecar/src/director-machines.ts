@@ -1,4 +1,5 @@
-import { machineUpdateLine, type AttributedAgentFeedStatusMessage, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateLine, type MachineUpdateRun } from "@cairn/contract";
+import type { AttributedAgentFeedStatusMessage } from "./feed/types.ts";
 
 export type DirectorMachine = Readonly<{ name: string; connected: boolean; build?: string; update?: string }>;
 

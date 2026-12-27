@@ -1,4 +1,4 @@
-import type { MachineUpdateListMessage } from "./generated/types.ts";
+import type { AgentFeedStatusMessage, MachineUpdateListMessage } from "./generated/types.ts";
 
 /** The host's answer to a close that would end a going update. The page shows it beside "Stop update". */
 export const UPDATE_RUNNING_CLOSE = "Update is running. Stop it?";
@@ -17,4 +17,77 @@ export function machineUpdateOutcome(
   if (reportedBuild === wantedBuild) return "updated";
   if (state === "exited" && exitCode !== 0) return "failed";
   return state === "exited" && reportedBuild === undefined ? "waiting" : "failed";
+}
+
+/** How a machine's update stands, in a few words. */
+export function updateLine(run: MachineUpdateRun): string {
+  switch (machineUpdateOutcome(run)) {
+    case "unfinished":
+    case "waiting": return "Updating";
+    case "updated": return "Updated";
+    case "failed":
+      if (run.state === "not-started") return "Update did not start";
+      if (run.exitCode === undefined) return run.state === "ended" || run.state === "exited" ? "Terminal closed early" : "Update failed";
+      return run.exitCode === 0 ? `Still on build ${run.reportedBuild?.slice(0, 7) ?? "unknown"}` : `Update failed (code ${String(run.exitCode)})`;
+  }
+}
+
+/** The host's reason for a run that failed. A machine with no folder for terminals can still be updated by hand. */
+export function updateReason(run: MachineUpdateRun, hasCommand: boolean): string | undefined {
+  if (run.note !== "Folder is invalid") return run.note;
+  return hasCommand ? "Copy the command and run it on that machine" : undefined;
+}
+
+export type MachineUpdateStatus = Readonly<{
+  [Key in "updateCommand" | "updateBlocked" | "unavailable" | "hostUpdate"]?: AgentFeedStatusMessage[Key] | undefined;
+}>;
+
+export type MachineUpdateStanding =
+  | Readonly<{ kind: "host"; text: string }>
+  | Readonly<{ kind: "updating" }>
+  | Readonly<{ kind: "updated" }>
+  | Readonly<{ kind: "offer"; offered: boolean; failure?: MachineUpdateRun }>;
+
+/** Whether the host offers this machine an update at all, by button or by command. */
+export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): boolean {
+  if (machine.updateCommand === undefined || machine.updateBlocked === "updating") return false;
+  // A page's own list of runs can be ahead of the machine's status.
+  return run === undefined || machineUpdateOutcome(run) !== "unfinished";
+}
+
+/** A failure goes once the host has no update for its machine, as after an update by the copied command. */
+export function isFailureOver(run: MachineUpdateRun, machine: MachineUpdateStatus | undefined): boolean {
+  return machineUpdateOutcome(run) === "failed" && machine?.updateCommand === undefined;
+}
+
+/** What a machine's update line says, from its status and its latest run. Undefined for no line. */
+export function machineUpdateStanding(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): MachineUpdateStanding | undefined {
+  if (machine.hostUpdate !== undefined) {
+    const { build, updateFirst, unchecked } = machine.hostUpdate;
+    const text = updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`;
+    return { kind: "host", text: unchecked === undefined ? text : `${text}, ${unchecked.join(", ")} not checked` };
+  }
+  const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
+  // A refused machine sends no report, so its waiting run gives way to the command.
+  if (machine.updateBlocked === "updating" || outcome === "unfinished"
+    || (outcome === "waiting" && !machine.unavailable?.includes("version-mismatch"))) return { kind: "updating" };
+  const offered = updateOffered(machine, run);
+  const failure = run !== undefined && outcome === "failed" && !isFailureOver(run, machine) ? run : undefined;
+  if (outcome === "updated" && !offered) return { kind: "updated" };
+  if (failure === undefined && !offered) return undefined;
+  return { kind: "offer", offered, ...(failure === undefined ? {} : { failure }) };
+}
+
+/** The same standing as one sentence, for a reader without the page's buttons. */
+export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): string | undefined {
+  const standing = machineUpdateStanding(machine, run);
+  if (standing === undefined) return undefined;
+  if (standing.kind === "host") return standing.text;
+  if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : "Updated";
+  const { failure } = standing;
+  const parts = [
+    ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, machine.updateCommand !== undefined)]),
+    machine.updateBlocked === "mac-password" ? "Needs the Mac password" : undefined,
+  ].filter(part => part !== undefined);
+  return parts.length === 0 ? "Update available" : parts.join(", ");
 }
