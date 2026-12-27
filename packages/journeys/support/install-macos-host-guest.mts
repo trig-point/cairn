@@ -365,8 +365,11 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
-/** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
-export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
+/** The command Claude Code's setup page recommends. It names no version, so a run meets the one a new person gets that day. */
+const CLAUDE_INSTALL = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash";
+
+/** Gives a guest its agents. Its image and configuration may hold older ones than a new person gets, or than Cairn starts agents with. */
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "agent" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
   const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
     const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
       (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
@@ -375,6 +378,10 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "cod
   await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
   // Named by program only: a configured argument may hold a secret.
   for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
+  if (config.agent !== "codex") {
+    await step("Claude Code install", "/bin/bash", ["-c", CLAUDE_INSTALL]);
+    await step("Login shell check", "/bin/zsh", ["-lc", 'printf "Claude Code in the login shell: %s, %s\\n" "$(command -v claude)" "$(claude --version)"']);
+  }
   // Loaded here because the sweep runs this file before any workspace package is built.
   const { managedCodexInstall } = await import("./managed-codex.mts");
   const install = managedCodexInstall(dirname(dirname(config.codex)));
@@ -467,7 +474,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
   await launchPhase(folder, "start");
-  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild(), checked) : undefined;
+  const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild()) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
     platform: "macos", run: id.run, attempt: id.attempt, image: config.image, instance: randomUUID(), build: publishedBuild().build,
   });
