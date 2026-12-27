@@ -194,6 +194,8 @@ export interface AgentRow {
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
   /** A permission switch saved on the agent's machine: open, or closed with its reason. */
   agentSwitch?: RowSwitch | undefined;
+  /** The agent is away for that switch: its row is kept, and nothing reaches it. */
+  away?: true;
   /** A Gemini lane on the gateway, which offers no permission switch. */
   geminiRoute?: AgentStateMessage["geminiRoute"];
   /** The name of the paid key the agent bills; absent for a subscription. */
@@ -245,6 +247,8 @@ export interface DepartedAgent {
   // The board slot the departing row vacated, so a replacement occurrence on the same
   // terminal reclaims it instead of reappearing at the bottom. Absent when no row was held.
   boardIndex?: number;
+  /** A permission switch took the row: a return keeps the session, and no other agent gets the slot. */
+  switched?: true;
 }
 
 /** An agent row the session route can address, which a starting row cannot. */
@@ -276,6 +280,10 @@ export interface MachineFeed {
   terminals?: boolean;
   /** The host's command that brings this machine to the host's build; absent when it offers none. */
   updateCommand?: string;
+  updateBuild?: string;
+  updateBlocked?: AgentFeedStatusMessage["updateBlocked"];
+  /** On the host only: a proven build it can move to. */
+  hostUpdate?: import("@cairn/contract").AgentFeedStatusMessage["hostUpdate"];
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */

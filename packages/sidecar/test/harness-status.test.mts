@@ -97,7 +97,7 @@ function fixture(hostFeed: HostFeed) {
     const status = composeHarnessStatus({ hostNodeId: HOST.nodeId, uplink: () => server, feed: () => consumerHolder.current, agentConfigHead: () => master.head });
     holder.status = status;
     const consumer = new FeedConsumer([hostSource, server.feedSourceFor(MEMBER.nodeId)], {
-      heartbeatSilenceMs: SILENCE_MS, harnessFor: status.harnessFor, onAvailabilityChange: () => status.inputsChanged(),
+      heartbeatSilenceMs: SILENCE_MS, harnessFor: status.harnessFor, harnessReadFor: status.harnessRead, onAvailabilityChange: () => status.inputsChanged(),
     });
     consumerHolder.current = consumer;
     register(() => consumer.close());
@@ -131,7 +131,7 @@ function fixture(hostFeed: HostFeed) {
       master.head = { commit, requestedAt: Date.now() + 60_000 };
       status.inputsChanged();
     };
-    return { memory, server, latest, localDaemon, assertConsistent, readMaster };
+    return { memory, server, latest, localDaemon, assertConsistent, readMaster, consumer, master, status };
   };
 }
 
@@ -172,6 +172,18 @@ void test("a new master commit reaches the browser without a connector report", 
     assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.agentConfig, { state: "behind" });
     return Promise.resolve();
   }, "agent config head");
+});
+
+void test("a reader that is not the page leaves the next change for the page to be told", async () => {
+  await withBoundedUplinkFixture(fixture("local daemon"), ({ memory, latest, consumer, master, status }) => {
+    openLeg(memory, MEMBER.secret, harness(commitA, 712));
+    master.head = { commit: commitA, requestedAt: Date.now() + 60_000 };
+    const read = consumer.readFeedStatuses().find(({ nodeId }) => nodeId === MEMBER.nodeId);
+    assert.deepEqual(read?.message.harness?.drift.agentConfig, { state: "current" });
+    status.inputsChanged();
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.agentConfig, { state: "current" });
+    return Promise.resolve();
+  }, "unnoted read");
 });
 
 void test("the Agent config row is judged while the host's own machine is disconnected", () => {

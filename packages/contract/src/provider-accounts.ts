@@ -23,7 +23,7 @@ const account = z.strictObject({
   paidKey: z.strictObject({ switchedOn: z.boolean() }).optional(),
 });
 const reason = z.enum([
-  "not-configured", "no-login", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
+  "moving", "not-configured", "no-login", "wrong-machine", "port-mismatch", "login-file-unusable", "authentication-failed",
   "read-failed", "too-large", "invalid-inventory", "unreachable", "unsupported", "not-codex-lb", "not-teamclaude",
   "name-hidden", "unknown-account", "busy", "write-refused",
   "sign-in-not-needed", "unsafe-link", "key-present", "last-account", "paste-refused", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed",
@@ -100,7 +100,7 @@ export const DEVICE_SIGN_IN_LONGEST_SECONDS = 60 * 60;
 export function providerSignInEnded(result: ProviderAccountsResult): boolean {
   if (result.status === "done" || result.status === "unconfirmed") return true;
   return result.status === "unavailable"
-    && ["sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed"].includes(result.reason);
+    && ["moving", "sign-in-expired", "sign-in-denied", "wrong-account", "duplicate-account", "sign-in-failed"].includes(result.reason);
 }
 
 export type ProviderAccountsWrite = Extract<ProviderAccountsRequest, { op: "rename" | "remove" }>;

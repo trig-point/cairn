@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { decodeTrackedWorkSummary, type BoardList, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
@@ -513,6 +514,102 @@ void test("CAI-7088: an address without a project marks the rail's first row whi
     await page.getByRole("group", { name: "Remove Sample tracker" }).getByRole("button", { name: "Remove" }).click();
     await page.waitForFunction(() => window.heldReads!.length > 0);
     assert.deepEqual(await shown(), ["review-service", "Loading tracked work"]);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7359: removing an initiative from its summary leaves no selection in the address and keeps the project that stays", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work" });
+    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+    await page.getByRole("button", { name: "Track", exact: true }).click();
+    await page.locator("[data-initiative-head=launch]").click();
+    await page.getByRole("button", { name: "Remove Launch 1.0" }).click();
+    await page.getByRole("group", { name: "Remove Launch 1.0" }).getByRole("button", { name: "Remove" }).click();
+    await page.locator("[data-project=launch-core]").waitFor({ state: "detached" });
+    await page.locator(".tracked-work-initiative__name").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(page))], []);
+    assert.equal(await page.locator("[data-project=launch-web]").count(), 1);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7358: removing an initiative keeps a selected project that stays on the board in the address", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work" });
+    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+    await page.getByRole("button", { name: "Track", exact: true }).click();
+    await page.locator("[data-initiative-head=launch]").click();
+    await page.getByRole("button", { name: "Remove Launch 1.0" }).click();
+    await page.evaluate(() => { window.holdReply = true; });
+    await page.getByRole("group", { name: "Remove Launch 1.0" }).getByRole("button", { name: "Remove" }).click();
+    await page.waitForFunction(() => window.releaseReply !== undefined);
+    // A project is chosen while the removal runs.
+    await page.locator("[data-project=launch-web]").click();
+    await page.locator(".tracked-work-initiative").waitFor({ state: "detached" });
+    await page.evaluate(async () => { await window.releaseReply!(); });
+    await page.locator("[data-project=launch-core]").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(page))], [["project", "launch-web"]]);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7359: a folded initiative stays folded after a reload, and its head opens the summary and then a project", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const track = async (context?: { storageState: Awaited<ReturnType<BrowserContext["storageState"]>> }) => {
+      const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work", trackedWorkDetail: { ...selected(trackedWorkSamplePage("antigravity")), itemId: "launch-web" }, ...(context === undefined ? {} : { context }) });
+      await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+      await page.getByRole("button", { name: "Track", exact: true }).click();
+      await page.locator("[data-initiative-head=launch]").waitFor();
+      return page;
+    };
+    const first = await track();
+    await first.getByRole("button", { name: "collapse Launch 1.0" }).click();
+    await first.locator("[data-project=launch-core]").waitFor({ state: "detached" });
+    const stored = await first.evaluate(() => localStorage.getItem("tracked-work.initiative-folded.launch"));
+    assert.equal(stored, "1");
+    const storageState = await first.context().storageState();
+    await closeDashboardPage(first);
+
+    // A new page with the first one's storage, as after a reload.
+    const again = await track({ storageState });
+    assert.equal(await again.getByRole("button", { name: "expand Launch 1.0" }).count(), 1);
+    assert.equal(await again.locator("[data-project=launch-core]").count(), 0);
+    await again.locator("[data-initiative-head=launch]").click();
+    await again.locator(".tracked-work-initiative").waitFor();
+    assert.equal(new URLSearchParams(await urlSearch(again)).get("initiative"), "launch");
+    await again.getByRole("button", { name: "expand Launch 1.0" }).click();
+    await again.locator("[data-project=launch-core]").click();
+    await again.locator(".tracked-work-initiative").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(again))], [["project", "launch-core"]]);
+    await again.locator("[data-initiative-head=launch]").click();
+    await again.locator(".tracked-work-initiative").waitFor();
+    await again.evaluate(() => { window.dashboardHistory!.back(); });
+    await again.locator(".tracked-work-initiative").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(again))], [["project", "launch-core"]]);
+    // Folded over the project the address names, the head carries the selection's mark.
+    await again.getByRole("button", { name: "collapse Launch 1.0" }).click();
+    assert.equal(await again.locator("[data-initiative-head=launch]").getAttribute("aria-current"), null);
+    await again.evaluate(() => { window.dashboardHistory!.push("/tracked-work?project=launch-web"); });
+    await again.getByRole("tab").first().waitFor();
+    assert.equal(await again.locator("[data-initiative-head=launch]").getAttribute("aria-current"), "true");
+    await closeDashboardPage(again);
+  });
+});
+
+void test("CAI-7359: a selected initiative says once that a read is running, and then that it failed", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=tracker" });
+    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+    await page.getByRole("button", { name: "Track", exact: true }).click();
+    await page.locator("[data-initiative-head=launch]").waitFor();
+    const said = () => page.evaluate(() => [...document.querySelectorAll("p.tracked-work__empty[role=status]")].map((line) => line.textContent));
+    await page.evaluate(() => { window.heldReads = []; });
+    await page.locator("[data-initiative-head=launch]").click();
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    assert.deepEqual(await said(), ["Loading tracked work"]);
+    await settle(page, null, "fail");
+    assert.deepEqual(await said(), ["Could not read tracked work"]);
     await closeDashboardPage(page);
   });
 });

@@ -27,6 +27,8 @@ import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-stor
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openWebSocket, VALID_TOKEN } from "./helpers.mts";
 import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
+import { roleFaultSender } from "@cairn/connector";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
@@ -42,7 +44,7 @@ import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { dialOutcome,upgradeRefusal } from "./connector-uplink-harness.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { TEST_HANG_CEILING_MILLISECONDS,waitForTestCondition } from "./helpers.mts";
-import { privateTempDirectory } from "./private-file-fixtures.mts";
+import { assertHostStateListed, privateTempDirectory } from "./private-file-fixtures.mts";
 
 const ALLOWED_ORIGIN = "https://127.0.0.1";
 const A_SECRET = "machine-a-secret-value-here";
@@ -292,6 +294,7 @@ async function withFleetWorld(
   const world = await fleetWorld((release) => releases.push(release), withUnrelatedListener);
   try {
     await body(world);
+    assertHostStateListed(world.statePath);
   } finally {
     for (const release of releases.reverse()) {
       await release();
@@ -594,6 +597,31 @@ void test("a start that fails after the fleet-state lock opens reports its own e
   });
 });
 
+void test("a stopped host's report becomes an ask that an unreadable fleet keeps and a removal ends", async () => {
+  await withFleetWorld(async (world) => {
+    const both = world.configWith([world.rowA, world.rowB]);
+    const options = { hostNumber: 4, hostSince: "2026-01-15T18:30:00.000Z", onDiagnostic: (message: unknown) => { world.diagnostics.push(message); } };
+    async function askedAfter(use: (sidecar: ComposedSidecar) => Promise<unknown>): Promise<string[]> {
+      const composed = await composeSidecar(world, both, options);
+      try { await use(composed); } finally { await composed.close(); }
+      const asks = operatorAskDisposition(`${world.statePath}.operator-asks`, undefined, true);
+      try { return asks.openRoleFaultAsks().map(({ machine }) => machine); } finally { asks.close(); }
+    }
+    const send = () => roleFaultSender(`ws://127.0.0.1:${String(world.lastUplinkPort)}`, { nodeId: world.rowB.nodeId, secret: B_SECRET })(
+      { role: "host", machine: "earlier-host", number: 3, at: "2026-02-01T09:00:00.000Z" }, new AbortController().signal);
+    assert.deepEqual(await askedAfter(async () => { assert.deepEqual(await send(), { takenBy: both.daemon.nodeId }); }), [world.rowB.nodeId]);
+
+    const fleet = await readFile(world.statePath);
+    await writeFile(world.statePath, "{ truncated");
+    assert.deepEqual(await askedAfter(() => Promise.resolve()), [world.rowB.nodeId]);
+    await writeFile(world.statePath, fleet);
+
+    assert.deepEqual(await askedAfter(async (sidecar) => {
+      assert.equal((await sidecar.reloadFleet(world.configWith([world.rowA]))).kind, "applied");
+    }), []);
+  });
+});
+
 void test("the move route reads the state folder the sidecar was given", async () => {
   await withFleetWorld(async (world) => {
     const pair = await generateKeyPair("RS256", { extractable: true });
@@ -602,7 +630,7 @@ void test("the move route reads the state folder the sidecar was given", async (
     const assertion = await new SignJWT({ type: "app", email: operatorEmail }).setProtectedHeader({ alg: "RS256", kid: "move-key" })
       .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(pair.privateKey);
     const base = world.configWith([world.rowA]);
-    const stateHome = join(world.statePath, "..", "move-state");
+    const stateHome = join(world.statePath, "..", "..", "move-state");
     await mkdir(join(stateHome, "cairn"), { recursive: true, mode: 0o700 });
     // Damaged on purpose: 503 means that this file was read, "none" that another folder was.
     await writeFile(join(stateHome, "cairn", HOST_MOVE_FILE_NAME), "damaged", { mode: 0o600 });

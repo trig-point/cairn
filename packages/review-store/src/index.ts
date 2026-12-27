@@ -1,5 +1,6 @@
 export { ReviewHistoryError, resolveReviewStorePath } from "./history-path.ts";
 export type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
+export { REVIEW_HISTORY_CHANGED_FROM } from "./schema.ts";
 export { openReviewHistory, readJudgePreflight, readScorecardSnapshot } from "./history.ts";
 export type { HistoryKey, HistoryKeyPrefix, HistoryRead, HistoryRound, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 export { openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "./writer.ts";

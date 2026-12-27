@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -21,6 +21,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
@@ -33,6 +34,7 @@ import { ManualSourceTimer } from "./support/manual-source-timer.mts";
 import { ACCEPTED_GAP_NOTICE } from "../src/agent-profile.ts";
 
 const LANE_NODE_ID = "lane-member";
+const LANE_BUILD = "c".repeat(40);
 const LANE_SECRET = "lane-member-secret-value";
 const OTHER_NODE_ID = "other-member";
 const OTHER_SECRET = "other-member-secret-value";
@@ -293,7 +295,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     });
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
-      daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+      build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
@@ -1024,6 +1026,9 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
+  const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
+  assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
+  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
@@ -1606,15 +1611,16 @@ void test("a renamed one-shot lane still closes", async (context) => {
 });
 
 /** The auto-close alone, so that what it tells the parent is known the moment a report is handed to it. */
-function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number) {
+function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: number, away?: ReadonlySet<string>) {
   const diagnostics: string[] = [];
   const notices: unknown[] = [];
   let queued: ((report: unknown) => void) | undefined;
+  let listed: ((list: unknown) => void) | undefined;
   const lane = { nodeId: LANE_NODE_ID, occurrenceId: "lane", agentId: "lane", sessionId: "lane", name: "worker", role: "lane",
     parentRef: { kind: "name", node: LANE_NODE_ID, value: "boss" } };
   const parent = { nodeId: LANE_NODE_ID, occurrenceId: "boss", agentId: "boss", sessionId: "boss", name: "boss", role: "orchestrator" };
   const autoClose = new LaneAutoClose({
-    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: () => () => undefined,
+    feed: { getRoster: () => [lane, parent].map(message => ({ nodeId: LANE_NODE_ID, message })), onAuthoritativeList: (listener: (list: unknown) => void) => { listed = listener; return () => undefined; },
       subscribe: () => () => undefined },
     reports: { onReportAttempts: (listeners: { queued: (report: unknown) => void }) => { queued = listeners.queued; return () => undefined; },
       submitNotice: (_target: unknown, text: string) => { notices.push(text); } },
@@ -1622,6 +1628,7 @@ function reportedToAutoClose(saved: "no-store" | "not-reopenable", reports: numb
     diagnostics: (line: string) => { diagnostics.push(line); },
   } as unknown as ConstructorParameters<typeof LaneAutoClose>[0]);
   for (let report = 0; report < reports; report += 1) {
+    if (report > 0 && away !== undefined) listed!({ nodeId: LANE_NODE_ID, turns: [], complete: true, away });
     queued!({ attemptId: `attempt-${report}`, sendId: "00000001", completionHeadline: "done", sender: lane,
       target: { nodeId: LANE_NODE_ID, sessionId: "boss", occurrenceId: "boss" } });
   }
@@ -1639,6 +1646,10 @@ void test("a second report of a lane that stays open tells the parent nothing mo
   const { diagnostics, notices } = reportedToAutoClose("not-reopenable", 2);
   assert.equal(diagnostics.filter(line => line.includes('"reason":"not-reopenable"')).length, 2);
   assert.deepEqual(notices, ["Automated notice: one-shot lane worker stays open: it could not be reopened."]);
+});
+
+void test("the automatic close keeps a lane whose agent is away for its switch", () => {
+  assert.equal(reportedToAutoClose("not-reopenable", 2, new Set(["lane"])).notices.length, 1);
 });
 
 void test("a report lost while the lane works is told once the turn has ended", async (context) => {
@@ -2397,7 +2408,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
   let exitCode: number | undefined;
-  const dial = async (release: string, generation: number) => {
+  const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
@@ -2417,7 +2428,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
       member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
     });
     member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
-      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true }));
+      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true, ...reports }));
     member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     return member;
   };
@@ -2429,13 +2440,17 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   const click = async (runId: string, endedRunId?: string) => {
-    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId }));
+    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId, build }));
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
   };
   const heartbeat = (release: string, generation: number) =>
     old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
   const failedRun = randomUUID();
   await click(failedRun);
+  await waitFor(() => status()?.updateBlocked === "updating", "the machine reads as updating");
+  operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "early-close", id: run()!.terminalId }));
+  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early-close" && message.message === UPDATE_RUNNING_CLOSE),
+    "a close refused while the update goes");
   const typed = sent.filter((request) => request.action === "terminal.run").map(({ payload }) => payload);
   assert.deepEqual(typed.map(({ folder, command }) => ({ folder, command })), [{ folder: "/machine-root", command: updateCommand }]);
   // The installer put the new release in place and then failed: the old connector still runs.
@@ -2452,7 +2467,41 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   assert.equal(machineUpdateOutcome(run()!), "waiting");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
   old.terminate();
-  await dial(build, 9);
+  const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+  // The composed host has to pass the word to stop an update on to the run.
+  updated.terminate();
+  const behind = await dial(oldBuild, 8);
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.updateBlocked === undefined, "the machine behind once more");
+  exitCode = undefined;
+  await click(randomUUID(), run()!.id);
+  operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "stop", id: run()!.terminalId, stopUpdate: true }));
+  await waitFor(() => run()?.state === "ended", "the stopped update");
+  // What the hello says about the password has to reach the page's status.
+  behind.terminate();
+  await dial(oldBuild, 8, { os: "darwin", updateNeedsPassword: true });
+  await waitFor(() => status()?.updateBlocked === "mac-password", "a Mac that needs its password reads as such");
+});
+
+void test("a composed host reads the move from its state folder: the lane's question, the director's list and Settings writes all say so", async (context) => {
+  const world = await startWorld(context, {});
+  const lane = await openLane(world);
+  const ask = async (requestId: string) => await exchange(lane, { type: "gateway.pause.request", requestId });
+  assert.partialDeepStrictEqual(await ask("before"), { type: "gateway.pause.result", state: "none" });
+  const environment = { XDG_STATE_HOME: world.stateHome };
+  await mkdir(dirname(resolveFleetStatePath(undefined, environment)), { recursive: true, mode: 0o700 });
+  await recordOpenMove({ role: "gateways", machine: OTHER_NODE_ID, previousMachine: LANE_NODE_ID, by: "test", how: "terminal" }, environment);
+  assert.partialDeepStrictEqual(await ask("open"), { state: "waiting", waitingOn: ["restart"] });
+  const listed = await exchange(lane, { type: "director.gateway.request", requestId: "list", operation: { op: "list" } });
+  assert.ok(listed?.type === "director.gateway.result" && listed.result.kind === "answered");
+  assert.deepEqual(JSON.parse(listed.result.reply), { status: "unavailable", reason: "moving" });
+  const assertion = await world.assertion(OPERATOR_EMAIL);
+  for (const [path, body] of [["/settings/provider-accounts", { balancer: "codex", op: "add" }],
+    ["/settings/provider-keys", { balancer: "codex", op: "remove", name: "work" }],
+    ["/settings/provider-endpoints", { balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }]] as const) {
+    const reply = await fetch(`http://127.0.0.1:${world.sidecar.address.port}${path}`, { method: "POST",
+      headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", "cf-access-jwt-assertion": assertion }, body: JSON.stringify(body) });
+    assert.deepEqual(await reply.json(), { status: "unavailable", reason: "moving" }, path);
+  }
 });

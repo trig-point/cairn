@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath } from "../src/setup-selection.ts";
+import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways } from "../src/setup-selection.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
@@ -95,7 +95,7 @@ void test("selection asks fleet gateway choices and the machine once when needed
 });
 
 void test("CAI-6888 one question offers the saved gateways, and Enter keeps them", async () => {
-  for (const gatewayKinds of [["claude", "codex", "gemini"], ["gemini"]] as const) {
+  for (const gatewayKinds of [["claude", "codex", "gemini"], ["claude", "codex"], ["gemini"]] as const) {
     const previous = { role: "host" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
     const offered: string[] = [];
     const selection = await askSetupSelection((question, fallback) => { if (question.includes("gateways")) offered.push(`${question} ${fallback}`); return Promise.resolve(""); }, "default", new AbortController().signal, undefined, previous);
@@ -115,8 +115,8 @@ void test("CAI-6888 the gateway question takes names in any case and order, and 
     }, "host", new AbortController().signal, undefined, undefined, undefined, undefined, undefined, installed);
     return { kinds: selection.gatewayKinds, machine: selection.modelGatewayMachine, asked };
   };
-  const first = "Which model gateways (claude, codex, gemini or none)? claude, codex";
-  assert.deepEqual(await ask([""]), { kinds: ["claude", "codex"], machine: "host", asked: [first] });
+  const first = "Which model gateways (claude, codex, gemini or none)? claude, codex, gemini";
+  assert.deepEqual(await ask([""]), { kinds: ["claude", "codex", "gemini"], machine: "host", asked: [first] });
   assert.deepEqual(await ask(["Gemini  claude,CODEX"]), { kinds: ["claude", "codex", "gemini"], machine: "host", asked: [first] });
   assert.deepEqual(await ask(["muse", "claude none", "None"]), { kinds: [], machine: null, asked: [first, first, first] });
   const installed = { kinds: ["claude", "gemini"] as ("claude" | "gemini")[], machine: "gateway", relayHostname: undefined };
@@ -139,6 +139,8 @@ void test("old saved selections and complete answers map gateway defaults withou
       "default", new AbortController().signal, undefined, saved, undefined, () => {}), saved);
   }
   await removeSavedSetupSelection(environment);
+  await writeFile(join(dirname(setupSelectionPath(environment)), "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway" } }));
+  assert.deepEqual((await readInstalledGateways(environment))?.kinds, ["claude", "codex"]);
   await writeFile(join(dirname(setupSelectionPath(environment)), "setup-answers.json"), JSON.stringify({ ...old, gatewayKinds: ["codex"], destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
   assert.deepEqual((await readSavedSetupSelection(environment, assert.fail))?.gatewayKinds, ["codex"]);
 });

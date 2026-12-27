@@ -109,7 +109,7 @@ export {
 } from "./config-values.ts";
 export { describeHerdrSession, HERDR_DEFAULT_SESSION_LABEL, HERDR_SESSION_NAME_PATTERN } from "./herdr-session.ts";
 export { BUILD_CAPABILITIES_FILE } from "./config-values.ts";
-export { readBootstrapUrl, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
+export { commitCountOf, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
 export { isReleaseBuild } from "./fleet/uplink-wire.ts";
 export type { CairnConfig, CairnConfigInput, ModelBalancerId, NotificationConfig, NotificationConfigResult, NotificationSettings } from "./config-schema.ts";
 export type { LocalProviderUsage } from "./config-schema.ts";
@@ -353,6 +353,11 @@ export function resolveMachineReportsPath(statePath: string): string {
   return `${statePath}.machine-reports.json`;
 }
 
+/** The host's last answer about newer builds, beside the state document. */
+export function resolveProvenBuildsPath(statePath: string): string {
+  return `${statePath}.proven-builds.json`;
+}
+
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("Agent config requires an absolute account home");
   return join(accountHome, "Developer", "agent-config", "codex", "cairn-tooling");
@@ -583,12 +588,15 @@ function deliverWarning(message: string, onWarning: (message: string) => void): 
 
 // Windows does not set HOME, and a child process with a filtered environment (an MCP server under
 // codex) may not inherit one, so the config home falls back to the OS home directory.
-function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
+export function withSystemHome(environment: ConfigEnvironment): ConfigEnvironment {
   const configuredHome = environment.HOME;
-  const homeDirectory = configuredHome === undefined || configuredHome.length === 0 ? homedir() : configuredHome;
+  return configuredHome === undefined || configuredHome.length === 0 ? { ...environment, HOME: homedir() } : environment;
+}
+
+function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
   return join(
     resolveHomeDirectory(
-      { HOME: homeDirectory },
+      withSystemHome(environment),
       "Cannot resolve the Cairn config file. Set XDG_CONFIG_HOME or HOME first.",
     ),
     ".config",

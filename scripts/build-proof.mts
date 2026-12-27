@@ -182,8 +182,8 @@ export const privateRuns = (token: string, execute = gh): Command => async args 
 
 async function main(): Promise<void> {
   const { values: { commit } } = parseArgs({ options: { commit: { type: "string" } } });
-  const { GITHUB_REPOSITORY: repository, GH_TOKEN: token, GITHUB_API_URL: api, CAIRN_INSTALL_RUNS_TOKEN: privateToken } = process.env;
-  if (!repository || !token || !privateToken) throw new Error("GITHUB_REPOSITORY, GH_TOKEN and CAIRN_INSTALL_RUNS_TOKEN must be set");
+  const { GITHUB_REPOSITORY: repository, GH_TOKEN: token, GITHUB_API_URL: api, TIDEWAITER_INSTALL_RUNS_TOKEN: privateToken } = process.env;
+  if (!repository || !token || !privateToken) throw new Error("GITHUB_REPOSITORY, GH_TOKEN and TIDEWAITER_INSTALL_RUNS_TOKEN must be set");
   await proveBuild({ github: { repository, token, api }, command: privateRuns(privateToken), readFacts: readArchiveFacts, now: Date.now, report: console.log }, commit || undefined);
 }
 

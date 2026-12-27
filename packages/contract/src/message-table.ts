@@ -1182,6 +1182,8 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "terminal.close" },
       requestId: requestIdField,
       id: terminalIdField,
+      // The operator's answer to the refusal of a close that would end a going update.
+      stopUpdate: { kind: "literal", value: true, optional: true },
     },
   },
   "terminal.list.subscribe": {
@@ -1297,6 +1299,34 @@ export const wireMessageTable = {
     unknownKeys: "strict",
     fields: {
       type: { kind: "literal", value: "director.role.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.crew.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // By name: a crew that closed can still be taken off.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          add: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          remove: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+        },
+      },
+    },
+  },
+  "director.crew.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
       reason: { ...nonEmptyStringField, optional: true },
@@ -1424,6 +1454,7 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
+        "set-crew-repositories": { repositories: { kind: "array", items: nonEmptyStringField } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1452,6 +1483,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "machine.update.run" },
       requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // The build the page showed at the click; another one by now starts nothing.
+      build: nonEmptyStringField,
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
@@ -1528,6 +1561,12 @@ export const wireMessageTable = {
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
+          crewAdds: { kind: "array", optional: true, items: { kind: "object", fields: {
+            crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, by: { ...nonEmptyStringField, nullable: true }, at: nonEmptyStringField,
+          } } },
+          crewRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
+          // Sent only to a page that may change the list.
+          knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
@@ -1684,6 +1723,8 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** False when the item was already gone. */
       removed: { kind: "boolean" },
+      /** The items deleted; an initiative's projects that stay on the board are not among them. */
+      itemIds: { kind: "array", items: nonEmptyStringField },
     },
   },
   "tracked-work.orchestrator.set": {
@@ -1773,6 +1814,25 @@ export const wireMessageTable = {
       },
     },
   },
+  "gateway.pause.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.request" },
+      requestId: usageRequestIdField,
+    },
+  },
+  "gateway.pause.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.result" },
+      requestId: usageRequestIdField,
+      // "none": no move is open. waitingOn names what has begun and not ended, and is empty when reached.
+      state: { kind: "enum", values: ["none", "waiting", "reached"] },
+      waitingOn: { kind: "array", items: { kind: "string" } },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1789,6 +1849,7 @@ export const wireMessageTable = {
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
           "paid-agents": {},
+          machines: {},
           "board-setting": {},
           "set-board-setting": boardSettingChangeFields,
         },
@@ -1807,6 +1868,8 @@ export const wireMessageTable = {
         variants: {
           added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
           "already-tracked": { itemId: nonEmptyStringField },
+          "initiative-added": { initiativeId: nonEmptyStringField },
+          "initiative-already-tracked": { initiativeId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
@@ -1815,6 +1878,10 @@ export const wireMessageTable = {
             paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
+          machines: { machines: { kind: "array", items: { kind: "object", fields: {
+            name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
+            update: { ...nonEmptyStringField, optional: true },
+          } } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -2848,6 +2915,20 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // The build that command installs.
+      updateBuild: { ...nonEmptyStringField, optional: true },
+      // Why the page has no Update for it now. Sent only beside updateCommand.
+      updateBlocked: { kind: "enum", values: ["mac-password", "no-terminal", "updating"], optional: true },
+      // On the host's own status: the newest proven build newer than the one it runs.
+      hostUpdate: {
+        kind: "object", optional: true,
+        fields: {
+          build: nonEmptyStringField,
+          // Machines to update before the host, and machines that never said which protocol they speak.
+          updateFirst: { kind: "array", items: nonEmptyStringField, optional: true },
+          unchecked: { kind: "array", items: nonEmptyStringField, optional: true },
+        },
+      },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {
@@ -2896,6 +2977,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "agent.state" },
       agentSwitch: agentSwitchField,
+      // The agent is away for its open switch: nothing reaches it until it is back.
+      away: { kind: "boolean", optional: true },
       slashCommands: { ...slashCommandListField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       agentId: requiredIdentifier,
@@ -3082,6 +3165,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       reason: { kind: "enum", values: ["pane-closed", "snapshot-absent"] },
       replacedBy: replacedByField,
+      // A permission switch took this launch's row: a return may carry the same session, and no other agent gets its place.
+      switched: { kind: "boolean", optional: true },
     },
     refinements: [
       // A closed pane has no successor in it, and a launch that never reached a session has no

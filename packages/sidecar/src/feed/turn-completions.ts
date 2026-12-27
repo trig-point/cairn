@@ -22,7 +22,7 @@ export type ListedTurn = Readonly<{
  * `listed` holds every raw row's agent key. `complete` is the feed's `absenceProvenFor` answer for this list: false for a
  * control-leg replacement's partial successor list. It only gates forgetting rows the list omits.
  */
-export type AuthoritativeList = Readonly<{ nodeId: string; receivedAt: string; turns: readonly ListedTurn[]; listed: ReadonlySet<string>; complete: boolean }>;
+export type AuthoritativeList = Readonly<{ nodeId: string; receivedAt: string; turns: readonly ListedTurn[]; listed: ReadonlySet<string>; complete: boolean; openSwitches?: ReadonlySet<string>; away?: ReadonlySet<string> }>;
 export type AuthoritativeListListener = (list: AuthoritativeList) => void;
 
 /** A launch is followed across a feed reconnect by its session; only a sessionless one falls back to its occurrence. */

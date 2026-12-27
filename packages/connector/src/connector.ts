@@ -167,6 +167,7 @@ import {
   type ConnectorFenceAckFrame,
   type ConnectorFenceFrame,
   type ConnectorHelloAckFrame,
+  type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
   type MachineCredential,
@@ -272,6 +273,8 @@ type CorpusPublicationRunner = Readonly<{
 export type FleetConnectorOptions = Readonly<{
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
+  readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
+  githubCommandMissing?: ActionExecutorOptions["githubCommandMissing"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
   shutdown?: ShutdownBudget;
   uplinkUrl: string;
@@ -288,6 +291,8 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveTimeoutMs?: number;
   keepaliveTimer?: UplinkTimer;
   readPushChecks?: ReadPushChecks;
+  /** Read once at start: the update that changes the answer also restarts the connector. */
+  updateNeedsPassword?: boolean;
   /**
    * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
    * heartbeat carries its latest sample.
@@ -426,6 +431,7 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
+  gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -436,6 +442,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
+  roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** Windows only: the access list reads a Gemini launch is proven with, and where agy is. */
   windowsPrivacy?: StarterRecordPrivacy;
@@ -542,9 +550,10 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
+    ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.
@@ -809,6 +818,8 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          readGithubWithoutRepository: options.readGithubWithoutRepository,
+          githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
@@ -1658,6 +1669,7 @@ export class FleetConnector {
           ...(token !== undefined && token === this.activeControlToken && this.options.corpusReader !== undefined
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
+          ...this.rolesField(true),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -2151,6 +2163,10 @@ export class FleetConnector {
       ? { googleSignIn: true } : {};
   }
 
+  private updateNeedsPasswordHello(): Readonly<{ updateNeedsPassword?: true }> {
+    return this.options.updateNeedsPassword === true ? { updateNeedsPassword: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
@@ -2163,6 +2179,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
+      ...this.updateNeedsPasswordHello(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
@@ -2207,7 +2224,7 @@ export class FleetConnector {
     if (capabilities.length === 0) {
       return {
         ...frame, ...sourceHold, ...grouping, ...managedStartAttempts, ...corpusPublishApproval, ...agentRename, ...terminals, ...agentParentSet, ...this.ticketHello(), ...this.restartsHello(), ...this.sessionTokensHello(), ...this.commandProofHello(), ...bypass, ...resume, ...launchModels, ...launchStatus,
-        ...attachments, ...gatewayKey, ...gatewayCa, ...sessionStatus, ...harness,
+        ...attachments, ...gatewayKey, ...gatewayCa, ...this.rolesField(false), ...sessionStatus, ...harness,
       };
     }
     return {
@@ -2233,10 +2250,16 @@ export class FleetConnector {
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
+      ...this.rolesField(false),
       ...sessionStatus,
       ...this.closeCaptureFields(capabilities),
       ...harness,
     };
+  }
+
+  private rolesField(answer: boolean): { roles?: readonly RoleReport[] } {
+    const roles = this.options.roles?.(answer);
+    return roles === undefined ? {} : { roles };
   }
 
   private noteVersionMismatch(closeReason: string): void {

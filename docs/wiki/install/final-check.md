@@ -12,7 +12,11 @@ It needs setup's install, connect and agents parts finished on the host, and tel
 
 ## The machines
 
-First it checks every machine in the fleet. On each one it starts a throwaway agent of each kind installed there, sends it a prompt, reads the reply and stops it. If anything fails, it names the machine, the agent kind and the stage it got to, prints where it saved the output, and stops.
+First it checks every machine in the fleet. On each one it starts a throwaway agent of each kind installed there (Claude, Codex, and Gemini when the fleet's gateway serves Gemini), sends it a prompt, reads the reply and stops it. If a machine reports Gemini and another agent and the fleet's gateway does not serve Gemini, it prints one line saying Gemini is not set up on the gateway and checks the other agents. If Gemini is the only agent installed there, it fails at start.
+
+A Gemini gateway with no account or key yet can't answer an agent. The check then skips Gemini on every machine, says so, and checks the other agents. On the gateway machine, run `cairn model-gateway login gemini`, then run the check again. If the check can't tell whether the gateway has an account, it says that and checks Gemini as usual.
+
+If anything fails, the check names the machine, the agent kind and the stage it got to, prints where it saved the output, and stops.
 
 An agent doing the install for you can run this half on its own, with no browser and no question:
 

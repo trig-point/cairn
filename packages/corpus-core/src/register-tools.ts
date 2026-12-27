@@ -285,6 +285,13 @@ function forwardedDocumentResult(
 	return outcome.outcome === "written" ? withWrittenDocumentUrl(result, outcome.written) : result;
 }
 
+function documentWriteError(error: unknown, written = "document") {
+	if (error instanceof WriteError && error.code === "LIVE_DURABILITY_UNCONFIRMED") {
+		return {isError: true as const, content: [{type: "text" as const, text: `[delivery-unconfirmed] The ${written} may have been written. Check it before retrying.`}]};
+	}
+	return writeError(error);
+}
+
 function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	name: string,
 	config: {title: string; description: string; inputSchema: InputArgs},
@@ -341,7 +348,7 @@ registerTool(
 			"its required fields. Direct publication always scans for secrets. " +
 			"Pass `topics` to request topic memberships (call aidb_topics for valid slugs). " +
 				"If no existing topic fits, set `create:true` to MINT an unknown slug as a new proposed " +
-				"topic (staged for review, seeded with this doc); for a titled/described new topic use aidb_propose_topic.",
+				"topic seeded with this doc (live when the document is published directly, else staged for review); for a titled/described new topic use aidb_propose_topic.",
 		inputSchema: {
 			operation_id: z.string().optional().describe("Optional; a routed write without one gets a fresh ID. Reuse this caller-chosen ID with identical arguments after a lost reply; the connector replays retained results, including after restart."),
 			relative_path: z
@@ -364,7 +371,7 @@ registerTool(
 				.optional(),
 			create: z
 				.boolean()
-				.describe("Mint an unknown proposed topic slug as a new (review-gated) topic seeded with this doc, instead of rejecting it.")
+				.describe("Mint an unknown proposed topic slug as a new topic seeded with this doc (reviewed where the document is), instead of rejecting it.")
 				.optional(),
 			status: z
 				.string()
@@ -379,6 +386,7 @@ registerTool(
 			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbWrite({
 				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
 				relativePath: relative_path,
 				content,
 				source,
@@ -389,10 +397,7 @@ registerTool(
 			});
 			return withWrittenDocumentUrl({content: [{type: "text", text: writeSuccessText(result)}]}, result);
 		} catch (error) {
-			if (error instanceof WriteError && error.code === "LIVE_DURABILITY_UNCONFIRMED") {
-				return {isError: true, content: [{type: "text", text: "[delivery-unconfirmed] The document may have been written. Check it before retrying."}]};
-			}
-			return writeError(error);
+			return documentWriteError(error);
 		}
 	},
 );
@@ -400,12 +405,15 @@ registerTool(
 registerTool(
 	"aidb_update",
 	{
-		title: "Update an existing AIDB document (staged for review)",
+		title: "Update an existing AIDB document",
 		description:
 			"Revise an EXISTING AIDB document without creating a duplicate. The doc to " +
-			"edit must already exist (use aidb_write for a brand-new doc). Two targets. A " +
-				"LIVE-tree path (no prefix) is REVIEW-GATED: this " +
-			"does NOT change the live file: it stages the complete proposed revision into " +
+			"edit must already exist (use aidb_write for a brand-new doc). The corpus policy determines whether " +
+				"a LIVE-tree path (no prefix) is published directly or reviewed first; the reply reports which happened. " +
+				"Published directly: the live file changes at once, replace and replace_section need expected_sha256 " +
+				"(the sha256 aidb_get gives), an update that removes more than half of a longer document needs allow_wipe, " +
+				"a document that contains secret-like text can't be updated directly, and a topic the write mints goes live with it. " +
+				"Reviewed: this does NOT change the live file: it stages the complete proposed revision into " +
 			"_inbox/, where the user reviews a diff vs the live doc and promotes it (which " +
 			"overwrites the live file) or discards it. A live handoff (a *-handoff.md under handoffs/) is the " +
 			"exception: it is rewritten in place, as create_handoff publishes one, and takes no topics or status. " +
@@ -448,7 +456,7 @@ registerTool(
 				.optional(),
 			create: z
 				.boolean()
-				.describe("Mint an unknown proposed topic slug as a new (review-gated) topic seeded with this doc, instead of rejecting it.")
+				.describe("Mint an unknown proposed topic slug as a new topic seeded with this doc (reviewed where the document is), instead of rejecting it.")
 				.optional(),
 			status: z
 				.string()
@@ -458,11 +466,19 @@ registerTool(
 				.boolean()
 				.describe("Propose clearing the doc's status on promote. Mutually exclusive with status.")
 				.optional(),
+			expected_sha256: z
+				.string()
+				.describe("The sha256 aidb_get gave for the text this edit is based on. Needed by replace and replace_section when the update publishes directly.")
+				.optional(),
+			allow_wipe: z
+				.boolean()
+				.describe("A direct update may remove more than half of a longer document.")
+				.optional(),
 		},
 	},
-	async ({relative_path, mode, content, section, source, allow_secrets, topics, create, status, clear_status, operation_id}) => {
+	async ({relative_path, mode, content, section, source, allow_secrets, topics, create, status, clear_status, expected_sha256, allow_wipe, operation_id}) => {
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_update", {
-			relative_path, mode, content, section, source, allow_secrets, topics, create, status, clear_status, operation_id,
+			relative_path, mode, content, section, source, allow_secrets, topics, create, status, clear_status, expected_sha256, allow_wipe, operation_id,
 		});
 		if (forwarded !== undefined && forwarded.outcome !== "local") {
 			return forwardedDocumentResult(forwarded, (written) =>
@@ -470,7 +486,12 @@ registerTool(
 			);
 		}
 		try {
+			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbUpdate({
+				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
+				...(expected_sha256 === undefined ? {} : {expectedSha256: expected_sha256}),
+				...(allow_wipe === undefined ? {} : {allowWipe: allow_wipe}),
 				relativePath: relative_path,
 				mode,
 				content,
@@ -484,7 +505,7 @@ registerTool(
 			});
 			return withWrittenDocumentUrl({content: [{type: "text", text: updateSuccessText(result)}]}, result);
 		} catch (error) {
-			return writeError(error);
+			return documentWriteError(error);
 		}
 	},
 );
@@ -492,10 +513,12 @@ registerTool(
 registerTool(
 	"aidb_propose_topic",
 	{
-		title: "Propose a new AIDB topic (staged for review)",
+		title: "Propose a new AIDB topic",
 		description:
 			"Propose a BRAND-NEW topic when no existing one fits (call aidb_topics first to be " +
-			"sure). This does NOT create the topic live: it stages a _topics/<slug>.md manifest " +
+			"sure). The corpus policy decides whether the topic is published at once or reviewed; the reply reports which. " +
+			"Published directly: seed_docs must name at least one live document. " +
+			"Reviewed: this does NOT create the topic live: it stages a _topics/<slug>.md manifest " +
 			"into _inbox/ marked as a new-topic proposal, and the human mints it by promoting it " +
 			"in the Inbox review (or discards it). Pass a canonical `slug` (lowercase kebab), a " +
 			"human `title`, an optional `description` (the manifest body), and optional `seed_docs` " +
@@ -526,7 +549,10 @@ registerTool(
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_propose_topic", {slug, title, description, seed_docs, source, operation_id});
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, topicProposalSuccessText);
 		try {
+			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbProposeTopic({
+				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
 				slug,
 				title,
 				source,
@@ -535,7 +561,7 @@ registerTool(
 			});
 			return {content: [{type: "text" as const, text: topicProposalSuccessText(result)}]};
 		} catch (error) {
-			return writeError(error);
+			return documentWriteError(error, "topic");
 		}
 	},
 );
@@ -697,7 +723,8 @@ registerTool(
 			"The formatted HTML reply starts with AIDB HTML 1 and a JSON header, then the visible text and source " +
 			"at the stated UTF-8 byte lengths, followed by the read-root footer. Typed HTML replies place " +
 			"the exact source in structuredContent.content and the header and visible text in the text block. " +
-			"HTML is supported outside dedicated Markdown folders. Read-only.",
+			"HTML is supported outside dedicated Markdown folders. The reply for a Markdown document, formatted or typed, gives " +
+			"its `sha256`, which aidb_update takes as expected_sha256; a redacted document gets none. Read-only.",
 		inputSchema: {
 			relative_path: z.string().describe("AIDB-relative path to an existing .md or lowercase .html document. No _inbox/ prefix."),
 			include_status: z
@@ -711,8 +738,8 @@ registerTool(
 		const result = await serveRead(deps.resolveReadRoot, async (corpus) => {
 			const doc = await getDoc({relativePath: relative_path, includeStatus: include_typed ? undefined : include_status, typed: include_typed, corpus});
 			if (include_typed) {
-				const {path, content, provenance, redactions, html} = doc;
-				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions});
+				const {path, content, provenance, redactions, html, sha256} = doc;
+				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions, sha256});
 				if (html !== undefined && !typed.success) throw new ReadError("HTML_TOO_LARGE", "HTML reply exceeds the structured read limit");
 				if (!typed.success) throw new ReadError("IO_ERROR", "Document exceeds the structured read limits");
 				const reply = html === undefined ? {content: [{type: "text" as const, text: "Document read"}]}
@@ -725,6 +752,7 @@ registerTool(
 				`kind: ${doc.suffix}`,
 				...formatProvenanceHeader(doc.provenance),
 				doc.jiraKeys.length ? `jira: ${doc.jiraKeys.join(", ")}` : null,
+				doc.sha256 ? `sha256: ${doc.sha256}` : null,
 				doc.redactions > 0 ? `⚠ ${doc.redactions} secret-like run(s) redacted` : null,
 			].filter((l): l is string => l !== null);
 			meta.push(`snapshot commit: ${formatSnapshotCommit(doc.snapshotCommit)}`);

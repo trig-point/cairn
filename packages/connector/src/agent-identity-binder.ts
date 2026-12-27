@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { shownSwitch, standingSwitch } from "./agent-identities.ts";
+import { shownSwitch, standingSwitch, switchOpen } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
 
@@ -476,6 +476,11 @@ function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnap
   return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
 }
 
+function openSwitches(records: readonly AgentIdentityRecord[]) {
+  return records.flatMap(({ switch: saved }) => saved === undefined || !switchOpen(saved) ? []
+    : [{ ...shownSwitch(saved), pane_id: saved.home.paneId, terminal_id: saved.home.terminalId, session_id: saved.sessionId }]);
+}
+
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
 export function stampFeedEvent(
   event: RawFeedEvent,
@@ -528,9 +533,11 @@ export function stampFeedEvent(
     return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
       ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
   };
+  const open = openSwitches(records);
   return {
     event: {
       ...event,
+      open_switches: open,
       agents: event.agents.map((agent, index) => {
         const entry: AgentIdentityStamp = labels[index] ?? { cairnAgentId: null, status: "none" };
         const restoredName = entry.cairnAgentId === null || agent.name?.trim()

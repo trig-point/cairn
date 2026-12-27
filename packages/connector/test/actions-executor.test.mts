@@ -340,7 +340,7 @@ function actionWorld(
     windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
-    accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
@@ -7645,4 +7645,40 @@ void test("mid-turn Codex delivery waits beyond 2s for a 5000-char brief inside 
   while (replies(world.link).length === 0) await new Promise(setImmediate);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
+});
+
+void test("the old gateway machine refuses every change by its own record, however late, and still reads and stores its own key", async (context) => {
+  const reached: string[] = [];
+  const port = (name: string, result: unknown) => () => { reached.push(name); return Promise.resolve(result as never); };
+  const done = { status: "done" };
+  let moving = true;
+  const world = actionWorld(new FakeDaemonClient(), { accounts: {
+    gatewaysMoving: () => Promise.resolve(moving),
+    providerAccounts: { codex: { list: port("list", done), write: port("write", done), signIn: port("sign-in", done) } },
+    providerEndpoints: { list: port("endpoints-list", done), write: port("endpoints-write", done) },
+    providerKeys: { codex: { list: port("keys-list", done), add: port("keys-add", done), remove: port("keys-remove", done) } },
+    gatewayKeys: { stop: () => Promise.resolve(), serves: () => true, keyReport: () => ({ state: "missing" }), issue: port("issue", { kind: "ok", value: "made-up" }),
+      store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
+  } });
+  const handle = "a".repeat(43);
+  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
+    await until(() => replies(world.link).length > before, context.signal);
+    return replies(world.link)[before];
+  };
+  for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "add" }], ["balancer.accounts", { balancer: "codex", op: "remove", handle }],
+    ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "off", name: "local", revision: handle }],
+    ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }]] as const) {
+    assert.partialDeepStrictEqual(await ask(action, payload), { outcome: "ok", result: { status: "unavailable", reason: "moving" } });
+  }
+  assert.partialDeepStrictEqual(await ask("gateway.key.issue", { nodeId: "alpha" }), { outcome: "refused" });
+  assert.partialDeepStrictEqual(await ask("gateway.keys.reconcile", { admitted: ["alpha"] }), { outcome: "refused" });
+  assert.deepEqual(reached, []);
+  await ask("gateway.key.store", { key: "made-up-key-0000000000000000" });
+  await ask("balancer.accounts", { balancer: "codex", op: "list" });
+  assert.deepEqual(reached, ["store", "list"]);
+  moving = false;
+  await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
+  assert.deepEqual(reached, ["store", "list", "write"]);
 });

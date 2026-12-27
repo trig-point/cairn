@@ -67,3 +67,10 @@
 - 2026-12-26 | 6.57 | added | other | The operator decided it on Dec 26: small plan changes cost no pull request any more.
 - 2026-12-26 | 9.30 | stalled | review | Work on a verdict for each step stopped: the stored facts cannot prove that a step was followed. The list shows both sides instead.
 - 2026-12-26 | 6.58 | added | bug | Planned tickets with open Linear blockers or leading description waits were named as ready.
+- 2026-12-27 | 6.59 | added | bug | The plan's rows and their ready count still called a held or unjudged ticket Ready.
+- 2026-12-27 | 3.32, 3.33 | added | operator | Initiatives on the board, asked for by the owner.
+- 2026-12-27 | 3.34 | added | bug | A pull request read as failed because of an old run that a newer one had replaced.
+- 2026-12-27 | 6.60, 6.62, 6.63 | added | missed | A ticket without a row in the plan was not judged, checked or announced.
+- 2026-12-27 | 6.61 | added | split | Split from 6.60.
+- 2026-12-27 | 9.39 | added | operator | The owner asked for it.
+- 2026-12-27 | 4.8 | dependency | operator | The host's notices are switched on after they cover tickets without a row.

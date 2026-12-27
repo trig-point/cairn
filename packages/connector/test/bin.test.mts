@@ -1,18 +1,21 @@
+import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { writeHostFault } from "@cairn/contract/host-record";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { configSchema, resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { AGY_PATH_KEY, LAUNCHD_SYSTEM_PATH, createWindowsTaskServiceManager, parseWindowsTaskName, quote, runScript, withSharedPowerShell, stopTaskJobLines, windowsTaskHostAsset, windowsTaskHostPath, windowsTaskXml } from "@cairn/host-service";
 import {
@@ -28,6 +31,7 @@ import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import {
   ConnectorStartupError,
   buildConnector,
+  gatewayOptions,
   createConnectorDirectoryListing,
   createModelGateway,
   createTrustSeeder,
@@ -1368,6 +1372,62 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
+void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
+  const nodeId = "following-member";
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const certificate = (name: string) => readFile(new URL(`./fixtures/${name}.pem`, import.meta.url), "utf8");
+  const caA = await certificate("gateway-ca"), caB = await certificate("gateway-ca-b");
+  const relayUrl = "ws://127.0.0.1:18454", caPath = join(root, "fleet-ca"), stateRoot = join(root, "connector"), answersPath = resolveSetupAnswersPath(environment);
+  const record = (machine: string, number: number) => ({ mode: "gateway", gatewayNodeId: machine, relayUrl, recorded: [{ role: "gateways", number, machine }] });
+  const choice = (machine: string, number: number, claudeCa: string) => ({ mode: "gateway", relayUrl, gatewayNodeId: machine, claudeCa, recorded: { role: "gateways", number } }) as const;
+  await Promise.all([mkdir(stateRoot), mkdir(dirname(answersPath), { recursive: true })]);
+  await Promise.all([writeFile(join(stateRoot, "fleet-mode.json"), JSON.stringify(record("gateway-a", 2))), writeFile(caPath, `# cairn-gateway-node: gateway-a\n${caA}`),
+    writeFile(join(stateRoot, "fleet-gateway-change.json"), JSON.stringify({ record: record("gateway-b", 3), claudeCa: caB })),
+    writeFile(answersPath, JSON.stringify({ destination: { modelGatewayMachine: "gateway-a" } }))]);
+  const parts = async () => [JSON.parse(await readFile(join(stateRoot, "fleet-mode.json"), "utf8")) as unknown,
+    (await readFile(caPath, "utf8")).split("\n")[0], (JSON.parse(await readFile(answersPath, "utf8")) as { destination: { modelGatewayMachine: string } }).destination.modelGatewayMachine];
+  const whole = (machine: string, number: number) => [record(machine, number), `# cairn-gateway-node: ${machine}`, machine];
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  const port = await listenWebSocketServer(server);
+  const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>(), heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
+  server.on("connection", (socket) => socket.on("message", (data) => {
+    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
+    greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
+    answered = () => { socket.ping(); return once(socket, "pong"); };
+    if (frame.type === "connector.hello") hello.resolve(frame);
+    if (frame.type === "connector.heartbeat") heartbeat.resolve(frame);
+  }));
+  const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
+    daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl },
+    connector: { ...input.connector, modelGateway: { mode: "client", relayUrl, clientKeyPath: join(root, "key"), claude: { port: 18455, caCertPath: caPath } } } });
+  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
+  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await closeWebSocketServer(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await parts(), whole("gateway-b", 3));
+  connector.start();
+  assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
+  greet!(choice("gateway-a", 4, caA));
+  await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
+  assert.deepEqual(await parts(), whole("gateway-a", 4));
+  greet!(choice("gateway-b", 3, caB));
+  // Frames are answered in order, so the pong means that greeting was read.
+  await uplink.waitFor(answered!());
+  timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+  const [answer] = (await uplink.waitFor(heartbeat.promise)).roles as [{ refused?: unknown }];
+  assert.deepEqual(answer, { role: "gateways", number: 4, machine: "gateway-a", refused: { number: 3, machine: "gateway-b", reason: "older" } });
+});
+
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {
   skip: process.platform === "win32",
 }, async (context) => {
@@ -2129,16 +2189,18 @@ function impostorCommandLine(argumentsList: readonly string[], entrypoint: strin
 }
 
 /** A sidecar that refuses every upgrade as revoked, which is what the far end of a removal looks like. */
-async function revokingSidecar(): Promise<Readonly<{ server: Server; port: number }>> {
+async function revokingSidecar(until: Promise<void>): Promise<Readonly<{ server: Server; port: number }>> {
   const server = createServer((_request, response) => {
     response.writeHead(404).end();
   });
   server.on("upgrade", (_request, socket) => {
     const rejected = socket as unknown as { write(text: string): void; destroy(): void };
-    rejected.write(
-      `HTTP/1.1 403 Forbidden\r\n${FLEET_REFUSAL_HEADER}: ${FLEET_REFUSAL_REVOKED}\r\nConnection: close\r\n\r\n`,
-    );
-    rejected.destroy();
+    void until.then(() => {
+      rejected.write(
+        `HTTP/1.1 403 Forbidden\r\n${FLEET_REFUSAL_HEADER}: ${FLEET_REFUSAL_REVOKED}\r\nConnection: close\r\n\r\n`,
+      );
+      rejected.destroy();
+    });
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());
@@ -2151,8 +2213,9 @@ async function revokingSidecar(): Promise<Readonly<{ server: Server; port: numbe
 }
 
 void test("a revoked connector exits 3 after printing the typed reason", async () => {
-  const { server, port } = await revokingSidecar();
-  const configHome = await mkdtemp(join(tmpdir(), "cairn-connector-revoked-"));
+  const hostFaultReported = Promise.withResolvers<void>();
+  const { server, port } = await revokingSidecar(hostFaultReported.promise);
+  const configHome = await realpath(await mkdtemp(join(tmpdir(), "cairn-connector-revoked-")));
   try {
     await mkdir(join(configHome, "cairn"), { recursive: true });
     const credentialPath = join(configHome, "machine.json");
@@ -2163,18 +2226,26 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
     );
     await writeFile(
       join(configHome, "cairn", "config.json"),
-      JSON.stringify(connectorConfigInput(port, credentialPath, 20, undefined, configHome)),
+      JSON.stringify({ ...connectorConfigInput(port, credentialPath, 20, undefined, configHome), tunnel: { name: "cairn", uplinkHostname: ["uplink", "example", "invalid"].join(".") } }),
       "utf8",
     );
+    const environment = { ...process.env, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: join(configHome, "state") };
+    await writeHostFault("new-host", 3, environment);
 
     const executable = join(packageRoot, "dist", "bin.js");
-    const failure = await runFile("node", [executable], {
-      env: { ...process.env, XDG_CONFIG_HOME: configHome },
+    const running = runFile("node", [executable], {
+      env: environment,
       // Bounded, because a connector that never learns it was revoked dials forever and would
       // otherwise hold this whole test file open rather than failing.
       timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
       windowsHide: true,
-    }).then(
+    });
+    let reported = "";
+    running.child.stderr?.on("data", (chunk) => {
+      reported += String(chunk);
+      if (reported.includes("hasn't taken the report that this machine stopped as host")) hostFaultReported.resolve();
+    });
+    const failure = await running.then(
       () => undefined,
       (error: unknown) => error as { code?: number; signal?: string | null; stderr?: string },
     );
@@ -2195,6 +2266,7 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
       "a diagnostic line carries the UTC time it was written",
     );
   } finally {
+    hostFaultReported.resolve();
     await rm(configHome, { force: true, recursive: true });
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -2619,4 +2691,15 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
   };
   assert.equal(await help("process.exit(0);"), "Usage of acp");
   await assert.rejects(help("process.exit(3);"), { code: 3 });
+});
+
+void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+  const moving = gatewayOptions(undefined, {}, environment, () => undefined).gatewaysMoving;
+  assert.equal(await moving(), false);
+  await recordOpenMove({ role: "gateways", machine: "other", previousMachine: "this", by: "test", how: "terminal" }, environment);
+  assert.equal(await moving(), true);
 });

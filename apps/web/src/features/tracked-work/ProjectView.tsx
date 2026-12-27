@@ -23,7 +23,7 @@ export interface ProjectViewProps {
   /** The task panel both views open, kept above the tabs so a task opens from either. */
   readonly taskPanel?: ReactNode;
   /** Who added the project and set its orchestrator. */
-  readonly record?: string;
+  readonly record?: string | undefined;
   /** Sections shown as not set up instead of empty. */
   readonly notSetUp?: ReadonlySet<TrackedWorkSection>;
   /** The selected project's owners without access, failed reads and notes, under the header's meta lines. */

@@ -4,13 +4,16 @@ import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
 export { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 export const SETUP_FINAL_CHECK_TIMEOUT_MS = 540_000;
-export type SetupPlaneProgress = { machine: string; kind: SetupAgent; name: string };
+export const SETUP_FINAL_AGENTS = ["claude", "codex", "gemini"] as const;
+export type SetupFinalAgent = SetupAgent | "gemini";
+export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string };
 export interface SetupPlaneReport {
   version: 1;
   ok: boolean;
-  machines: { nodeId: string; kinds: SetupAgent[] }[];
-  results: { machine: string; kind: SetupAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string }[];
-  failure?: { machine: string; kind: SetupAgent | "unknown"; stage: string; reason: string };
+  machines: { nodeId: string; kinds: SetupFinalAgent[] }[];
+  results: { machine: string; kind: SetupFinalAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string }[];
+  failure?: { machine: string; kind: SetupFinalAgent | "unknown"; stage: string; reason: string };
+  notices?: readonly string[];
 }
 /** The two names the plane check needs: this machine and the host. */
 export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
@@ -19,12 +22,16 @@ export interface SetupFinalRuntime {
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
 }
 
+function isSetupFinalAgent(kind: unknown): kind is SetupFinalAgent {
+  return typeof kind === "string" && (SETUP_FINAL_AGENTS as readonly string[]).includes(kind);
+}
+
 function readProgress(raw: unknown): SetupPlaneProgress | undefined {
   if (raw === null || typeof raw !== "object") return undefined;
   const record = raw as { version?: unknown; progress?: SetupPlaneProgress };
   const progress = record.progress;
   return record.version === 1 && progress !== undefined && progress !== null && typeof progress.machine === "string" && progress.machine.trim()
-    && ["claude", "codex"].includes(progress.kind) && typeof progress.name === "string" && progress.name.startsWith(setupCheckAgentNamePrefix) ? progress : undefined;
+    && isSetupFinalAgent(progress.kind) && typeof progress.name === "string" && progress.name.startsWith(setupCheckAgentNamePrefix) ? progress : undefined;
 }
 
 export function readInterruptedSetupPlaneOutput(output: ToolProcessResult, expected: readonly string[]): SetupPlaneReport {
@@ -78,9 +85,11 @@ export function parseSetupPlaneReport(raw: unknown, expected: readonly string[])
   if (raw === null || typeof raw !== "object") throw new Error("Invalid final check output.");
   const report = raw as SetupPlaneReport;
   if (report.version !== 1 || typeof report.ok !== "boolean" || !Array.isArray(report.machines) || !Array.isArray(report.results)) throw new Error("Invalid final check output.");
+  if (report.notices !== undefined && (!Array.isArray(report.notices) || report.notices.length === 0
+    || report.notices.some(line => typeof line !== "string" || !line.trim()))) throw new Error("Invalid final check output.");
   if (!report.ok) {
     const failure = report.failure;
-    if (failure === undefined || typeof failure.machine !== "string" || !failure.machine.trim() || !["claude", "codex", "unknown"].includes(failure.kind)
+    if (failure === undefined || typeof failure.machine !== "string" || !failure.machine.trim() || (!isSetupFinalAgent(failure.kind) && failure.kind !== "unknown")
       || !["start", "brief", "prompt", "reply", "kill", "gone"].includes(failure.stage) || typeof failure.reason !== "string" || !failure.reason.trim()) throw new Error("Missing final check failure.");
     return report;
   }
@@ -89,7 +98,7 @@ export function parseSetupPlaneReport(raw: unknown, expected: readonly string[])
   const nodes: string[] = [];
   for (const machine of report.machines) {
     if (typeof machine?.nodeId !== "string" || !machine.nodeId.trim() || !Array.isArray(machine.kinds) || machine.kinds.length === 0
-      || machine.kinds.some(kind => kind !== "claude" && kind !== "codex") || new Set(machine.kinds).size !== machine.kinds.length) throw new Error("Invalid final check inventory.");
+      || machine.kinds.some(kind => !isSetupFinalAgent(kind)) || new Set(machine.kinds).size !== machine.kinds.length) throw new Error("Invalid final check inventory.");
     nodes.push(machine.nodeId);
     for (const kind of machine.kinds) required.push(JSON.stringify([machine.nodeId, kind]));
   }
