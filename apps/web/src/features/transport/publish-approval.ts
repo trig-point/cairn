@@ -106,7 +106,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
       ...(result.unproved === undefined ? {} : { unproved: result.unproved }) });
     else if (result.outcome === "operator-session-required") publish({ kind: "sign-in", approvalRequired: true });
     else if (op === "save" && result.outcome === "unknown") refresh();
-    else publish({ kind: "failed", approvalRequired: true, ...(result.reason === undefined ? {} : { reason: result.reason }) });
+    else publish({ kind: "failed", approvalRequired: true, ...("reason" in result && result.reason !== undefined ? { reason: result.reason } : {}) });
     return true;
   }
 

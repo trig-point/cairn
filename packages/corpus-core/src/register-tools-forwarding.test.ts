@@ -256,7 +256,7 @@ describe("write tools and the host's forwarder", () => {
 
 	it.each([
 		["live", "_topics/macro.md", "A proposal for this topic still waits.\n\nPublished topic to _topics/macro.md"],
-		["staged", "_inbox/_topics/macro.md", "Staged new-topic proposal to _inbox/_topics/macro.md"],
+		["staged", "_inbox/_topics/macro.md", "A proposal for this topic still waits.\n\nStaged new-topic proposal to _inbox/_topics/macro.md"],
 	])("a member words a topic answer from the host's reply alone: %s", async (_name, stagedRelativePath, opening) => {
 		const written = {stagedRelativePath, promotesTo: "_topics/macro.md", bytesWritten: 42, contentSha256: "c".repeat(64), topicWarning: "A proposal for this topic still waits."};
 		const connected = await connect({outcome: "written", reply: {...WRITTEN_REPLY, kind: "topic-proposal"}, written});

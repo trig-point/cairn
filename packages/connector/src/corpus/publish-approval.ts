@@ -67,12 +67,6 @@ async function currentPolicy(binding: PublishPolicyBinding, requested: boolean):
   return file?.isFile() ? { kind: "broken", identity: publishFileIdentity(file) } : policy;
 }
 
-/** A turn to "on" never records the old value as "off": nobody proved it. */
-function auditedOld(policy: CurrentPolicy, requested: boolean): boolean | null {
-  if (!("approvalRequired" in policy)) return null;
-  return requested && !policy.approvalRequired ? null : policy.approvalRequired;
-}
-
 function assertBindingCurrent(binding: ApprovalBinding): void {
   const directory = lstatSync(binding.directory);
   const root = lstatSync(binding.root);
@@ -225,13 +219,15 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       }
     }
 
-    const policy = await currentPolicy(binding, requested);
+    // The audit records only a proved old value; turning approval on goes ahead whatever the proof says.
+    const proved = await readBoundPublishPolicy(binding);
+    const policy = requested ? await currentPolicy(binding, true) : proved;
     const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown): CorpusApprovalResult => {
       console.error("[cairn-connector] corpus approval check failed:", error);
       return { outcome: "refused" };
     });
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
-      rootId, old: auditedOld(policy, requested), requested };
+      rootId, old: "approvalRequired" in proved ? proved.approvalRequired : null, requested };
     const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested });
     if (Buffer.byteLength(largestOutcome) > PUBLISH_FILE_BYTE_LIMIT) return { outcome: "refused" };
     const audit = this.#options.audit;

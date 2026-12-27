@@ -2,7 +2,7 @@
 // carries. Importing here means no consumer, route or story, can forget them.
 import "./ui/corpus-desktop.css";
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from "react";
-import {unavailablePublishApproval, type PublishApprovalControl} from "../transport/publish-approval.ts";
+import {unavailablePublishApproval, type PublishApprovalControl} from "../transport/index.ts";
 import {emptyInboxText} from "./approval-texts.ts";
 import {toast} from "sonner";
 import {Check, RefreshCcw, Trash2} from "lucide-react";

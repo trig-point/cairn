@@ -1,4 +1,4 @@
-import type { PublishApprovalReading } from "../transport/publish-approval.ts";
+import type { PublishApprovalReading } from "../transport/index.ts";
 import type { CorpusInboxListingState } from "./inbox-state.ts";
 
 export function emptyInboxText(reading: PublishApprovalReading): string {

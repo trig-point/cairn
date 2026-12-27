@@ -2682,7 +2682,7 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
 
 void test("the approval switch is offered and built on every host system", async () => {
   const config = {
-    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: "team.cloudflareaccess.com", audienceTag: "tag" } },
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
     sidecar: {},
   } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
   const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
