@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -305,9 +304,8 @@ void test("a connector built from config serves transcript.read at the configure
         }
         await new Promise<void>((resolve) => daemon.server.close(() => resolve()));
       },
-      async () => {
-        const left = existsSync(join(fixtureRoot, "state")) ? await readdir(join(fixtureRoot, "state")) : [];
-        assert.deepEqual(unlistedHostState(left, "connector"), [], "add these to packages/contract/src/host-state-list.ts");
+      () => {
+        assert.deepEqual(unlistedHostState({ connector: join(fixtureRoot, "state") }), [], "add these to packages/contract/src/host-state-list.ts");
       },
       () => rm(fixtureRoot, { force: true, recursive: true }),
     ], testFailure);

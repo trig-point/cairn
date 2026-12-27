@@ -1,6 +1,7 @@
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname } from "node:path";
-import { loadConfig, resolveFleetStatePath, type CairnConfig } from "@cairn/contract/config";
+import { dirname, join } from "node:path";
+import { loadConfig, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
 import { readTaskXml } from "@cairn/host-service";
@@ -9,7 +10,7 @@ import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
-import { readReleaseLink, releaseLinkMode } from "./release-link.ts";
+import { readReleaseLink, releaseLinkMode, releaseLinkStopped } from "./release-link.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
@@ -40,15 +41,18 @@ function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Con
   const paths = resolveHostInstallPaths(environment, "");
   const home = environment.HOME ?? homedir();
   const bootstrap = bootstrapPaths(environment, platform, home);
+  if (bootstrap === undefined) throw new Error("LOCALAPPDATA is not set, so Cairn's tools folder is unknown.");
+  if (config.notifications?.kind === "invalid") throw new Error("The notification settings are invalid, so their folder is unknown.");
+  const roster = resolveDispatchRosterPath(config.fleet.dispatchRosterPath, environment);
   return {
     fleetStatePath: resolveFleetStatePath(config.sidecar.fleet?.statePath, environment),
     roots: {
       state: dirname(paths.recordPath), config: dirname(paths.configPath), publisher: dirname(paths.publisherConfigPath), herdr: paths.herdr,
-      account: dirname(installedAdmissionDirectory(home)),
+      account: dirname(installedAdmissionDirectory(home)), roster, besideRoster: dirname(roster), models: resolveModelSettingsPaths(undefined, environment).installedPath,
       history: config.reviewHistory?.databasePath ?? resolveReviewStorePath(environment, home),
       ...(config.connector === undefined ? {} : { connector: config.connector.paths.stateRoot }),
-      ...(config.notifications?.kind === "configured" ? { notify: config.notifications.config.stateDirectory } : {}),
-      ...(bootstrap === undefined ? {} : { launcher: bootstrap.root, commands: bootstrap.bin }),
+      ...(config.notifications === undefined ? {} : { notify: config.notifications.config.stateDirectory }),
+      launcher: bootstrap.root, commands: bootstrap.bin,
     },
   };
 }
@@ -57,7 +61,9 @@ function windowsSystem({ environment, platform, repositoryRoot }: Context): Host
   if (platform !== "win32") return undefined;
   const mode = releaseLinkMode({ platform, role: "host", ownRoot: repositoryRoot, localAppData: environment.LOCALAPPDATA });
   if (mode.kind === "refused") throw new Error(mode.reason);
-  const releases = mode.kind === "link" ? mode.releases : undefined;
+  // The link names the host's release, also when this cairn runs from another folder.
+  const folder = join(environment.LOCALAPPDATA ?? "", "Cairn", "tools", "releases");
+  const releases = lstatSync(folder, { throwIfNoEntry: false }) === undefined ? undefined : realpathSync.native(folder);
   return {
     async readTasks(names) {
       const reading = await readTaskXml(names);
@@ -68,6 +74,7 @@ function windowsSystem({ environment, platform, repositoryRoot }: Context): Host
     readRelease() {
       const link = releases === undefined ? { kind: "missing" as const } : readReleaseLink(releases);
       if (link.kind === "broken" || link.kind === "not-link") throw new Error("The link to the current release cannot be read.");
+      if (link.kind === "missing" && releases !== undefined && releaseLinkStopped(releases)) throw new Error("A switch to another release stopped halfway. Run the update or the install again first.");
       return link.kind === "link" ? link.target : undefined;
     },
   };

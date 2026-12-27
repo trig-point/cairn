@@ -289,7 +289,7 @@ async function withFleetWorld(
   const world = await fleetWorld((release) => releases.push(release), withUnrelatedListener);
   try {
     await body(world);
-    await assertHostStateListed(world.statePath);
+    assertHostStateListed(world.statePath);
   } finally {
     for (const release of releases.reverse()) {
       await release();

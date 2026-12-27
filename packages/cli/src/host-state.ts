@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { HOST_STATE, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
+import { HOST_STATE, hostStatePath, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
 import { existingDatabaseUri } from "@cairn/sidecar";
@@ -31,6 +31,8 @@ type SavedSet = Readonly<{
   tasks: Readonly<Record<string, string>>;
   variables: Readonly<Record<string, string | null>>;
   release: string | null;
+  /** What Cairn's folders hold that is on no list. For a folder: all its files together. */
+  unlisted: readonly Readonly<{ path: string; bytes: number; modifiedAt: number }>[];
 }>;
 
 /** Written last, so a folder without it is a save that did not finish. */
@@ -40,20 +42,37 @@ const SQLITE_BUSY = 5;
 /** The lock file of a key folder. */
 const FOLDER_LOCK = /^write\.sqlite(?:-wal|-shm|-journal)?$/u;
 
+/** Only "it does not exist" counts as absent. Any other answer would make a set that lacks a file without saying so. */
+function present(path: string, name: string): boolean {
+  try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; }
+  catch (error) { throw new Error(`${name} cannot be read: ${(error as Error).message}`, { cause: error }); }
+}
+
+function filesUnder(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+}
+
+function unlistedNow({ fleetStatePath, roots }: HostStatePaths): SavedSet["unlisted"] {
+  return unlistedHostState({ ...roots, fleet: fleetStatePath }).map((path) => {
+    const files = (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true ? filesUnder(path) : [path]).flatMap((file) => lstatSync(file, { throwIfNoEntry: false }) ?? []);
+    return { path, bytes: files.reduce((sum, { size }) => sum + size, 0), modifiedAt: files.reduce((newest, { mtimeMs }) => Math.max(newest, mtimeMs), 0) };
+  });
+}
+
 /** The files on the list that exist now. */
 function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
   const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !/\.(?:original|restore)$/u.test(name);
   return HOST_STATE.flatMap((entry) => [entry.path, ...entry.also ?? []].flatMap((place): StateFile[] => {
     const root = entry.root === "fleet" ? fleetStatePath : roots[entry.root];
     if (root === undefined) return [];
-    const path = entry.root === "fleet" ? root + place : join(root, place);
+    const path = normalize(hostStatePath(entry.root, root, place));
     if (entry.kind === "folder") {
-      return !existsSync(path) ? [] : readdirSync(path, { recursive: true, withFileTypes: true }).filter((file) => file.isFile() && named(file.name))
-        .map((file) => join(file.parentPath, file.name)).map((each) => ({ entry, live: each, saved: join(entry.name, relative(path, each)) }));
+      return !present(path, entry.name) ? [] : filesUnder(path).filter((file) => named(basename(file)))
+        .map((each) => ({ entry, live: each, saved: join(entry.name, relative(path, each)) }));
     }
-    if (!path.includes("*")) return existsSync(path) ? [{ entry, live: path, saved: entry.also === undefined ? entry.name : join(entry.name, basename(path)) }] : [];
+    if (!path.includes("*")) return present(path, entry.name) ? [{ entry, live: path, saved: entry.also === undefined ? entry.name : join(entry.name, basename(path)) }] : [];
     const [before, after] = basename(path).split("*") as [string, string];
-    return !existsSync(dirname(path)) ? [] : readdirSync(dirname(path)).filter((name) => name.startsWith(before) && name.endsWith(after))
+    return !present(dirname(path), entry.name) ? [] : readdirSync(dirname(path)).filter((name) => name.startsWith(before) && name.endsWith(after))
       .map((name) => ({ entry, live: join(dirname(path), name), saved: join(entry.name, name) }));
   }));
 }
@@ -66,7 +85,10 @@ function historyRevision(path: string): string {
 
 const ALONE = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;";
 
-/** Opens a live store, waits for a short writer, and names the store when it stays busy. */
+/**
+ * Opens a live store, waits for a short writer, and names the store when it stays busy. Closing it can fold the WAL into
+ * the file: the rows stay the same, the bytes do not. `cairn tracked-work backup` does so too.
+ */
 async function withLiveStore<Result>({ entry, live }: StateFile, claim: string, action: (store: DatabaseSync) => Result | Promise<Result>): Promise<Result> {
   const store = new DatabaseSync(existingDatabaseUri(live, "rw"), { timeout: 2_000 });
   try {
@@ -94,13 +116,25 @@ const sha256 = (path: string): string => createHash("sha256").update(readFileSyn
 
 function recordedTasks(paths: HostStatePaths): string[] {
   const path = paths.roots.state === undefined ? undefined : join(paths.roots.state, "install-record.json");
-  if (path === undefined || !existsSync(path)) return [];
-  const { services } = JSON.parse(readFileSync(path, "utf8")) as { services: Record<string, { target: { kind: string; taskName?: string } }> };
-  return Object.values(services).flatMap(({ target }) => target.kind === "windows-task" && target.taskName !== undefined ? [target.taskName] : []);
+  if (path === undefined || !present(path, "install-record")) return [];
+  try {
+    const { services } = JSON.parse(readFileSync(path, "utf8")) as { services: Record<string, { target: { kind: string; taskName?: string } }> };
+    return Object.values(services).flatMap(({ target }) => target.kind === "windows-task" && target.taskName !== undefined ? [target.taskName] : []);
+  } catch (error) {
+    // eslint-disable-next-line preserve-caught-error -- a parse error quotes the text it read, and the record can hold keys.
+    throw new Error(`The install record cannot be read (${(error as Error).name}).`);
+  }
 }
 
 const readVariables = async (system: HostSystem): Promise<Record<string, string | null>> =>
   Object.fromEntries(await Promise.all(VARIABLES.map(async (name) => [name, (await system.variable(name, { action: "read" })).value ?? null] as const)));
+
+async function readRecordedTasks(system: HostSystem, paths: HostStatePaths): Promise<Readonly<Record<string, string>>> {
+  const recorded = recordedTasks(paths), tasks = await system.readTasks(recorded);
+  const gone = recorded.filter((name) => tasks[name] === undefined);
+  if (gone.length > 0) throw new Error(`The install record names tasks that are not there: ${gone.join(", ")}.`);
+  return tasks;
+}
 
 export async function saveHostState(host: SaveHost, folder: string): Promise<number> {
   const { paths, system, machine, output, historyChangedFrom = REVIEW_HISTORY_CHANGED_FROM } = host;
@@ -122,12 +156,13 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       }
       const set: SavedSet = {
         version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
-        tasks: await system?.readTasks(recordedTasks(paths)) ?? {}, variables: system === undefined ? {} : await readVariables(system),
-        release: system?.readRelease() ?? null,
+        tasks: system === undefined ? {} : await readRecordedTasks(system, paths), variables: system === undefined ? {} : await readVariables(system),
+        release: system?.readRelease() ?? null, unlisted: unlistedNow(paths),
       };
       writeFileSync(join(folder, SET_FILE), JSON.stringify(set), { flag: "wx", mode: 0o600 });
       const megabytes = files.reduce((sum, { saved }) => sum + statSync(join(folder, saved)).size, 0) / 1e6;
       output.print(`Saved ${files.length} files, ${megabytes.toFixed(1)} MB.`);
+      if (set.unlisted.length > 0) output.print(`Not on Cairn's list, not saved: ${set.unlisted.map(({ path }) => path).join(", ")}`);
       return 0;
     } catch (error) {
       rmSync(folder, { recursive: true, force: true });
