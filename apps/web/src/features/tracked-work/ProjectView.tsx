@@ -16,6 +16,8 @@ export interface ProjectViewProps {
   readonly issues?: ReactNode;
   /** The Map view, mounted by the page; it shows only while `mapUnavailable` is null. */
   readonly map?: ReactNode;
+  /** The Next steps view, mounted by the page; without it there is no such tab. */
+  readonly nextSteps?: ReactNode;
   /** Why the Map tab is disabled; null when it is not. */
   readonly mapUnavailable?: string | null;
   /** The task panel both views open, kept above the tabs so a task opens from either. */
@@ -28,7 +30,7 @@ export interface ProjectViewProps {
   readonly notes?: Readonly<{ noAccess: readonly string[]; failedReads: readonly string[]; notes: readonly string[] }>;
 }
 
-type View = "issues" | "map";
+type View = "issues" | "map" | "next";
 
 const NO_NOTES = { noAccess: [], failedReads: [], notes: [] };
 
@@ -55,15 +57,15 @@ function NoteList({ title, lines, collapsible = false }: {
 }
 
 /** A project with no keel always shows Issues, so a Map choice cannot outlive its keel. */
-export const shownView = (chosen: View, mapUnavailable: string | null): View => (mapUnavailable === null ? chosen : "issues");
+export const shownView = (chosen: View, mapUnavailable: string | null): View => (chosen === "map" && mapUnavailable !== null ? "issues" : chosen);
 
 /** The selected project: its name, status, orchestrator and lanes, and the Issues and Map switch. */
-export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
+export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
   const name = projectName(entry);
   const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
   return (
-    <Tabs value={shownView(chosen, mapUnavailable)} onValueChange={(next) => { setChosen(next === "map" ? "map" : "issues"); }} className="tracked-work-project" aria-label={name}>
+    <Tabs value={shownView(chosen, mapUnavailable)} onValueChange={(next) => { setChosen(next === "map" || next === "next" ? next : "issues"); }} className="tracked-work-project" aria-label={name}>
       <header className="tracked-work-project__header">
         <div className="tracked-work-project__title-line">
           <h2 className="tracked-work-project__name">
@@ -88,11 +90,13 @@ export function ProjectView({ entry, orchestrators, issues, map, mapUnavailable 
         <TabsList className="tracked-work-project__views" aria-label="Project views">
           <TabsTrigger value="issues">Issues</TabsTrigger>
           <TabsTrigger value="map" disabled={mapUnavailable !== null}>Map</TabsTrigger>
+          {nextSteps === undefined ? null : <TabsTrigger value="next">Next steps</TabsTrigger>}
         </TabsList>
         {mapUnavailable === null ? null : <p className="tracked-work-project__map-note" data-map-note="">{mapUnavailable}</p>}
       </header>
       <TabsContent value="issues">{issues}</TabsContent>
       <TabsContent value="map">{map}</TabsContent>
+      <TabsContent value="next">{nextSteps}</TabsContent>
       {taskPanel}
     </Tabs>
   );

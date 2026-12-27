@@ -1,5 +1,9 @@
-import { boardNumberLines, NUMBERS_WINDOW_DAYS, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { BOARD_RECORD_LIMITS_TEXT, boardNumberLines, NUMBERS_WINDOW_DAYS, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import type { ReactNode } from "react";
 import { formatEastern } from "../../shared/easternTime.ts";
+import type { BoardReader } from "../transport/index.ts";
+import { boardStopsText, useBoardList } from "./boardList.ts";
+import { RetryButton } from "./NextSteps.tsx";
 import { notReportingText } from "./railText.ts";
 
 /** One line under the page header for each machine that gave no lanes, so the reason can be fixed there. */
@@ -16,15 +20,42 @@ export function NotReportingLines({ machines }: { readonly machines: TrackedWork
   );
 }
 
+interface NumberLine {
+  readonly line: string;
+  /** Null for a line with nothing to open. */
+  readonly detail: ReactNode;
+  /** Stands beside the line, so it shows while the line is closed. */
+  readonly action?: ReactNode;
+}
+
 /** One line for each number over every project, above them all. It opens to the reasons behind it, which a tooltip would hide on a phone. */
-export function NumberLines({ numbers }: { readonly numbers: TrackedWorkPage["numbers"] }): React.JSX.Element | null {
-  const lines = boardNumberLines(numbers, formatEastern);
+export function NumberLines({ numbers, stops }: { readonly numbers: TrackedWorkPage["numbers"]; readonly stops?: NumberLine | null }): React.JSX.Element | null {
+  const lines: readonly NumberLine[] = [...boardNumberLines(numbers, formatEastern), ...(stops ? [stops] : [])];
   if (lines.length === 0) return null;
   return (
     <ul className="tracked-work__numbers" aria-label={`Numbers for the last ${NUMBERS_WINDOW_DAYS} days`}>
-      {lines.map(({ line, detail }) => <li key={line}><details><summary>{line}</summary>{detail}</details></li>)}
+      {lines.map(({ line, detail, action }) => (
+        <li key={line} className={action === undefined ? undefined : "tracked-work__numbers-action"}>
+          {detail === null ? <span>{line}</span> : <details><summary>{line}</summary>{detail}</details>}
+          {action}
+        </li>
+      ))}
     </ul>
   );
+}
+
+/** The number lines with the stops line under them, which comes from the board's list of all projects. */
+export function BoardNumberLines({ numbers, readBoard, enabled }: { readonly numbers: TrackedWorkPage["numbers"]; readonly readBoard: BoardReader; readonly enabled: boolean }): React.JSX.Element | null {
+  const query = useBoardList(readBoard, undefined, enabled);
+  const retry = <RetryButton busy={query.isFetching} onRetry={() => { void query.refetch({ cancelRefetch: false }); }} />;
+  const reading = query.data;
+  const text = reading === undefined ? null : boardStopsText(reading.list, reading.failed);
+  const stops = text === null ? null : {
+    line: text.line,
+    detail: text.detail === null ? null : <>{text.detail.map((line) => <div key={line}>{line}</div>)}<div>{BOARD_RECORD_LIMITS_TEXT}</div></>,
+    ...(reading?.failed || text.detail === null ? { action: retry } : {}),
+  };
+  return <NumberLines numbers={numbers} stops={stops} />;
 }
 
 /** One line for each Linear connection whose webhook Linear has turned off; its tickets still refresh on the poll. */

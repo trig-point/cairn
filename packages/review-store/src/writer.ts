@@ -115,7 +115,17 @@ function supersessionProblems(database: DatabaseSync, target: string, key: strin
   return problems;
 }
 
-function recordWithin(database: DatabaseSync, round: ReviewRoundInput, timestamp: string): ReviewRecordResult {
+/** A correction that says nothing about the Neon vote keeps what the round it replaces had. */
+function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewRoundInput {
+  if (round.neonVotes !== undefined || round.supersedesRoundKey === undefined) return round;
+  const stored = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(round.supersedesRoundKey)?.payload_json;
+  if (typeof stored !== "string") return round;
+  const { neonVotes } = JSON.parse(stored) as { neonVotes?: boolean };
+  return neonVotes === undefined ? round : { ...round, neonVotes };
+}
+
+function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp: string): ReviewRecordResult {
+  const round = keptNeonVotes(database, input);
   const counts = storedRepoCounts(database);
   const existingPayload = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?");
   let repo: string;

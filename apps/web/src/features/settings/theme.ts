@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { subscribeToResolvedTheme } from "../../shared/resolvedTheme.ts";
 
-/** The inline script in index.html reads this same key before first paint. */
+/** The prepaint script reads this same key before first paint. */
 const THEME_STORAGE_KEY = "cairn.ui.theme";
 export const THEME_CHOICES = ["system", "light", "dark"] as const;
 export type ThemeChoice = typeof THEME_CHOICES[number];
@@ -71,7 +71,7 @@ function publish(snapshot: ThemeSnapshot): void {
   }
 }
 
-/** Called before the first render; the inline script in index.html has already set the attribute for first paint. */
+/** The prepaint script sets the attribute before the first render. */
 export function applyStoredTheme(
   storage: ThemeStorage | undefined = browserStorage(),
   root?: { readonly dataset: DOMStringMap },
