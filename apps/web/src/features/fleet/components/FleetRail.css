@@ -66,8 +66,8 @@
 /* The dot carries the status colour when the narrow band has no room for the word. */
 .fleet-rail__state-dot {
   display: inline-block;
-  width: var(--spacing-2);
-  height: var(--spacing-2);
+  width: var(--fleet-rail-dot-size);
+  height: var(--fleet-rail-dot-size);
   flex: none;
   border-radius: 50%;
   background: currentColor;
@@ -98,6 +98,20 @@
 
 .fleet-rail .sel .name {
   color: var(--color-accent);
+}
+
+/* The gap before a name holds the dot and the role's symbol; the arrow's button gives up the room. */
+.fleet-rail {
+  --fleet-rail-dot-size: var(--spacing-2);
+  --fleet-rail-mark-gap: calc(var(--fleet-rail-dot-size) + var(--step--1) + 4px);
+  --fleet-rail-toggle-size: 20px;
+  --fleet-rail-name-shift: max(0px, var(--fleet-rail-mark-gap) - var(--fleet-rail-control-size) - var(--spacing-2) * 2 + var(--fleet-rail-toggle-size));
+}
+
+@media (pointer: coarse) {
+  .fleet-rail {
+    --fleet-rail-toggle-size: var(--fleet-rail-control-size);
+  }
 }
 
 .fleet-rail__group-header,
@@ -193,7 +207,7 @@
 .fleet-rail__group-row,
 .fleet-rail__lane-row {
   padding: calc(var(--spacing-1) / 2) var(--spacing-2);
-  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)));
+  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)) + var(--fleet-rail-name-shift));
 }
 
 .fleet-rail__lane-tree--unparented {
@@ -405,7 +419,7 @@
 }
 
 .fleet-rail__card-head:has(> .role-mark) > .fleet-rail__card-dot {
-  inset-inline-end: calc(100% + var(--step--1) + var(--spacing-1));
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap) - var(--fleet-rail-dot-size));
 }
 
 .fleet-rail__card-head:not(:has(> .state[data-fit-hidden])) > .fleet-rail__card-dot--spare {
@@ -420,7 +434,7 @@
 }
 
 .fleet-rail__group-toggle {
-  inline-size: var(--fleet-rail-control-size);
+  inline-size: var(--fleet-rail-toggle-size);
   order: -1;
   flex: none;
   align-self: stretch;
@@ -496,7 +510,7 @@
 }
 
 .fleet-rail__group-header:has(> .fleet-rail__group-toggle) .fleet-rail__group-row {
-  padding-inline-start: calc(var(--spacing-2) * 2);
+  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--fleet-rail-toggle-size) + var(--fleet-rail-name-shift));
 }
 
 .fleet-rail__lane-row {
@@ -567,8 +581,8 @@
 
 .fleet-rail__row-primary > .fleet-rail__group-disclosure {
   position: absolute;
-  inset-inline-end: calc(100% + var(--spacing-2));
-  inline-size: var(--fleet-rail-control-size);
+  inset-inline-end: calc(100% + var(--fleet-rail-mark-gap));
+  inline-size: var(--fleet-rail-toggle-size);
   align-self: center;
   text-align: center;
 }
@@ -685,12 +699,12 @@
 
 /* Lanes under a card start in their orchestrator's name column, with the guide line in the arrow's. */
 .fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) {
-  --group-box-guide-x: calc(var(--fleet-rail-control-size) / 2);
+  --group-box-guide-x: calc(var(--fleet-rail-toggle-size) / 2);
   --group-box-lanes-start: calc(var(--fleet-rail-control-size) / 2 + 1px);
 }
 
 .fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) .fleet-rail__lane-row {
-  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--group-box-lanes-start));
+  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--group-box-lanes-start) + var(--fleet-rail-name-shift));
 }
 
 /* The menu button sits beside line 1 only, so line 2 may run under its place. */

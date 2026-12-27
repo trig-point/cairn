@@ -210,7 +210,7 @@ function AgentCard({
       type="button"
       onClick={() => context.open(row)}
     >
-      <StatusLine card={card} name={row.name} />
+      <StatusLine card={card} name={row.name} role={markedRole(row.role)} />
       <SummaryLine card={card} context={context} />
       <StuckLine card={card} />
       <LaunchLine card={card} context={context} />

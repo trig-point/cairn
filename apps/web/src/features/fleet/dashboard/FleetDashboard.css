@@ -389,3 +389,14 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__switched > .fleet-rail__switch {
   padding: 0 var(--spacing-3) var(--spacing-2);
 }
+
+/* Read after the name, drawn between the dot and it. */
+.fleet-dashboard__line > .fleet-dashboard__dot {
+  order: -2;
+}
+
+.fleet-dashboard__line > .role-mark {
+  flex: none;
+  order: -1;
+  margin-inline-end: calc(var(--spacing-1) - var(--spacing-3));
+}

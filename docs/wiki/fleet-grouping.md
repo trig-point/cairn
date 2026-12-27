@@ -15,8 +15,8 @@ An agent is an orchestrator when its name has `orch` as a whole word, split off 
 Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
 
 A director sits one level above orchestrators. The operator picks one live agent as the director on
-the Operator asks page, and orchestrators started under it group beneath it. The agent page's
-identity line reads `director` for it.
+the Operator asks page, and orchestrators started under it group beneath it. A crown before its
+name marks it, on the agent's page too.
 
 ## Where the parent comes from
 

@@ -163,6 +163,40 @@ void test("a director and an orchestrator carry their symbol and word, a lane ne
   assert.deepEqual(marks.map((mark) => mark.slice(1)), [["Director", "crown", "Director"], ["Orchestrator", "shield", "Orchestrator"]]);
   // The name is read before the symbol's word.
   assert.match(markup, />release-director<\/span>(?:(?!<\/button>)[\s\S])*title="Director"/u);
+  // The row's own hover says the word too: the symbol's hover is outside the button.
+  assert.match(markup, /title="[^"]*\nDirector"/u);
+  assert.match(markup, /title="[^"]*\nOrchestrator"/u);
+  // A parent that is not there is drawn from its lane's word of it, so no role is known.
+  const orphan = render([{ ...lane, parentRef: { kind: "name", node: "mac", name: "gone-orch" } }]);
+  assert.match(orphan, /<section aria-label="gone-orch \(mac\)"/u);
+  assert.doesNotMatch(orphan, /role-mark|title="[^"]*\nOrchestrator"/u);
+});
+
+void test("a card's dot is wholly inside its card, off the arrow's button, and every name keeps one column", ceiling, async () => {
+  for (const hasTouch of [false, true]) {
+    for (const zoom of [1, 1.5]) {
+      const where = `${hasTouch ? "touch" : "mouse"} at ${zoom}`;
+      const page = await openSizedRail(180, zoom, sizedRows, hasTouch);
+      try {
+        const cards = await page.locator(".fleet-rail__group-header:has(.fleet-rail__card-dot:not(.fleet-rail__card-dot--spare) .fleet-rail__state-dot)").evaluateAll((headers) => headers.map((header) => {
+          const box = (selector: string) => header.querySelector(selector)?.getBoundingClientRect();
+          return { id: header.querySelector("[data-agent-id]")!.getAttribute("data-agent-id"), left: header.getBoundingClientRect().left,
+            arrow: box(".fleet-rail__group-toggle")!.right, dot: box(".fleet-rail__state-dot")!.left, dotEnd: box(".fleet-rail__state-dot")!.right,
+            mark: box(".role-symbol")!.left, markEnd: box(".role-symbol")!.right, name: box(".fleet-rail__row-name")!.left };
+        }));
+        assert.deepEqual(cards.map((card) => card.id), ["boss", "deep", "unread"], where);
+        for (const card of cards) {
+          assert.ok(card.left <= card.dot && card.arrow <= card.dot + 0.1, `${where}, ${card.id}: dot at ${card.dot}, card at ${card.left}, arrow's button ends at ${card.arrow}`);
+          assert.ok(card.dotEnd <= card.mark + 0.1 && card.markEnd <= card.name + 0.1, `${where}, ${card.id}: dot, symbol, name`);
+        }
+        const names = await Promise.all(["boss", "unread", "term_e"].map(async (agentId) =>
+          Math.round((await page.locator(`[data-agent-id="${agentId}"] .fleet-rail__row-name:not(.fleet-rail__hidden-text)`).boundingBox())!.x)));
+        assert.equal(new Set(names).size, 1, `${where}: names begin at ${names.join(", ")}`);
+      } finally {
+        await page.context().close();
+      }
+    }
+  }
 });
 
 void test("the rail keeps legacy director roles flattened", ceiling, () => {
@@ -381,8 +415,8 @@ const clippedText = (page: Page) => page.locator(".fleet-rail__card-head, .fleet
 }));
 
 /** The rail alone at one width and one text size of the settings page, every group open. */
-async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[]): Promise<Page> {
-  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, width);
+async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[], hasTouch = true): Promise<Page> {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch, isMobile: hasTouch }, [], rows, width);
   await page.addStyleTag({ content: `:root { --ui-zoom: ${zoom} } #root { width: ${width}px }` });
   const closed = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
   while (await closed.count() > 0) await closed.first().click();
@@ -503,8 +537,8 @@ async function dragToTop(page: Page, name: string): Promise<void> {
   const top = (await unitRow(page, "api-orch").boundingBox())!;
   await page.mouse.move(from.x + 20, from.y + from.height / 2);
   await page.mouse.down();
-  await page.mouse.move(top.x + 20, top.y + 6, { steps: 4 });
-  await page.mouse.move(top.x + 20, top.y + 4);
+  await page.mouse.move(top.x + 60, top.y + 6, { steps: 4 });
+  await page.mouse.move(top.x + 60, top.y + 4);
   await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).waitFor();
 }
 

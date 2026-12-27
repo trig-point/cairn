@@ -386,9 +386,9 @@ function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.J
 }
 
 function renderCardHead(card: CardReading): React.JSX.Element {
-  const { group, isExpanded, context, behavior, label, hover, orchestrator, own } = card;
+  const { isExpanded, context, behavior, label, hover, orchestrator, own } = card;
   const full = context.band === "full";
-  const role = markedRole(group.orchestrator?.role);
+  const role = markedRole(orchestrator?.role);
   // Over a line of counts, the orchestrator's own word is a dot, or a word on the widest rail.
   const word = showsCounts(card) ? own : null;
   return (
@@ -505,7 +505,7 @@ function renderGroupRow(
   const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
   // The symbol is in the gap, outside the button's own hover, so the hover says the word too.
-  const role = markedRole(group.orchestrator?.role);
+  const role = markedRole(orchestrator?.role);
   const hover = role !== undefined && named.title !== undefined
     ? { ...named, title: `${named.title}\n${ROLE_MARKS[role].word}` }
     : named;

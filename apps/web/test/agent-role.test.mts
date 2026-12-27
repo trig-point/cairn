@@ -78,9 +78,32 @@ void test("the Fleet page's cards put a role's symbol before the name, and read 
       .map(async (selector) => (await head.locator(selector).first().boundingBox())!));
     assert.ok(dot!.x + dot!.width <= mark!.x && mark!.x + mark!.width <= name!.x, "dot, symbol, name");
     assert.ok(Math.abs((mark!.y + mark!.height / 2) - (name!.y + name!.height / 2)) < 2, "centred on the name's line");
-    assert.match(await head.textContent() ?? "", /claude-cairn-orch(?:Director|Orchestrator)/u);
+    assert.match(await head.textContent() ?? "", /claude-cairn-orchOrchestrator/u);
   } finally {
     await closeDashboardPage(page);
+  }
+  const directed = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "director" as const } : row)),
+  });
+  try {
+    const head = directed.locator('[data-dashboard-head][data-agent-name="claude-cairn-orch"]');
+    await head.waitFor();
+    assert.equal(await head.locator(".lucide-crown").count(), 1, "a director's head");
+    assert.match(await head.textContent() ?? "", /claude-cairn-orchDirector/u);
+  } finally {
+    await closeDashboardPage(directed);
+  }
+  // An orchestrator under another has a plain card, and keeps its symbol.
+  const nested = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "codex-cairn-orch" ? { ...row, role: "orchestrator" as const,
+      parentRef: { kind: "name", node: row.machine, name: "claude-cairn-orch" } as const } : row)),
+  });
+  try {
+    const card = nested.locator('[data-agent-name="codex-cairn-orch"]').first();
+    await card.waitFor();
+    assert.equal(await card.locator(".lucide-shield").count(), 1, "a nested orchestrator's card");
+  } finally {
+    await closeDashboardPage(nested);
   }
   const snapshot = storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "lane" as const } : row));
   const asLane = await openDashboardPage(browser, { width: 412, height: 915 }, { snapshot });
