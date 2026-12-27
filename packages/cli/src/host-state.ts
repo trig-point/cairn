@@ -28,7 +28,7 @@ export type HostSystem = Readonly<{
 }>;
 export type HostStatePaths = Readonly<{ fleetStatePath: string; roots: Readonly<Partial<Record<Exclude<HostStateRoot, "fleet">, string>>> }>;
 /** `nodeId` is undefined when the config that names it cannot be read. */
-export type HostMachine = Readonly<{ nodeId: string | undefined; computer: string }>;
+type HostMachine = Readonly<{ nodeId: string | undefined; computer: string }>;
 type Host = Readonly<{ system: HostSystem | undefined; machine: HostMachine; output: Output; renamer?: Renamer }>;
 type SaveHost = Host & Readonly<{ paths: HostStatePaths; historyChangedFrom?: readonly string[] }>;
 
