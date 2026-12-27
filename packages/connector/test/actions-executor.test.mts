@@ -4,6 +4,8 @@ import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
+import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -345,6 +347,7 @@ function actionWorld(
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
+    transcripts?: ActionExecutorOptions["transcripts"];
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -362,6 +365,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    transcripts: options.transcripts,
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
@@ -6748,6 +6752,62 @@ for (const scenario of clearLineCases) {
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => call.params), Array.from({ length: scenario.keys }, () => ({ pane_id: "pane-a", keys: ["ctrl+u"] })));
     assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u);
+  });
+}
+
+class ListReader implements TranscriptReader {
+  public read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "", reachedEnd: true }); }
+}
+const SEND = "a".repeat(32);
+const mine = { content: "", sendId: SEND };
+const foreign = { content: "", sendId: undefined };
+const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
+const stillWaiting = { waiting: [mine], popped: [] };
+const cancelCases: readonly Readonly<{
+  title: string; queues: readonly ClaudeQueue[]; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+}>[] = [
+  { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    screens: [[""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
+  { title: "Cancel presses nothing while something foreign waits", keys: [], queues: [{ waiting: [mine, foreign], popped: [] }],
+    screens: [], result: { accepted: true, cancel: "refused" } },
+  { title: "Cancel presses nothing once the agent has the message", keys: [], queues: [{ waiting: [], popped: [] }],
+    screens: [], result: { accepted: true, cancel: "already-received" } },
+  { title: "Cancel leaves text in the input line alone", keys: [], queues: [stillWaiting], screens: [["half a draft"]],
+    result: { accepted: true, cancel: "refused", inputLine: { rows: ["half a draft"] } } },
+  { title: "Cancel leaves the line when more came back than was asked", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)] }],
+    screens: [[""], ["take me", "typed elsewhere"]],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me", "typed elsewhere"] } } },
+  { title: "Cancel closes the typed history when the agent was quicker", keys: ["up", "down"],
+    queues: [stillWaiting, { waiting: [], popped: [] }], screens: [[""], "no box"],
+    result: { accepted: true, cancel: "already-received" } },
+];
+
+for (const scenario of cancelCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    for (let index = 0; index < 4; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
+    // One spare: the fake asks for a script before the check that may stop the key.
+    for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    const queues = [...scenario.queues];
+    class QueueReader extends ListReader {
+      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+      cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+    await flushActionWork(400);
+    assert.deepEqual(successfulResult(world.link), scenario.result);
+    const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+    assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
   });
 }
 
