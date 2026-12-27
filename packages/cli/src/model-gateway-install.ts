@@ -551,6 +551,8 @@ function printGatewaysRunning(inputs: ModelGatewayResourceInputs, plan: ModelGat
   const seen = plan.balancers.every((kind) => preflight.plan.balancers.includes(kind));
   const onlyGemini = plan.balancers.every((kind) => kind === "gemini");
   inputs.print(`Gateways ${seen ? "running" : "installed"}${ADD_ACCOUNTS_WITH}${GATEWAY_LOGIN_COMMAND}${onlyGemini ? " gemini" : ""}`);
+  // The plain command signs in Claude and Codex only.
+  if (!onlyGemini && plan.balancers.includes("gemini")) inputs.print(`Add a Gemini key with: ${GATEWAY_LOGIN_COMMAND} gemini`);
 }
 
 function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, preflight: ModelGatewayInstallPreflight): void {

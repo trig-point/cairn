@@ -5369,7 +5369,7 @@ void test("CAI-6886 a host install that may ask nobody makes every gateway ready
   assert.deepEqual([accountRows(docker), record.modelGateway?.unfinished], [[PLACEHOLDER_ROW], undefined]);
   assert.equal(await readFile(teamClaudeCaPath(directory), "utf8"), PUBLIC_CA_FIXTURE);
   assert.deepEqual([...docker.codexPasswords.keys()].sort(), ["admin", "guest", "operator"]);
-  assert.equal(host.output.at(-1), "Gateways running. Add accounts with: cairn model-gateway login");
+  assert.deepEqual(host.output.slice(-2), ["Gateways running. Add accounts with: cairn model-gateway login", "Add a Gemini key with: cairn model-gateway login gemini"]);
   docker.calls.length = 0;
   const before = structuredClone(record);
   assert.equal(await host.run(), undefined);

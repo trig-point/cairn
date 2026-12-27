@@ -459,11 +459,11 @@ void test("a gateway host records the fleet choice, writes the relay, and routes
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
   const config = await json<CairnConfigInput>(host.configPath);
-  assert.deepEqual(config.modelRelay, { bindHost: "127.0.0.1", port: MODEL_RELAY_PORT, gatewayNodeId: "gateway-node", balancers: ["claude", "codex"] });
+  assert.deepEqual(config.modelRelay, { bindHost: "127.0.0.1", port: MODEL_RELAY_PORT, gatewayNodeId: "gateway-node", balancers: ["claude", "codex", "gemini"] });
   assert.equal(config.tunnel.relayHostname, RELAY_HOSTNAME);
   assert.deepEqual(config.connector?.modelGateway, {
     mode: "client", relayUrl: RELAY_URL, clientKeyPath: join(host.cairnState, "model-gateway", "client-key"),
-    claude: { port: 13456, caCertPath: fleetGatewayCaPath(host.cairnState) }, codex: { port: 12455 },
+    claude: { port: 13456, caCertPath: fleetGatewayCaPath(host.cairnState) }, codex: { port: 12455 }, gemini: { port: 18317 },
   });
   configSchema.parse(config);
   assert.deepEqual(host.docker.calls, [], "a host that is not the gateway machine probed Docker");

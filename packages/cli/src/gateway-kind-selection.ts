@@ -13,10 +13,9 @@ export function parseGatewayKinds(value: string): readonly ModelBalancerId[] {
   return kinds;
 }
 
-export async function chooseGatewayKinds(recorded: readonly ModelBalancerId[] | undefined,
+export async function chooseGatewayKinds(recorded: readonly ModelBalancerId[],
   requested: readonly ModelBalancerId[] | undefined, prompt?: (question: string) => Promise<string>): Promise<readonly ModelBalancerId[]> {
   if (requested !== undefined) return parseGatewayKinds(requested.join(","));
-  if (recorded === undefined || recorded.length === 0) throw new Error("Recorded agent kinds are missing; rerun install.");
   if (prompt === undefined && !(process.stdin.isTTY === true && process.stdout.isTTY === true)) return parseGatewayKinds(recorded.join(","));
   const terminal = prompt === undefined ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
   try {
