@@ -1,7 +1,7 @@
 import type { RiskFacts } from "./score.ts";
 
 const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|uv\.lock|poetry\.lock)$|(^|\/)generated\/|__snapshots__\/|\.snap$|(^|\/)fixtures?\/|golden|(^|\/)dist\/|\.min\.js$/i;
-const TEST = /(\.test\.|\.spec\.|(^|\/)tests?\/|__tests__\/|e2e\/)/i;
+export const TEST = /(\.test\.|\.spec\.|(^|\/)tests?\/|__tests__\/|e2e\/)/i;
 const BUILD = /\.github\/(workflows|actions)\/|ruleset|codeowners|(^|\/)package\.json$|lockfile|install-manifest|(^|\/)Dockerfile|\.ya?ml$/i;
 // Markdown that instructs an agent or specifies behaviour is not documentation.
 const INSTRUCTIONS = /(^|\/)(skills|commands|agents|hooks|rules|openspec)\/|(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/;
@@ -18,7 +18,7 @@ export interface ChangedFile {
 const isDoc = (path: string) => /\.(md|mdx|txt)$/i.test(path) && !INSTRUCTIONS.test(path);
 export const isProductionPath = (path: string) => !TEST.test(path) && !isDoc(path) && !GENERATED.test(path);
 
-const changedLines = (file: ChangedFile) => file.additions + file.deletions;
+export const changedLines = (file: ChangedFile) => file.additions + file.deletions;
 const total = (files: readonly ChangedFile[]) => files.reduce((sum, file) => sum + changedLines(file), 0);
 
 export type DiffFacts = Omit<RiskFacts, "prs30" | "hot60"> & {

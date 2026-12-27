@@ -25,6 +25,8 @@
   },
   "dependencies": {
     "@cairn/contract": "workspace:*",
-    "@cairn/critic-harness": "workspace:*"
+    "@cairn/critic-harness": "workspace:*",
+    "yaml": "2.9.0",
+    "zod": "4.5.4"
   }
 }
