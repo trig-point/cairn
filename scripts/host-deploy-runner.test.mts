@@ -1729,6 +1729,24 @@ void test("every home and state variable of this test process points into its sc
   for (const name of isolatedHome.variables) assert.ok(isolatedHome.inside(process.env[name] ?? ""), `${name} is ${String(process.env[name])}`);
 });
 
+void test("a failed PowerShell read says PowerShell's own reason", () => {
+  // As Windows PowerShell 5.1 writes it for an encoded command.
+  const stderr = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">Get-ScheduledTask : No matching objects found for _x000D__x000A_</S><S S="Error">&apos;not-there&apos;._x000D__x000A_</S><S S="Error">At line:2 char:1_x000D__x000A_</S></Objs>';
+  assert.equal(runner.childReason(stderr), "Get-ScheduledTask : No matching objects found for 'not-there'.");
+  assert.equal(runner.childReason("plain\r\n"), "plain");
+});
+
+void test("on Windows, a folder is made private again and again, for its owner and SYSTEM alone", { skip: process.platform === "win32" ? false : "the rights are Windows rights" }, async (context) => {
+  const folder = scratch(context);
+  const { rights } = await runner.makePrivate(folder) as { rights: string[] };
+  assert.equal(rights.length, 3);
+  assert.equal(rights[0], "protected=True");
+  assert.ok(rights.includes("S-1-5-18 Allow FullControl ContainerInherit, ObjectInherit None"));
+  assert.ok(rights.slice(1).every((rule) => /^S-1-5-(?:18|21-[\d-]+) Allow FullControl ContainerInherit, ObjectInherit None$/u.test(rule)), rights.join("; "));
+  assert.deepEqual((await runner.makePrivate(folder)).rights, rights);
+  await assert.rejects(runner.makePrivate(join(folder, "missing")), /PowerShell read exited 1: Exception calling "SetAccessControl"/u);
+});
+
 void test("on Windows, the runner's own record path and releases folder resolve into the scratch home", { skip: process.platform === "win32" ? false : "the runner computes Windows paths" }, () => {
   assert.ok(isolatedHome.inside(installRecordFile(process.env.USERPROFILE ?? "", process.env.XDG_STATE_HOME)), "the runner's own record path stays in scratch");
   assert.ok(isolatedHome.inside(releasesFolder(process.env.LOCALAPPDATA)), "the runner's own releases folder stays in scratch");
