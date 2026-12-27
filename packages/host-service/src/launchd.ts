@@ -293,7 +293,13 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   const readJobAgain = (label: string, expectedPath?: string) => untilRead(options, `${label} from launchd`, signal => readJob(label, signal, expectedPath));
   const readBefore = (job: PreparedJob, expectedPath?: string) =>
     job.start === undefined ? readJob(job.label, teardownDeadline(), expectedPath) : readJobAgain(job.label, expectedPath);
-  const readLoaded = (label: string, expectedPath?: string) => untilRead(options, `${label} from launchd`, signal => readState(label, signal, expectedPath));
+  const readLoaded = (label: string, expectedPath?: string) => untilRead(options, `${label} from launchd`, async (signal): Promise<Readonly<{ loaded: boolean; username?: string }>> => {
+    if (daemon !== undefined || expectedPath !== undefined) return readState(label, signal, expectedPath);
+    // The exit code alone says whether a job is loaded, so another macOS wording cannot fail an install.
+    const printed = await printJob(label, signal);
+    if (printed.exitCode !== 0 && !missingLaunchdService(printed, missingGui)) throw new UnreadableJob(`launchctl print exited ${String(printed.exitCode)}: ${printed.stderr.trim()}`);
+    return { loaded: printed.exitCode === 0 };
+  });
   const isLoaded = async (label: string): Promise<boolean> => (await readLoaded(label)).loaded;
 
   const teardownDeadline = () => (options.deadline ?? AbortSignal.timeout)(BOOTOUT_DEADLINE_MILLISECONDS);

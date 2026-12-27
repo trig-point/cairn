@@ -648,7 +648,7 @@ void test("a first install and a removal that cannot read the job say so and del
   const installed = await manager.register(connector);
   assert.ok(installed.outcome === "failed" && /^Could not read cairn\.connector from launchd: .*; the job was left as it is$/u.test(installed.message), JSON.stringify(installed));
   const removed = await createLaunchdServiceManager({ platform: "darwin", userId: USER_ID, now: options.now, pauseBetweenChecks: options.pauseBetweenChecks, agentsDirectory: directory, runTool: (program, args) =>
-    args[0] === "print" ? Promise.resolve(UNREADABLE) : options.runTool(program, args) }).remove(connector.target);
+    args[0] === "print" ? Promise.resolve({ exitCode: 5, stdout: "", stderr: "Input/output error" }) : options.runTool(program, args) }).remove(connector.target);
   assert.ok(removed.outcome === "failed" && removed.message.startsWith("Could not read cairn.connector from launchd"), JSON.stringify(removed));
   assert.equal(jobs.size, 1);
   assert.ok(existsSync(join(directory, "cairn.connector.plist")));
