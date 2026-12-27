@@ -273,6 +273,8 @@ type CorpusPublicationRunner = Readonly<{
 export type FleetConnectorOptions = Readonly<{
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
+  readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
+  githubCommandMissing?: ActionExecutorOptions["githubCommandMissing"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
   shutdown?: ShutdownBudget;
   uplinkUrl: string;
@@ -811,6 +813,8 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          readGithubWithoutRepository: options.readGithubWithoutRepository,
+          githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,

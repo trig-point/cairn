@@ -1625,7 +1625,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -2270,7 +2270,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build });
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
