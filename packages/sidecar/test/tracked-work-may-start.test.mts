@@ -102,7 +102,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
     const gone = asked.find(([, , ticket]) => ticket === undefined);
     if (gone !== undefined) return { errors: [notFound(gone[0])], data: null };
-    return { data: Object.fromEntries(asked.map(([alias, key, ticket]) => [alias, { id: `uuid-${key}`, identifier: key, url: `https://localhost/${key}`, trashed: null, state: { name: ticket!.type, type: ticket!.type } }])) };
+    return { data: Object.fromEntries(asked.map(([alias, key, ticket]) => [alias, { id: `uuid-${key}`, identifier: key, url: `https://localhost/${key}`, trashed: null, description: null, state: { name: ticket!.type, type: ticket!.type }, inverseRelations: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } }])) };
   } });
   const plansAsked: string[][] = [];
   const github = { wait: undefined as Promise<void> | undefined };

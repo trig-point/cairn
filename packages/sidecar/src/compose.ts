@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
+import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
@@ -259,6 +260,8 @@ export type ComposeSidecarOptions = Readonly<{
   profileEnvironment?: NodeJS.ProcessEnv;
   /** Locates the state home for the model-gateway and vault folders (override in tests to use a temp folder). Defaults to process.env. */
   stateEnvironment?: ConfigEnvironment;
+  /** This machine's number in the host record, served on the join page. */
+  hostNumber?: number;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
@@ -1114,6 +1117,7 @@ async function composeStartedSidecar(
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),
+        hostNumber: options.hostNumber,
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -2083,6 +2087,7 @@ async function composeStartedSidecar(
     sidecar = await startSidecar(config.sidecar, {
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
+      hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,

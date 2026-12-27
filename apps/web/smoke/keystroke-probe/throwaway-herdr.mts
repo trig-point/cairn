@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -60,7 +60,7 @@ async function waitUntil(description: string, ready: () => boolean | Promise<boo
 /** A second Herdr with its own home folder and sockets, holding one stand-in agent at an empty prompt. */
 export async function startThrowawayHerdr(): Promise<ThrowawayHerdr> {
   const program = installedHerdr();
-  const scratch = await mkdtemp(join(tmpdir(), "ckp-"));
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "ckp-")));
   const folder = (name: string): string => join(scratch, name);
   const apiSocket = join(folder("xdg"), "herdr", "herdr.sock");
   const clientSocket = join(folder("xdg"), "herdr", "herdr-client.sock");

@@ -93,6 +93,9 @@
         "src/config-writer.ts",
         "src/install-config.ts",
         "src/install-receipt.ts",
+        "src/host-record.ts",
+        "src/host-move.ts",
+        "src/host-move-view.ts", // The web app imports it by this subpath.
         "src/notification-event.ts",
         "src/operator-ruling.ts",
         "src/review-panel.ts",

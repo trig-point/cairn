@@ -36,7 +36,8 @@ For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions
 Muse also runs on Windows when named: --include musewonder-1.0.
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.
 
-Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
+Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD.
+The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
 const defaultSeats = process.platform === "win32"
