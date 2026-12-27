@@ -177,7 +177,7 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 
 ## What happened after each recorded step
 
-For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
+For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. The Tracked work page shows it in a project's Next steps tab. Cairn does not say whether the two belong together. You read both and decide.
 
 - **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.
 - **"Nothing new seen".** Nothing in the list falls into the time of the step. A lane that ran the whole time can still have been there.

@@ -327,7 +327,8 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       '    center: createElement("div"),',
       '  });',
       '}',
-      'export { createElement };',
+      // The shell sets the rail's width itself, so a case about one width draws the rail alone.
+      'export { createElement, FleetRail };',
     ].join("\n"),
   },
   {
