@@ -24,7 +24,7 @@ import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connecto
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
 import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
-import type { SavedSwitchPort, SwitchPromptStep, SwitchStep } from "./saved-switch.ts";
+import type { SavedSwitchPort, SwitchPromptStep, SwitchTarget, SwitchStep } from "./saved-switch.ts";
 
 // The whole transcript may be read, which took up to 14 s for 157 MB on a Windows machine.
 const SETTINGS_READ_LIMIT_MS = 30_000;
@@ -232,11 +232,18 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };
   }
 
-  public async promptWrapUp(nodeId: string, caller: RestartCaller, paneId: string, text: string): Promise<SwitchPromptStep> {
-    const step = await this.#write(nodeId, caller, "agent.prompt", { paneId, text, verifySubmission: true },
+  public async promptWrapUp(nodeId: string, caller: RestartCaller, { paneId, sessionId, terminalId }: SwitchTarget,
+    text: string): Promise<SwitchPromptStep> {
+    const step = await this.#write(nodeId, caller, "agent.prompt",
+      { paneId, text, verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId, terminalId } },
       this.#options.callDeadlineMs, undefined);
     // No reading of the box is no proof that the message was taken.
     return step.kind === "done" ? { kind: "done", submission: step.submission ?? "unconfirmed" } : step;
+  }
+
+  public async escapeQuestion(nodeId: string, caller: RestartCaller, { paneId, terminalId }: SwitchTarget): Promise<RestartStep> {
+    return await this.#write(nodeId, caller, "pane.keys", { paneId, keys: ["Escape"], expectedTerminalId: terminalId },
+      this.#options.callDeadlineMs, undefined);
   }
 
   public herdrRun(nodeId: string): number | undefined {

@@ -2204,6 +2204,10 @@ void test("an open switch answers a move as refused and holds nothing, and an un
     await harness.replied(3 + index);
   }
   assert.equal(harness.diagnostics.filter((line) => line.includes("without checking for an open switch")).length, 1);
+  assert.deepEqual([harness.reply(2).outcome, harness.reply(3).outcome], ["ok", "ok"]);
+  const other = await paneWithRecord(context, { ownLogins: true }, undefined);
+  await writeFile(other.path, "not json");
+  await resumeInPane(other);
   assert.equal(harness.attempts?.sourceHold(), null);
 });
 

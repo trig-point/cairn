@@ -29,7 +29,7 @@ const CALLER: AuthorityCaller = { sessionKey: { nodeId: NODE_ID, sessionId: SESS
 function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; claimLease?: boolean; waitForFence?: boolean; clock?: () => number; offersPaidModel?: true }> = {}) {
   const sentFrames: ConnectorActionRequestFrame[] = [];
   const firstFrame = Promise.withResolvers<ConnectorActionRequestFrame>();
-  const actionLeg = { nodeId: NODE_ID, credentialGeneration: 1, socket: {
+  const actionLeg = { nodeId: NODE_ID, credentialGeneration: 1, terminals: true as const, boundPrompt: true as const, socket: {
     isOpen: () => true,
     send: (serialized: string) => {
       const frame = JSON.parse(serialized) as ConnectorActionRequestFrame;
@@ -303,9 +303,12 @@ void test("the paid model question passes on its machine's answer, and is unread
 
 void test("a switch's end goes out as the operator's own act, and its wrap-up prompt reports what became of it", async () => {
   const rig = world();
-  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, PANE, "wrap up");
+  const at = { paneId: PANE, terminalId: "terminal", sessionId: "session" };
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up");
   const prompt = await rig.firstFrame;
-  assert.partialDeepStrictEqual(prompt.payload, { verifySubmission: true });
+  // What the machine must find, so that it refuses to type over anything else.
+  assert.partialDeepStrictEqual(prompt.payload,
+    { verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId: "session", terminalId: "terminal" } });
   rig.reply(prompt, { outcome: "ok", result: { accepted: true, submission: "held" } });
   assert.deepEqual(await prompted, { kind: "done", submission: "held" });
   const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
@@ -313,4 +316,9 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   assert.equal(rig.sentFrames.length, 2, "the end was sent");
   rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
   assert.deepEqual(await ended, { kind: "done", switch: saved });
+  const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at);
+  const keys = await nextFrame(rig, 3);
+  assert.partialDeepStrictEqual(keys, { action: "pane.keys", payload: { expectedTerminalId: "terminal" } });
+  rig.reply(keys, { outcome: "refused", reason: { code: "not-found" } });
+  assert.deepEqual(await escaped, { kind: "refused", code: "not-found" });
 });

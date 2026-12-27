@@ -303,7 +303,7 @@ type MachineState = {
   inventoryAgents: readonly AgentStateMessage[] | undefined;
   inventoryAt: number | undefined;
   inventoryPanes: ReadonlySet<string>;
-  switchTerminals?: readonly string[];
+  openSwitches?: NonNullable<Extract<RawFeedEvent, { event: "agent.list" }>["open_switches"]>;
   inventoryActivity: Map<string, InventoryActivity>;
   retainedInventory: readonly AgentStateMessage[] | undefined;
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
@@ -1348,8 +1348,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         }
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
+        // Before the rows: an agent away for its switch is not one that left.
+        machine.openSwitches = event.open_switches ?? [];
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
-        machine.switchTerminals = event.open_switches?.map(({ terminal_id }) => terminal_id) ?? [];
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
         if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
         if (sessionId === undefined || inventory === null) return;
@@ -1441,6 +1442,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         if (record === undefined) {
           throw new Error(`Agent record disappeared during snapshot reconciliation: ${agentId}`);
         }
+        if (machine.openSwitches?.some(({ terminal_id }) => terminal_id === agentId) === true) continue;
         if (replacement?.graceAgentIds.delete(agentId) === true) {
           replacement.missingAgentIds.add(agentId);
           record.absenceObserved = true;
@@ -1509,7 +1511,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }]);
     const keys = new Set(listed.map(({ record }) => agentKey(record)));
     for (const listener of [...this.listListeners.values()]) {
-      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete });
+      listener({ nodeId: machine.source.nodeId, receivedAt, turns, listed: keys, complete,
+        openSwitches: new Set(machine.openSwitches?.map(({ id }) => id)) });
     }
   }
 
@@ -2491,7 +2494,8 @@ function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> 
 }
 
 /** Terminals whose missing row is no departure: not relisted yet, or away for a permission switch. */
-function deferredTerminals({ replacement, switchTerminals = [] }: MachineState): ReadonlySet<string> | undefined {
+function deferredTerminals({ replacement, openSwitches = [] }: MachineState): ReadonlySet<string> | undefined {
+  const switchTerminals = openSwitches.map(({ terminal_id }) => terminal_id);
   return switchTerminals.length === 0 ? replacement?.missingAgentIds
     : new Set([...replacement?.missingAgentIds ?? [], ...switchTerminals]);
 }
