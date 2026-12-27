@@ -365,7 +365,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
-    transcripts: options.transcripts,
+    ...(options.transcripts === undefined ? {} : { transcripts: options.transcripts }),
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
