@@ -41,6 +41,7 @@ const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("
   HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
+const isCutOffWrite = (name: string, files: readonly string[]) => files.some((file) => name.startsWith(file) && WRITER_STAGE.test(name.slice(file.length)));
 const CONFIG_FILES = ["setup-answers.json", "machine-name.json", "dispatch-roster.json", "dispatch-roster.json.lock", "agent-identities.json", "agent-identities.json.lock",
   "models.env", "models.env.installed.json", "models.env.lock", "models.env.lock.break"];
 const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
@@ -68,8 +69,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
   if (configured.fleetState !== undefined && isAbsolute(configured.fleetState)) {
     const stores = [resolveArchitectureStorePath(configured.fleetState), resolveMachineReportsPath(configured.fleetState)];
     const folder = dirname(configured.fleetState);
-    const staged = (await directoryNames(folder)).filter((name) => stores.map((store) => basename(store))
-      .some((store) => name.startsWith(store) && WRITER_STAGE.test(name.slice(store.length))));
+    const staged = (await directoryNames(folder)).filter((name) => isCutOffWrite(name, stores.map((store) => basename(store))));
     groups.push(["sidecar.fleet.statePath", folder, [...stores, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
   }
   const entries: StateEntry[] = [];
@@ -212,7 +212,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   const entries: StateEntry[] = [
     ...[...STATE_TREES, ...scratch].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
     ...corpusScratch,
-    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
+    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
     ...withJournals("corpus-write-lock.db").map((name) => ({ path: join(accountState, name), kind: "file" as const })),
     ...["review-admission", ...(await directoryNames(accountState)).filter((name) => /^\.review-admission-[A-Za-z0-9]{6}$/u.test(name))]
       .map((name) => ({ path: join(accountState, name), kind: "tree" as const })),

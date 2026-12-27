@@ -2087,7 +2087,7 @@ async function composeStartedSidecar(
     sidecar = await startSidecar(config.sidecar, {
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: askOrigin, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,

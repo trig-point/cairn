@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,7 +35,9 @@ before(async () => {
   };
 });
 
-async function host(context: TestContext, { withAccess = true } = {}) {
+type Hooks = Readonly<{ withAccess?: boolean; /** Runs whenever the route asks for the time. */ onTime?: (folder: string) => void; report?: (line: string) => void }>;
+
+async function host(context: TestContext, { withAccess = true, onTime, report }: Hooks = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-host-move-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root };
@@ -44,7 +47,7 @@ async function host(context: TestContext, { withAccess = true } = {}) {
   const config = sidecarConfig({ access: withAccess, authToken: VALID_TOKEN });
   const sidecar = await startHandshakeTestSidecar(
     config.access === undefined ? config : { ...config, access: { ...config.access, operatorEmail: OPERATOR } },
-    { accessKeySet: keySet, hostMove: createHostMoveRoute({ origin: ALLOWED_ORIGIN, environment, now: () => NOW, onDiagnostic: () => undefined }) },
+    { accessKeySet: keySet, hostMove: createHostMoveRoute({ origin: ALLOWED_ORIGIN, environment, now: () => { onTime?.(folder); return NOW; }, onDiagnostic: (line) => report?.(line) }) },
   );
   context.after(() => closeTestSidecar(sidecar));
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -55,7 +58,7 @@ async function host(context: TestContext, { withAccess = true } = {}) {
   };
   return {
     environment, folder, recordPath, offer: (move: HostMove) => writeHostMove(move, environment),
-    look: async () => send(MOVE_VIEW_API_PATH, { "cf-access-jwt-assertion": await signIn(OPERATOR) }),
+    look: async (headers?: Record<string, string>) => send(MOVE_VIEW_API_PATH, headers ?? { "cf-access-jwt-assertion": await signIn(OPERATOR) }),
     pull: async (digest: string, headers?: Record<string, string>) => send(MOVE_YES_API_PATH, headers ?? { "cf-access-jwt-assertion": await signIn(OPERATOR) }, { digest }),
   };
 }
@@ -63,6 +66,7 @@ async function host(context: TestContext, { withAccess = true } = {}) {
 void test("only the operator's valid Access sign-in on the public page gives a yes", async (context) => {
   const operator = await signIn(OPERATOR);
   const rows: ReadonlyArray<Readonly<{ name: string; headers: Record<string, string>; withAccess?: boolean }>> = [
+    { name: "no sign-in", headers: {} },
     { name: "the local token", headers: { authorization: `Bearer ${VALID_TOKEN}` } },
     { name: "the local token on a host without Access", headers: { authorization: `Bearer ${VALID_TOKEN}` }, withAccess: false },
     { name: "the local token beside a sign-in", headers: { authorization: `Bearer ${VALID_TOKEN}`, "cf-access-jwt-assertion": operator } },
@@ -74,8 +78,18 @@ void test("only the operator's valid Access sign-in on the public page gives a y
     const machine = await host(context, { withAccess });
     await machine.offer(waiting);
     assert.equal((await machine.pull(movePlanDigest(plan), headers)).status, 403, name);
+    if (name !== "another page") assert.deepEqual(await machine.look(headers), { status: 403, body: { error: "Operator sign-in required" } }, `${name}: no plan either`);
     assert.equal(await readMoveYes(machine.environment), undefined, name);
   }
+});
+
+void test("a sign-in that ends before the yes is saved gives none", async (context) => {
+  // The sign-in is checked first; the clock passes its end when the route asks for the time.
+  const machine = await host(context, { onTime: () => { context.mock.timers.reset(); context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * 3_600_000 }); } });
+  await machine.offer(waiting);
+  const headers = { "cf-access-jwt-assertion": await signIn(OPERATOR) };
+  assert.equal((await machine.pull(movePlanDigest(plan), headers)).status, 403);
+  assert.equal(await readMoveYes(machine.environment), undefined);
 });
 
 void test("a yes counts only for the plan on the screen, in time and while the move program waits", async (context) => {
@@ -84,9 +98,12 @@ void test("a yes counts only for the plan on the screen, in time and while the m
     { name: "a lane became idle and saved a file", now: { ...waiting, plan: { ...plan, agents: [{ ...plan.agents[0]!, busy: false, unsavedFiles: 2 }] } } },
     { name: "the same plan with its fields in another order", now: { ...waiting, plan: Object.fromEntries(Object.entries(plan).reverse()) as MovePlan } },
     { name: "one more lane ends", now: { ...waiting, plan: { ...plan, agents: [...plan.agents, { ...plan.agents[0]!, name: "lane-two" }] } }, refused: "changed" },
+    { name: "the lane no longer ends", now: { ...waiting, plan: { ...plan, agents: [{ ...plan.agents[0]!, ends: false }] } }, refused: "changed" },
     { name: "another target", now: { ...waiting, plan: { ...plan, to: { nodeId: "node-three", name: "Machine three" } } }, refused: "changed" },
     { name: "no plan", refused: "changed" },
     { name: "the program is silent for 30 seconds", now: { ...waiting, seenAt: at(-30) }, refused: "program-silent" },
+    { name: "a sign of life from the future", now: { ...waiting, seenAt: at(5) }, refused: "program-silent" },
+    { name: "a plan from the future", now: { ...waiting, plan: { ...plan, madeAt: at(3_600) } }, refused: "time-over" },
     { name: "the time is over", now: { ...waiting, plan: { ...plan, madeAt: new Date(NOW - MOVE_PLAN_VALID_MILLISECONDS).toISOString() } }, refused: "time-over" },
   ];
   for (const { name, now, refused } of rows) {
@@ -124,14 +141,28 @@ void test("a second yes changes nothing, and a yes the program refused is asked 
     { kind: "ready", digest: movePlanDigest(next), lastRefusal: "Machine two is not connected." });
 });
 
-void test("a plan or yes file that can't be used is an error with its reason, never a missing move", async (context) => {
+void test("the move program may write its file while a yes is being answered", async (context) => {
+  const heartbeat = await host(context, { onTime: (folder) => writeFileSync(join(folder, HOST_MOVE_FILE_NAME), JSON.stringify({ version: 1, plan, seenAt: at(1) })) });
+  await heartbeat.offer(waiting);
+  assert.partialDeepStrictEqual(await heartbeat.look(), { status: 200, body: { kind: "ready" } }, "a heartbeat after the read is no sign of life from the future");
+
+  const replaced = await host(context, { onTime: (folder) => writeFileSync(join(folder, HOST_MOVE_FILE_NAME), "{") });
+  await replaced.offer(waiting);
+  assert.partialDeepStrictEqual(await replaced.pull(movePlanDigest(plan)), { status: 200, body: { kind: "given", at: at(0) } }, "a saved yes is answered as given");
+});
+
+void test("a plan or yes file that can't be used is a fixed error, never a missing move, and only the log names the file", async (context) => {
   for (const name of [HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME]) {
-    const machine = await host(context);
+    const lines: string[] = [];
+    const machine = await host(context, { report: (line) => lines.push(line) });
     await machine.offer(waiting);
-    await writeFile(join(machine.folder, name), "{", { mode: 0o600 });
+    await writeFile(join(machine.folder, name), "private words", { mode: 0o600 });
     for (const answer of [await machine.look(), await machine.pull(movePlanDigest(plan))]) {
-      assert.equal(answer.status, 503, name);
-      assert.ok((answer.body as { error: string }).error.includes(name), name);
+      assert.deepEqual(answer, { status: 503, body: { error: "The move plan can't be read" } }, name);
     }
+    assert.deepEqual(lines, Array(2).fill(`move request failed: ${name}: not valid JSON`));
+    assert.equal(await readFile(join(machine.folder, name), "utf8"), "private words");
+    await rm(join(machine.folder, name));
+    assert.equal(await readMoveYes(machine.environment), undefined, name);
   }
 });

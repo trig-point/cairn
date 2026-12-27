@@ -18,7 +18,7 @@ export const MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS = 3 * MOVE_PROGRAM_SEEN_EVER
 const digestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const hostMoveSchema = z.strictObject({
   version: z.literal(1), plan: movePlanSchema, seenAt: z.iso.datetime(),
-  /** The program's own last check failed after a yes. The next plan keeps it, so the screen can say why. */
+  /** The program's own last check failed after a yes. It comes with a new plan, whose new `madeAt` keeps the old yes from matching. */
   lastRefusal: z.string().min(1).optional(),
 });
 /** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
