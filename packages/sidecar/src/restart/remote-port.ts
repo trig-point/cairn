@@ -9,6 +9,9 @@ import {
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type ConnectorActionRequestFrame,
+  type AgentSwitchActionPayload,
+  type AgentSwitchActionResult,
+  type PromptActionResult,
   type UplinkActionName,
 } from "@cairn/contract/fleet";
 
@@ -21,6 +24,7 @@ import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connecto
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
 import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
+import type { SavedSwitchPort, SwitchPromptStep, SwitchStep } from "./saved-switch.ts";
 
 // The whole transcript may be read, which took up to 14 s for 157 MB on a Windows machine.
 const SETTINGS_READ_LIMIT_MS = 30_000;
@@ -39,7 +43,7 @@ type Settled<TAction extends UplinkActionName> = Awaited<
   Extract<AuthorityOutcome<TAction>, { kind: "dispatched" }>["settled"]
 >["settlement"];
 
-type RestartWriteAction = "agent.prompt" | "pane.keys" | "pane.input" | "agent.start";
+type RestartWriteAction = "agent.prompt" | "pane.keys" | "pane.input" | "agent.start" | "agent.switch";
 
 type RestartWritePayload<TAction extends RestartWriteAction> = Extract<
   ConnectorActionRequestFrame,
@@ -74,7 +78,7 @@ function stepOf<TAction extends UplinkActionName>(settlement: Settled<TAction>):
 const FENCE_WAIT_EXPIRED = "fence-wait-expired";
 
 /** The switch's writes and reads, sent over the agent's machine connector like every other action. */
-export class RemoteRestartPort implements RestartPort {
+export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
   readonly #options: RemoteRestartPortOptions;
   readonly #clock: MonotonicClock;
   readonly #timer: FenceReadinessTimer;
@@ -201,6 +205,25 @@ export class RemoteRestartPort implements RestartPort {
     return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent, limits?.minimumMs);
   }
 
+  public connection(nodeId: string): object | undefined {
+    return this.#options.authority.controlReadiness(nodeId).leg;
+  }
+
+  public async switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload): Promise<SwitchStep> {
+    // The end waits for the process to leave, so it gets what a start gets.
+    const budgetMs = payload.step === "end" ? this.#options.startDeadlineMs : this.#options.callDeadlineMs;
+    const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined);
+    if (step.kind !== "done") return step;
+    return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };
+  }
+
+  public async promptWrapUp(nodeId: string, caller: RestartCaller, paneId: string, text: string): Promise<SwitchPromptStep> {
+    const step = await this.#write(nodeId, caller, "agent.prompt", { paneId, text, verifySubmission: true },
+      this.#options.callDeadlineMs, undefined);
+    // No reading of the box is no proof that the message was taken.
+    return step.kind === "done" ? { kind: "done", submission: step.submission ?? "unconfirmed" } : step;
+  }
+
   public herdrRun(nodeId: string): number | undefined {
     return this.#options.authority.controlReadiness(nodeId).daemonGeneration;
   }
@@ -240,6 +263,8 @@ export class RemoteRestartPort implements RestartPort {
           ...(onSent === undefined ? {} : { onSent }),
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
+          // An end is the operator's own act, so it goes out only while they are still there.
+          ...(action === "agent.switch" ? { operatorGrant: () => caller.operatorCurrent?.() !== false } : {}),
         }),
       onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
       onWaitRejected: () => undefined,
@@ -257,6 +282,13 @@ export class RemoteRestartPort implements RestartPort {
     if (action === "agent.start" && settlement.outcome === "ok") {
       const result = settlement.result as AgentStartActionResult;
       return { kind: "done", replacement: result };
+    }
+    if (action === "agent.switch" && settlement.outcome === "ok") {
+      return { kind: "done", switch: (settlement.result as AgentSwitchActionResult).switch };
+    }
+    if (action === "agent.prompt" && settlement.outcome === "ok") {
+      const { submission } = settlement.result as PromptActionResult;
+      return { kind: "done", ...(submission === undefined ? {} : { submission }) };
     }
     return stepOf(settlement);
   }

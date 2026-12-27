@@ -220,7 +220,7 @@ export class SwitchStarts {
     delete progress.lookingSince;
     let held: string | undefined;
     try {
-      await this.sweep.resume({ type: "session.resume", kind: "claude", unasked: true, name: record.lastName!, paneId, terminalId,
+      await this.sweep.resume({ type: "session.resume", kind: "claude", unasked: true, switchId: saved.id, name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(saved.expectedRoute === undefined ? {} : { expectedRoute: saved.expectedRoute }),

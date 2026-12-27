@@ -178,6 +178,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
+import { switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
@@ -1617,7 +1618,7 @@ export class ActionExecutor {
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
       case "bulk-move.hold":
-        return this.executeBulkMoveHold(entry, entry.request.payload.operationId);
+        return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
       case "workspace.create":
@@ -3607,8 +3608,35 @@ export class ActionExecutor {
     return { kind: dropped ? "record_dropped" : "unknown_agent" };
   }
 
-  private executeBulkMoveHold(entry: PendingAction, operationId: string): BulkMoveHoldResult {
+  /** The saved switches still open here; undefined where the record cannot be read. */
+  private async openSwitches(): Promise<readonly Readonly<{ id: string; paneId: string; sessionId: string }>[] | undefined> {
+    const { identities } = this;
+    if (identities === undefined) return [];
+    const stored = await identities.read();
+    if (stored.kind !== "ok") return undefined;
+    return stored.records.flatMap(({ herdrSession, switch: saved }) => herdrSession !== identities.herdrSession || saved === undefined
+      || !switchOpen(saved) ? [] : [{ id: saved.id, paneId: saved.home.paneId, sessionId: saved.sessionId }]);
+  }
+
+  private async refuseOverSwitch(paneId: string, sessionId: string | undefined, switchId: string | undefined): Promise<void> {
+    // A start goes on over an unreadable record: one bad file would otherwise refuse every start on the machine.
+    const saved = await this.openSwitches();
+    if (saved === undefined && !this.toldUnreadableSwitches) {
+      this.toldUnreadableSwitches = true;
+      this.onDiagnostic("Saved agents unreadable: a start goes on without checking for an open switch");
+    }
+    const held = (saved ?? []).some((open) => open.id !== switchId && (open.paneId === paneId || open.sessionId === sessionId));
+    if (held) throw new ActionRefusalError("source-held", SWITCH_WORDS.open, SWITCH_WORDS.open);
+  }
+
+  private toldUnreadableSwitches = false;
+
+  private async executeBulkMoveHold(entry: PendingAction, operationId: string): Promise<BulkMoveHoldResult> {
     const attempts = this.requireStartAttempts(entry);
+    // Answered, not thrown: the host drops its claim only on a definite answer.
+    const open = await this.openSwitches();
+    if (open === undefined) throw new ActionRefusalError("busy", SWITCH_WORDS.unreadable, SWITCH_WORDS.unreadable);
+    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }
@@ -4777,6 +4805,7 @@ export class ActionExecutor {
     const account = this.noteStartAccount(entry, request.payload);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
+    await this.refuseOverSwitch(paneId, request.payload.resumeSessionId, local?.switchId);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);

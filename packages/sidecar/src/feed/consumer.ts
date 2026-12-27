@@ -303,6 +303,7 @@ type MachineState = {
   inventoryAgents: readonly AgentStateMessage[] | undefined;
   inventoryAt: number | undefined;
   inventoryPanes: ReadonlySet<string>;
+  switchTerminals?: readonly string[];
   inventoryActivity: Map<string, InventoryActivity>;
   retainedInventory: readonly AgentStateMessage[] | undefined;
   // The lease targets the last completed roster listed when the feed was lost, kept until the next
@@ -851,7 +852,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         ? undefined : { sessionId: currentSession, sequence: machine.inventorySequence };
       settle(result, position);
       if (result !== null && machine?.inventoryAgents !== undefined && position !== undefined) {
-        this.managedOccupancy.observe(nodeId, position, machine.inventoryAgents, machine.replacement?.missingAgentIds, machine.inventoryPanes);
+        this.managedOccupancy.observe(nodeId, position, machine.inventoryAgents, deferredTerminals(machine), machine.inventoryPanes);
       }
     };
   }
@@ -1298,11 +1299,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     machine.inventoryActivity = activity;
     machine.inventoryPanes = new Set(snapshots.map(({ pane_id }) => pane_id));
-    this.managedOccupancy.observe(machine.source.nodeId, position, machine.inventoryAgents ?? [], machine.replacement?.missingAgentIds, machine.inventoryPanes);
+    const deferred = deferredTerminals(machine);
+    this.managedOccupancy.observe(machine.source.nodeId, position, machine.inventoryAgents ?? [], deferred, machine.inventoryPanes);
     try {
       this.reservations?.observe(machine.source.nodeId, {
         position, agents: machine.inventoryAgents ?? [], panes: machine.inventoryPanes,
-        deferred: machine.replacement?.missingAgentIds,
+        deferred,
         foregrounds: managedForegroundRows(snapshots),
         readyRows: readyRows(snapshots),
         sessionWorkspaces: new Map(snapshots.flatMap(({ pane_id, workspace_id, agent, agent_session }) => {
@@ -1347,6 +1349,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
+        machine.switchTerminals = event.open_switches?.map(({ terminal_id }) => terminal_id) ?? [];
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
         if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
         if (sessionId === undefined || inventory === null) return;
@@ -2485,6 +2488,12 @@ function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> 
     return current === undefined || sessionId === undefined || current.sessionId !== sessionId
       ? [] : [[occurrenceId, current.occurrenceId]] as const;
   }));
+}
+
+/** Terminals whose missing row is no departure: not relisted yet, or away for a permission switch. */
+function deferredTerminals({ replacement, switchTerminals = [] }: MachineState): ReadonlySet<string> | undefined {
+  return switchTerminals.length === 0 ? replacement?.missingAgentIds
+    : new Set([...replacement?.missingAgentIds ?? [], ...switchTerminals]);
 }
 
 function inventoryRows(

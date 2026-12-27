@@ -32,6 +32,8 @@ export type LocalResume = Readonly<{
   readyLine?: () => Promise<"ready" | "unproved" | "busy" | "refused">;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
+  /** The saved switch this start is for: the one start an open switch lets through. Set in process only. */
+  switchId?: string;
   /** The route a saved switch was accepted on. Set in process only. */
   expectedRoute?: ManagedRoute;
   /** The paid key a saved switch names, null for none; absent, the last launch's own is used. Set in process only. */

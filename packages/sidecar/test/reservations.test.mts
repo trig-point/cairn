@@ -1044,7 +1044,8 @@ async function openCloseRig(context: test.TestContext, initialNow: string, seedR
       return { phase: parsed.phase, workingDirectory: parsed.workingDirectory, endedAt: parsed.endedAt };
     } finally { verify.close(); }
   };
-  return { path, pool, consumer, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
+  const reconnect = () => { lifecycle?.open(2); lifecycle?.inventorySession("feed-2"); };
+  return { path, pool, consumer, diagnostics, events, startLane, readFields, reconnect, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
 }
 
 void test("launch saves folder, agent.gone stamps endedAt, and pre-existing rows without them stay readable", async (context) => {
@@ -1833,4 +1834,17 @@ void test("a damaged saved ticket stops the store from opening", async (context)
     edit("UPDATE lane_attempts SET state = json_set(state, '$.ticket', json(?))", JSON.stringify(damaged));
     assert.throws(reopen, /Invalid lane attempt record/u, JSON.stringify(damaged));
   }
+});
+
+void test("an open permission switch keeps its lane's one place while the agent is away, across a reconnect", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-26T13:00:00.000Z");
+  rig.startLane("req-switch", "/work/project");
+  rig.reconnect();
+  rig.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }] });
+  assert.equal(rig.readFields("req-switch").phase, "live");
+  assert.equal(rig.pool.charge(nodeId), 1);
+  assert.deepEqual(rig.pool.listStuckStarts(nodeId), []);
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.equal(rig.readFields("req-switch").phase, "done");
+  assert.equal(rig.pool.charge(nodeId), 0);
 });

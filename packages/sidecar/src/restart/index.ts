@@ -10,7 +10,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, AgentSwitch, GeminiConversationRoute, PromptSubmission, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -55,7 +55,7 @@ export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () =>
 
 /** What one machine write did: done, refused with the machine's code, or sent with no answer. */
 export type RestartStep =
-  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult }>
+  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult; switch?: AgentSwitch; submission?: PromptSubmission }>
   | Readonly<{ kind: "refused"; code: string }>
   | Readonly<{ kind: "unknown" }>;
 

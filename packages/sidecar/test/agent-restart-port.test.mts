@@ -45,7 +45,7 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     initialTransitAllowanceMs: 1_000,
     maxPendingActions: 8,
   });
-  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list",
+  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list", "agent.switch",
     ...(options.offersPaidModel === true ? ["agent.paid-model.read" as const] : [])]);
   const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
@@ -299,4 +299,18 @@ void test("the paid model question passes on its machine's answer, and is unread
     target.reply(frame, reply);
     assert.deepEqual(await read, expected);
   }
+});
+
+void test("a switch's end goes out as the operator's own act, and its wrap-up prompt reports what became of it", async () => {
+  const rig = world();
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, PANE, "wrap up");
+  const prompt = await rig.firstFrame;
+  assert.partialDeepStrictEqual(prompt.payload, { verifySubmission: true });
+  rig.reply(prompt, { outcome: "ok", result: { accepted: true, submission: "held" } });
+  assert.deepEqual(await prompted, { kind: "done", submission: "held" });
+  const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
+  const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" });
+  assert.equal(rig.sentFrames.length, 2, "the end was sent");
+  rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
+  assert.deepEqual(await ended, { kind: "done", switch: saved });
 });
