@@ -1608,7 +1608,7 @@ void test("a machine's system outlives a host restart and goes with the machine'
       remote?.socket.terminate();
       await first.close();
     }
-    const report = { os: "win32", build: RELEASE_BUILD_NOT_REPORTED };
+    const report = { os: "win32", build: RELEASE_BUILD_NOT_REPORTED, connectorProtocol: CONNECTOR_PROTOCOL_VERSION };
     assert.deepEqual(saved(), report);
     const second = await composeWith(world, [world.remoteRow]);
     await second.close();
