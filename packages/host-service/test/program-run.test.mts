@@ -181,3 +181,18 @@ void test("without a journal it can read, save or recognise, the program touches
   await writeFile(path, "{", { mode: 0o600 });
   await assert.rejects(start(), (error: Error) => error.message.startsWith(`Can't read ${path}: `));
 });
+
+void test("each step and each undo stands in the journal before it starts and after it ended", async (context) => {
+  const environment = await home(context);
+  await openProgramRun({ run: RUN, id: "host-2", steps: ["stop-old", "copy"] }, environment);
+  const seen: string[] = [];
+  const look = async (doing: string) => { seen.push(`${doing}: ${(await journal(environment)).steps.map(({ state }) => state).join(", ")}`); };
+  const step = (name: string, run: () => Promise<void>): ProgramStep => {
+    let done = false;
+    return { name, isDone: () => Promise.resolve(done), run: async () => { await look(`run ${name}`); await run(); done = true; }, undo: () => look(`undo ${name}`) };
+  };
+  const steps = [step("stop-old", () => Promise.resolve()), step("copy", () => Promise.reject(new Error("disk full")))];
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "went-back");
+  await look("end");
+  assert.deepEqual(seen, ["run stop-old: begun, waiting", "run copy: finished, begun", "undo copy: finished, undoing", "undo stop-old: undoing, undone", "end: undone, undone"]);
+});

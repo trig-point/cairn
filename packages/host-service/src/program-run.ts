@@ -45,6 +45,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
   const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null): Pick<ProgramRun, "steps"> => ({
     steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, at: step.state === state ? step.at : new Date().toISOString() } : step),
   });
+  const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error)));
   const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
 
   async function forward(index: number): Promise<Direction> {
@@ -60,7 +61,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
     if (failure !== undefined && step.noWayBack === true) {
       // The step may have worked although it failed, so its effect decides, and "can't tell" never goes back.
       try { if (await step.isDone()) failure = undefined; } catch (error) {
-        await save(mark(index, "begun", text(error)));
+        await recordFailure(index, "begun", error);
         return "again";
       }
     }
@@ -69,7 +70,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
       return "on";
     }
     if (pastNoWayBack()) {
-      await save(mark(index, "begun", failure));
+      await recordFailure(index, "begun", failure);
       return "again";
     }
     await save({ ...mark(index, "begun", failure), direction: "back", reason: failure });
@@ -92,7 +93,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
     if (state === "waiting" || state === "undone") continue;
     if (state !== "undoing") await save(mark(index, "undoing", reason));
     try { await steps[index]!.undo(); } catch (error) {
-      await save(mark(index, "undoing", text(error)));
+      await recordFailure(index, "undoing", error);
       return "again";
     }
     await save(mark(index, "undone"));
