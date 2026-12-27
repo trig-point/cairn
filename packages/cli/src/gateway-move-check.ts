@@ -19,7 +19,7 @@ const PROBE_PORT = 8080;
 export type GatewayMoveClock = Readonly<{ now: () => number; wait: (milliseconds: number) => Promise<void> }>;
 export const moveClock: GatewayMoveClock = { now: Date.now, wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)) };
 
-export type GatewayMoveLeftover = Readonly<{ kind: "container" | "volume"; name: string }>;
+type GatewayMoveLeftover = Readonly<{ kind: "container" | "volume"; name: string }>;
 
 export type GatewayMoveCheck = Readonly<{
   refusals: readonly GatewayMoveRefusal[];
@@ -95,7 +95,7 @@ async function readDrive({ adapter, platform = process.platform, driveFreeBytes 
 }
 
 /** The least free of the drives that can hold Docker's disk image; on Windows a WSL disk can be on another drive than the home folder. */
-export async function dockerDriveFreeBytes(platform: NodeJS.Platform): Promise<number> {
+async function dockerDriveFreeBytes(platform: NodeJS.Platform): Promise<number> {
   const folders = [homedir()];
   if (platform === "win32") {
     const reg = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");

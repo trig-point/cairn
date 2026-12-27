@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
-import { PassThrough, Readable } from "node:stream";
+import { resolve as absolute } from "node:path";
+import { PassThrough } from "node:stream";
 import { inspect } from "node:util";
 import test from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
-import { prepareImages } from "../src/gateway-move-images.ts";
+import { exportImage, prepareImages } from "../src/gateway-move-images.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { PrivateEnvironment, readOldGateway, type GatewayMoveSource, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
@@ -62,7 +63,7 @@ async function read(container = oldContainer(), changes: Partial<ReadOldGatewayI
     [/--entrypoint du/u, { stdout: "4\t/measure" }],
     [/--entrypoint df/u, df(free)],
   ]);
-  return readOldGateway({ adapter, gateway: record, stateDirectory: "/made-up", codexGatewayImage: undefined, clientPorts: { claude: 13456 },
+  return readOldGateway({ adapter, gateway: record, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined, clientPorts: { claude: 13456 },
     portProblem: () => Promise.resolve(undefined), ...changes });
 }
 const codes = (result: Readonly<{ refusals: readonly Readonly<{ code: string }>[] }>) => result.refusals.map((entry) => entry.code);
@@ -168,7 +169,7 @@ void test("the new machine is checked", async (t) => {
 void test("images reach the new machine", async (t) => {
   const prepare = async (from: GatewayMoveSource, answers: Parameters<typeof docker>[0]) => {
     const fake = docker(answers);
-    const result = await prepareImages({ source: from, adapter: fake.adapter, readImage: () => Promise.resolve(Readable.from("tar")), clock: steppedClock() });
+    const result = await prepareImages({ source: from, adapter: fake.adapter, readImage: async (imageId) => (await exportImage(fake.adapter, imageId)).output, clock: steppedClock() });
     return { ...result, asked: fake.asked };
   };
   const loaded: Parameters<typeof docker>[0][number] = [/^image inspect/u, { stdout: HAND_BUILT }];

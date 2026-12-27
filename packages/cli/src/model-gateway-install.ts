@@ -30,7 +30,7 @@ import { readHiddenPassword } from "./herdr-signing/password.ts";
 import { publicSetupFailureReason, SetupCancelled } from "./setup-types.ts";
 import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
 import { companyAccountFailures, companyApiKey, companyModelMap, companyName, companyOrder, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT, type CompanyAccount } from "./teamclaude-company-account.ts";
-export type { DockerCommandResult, DockerOutputMode, DockerStream, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+export type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
 export const TEAMCLAUDE_IMAGE = MODEL_GATEWAY_IMAGES.claude.reference;
 export const CODEX_LB_IMAGE = MODEL_GATEWAY_IMAGES.codex.reference;

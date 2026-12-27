@@ -15,7 +15,7 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string)
 }
 
 /** The new machine's side. Returns the ID the image has here, which can differ from the old one. */
-export async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable): Promise<string> {
+async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input);
   let text = "";
