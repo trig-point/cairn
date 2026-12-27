@@ -5,10 +5,10 @@ import {lstat, readdir} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertDestinationAuthorized, assertWriteAuthorized} from "./corpus-write-guard.ts";
-import {applyTopicMemberships} from "./inbox-publisher.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
 import {withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
+import type {WriteDeadline} from "./stage-live.ts";
 import {publishToLive} from "./stage-live.ts";
 import {redactSecrets} from "./redact.ts";
 import {isTopicCoverageFailureForSlug, loadTopics, isCorpusIgnoredDirectory} from "./corpus.ts";
@@ -225,7 +225,7 @@ async function resolveWriteTopics(req: WriteRequest, root: string): Promise<{inb
 	return {inboxTopics: slugs, toMint};
 }
 
-export function isHandoffName(cleanRel: string, kind: string | undefined): boolean {
+function isHandoffName(cleanRel: string, kind: string | undefined): boolean {
 	return kind === "handoff" || cleanRel.split("/").some((segment) => segment.replace(/\.+$/u, "") === "handoffs");
 }
 

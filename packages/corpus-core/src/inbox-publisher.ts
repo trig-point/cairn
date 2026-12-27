@@ -9,7 +9,7 @@
  * `assertDestinationAuthorized`, so an `_inbox` alias or a live path that resolves into a snapshot
  * refuses even under an authorized root.
  */
-import {randomBytes} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import {mkdir, open, readdir, readFile, rename, stat, unlink} from "node:fs/promises";
 import nodePath from "node:path";
 import {dirname, join, relative} from "node:path";
@@ -17,7 +17,8 @@ import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
 import {liveTopicManifest} from "./inbox/inbox-actions.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
-import {assertTimeLeft, publishToLive, type DirectPublishAdmission, type WriteDeadline} from "./stage-live.ts";
+import {assertTimeLeft, publishToLive, type WriteDeadline} from "./stage-live.ts";
+import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {
 	addDocPath,
 	canonicalCorpusResource,
@@ -432,7 +433,7 @@ export async function publishTopic(
 				assertTimeLeft(deadline, `replacing ${resource}`);
 				await writeReplacing(realRoot, manifestPath, content);
 			}
-			return {absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: corpusContentSha256(content)};
+			return {absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
 		},
 		(error) => options.reportReleaseFailure(error instanceof Error ? error.message : String(error)),
 	);
