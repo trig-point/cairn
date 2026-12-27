@@ -4870,8 +4870,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
-    if (local?.ownLogin === true && this.switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+    requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
@@ -8716,6 +8715,11 @@ function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false
 
 function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
   return startRefusal(SWITCH_WORDS[words]);
+}
+
+// Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
+function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {

@@ -248,6 +248,10 @@ const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | unde
 const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
   codexSessionRoute === undefined ? {} : { codexSessionRoute };
 
+function switchRouteOption(switchRoute: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"]) {
+  return switchRoute === undefined ? {} : { switchRoute };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -448,7 +452,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.lister === "absent" ? {} : { sessionLister }),
     ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
-    ...(options.switchRoute === undefined ? {} : { switchRoute: options.switchRoute }),
+    ...switchRouteOption(options.switchRoute),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
     executor.receive({
