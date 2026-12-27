@@ -326,9 +326,9 @@ void test("gh takes its repository from the command's own target, the address be
   }
 });
 
-void test("gh accepts github.com as --hostname in both forms", async () => {
+void test("gh accepts the GitHub host as --hostname in both forms", async () => {
   const messages: string[] = [];
-  for (const flags of [["--hostname", GITHUB_HOST], [`--hostname=${GITHUB_HOST}`], ["--hostname", "other.invalid"]]) {
+  for (const flags of [["--hostname", GITHUB_HOST], [`--hostname=${GITHUB_HOST}`], ["--hostname", `other-${GITHUB_HOST}`]]) {
     const output = { stdout: new PassThrough(), stderr: new PassThrough() };
     // A relative executable ends the run right after the argument check.
     await runGitHubCli(["api", "user", ...flags], { executable: "gh", stateRoot: "", credentialPath: "", socketPath: "" },
@@ -533,7 +533,7 @@ async function requireUnrecordedRepository({ launcher, checkout, environment, gi
   assert.deepEqual({
     nothing: await gh(outside, ["pr", "view"]),
     flag: await gh(outside, ["pr", "view", "-R", "named/repo"]),
-    relayCheckout: await gh(checkout, ["pr", "view"], "http://127.0.0.1:51927/cairn-github/first/repo.git"),
+    relayCheckout: await gh(checkout, ["pr", "view"], `http://127.0.0.1:${51927}/cairn-github/first/repo.git`),
     hostedCheckout: await gh(checkout, ["pr", "view"], hosted),
     sshCheckout: await gh(checkout, ["pr", "view"], `git@${GITHUB_HOST}:third/repo.git`),
     twoOwners: await gh(outside, ["pr", "view", `https://${GITHUB_HOST}/one/repo/pull/1`, "-R", "two/repo"]),
