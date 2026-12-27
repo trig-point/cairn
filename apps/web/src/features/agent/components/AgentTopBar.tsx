@@ -6,6 +6,8 @@ import { Button } from "../../../shared/ui/index.ts";
 import { RenameCommandTarget } from "../../rename/index.tsx";
 import { readHeaderCollapsed, saveHeaderCollapsed } from "../state/agentViewPreferences.ts";
 import type { LeaseState } from "../../lease/index.ts";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
+import type { MarkedRole } from "../../../shared/fleet/roleMarks.ts";
 
 export interface AgentTopBarProps {
   /** Leaves the agent; absent, the bar has no back control. */
@@ -22,7 +24,9 @@ export interface AgentTopBarProps {
   readonly launch: string;
   /** The full launch values, for the hover text. */
   readonly launchTitle?: string | undefined;
-  /** The orchestrator line, such as "under atlas-orch". */
+  /** Marked before the name. */
+  readonly role: MarkedRole | undefined;
+  /** The orchestrator line, such as "under atlas-orch"; empty draws none. */
   readonly lineage: string;
   readonly leaseState: LeaseState["kind"];
   readonly commands: ReactNode;
@@ -81,6 +85,7 @@ export function AgentTopBar({
   status,
   launch,
   launchTitle,
+  role,
   lineage,
   leaseState,
   commands,
@@ -125,11 +130,13 @@ export function AgentTopBar({
           </Button>
           <div className={collapsed ? "hidden" : "contents"}>
             <div
-              className="min-w-0 max-w-full [&>span]:flex [&_h1]:min-w-0 [&_h1]:text-step-1! [&_h1]:[overflow-wrap:anywhere] [&:has(input)]:min-w-[5rem]"
+              className="flex min-w-0 max-w-full items-center gap-1 [&>span]:flex [&>*]:min-w-0 [&_h1]:min-w-0 [&_h1]:text-step-1! [&_h1]:[overflow-wrap:anywhere] [&:has(input)]:min-w-[5rem]"
               data-agent-heading=""
               title={nameTitle}
             >
               <RenameCommandTarget.Provider value={renameTarget}>{name}</RenameCommandTarget.Provider>
+              {/* Read after the name, drawn before it. */}
+              {role === undefined ? null : <span className="order-first flex-none"><RoleMark role={role} /></span>}
             </div>
             {/* A fixed basis and one line, so a status change never moves this group to another line and refits the terminal. */}
             <div className="flex min-w-0 flex-1 basis-48 items-baseline gap-x-1.5 text-step--1">
@@ -137,9 +144,11 @@ export function AgentTopBar({
                 <p className="m-0 truncate font-mono text-ink-2" data-agent-launch="" title={launchTitle}>
                   {launch}
                 </p>
-                <p className="m-0 shrink-[4] truncate text-ink-3" data-agent-lineage="" title={lineage}>
-                  {lineage}
-                </p>
+                {lineage === "" ? null : (
+                  <p className="m-0 shrink-[4] truncate text-ink-3" data-agent-lineage="" title={lineage}>
+                    {lineage}
+                  </p>
+                )}
               </div>
               <div className="contents" data-agent-readings="">
                 {status}
