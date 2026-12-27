@@ -401,6 +401,8 @@ type AdmittedLeg = {
   protocolVersion: number;
   /** From the accepted hello. */
   report?: MachineReport;
+  /** From the hello; passed on once the machine's report is saved. */
+  roles?: readonly RoleReport[] | undefined;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -1687,7 +1689,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
-    if (frame.roles !== undefined) this.onRoleReports?.(leg.nodeId, frame.roles);
+    leg.roles = frame.roles;
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
     this.sendHelloAck(leg);
     this.recordMachineName(leg, frame.machineName, frame.machineNameIsDefault === true);
@@ -2663,6 +2665,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       },
     });
     if (leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
+    if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
     this.onDiagnostic(JSON.stringify({ action: "control-admit", nodeId, legId: leg.id.slice(0, 8) }));
     this.actionDispatcher.controlAdmitted(leg, [...leg.capabilities]);
