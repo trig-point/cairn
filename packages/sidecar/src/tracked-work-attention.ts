@@ -1,5 +1,6 @@
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
 import type { RailEntry, RowState } from "@cairn/contract/tracked-work-page";
+import type { BlockerState } from "./tracked-work-readiness.ts";
 import { isOpen, isReviewState, newestConfirmed, refKey, type DeriveInput } from "./tracked-work-state.ts";
 
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -36,6 +37,7 @@ type NextStep = Readonly<{ issueRef: ExternalRef; identifier: string; owner: Own
 export type AttentionInput = DeriveInput & Readonly<{
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
+  blockerState?: BlockerState;
 }>;
 
 export type Attention = Readonly<{
@@ -103,12 +105,18 @@ export function confirmedMembers(evidence: Pick<DeriveInput["evidence"], "projec
 }
 
 /** `nextStep` is the priority rule, which only a project without a plan shows. */
-function work({ evidence, claims }: AttentionInput): Attention["work"] {
+function work({ evidence, claims, blockerState }: AttentionInput): Attention["work"] {
   const members = confirmedMembers(evidence);
   if (members === null) return null;
+  const readAt = Date.parse(newestConfirmed(evidence.membership)?.readAt ?? "");
+  const byRef = new Map(members.map((member) => [refKey(member.issueRef), member]));
   const open = members.filter((member) => isOpen(member.category));
   const blocked = [...open].sort(byIdentifier).flatMap((member): BlockedMember[] => {
-    const blockers = member.blockedBy.filter((blocker) => isOpen(blocker.category));
+    const blockers = member.blockedBy.flatMap((blocker) => {
+      if (blockerState === undefined) return isOpen(blocker.category) ? [blocker] : [];
+      const state = blockerState(byRef.get(refKey(blocker.issueRef)) ?? blocker, readAt);
+      return state.open ? [{ ...blocker, identifier: state.identifier, category: state.category }] : [];
+    });
     return blockers.length === 0 ? [] : [{ issueRef: member.issueRef, identifier: member.identifier, blockedBy: blockers }];
   });
   const [next] = [...open].sort((left, right) => (left.priorityRank ?? Infinity) - (right.priorityRank ?? Infinity) || byIdentifier(left, right));

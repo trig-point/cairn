@@ -99,7 +99,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 - **The names.** Both kinds share the 40 names of a message, and tickets outside the plan come first.
 - **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
 - **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
-- **How to end it.** Start a lane, open a pull request, block the ticket in the plan, or close it. A blocker set only in Linear does not end the wait. If it waits again later, that is a new wait, told as new.
+- **How to end it.** Start a lane, open a pull request, block the ticket in the plan or in Linear, start its description with `Waits for:` or `Trigger:` (plain or bold), or close it. While blockers or the leading description wait have not been read yet, the ticket is never called ready: the page says it cannot tell and keeps the stored wait time. If a held ticket becomes ready again later, that is a new wait, told as new.
 
 ## Whether a lane may start
 
@@ -153,7 +153,7 @@ A keel task can name a ticket that another project holds. Its row, its panel and
 - **When it cannot open.** The ticket is looked up once. If it is not in the project, the project is missing or too large to show, or a part of Completed issues cannot be read, nothing opens and the address drops the ticket. After a failed read, Completed issues stays open with Retry; pressing it loads the list and opens no ticket.
 - **In flight.** A started task is listed under "Other open issues" in "In flight" (`inFlightElsewhere`, `issuesBottomModel.ts`). Its row has no lane text, and its panel says `See <project>` for the lane, because the lane belongs to the other project. While Cairn cannot tell whether the ticket waits, both say `Cannot tell if waiting:` with the reason instead.
 - **Canceled.** A canceled ticket finishes its task, and the status still reads Canceled.
-- **External.** A key that no tracked project holds reads "External". Its key opens the ticket in Linear once Linear has answered with its address. Cairn asks Linear for such a ticket's status on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
+- **External.** A key that no tracked project holds reads "External". Its key opens the ticket in Linear once Linear has answered with its address. Cairn asks Linear for such a ticket's status, blockers, and leading `Waits for:` or `Trigger:` wait on a refresh, about every 30 minutes at most, so a finished or canceled one still finishes its task and a blocked one is never called ready (`#askOutsideTickets`, `packages/sidecar/src/tracked-work-refresh.ts`).
 
 ## Tasks whose ticket is not read or not found
 
@@ -202,7 +202,7 @@ The plan owns the order of its tasks, and nobody copies its dependencies into Li
 - **What to do.** The crew that owns the project decides which side is right: put the dependency into the plan, or remove the link in Linear. Cairn changes neither.
 - **What gives no line.** A dependency that only the plan has, a link the plan already follows through other tasks (one without a ticket counts too), a link with a finished ticket at either end, and a link to a ticket that is not in the plan.
 - **Other projects.** Two tickets of one plan are compared even when another tracked project holds one of them. While the last read of the blocked ticket's project failed or is old, its links give no line.
-- **Whether the blocker is open.** The newest read that knows the blocker decides: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished.
+- **Whether the blocker is open.** The newest read that knows the blocker, matched by issue ID across tracked projects and outside tickets, decides both closing and reopening and shows the blocker's current key.
 - **No current read.** While the plan or the project's own issue list has no current read, the Notes say "Keel check skipped" with the reason instead.
 
 ## Delivery stages

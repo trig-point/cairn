@@ -660,6 +660,8 @@ A release that keeps why each of the board's next steps ended moves the store to
 version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
 backup is then gone.
 
+A release that reads leading "Waits for:" and "Trigger:" lines from ticket descriptions stores them on each tracked member and outside ticket on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
