@@ -1,6 +1,22 @@
 # Cairn
 
-Install Cairn on one Mac or Windows PC and start or control coding agents from your phone browser. You can connect other computers and share the same knowledge corpus.
+**All your coding agents, on all your computers, on one page.**
+
+![The Cairn agent list with one agent asking a question and one blocked, on several computers. Sample data.](docs/images/agent-list.png)
+
+One of your agents has a question. It's running on the desktop in the other room, you're on the couch, and it's been sitting there since you got up. Open Cairn on your phone, read the question, tap an answer, and it goes back to work.
+
+Cairn puts Claude Code, Codex, Gemini and Muse from your Macs and Windows PCs into one list in the browser. From your phone you can start an agent on any of those computers, answer its question with a tap, a sentence or a photo, or watch its terminal live and type into it when you'd rather do it yourself.
+
+Then another agent says it's done. Is it?
+
+![The Cairn work board with tickets in review and waiting for an answer. Sample data.](docs/images/work-board.png)
+
+Connect Linear and GitHub, and the board helps you find out. For each ticket it shows whether an agent is on it, whether checks are failing, whether it was reviewed, and whether that review was for this code or for last night's. A review it couldn't read says "Could not be read", not yes.
+
+It all runs on your own machines. There's no Cairn cloud: you reach it through your own Cloudflare account, and your agents keep using the logins they already have.
+
+It's early, and I built it for one person: me. You need a Cloudflare account and a domain, it runs on macOS and Windows, and things still change a lot. [Here's how to install it](#install-cairn). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
 
 ## Install Cairn
 
