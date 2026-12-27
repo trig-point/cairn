@@ -19,9 +19,9 @@ const conflict = (reason: string): CloudflareCheck<never> => ({ state: "conflict
 const identifier = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(value);
 const dnsPath = (input: CloudflareResources): string => `/zones/${input.zoneId}/dns_records`;
 const appsPath = (input: Pick<CloudflareResources, "accountId">): string => `/accounts/${input.accountId}/access/apps`;
-const appName = (input: CloudflareResources): string => `Cairn (${input.browserHostname})`;
+const appName = (input: Pick<CloudflareResources, "browserHostname">): string => `Cairn (${input.browserHostname})`;
 // Setup creates only under appName; the second name is recognised so a renamed application is still found.
-const appNames = (input: CloudflareResources): string[] => [appName(input), `Tidewaiter (${input.browserHostname})`];
+export const appNames = (input: Pick<CloudflareResources, "browserHostname">): string[] => [appName(input), `Tidewaiter (${input.browserHostname})`];
 function valid(input: CloudflareResources): boolean {
   const names = setupHostnames(input);
   return identifier(input.accountId) && identifier(input.zoneId) && identifier(input.identityProviderId)

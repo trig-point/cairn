@@ -62,6 +62,8 @@ await test("Access takes over our application under either name without writing"
       try {
         assert.equal((await createCloudflareAccess(api.values)).state, "done-and-ours");
         assert.ok(api.calls.every((call) => call.method === "GET"));
+        const chosen = `/client/v4/accounts/${fixture.zone.account.id}/access/apps/${app.id}`;
+        assert.deepEqual(api.calls.slice(2, 4).map((call) => call.path.split("?")[0]), [chosen, `${chosen}/policies`]);
         assert.equal(api.replies.length, 0);
       } finally { api.client.dispose(); }
     });
