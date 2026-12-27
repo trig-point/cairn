@@ -1247,9 +1247,11 @@ function switchList(terminalId: string, ...agents: RawAgentSnapshot[]): RawFeedE
     pane_id: "pane-away", terminal_id: terminalId, session_id: "session-away" }] };
 }
 
-function switchRig(context: test.TestContext) {
+function switchRig(context: test.TestContext, reads: string[] = []) {
   const source = new ScriptedFeedSource("node-switch");
-  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS, question: {
+    observer: { observePane: () => undefined, loseContinuity: () => undefined, observe: () => undefined, forgetPane: () => undefined } as never,
+    reader: { readPane: (_nodeId: string, paneId: string) => { reads.push(paneId); return Promise.resolve(""); } }, paneReadLines: 80 } });
   context.after(() => consumer.close());
   const messages: AgentFeedMessage[] = [];
   consumer.subscribe((message) => messages.push(message));
@@ -1400,6 +1402,18 @@ void test("a started agent keeps its place while another conversation is in its 
   rig.emit(switchList(away.terminal_id, rawAgent("away", { role: "orchestrator", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: "stranger" } })));
   // Unread, not free: the place is still the started agent's.
   assert.equal(occupancy(), null);
+});
+
+void test("an away pane's screen is not read again for a question", async (context) => {
+  const reads: string[] = [];
+  const rig = switchRig(context, reads);
+  rig.emit(switchList(away.terminal_id, rawAgent("away", { agent_status: "blocked" })));
+  await new Promise(setImmediate);
+  assert.notEqual(reads.length, 0);
+  rig.emit(switchList(away.terminal_id, shell));
+  const before = reads.length;
+  rig.consumer.noteQuestionStale(rig.source.nodeId, away.pane_id);
+  assert.equal(reads.length, before);
 });
 
 void test("two open switches each hold their own agent", (context) => {
