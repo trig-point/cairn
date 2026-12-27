@@ -92,7 +92,7 @@ describe("topic manifest provenance", () => {
 		expect.soft(roster).toContain(`${fixture.slug}: Storage (0 docs) | Storage systems.\n    ${fixture.line}`);
 		const inspection = await formatTopics({slug: fixture.slug, corpus: {aidbRoot: root}});
 		expect.soft(inspection).toContain(`Title: Storage\n${fixture.header}\nManifest prose:\nStorage systems.`);
-		expect(vi.mocked(readFile).mock.calls.filter(([path]) => path === join(root, relativePath))).toHaveLength(2);
+		expect(vi.mocked(readFile).mock.calls.filter(([path]) => path === join(root, relativePath))).toHaveLength(1);
 	});
 
 	it.each([undefined, "storage"])("keeps labels on partial coverage for slug %s", async (slug) => {
