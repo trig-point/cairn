@@ -93,6 +93,7 @@ export class ProvenBuilds {
     const proofs: Kept[] = [];
     let complete = true;
     for (const file of uploaded) {
+      if (this.#stopping.signal.aborted) return;
       const commit = buildProofCommit(file.name);
       if (commit === undefined || isOrphanProof(file, files)) continue;
       // A build is offered only with all four of its files, each from the build job.
@@ -108,13 +109,19 @@ export class ProvenBuilds {
         text = known === undefined ? await this.#download(file.name) : JSON.stringify(known.proof);
         digest = known === undefined ? `sha256:${createHash("sha256").update(text).digest("hex")}` : known.digest;
       } catch (error: unknown) {
+        if (this.#stopping.signal.aborted) return;
         complete = false;
         this.#options.onDiagnostic(`${file.name} could not be downloaded: ${(error as Error).message}`);
         continue;
       }
       try { proofs.push({ digest, proof: checkedProof(file, uploaded, text, digest) }); }
-      catch (error: unknown) { this.#options.onDiagnostic((error as Error).message); }
+      catch (error: unknown) {
+        // Bytes that do not fit GitHub's digest arrived damaged, so they are asked for again.
+        complete &&= digest === file.digest;
+        this.#options.onDiagnostic((error as Error).message);
+      }
     }
+    if (this.#stopping.signal.aborted) return;
     // Without the ETag, the next check reads the list again and retries what failed.
     await this.#keep({ etag: complete ? response.headers.get("etag") ?? undefined : undefined, proofs });
   }
@@ -132,7 +139,13 @@ export class ProvenBuilds {
     const before = this.newest()?.commit;
     this.#saved = saved;
     if (this.newest()?.commit !== before) this.#options.onChange();
-    await writeConfigFileAtomically(this.#options.path, JSON.stringify(saved), { replaceExisting: true });
+    try {
+      await writeConfigFileAtomically(this.#options.path, JSON.stringify(saved), { replaceExisting: true });
+    } catch (error: unknown) {
+      // Without the ETag the next check gets the list again and saves it.
+      this.#saved = { proofs: saved.proofs };
+      throw error;
+    }
   }
 
   #load(): void {

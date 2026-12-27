@@ -9,6 +9,7 @@ import type { AgentFeedStatusMessage } from "@cairn/contract";
 import type { HarnessReport } from "@cairn/contract/fleet";
 import { COPY_ORIGIN, HARNESS_FIELD_LABELS, HARNESS_REASON_LABELS, HARNESS_STATE_LABELS } from "../src/shared/fleet/harness.ts";
 import { fleetSettingsView } from "../src/features/settings/fleet/model.ts";
+import { reduceFleetMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { FleetRailProps } from "../src/features/fleet/types.ts";
 import type { FleetSettingsSectionProps } from "../src/features/settings/fleet/FleetSettingsSection.tsx";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -167,6 +168,12 @@ void test("the machine's line and its settings offer the host's command, and not
 void test("the host's settings row says a build is available, or which machine to update first", () => {
   const shown = (hostUpdate: { build: string; updateFirst?: string[]; unchecked?: string[] }) => renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection,
     { view: fleetSettingsView([{ machine: "host", feed: "live" as const, hostUpdate }]), initialScope: "host" }));
-  assert.match(shown({ build: "abcdef1".padEnd(40, "0"), unchecked: ["spare"] }), /title="spare not checked"[^>]*>Update available abcdef1</u);
+  assert.match(shown({ build: "abcdef1".padEnd(40, "0"), unchecked: ["spare"] }), />Update available abcdef1, spare not checked</u);
   assert.match(shown({ build: "abcdef1".padEnd(40, "0"), updateFirst: ["attic"] }), />Update attic first</u);
+});
+
+void test("a build in the host's status message reaches its settings row", () => {
+  const snapshot = reduceFleetMessage({ agents: [], feeds: [], departures: [], transport: { state: "live", since: null, reason: null } }, { type: "agent.feed.status", nodeId: "host", status: "feed-available", hostUpdate: { build: "abcdef1".padEnd(40, "0") } },
+    "2026-12-27T00:00:00.000Z");
+  assert.match(renderToStaticMarkup(createElement(settingsModule.FleetSettingsSection, { view: fleetSettingsView(snapshot.feeds), initialScope: "host" })), />Update available abcdef1</u);
 });

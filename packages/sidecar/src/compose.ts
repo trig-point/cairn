@@ -62,6 +62,7 @@ import {
   resolveFleetStatePath,
   resolveArchitectureStorePath,
   resolveMachineReportsPath,
+  resolveProvenBuildsPath,
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
@@ -1069,7 +1070,7 @@ async function composeStartedSidecar(
   });
   const restateHost = (): void => composedConsumer.current?.restateStatuses([config.daemon.nodeId]);
   const provenBuilds = options.bootstrapUrl === undefined || options.commitCount === undefined ? undefined : new ProvenBuilds({
-    path: `${statePath}.proven-builds.json`, bootstrapUrl: options.bootstrapUrl, commitCount: options.commitCount,
+    path: resolveProvenBuildsPath(statePath), bootstrapUrl: options.bootstrapUrl, commitCount: options.commitCount,
     onChange: restateHost, onDiagnostic: (message) => diagnostics(message), request: options.buildsRequest,
   });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
@@ -1296,7 +1297,7 @@ async function composeStartedSidecar(
     updateFor,
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
-      return proof && hostUpdate(proof, options.releaseBuild, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
+      return proof && hostUpdate(proof, { hostNodeId: config.daemon.nodeId, build: options.releaseBuild }, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
     },
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {

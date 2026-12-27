@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -26,7 +26,7 @@ const proofText = ({ commit, count, named, archive = ARCHIVE }: Published) => JS
 function world(context: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "proven-build-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
-  const state = { builds: [] as Published[], status: 200, offline: false, etag: "one" };
+  const state = { builds: [] as Published[], status: 200, offline: false, etag: "one", lostDownload: undefined as string | undefined, onDownload: () => undefined as void };
   const requests: { url: string; headers: Record<string, string> }[] = [];
   const diagnostics: string[] = [];
   const file = (name: string, digest: string, uploader = "github-actions[bot]") =>
@@ -47,13 +47,15 @@ function world(context: TestContext) {
       if (headers["if-none-match"] === state.etag) return new Response(null, { status: 304 });
       return new Response(JSON.stringify({ assets: assets() }), { headers: { etag: state.etag } });
     }
+    state.onDownload();
+    if (state.lostDownload !== undefined && url.includes(state.lostDownload)) return new Response("gone", { status: 500 });
     const build = state.builds.find(entry => url.endsWith(`cairn-${entry.commit}.proof.json`))!;
     return new Response(build.text ?? proofText(build));
   };
   const request = (url: string, init: RequestInit) => Promise.resolve().then(() => answer(url, init));
-  const open = () => new ProvenBuilds({ path: join(root, "proven.json"), bootstrapUrl: URL, commitCount: HOST_COUNT, request,
+  const open = (path = join(root, "proven.json")) => new ProvenBuilds({ path, bootstrapUrl: URL, commitCount: HOST_COUNT, request,
     onChange: () => undefined, onDiagnostic: line => diagnostics.push(line) });
-  return { state, requests, diagnostics, open };
+  return { root, state, requests, diagnostics, open };
 }
 
 void test("the newest proven build above the host's own is offered; an unproven or older one is not", async (context) => {
@@ -102,13 +104,64 @@ void test("a limit answer or no network keeps the last answer, also after a rest
 });
 
 void test("an unchanged list is not read again and a proof is downloaded once", async (context) => {
-  const { state, open, requests } = world(context);
+  const { state, open, requests, diagnostics } = world(context);
   state.builds = [{ commit: NEWER, count: HOST_COUNT + 1 }];
   const reader = open();
   await reader.check();
   await reader.check();
+  assert.deepEqual(diagnostics, [], "a 304 is not a failure");
   state.etag = "two";
   await reader.check();
   assert.equal(reader.newest()?.commit, NEWER);
   assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 1);
+});
+
+void test("of two newer proofs the higher count is offered", async (context) => {
+  const { state, open } = world(context);
+  state.builds = [{ commit: NEWEST, count: HOST_COUNT + 2 }, { commit: NEWER, count: HOST_COUNT + 1 }];
+  const reader = open();
+  await reader.check();
+  assert.equal(reader.newest()?.commit, NEWEST);
+});
+
+void test("a proof that failed to arrive or arrived damaged is asked for again", async (context) => {
+  const cases: readonly (readonly [string, Partial<Published>, string | undefined])[] = [
+    ["a failed download", {}, NEWER],
+    ["bytes that do not fit the digest", { digest: "0".repeat(64) }, undefined],
+  ];
+  for (const [label, damage, lost] of cases) {
+    const { state, open, requests } = world(context);
+    Object.assign(state, { builds: [{ commit: NEWER, count: HOST_COUNT + 1, ...damage }], lostDownload: lost });
+    const reader = open();
+    await reader.check();
+    assert.equal(reader.newest(), undefined, label);
+    Object.assign(state, { builds: [{ commit: NEWER, count: HOST_COUNT + 1 }], lostDownload: undefined });
+    await reader.check();
+    assert.equal(reader.newest()?.commit, NEWER, label);
+    assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 2, label);
+  }
+});
+
+void test("an answer that could not be saved is read and saved again", async (context) => {
+  const { root, state, open, requests } = world(context);
+  state.builds = [{ commit: NEWER, count: HOST_COUNT + 1 }];
+  const blocker = join(root, "blocker");
+  writeFileSync(blocker, "");
+  const path = join(blocker, "proven.json");
+  const reader = open(path);
+  await reader.check();
+  rmSync(blocker);
+  await reader.check();
+  assert.equal(requests.filter(({ url }) => url.endsWith("/builds")).at(-1)?.headers["if-none-match"], undefined);
+  assert.equal(existsSync(path), true);
+});
+
+void test("a stop during a pass asks for nothing more and writes nothing", async (context) => {
+  const { root, state, open, requests } = world(context);
+  state.builds = [{ commit: NEWER, count: HOST_COUNT + 1 }, { commit: NEWEST, count: HOST_COUNT + 2 }];
+  const reader = open();
+  state.onDownload = () => { void reader.stop(); };
+  await reader.check();
+  assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 1);
+  assert.equal(existsSync(join(root, "proven.json")), false);
 });

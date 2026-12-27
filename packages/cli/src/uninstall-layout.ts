@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
-import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_FAULT_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
@@ -35,6 +35,7 @@ const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission")
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),
+  resolveProvenBuildsPath("fleet-revocation.json"),
   HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
@@ -42,7 +43,7 @@ const CONFIG_FILES = ["setup-answers.json", "machine-name.json", "dispatch-roste
   "models.env", "models.env.installed.json", "models.env.lock", "models.env.lock.break"];
 const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
 // Whole-name matching keeps a person's models.env.backup outside cleanup.
-const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture|machine-reports)\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
+const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture|machine-reports|proven-builds)\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
 /** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
@@ -63,7 +64,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
     groups.push(["notifications.stateDirectory", notifications, [...withJournals(join(notifications, "notifications.db")), join(notifications, "notifications.log")]]);
   }
   if (configured.fleetState !== undefined && isAbsolute(configured.fleetState)) {
-    const stores = [resolveArchitectureStorePath(configured.fleetState), resolveMachineReportsPath(configured.fleetState)];
+    const stores = [resolveArchitectureStorePath(configured.fleetState), resolveMachineReportsPath(configured.fleetState), resolveProvenBuildsPath(configured.fleetState)];
     const folder = dirname(configured.fleetState);
     const staged = (await directoryNames(folder)).filter((name) => stores.map((store) => basename(store))
       .some((store) => name.startsWith(store) && WRITER_STAGE.test(name.slice(store.length))));

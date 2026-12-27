@@ -51,11 +51,8 @@ function RunUpdate({ nodeId }: Readonly<{ nodeId: string }>): React.JSX.Element 
 /** The host has no update button yet, so its row only says what stands. */
 function HostUpdate({ update }: Readonly<{ update: NonNullable<UpdatableMachine["hostUpdate"]> }>): React.JSX.Element {
   const { build, updateFirst, unchecked } = update;
-  return (
-    <span className="text-step--1 text-ink-2" title={unchecked === undefined ? undefined : `${unchecked.join(", ")} not checked`}>
-      {updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`}
-    </span>
-  );
+  const text = updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`;
+  return <span className="text-step--1 text-ink-2">{unchecked === undefined ? text : `${text}, ${unchecked.join(", ")} not checked`}</span>;
 }
 
 /** Update, or the command to copy for a machine that cannot open a terminal. `withCommand` shows both. */
