@@ -817,6 +817,8 @@ export type CorpusWriteActionPayload = (
       create?: boolean;
       status?: string;
       clearStatus?: boolean;
+      expectedSha256?: string;
+      allowWipe?: boolean;
     }>
   | Readonly<{
       kind: "handoff-create";
@@ -4641,7 +4643,10 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
         content: requiredText(payload, "content"),
         source,
         ...operationFields,
+        ...(payload.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
         ...presentFields({
+          expectedSha256: optionalText(payload, "expectedSha256"),
+          allowWipe: optionalBoolean(payload, "allowWipe"),
           section: optionalText(payload, "section"),
           topics: optionalStringArray(payload, "topics"),
           create: optionalBoolean(payload, "create"),
@@ -4681,7 +4686,7 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
 
 const CORPUS_RELAY_PAYLOAD_FIELDS: Readonly<Record<CorpusWriteKind, readonly string[]>> = {
   write: ["kind", "relativePath", "content", "topics", "create", "status"],
-  update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus"],
+  update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus", "expectedSha256", "allowWipe"],
   "handoff-create": ["kind", "relativePath", "content", "scope", "summary", "status"],
   "topic-proposal": ["kind", "slug", "title", "description", "seedDocs"],
   "knowledge-record": ["kind", "statement"],
