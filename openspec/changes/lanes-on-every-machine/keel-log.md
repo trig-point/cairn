@@ -89,4 +89,6 @@
 - 2026-12-27 | 12.97 | added | bug | an audit counted one machine of five, because no brief said there were more
 - 2026-12-27 | 12.98 | added | split | The host's part of the saved permission switch, without the lane's place, is its own pull request, ahead of 12.87.
 - 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.98.
-- 2026-12-27 | 12.99 | added | bug | a person with their own Linear team could not start a managed lane
+- 2026-12-27 | 12.99 | added | split | An agent away for its switch must keep its lane, which 12.98 left out, ahead of 12.87.
+- 2026-12-27 | 12.87 | dependency | split | It switches on only once the lane survives the switch, which is 12.99.
+- 2026-12-27 | 12.100 | added | bug | a person with their own Linear team could not start a managed lane
