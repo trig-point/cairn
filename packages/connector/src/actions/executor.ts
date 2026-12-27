@@ -756,6 +756,12 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
   return after.length > 0 && previous.includes(next) && (next.length < previous.length || after.length < before.length);
 }
 
+/** The kind of a dropped failure, never its message: that can carry what was typed. */
+function failureTag(failure: unknown): string {
+  if (failure instanceof HerdrDaemonClientError) return ` (${failure.kind})`;
+  return failure instanceof Error ? ` (${failure.name})` : "";
+}
+
 class ActionRefusalError extends Error {
   public readonly code: UplinkRefusalCode;
   public readonly startCause: string | undefined;
@@ -6264,7 +6270,7 @@ export class ActionExecutor {
       this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
       entry.shellTyped = true;
     } catch (error) {
-      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
+      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}${failureTag((error as Error).cause)}`);
       throw error;
     }
   }
@@ -6305,7 +6311,8 @@ export class ActionExecutor {
       if (error instanceof HerdrDaemonClientError && refusalCodeFromAdmission(error) === "daemon-refused") {
         cause = GITHUB_LANE_UNAVAILABLE;
       }
-      throw new ActionRefusalError("daemon-refused", cause, cause);
+      // Kept for the log line, which names it; the person still reads only the sentence.
+      throw Object.assign(new ActionRefusalError("daemon-refused", cause, cause), { cause: error });
     } finally {
       if (directory !== undefined && awaitingMarker) this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })

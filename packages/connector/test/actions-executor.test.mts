@@ -1179,6 +1179,22 @@ for (const [system, shell, scenario] of [
   });
 }
 
+void test("a failed shell setup send logs the client's error code or the error's name, never its message", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  for (const [failure, logged] of [
+    [new HerdrDaemonClientError("deadline-exceeded", "private detail"), "deadline-exceeded"],
+    [new TypeError("private detail"), "TypeError"],
+  ] as const) {
+    const diagnostics: string[] = [];
+    const world = windowsGitHubStart("C:\\private bin", "-zsh", undefined, undefined, undefined, 60_000, true, diagnostics);
+    const input = () => world.client.calls.find(call => call.method === "pane.send_input");
+    await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
+    (input() ?? assert.fail("No shell setup was sent")).fail(failure);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.deepEqual(diagnostics.filter(line => line.startsWith("GitHub lane shell setup refused")),
+      [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: Could not send GitHub lane shell setup. (${logged})`]);
+  }
+});
+
 void test("Windows lane writes refuse when GitHub readiness drops before admission", async context => {
   const cause = "GitHub lane commands unavailable.";
   for (const action of ["workspace.create", "agent.start"] as const) {

@@ -160,7 +160,7 @@ export class Deadline {
 
 export type DaemonRequestOptions = Readonly<{
   admission?: DaemonAdmission;
-  /** Runs before synchronous admission and the write: after connect, or before it with `writeWithConnect`. */
+  /** Runs before the socket opens, so a slow check never leaves a connection silent. Admission follows it. */
   beforeWrite?: () => Promise<void>;
   /**
    * Refuses the call before any socket work when the feed has moved past this generation. Herdr
@@ -179,8 +179,8 @@ export type DaemonRequestOptions = Readonly<{
    */
   onAdmitted?: (generation: number) => void;
   /**
-   * Opens the socket after the pre-write check, then writes on the descriptor or on Windows pipe
-   * connect. Herdr can sleep about 100 ms when a new connection opens without its first line.
+   * Writes on the descriptor as the socket opens, or on Windows pipe connect. Herdr can sleep about
+   * 100 ms when a new connection opens without its first line.
    */
   writeWithConnect?: boolean;
 }>;
@@ -431,16 +431,6 @@ export class HerdrDaemonClient {
     return new Promise<DaemonResult>((resolve, reject) => {
       const withConnect = admission?.writeWithConnect === true;
       let socket: DaemonSocket | undefined;
-      const openSocket = (): DaemonSocket | undefined => {
-        try {
-          return socket = this.socketFactory(this.socketPath);
-        } catch (error: unknown) {
-          reject(transportError(method, error));
-          return undefined;
-        }
-      };
-      // With `writeWithConnect` the socket opens only at the write, so a call refused before it opens none.
-      if (!withConnect && openSocket() === undefined) return;
       let settled = false;
       let responseBuffer = "";
       let pendingUnsentRequest: PendingUnsentRequest | undefined;
@@ -490,6 +480,14 @@ export class HerdrDaemonClient {
         };
         this.pendingUnsentRequests.add(pendingUnsentRequest);
       }
+      const openSocket = (): DaemonSocket | undefined => {
+        try {
+          return socket = this.socketFactory(this.socketPath);
+        } catch (error: unknown) {
+          settle(transportError(method, error));
+          return undefined;
+        }
+      };
       const frame = (): string => `${JSON.stringify({ id: requestId, method, params })}\n`;
       /** The last checks before the first byte. False leaves the call settled and unsent. */
       const admitted = (): boolean => {
@@ -587,22 +585,27 @@ export class HerdrDaemonClient {
           ));
         });
       };
-      if (!withConnect) {
-        const open = socket!;
-        open.once("connect", () => afterCheck(() => write(open)));
+      const writeOnConnect = (): void => {
+        const open = openSocket();
+        if (open === undefined) return;
+        open.once("connect", () => write(open));
         listen(open);
+      };
+      if (!withConnect) {
+        // A refused check, a passed deadline or a cancelled call opens nothing.
+        afterCheck(() => {
+          if (settled) return;
+          if (deadline.expired()) admitted();
+          else writeOnConnect();
+        });
         return;
       }
       const data = Buffer.from(frame());
       const writeFirstLine = (): void => {
         if (!admitted()) return;
+        if (WINDOWS_PIPE_PATH.test(this.socketPath)) { writeOnConnect(); return; }
         const open = openSocket();
         if (open === undefined) return;
-        if (WINDOWS_PIPE_PATH.test(this.socketPath)) {
-          open.once("connect", () => write(open));
-          listen(open);
-          return;
-        }
         // Nothing slow from here to the write: Herdr looks for the line about 20 microseconds after connect.
         const descriptor = descriptorOf(open);
         const expired = deadline.expired();
@@ -619,7 +622,7 @@ export class HerdrDaemonClient {
           admitted(); // settles the expired deadline, unsent
         } else if (!sent) {
           if (descriptor === undefined) this.reportDescriptorMissing();
-          open.once("connect", () => afterCheck(() => write(open)));
+          open.once("connect", () => write(open));
         } else if (taken < data.length) {
           open.once("connect", () => {
             if (settled) return;
