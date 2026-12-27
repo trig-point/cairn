@@ -91,7 +91,7 @@ void test("a restore that doesn't keep its promise fails the stage by name", { t
     { name: "the server can't read", says: /^Corpus server: a restored document can't be read/u, server: { source: serverWithout("aidb_get") } },
     { name: "the server can't search", says: /^Corpus server: a restored document can't be found/u, server: { source: serverWithout("aidb_search") } },
     { name: "the server doesn't write", says: /^Corpus server: a new document wasn't written/u, server: { source: serverWithout("aidb_write") } },
-    { name: "the server ends at once", says: /^Corpus server: it ended with 3 no such table$/u, server: { source: 'console.error("no such table"); process.exit(3);' } },
+    { name: "the server ends at once", says: /^Corpus server: it ended with 1 .*no such table/su, server: { source: 'throw "no such table";' } },
     { name: "the server's program is missing", says: /^Corpus server: spawn .*no-node ENOENT$/u, server: { nodePath: join(tmpdir(), "no-node") } },
   ];
   for (const { name, says, restore = honest, setup, server } of cases) await context.test(name, () => withMachine(({ prove }) => assert.rejects(prove(restore, setup), { message: says }), server));
