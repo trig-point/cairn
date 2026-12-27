@@ -823,7 +823,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
-    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.95", "12.96"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.96"], "complexity": "judgment", "gate": "none" },
     { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },

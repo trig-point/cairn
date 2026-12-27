@@ -3698,7 +3698,7 @@ export class ActionExecutor {
     const saved = await this.openSwitches();
     if (saved === undefined && !this.toldUnreadableSwitches) {
       this.toldUnreadableSwitches = true;
-      this.onDiagnostic("Saved agents unreadable: a start goes on without checking for an open switch");
+      this.onDiagnostic("Saved agents unreadable: going on without checking for an open switch");
     }
     const held = (saved ?? []).some((open) => open.id !== switchId && (open.paneId === paneId || open.sessionId === sessionId));
     if (held) throw new ActionRefusalError("source-held", SWITCH_WORDS.open, SWITCH_WORDS.open);
@@ -3711,7 +3711,7 @@ export class ActionExecutor {
     // Answered, not thrown: the host drops its claim only on a definite answer.
     const open = await this.openSwitches();
     if (open === undefined) throw new ActionRefusalError("busy", SWITCH_WORDS.unreadable, SWITCH_WORDS.unreadable);
-    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "open-switch" } };
+    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }
