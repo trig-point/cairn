@@ -91,6 +91,6 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
     ...(writes === undefined ? {} : { writeOperations: writes }) };
   const required = await requiredHostServices(config, text, undefined, paths, host, "cloudflared", "herdr", problems, record);
   const specs = await Promise.all(required.filter(({ spec }) => ROLE_SERVICES.includes(serviceName(spec.target).split(".").at(-1)!))
-    .map((entry) => serviceName(entry.spec.target).endsWith(".connector") ? keepingConnectorAgents({ platform: host.platform, resolveCli }, manager, entry, problems) : entry));
+    .map(async (entry) => serviceName(entry.spec.target).endsWith(".connector") ? keepingConnectorAgents({ platform: host.platform, resolveCli }, manager, entry, problems) : entry));
   return { ...shared, role: "host", host, manager, writes, clock: host.clock ?? admissionClock, specs };
 }

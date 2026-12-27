@@ -2973,8 +2973,8 @@
       "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
     },
     "packages/cli/src/gateway-role-restart.ts": {
-      "count": 16,
-      "reason": "confirmSidecarRestart in restartServices; createWindowsAgentCliResolver in restartServices; createWindowsAgentCliResolver in roleServices (4); createWindowsAgentCliResolver in unreadyReason; hostServiceManager in roleServices; installAdmissionOptions in roleServices; resolveMemberContext in restartServices; resolveMemberContext in roleServices (3); restartServices in restartGatewayRoleServices; unreadyReason in restartServices; waitForHostServices in unreadyReason"
+      "count": 17,
+      "reason": "confirmSidecarRestart in restartServices; createWindowsAgentCliResolver in restartServices; createWindowsAgentCliResolver in roleServices (5); createWindowsAgentCliResolver in unreadyReason; hostServiceManager in roleServices; installAdmissionOptions in roleServices; resolveMemberContext in restartServices; resolveMemberContext in roleServices (3); restartServices in restartGatewayRoleServices; unreadyReason in restartServices; waitForHostServices in unreadyReason"
     },
     "packages/cli/src/host-install-config.ts": {
       "count": 1,
