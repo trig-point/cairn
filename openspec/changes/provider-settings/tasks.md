@@ -288,11 +288,23 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.60 OPS (no PR): jetragon's WSL keeps opening new sessions under load (CAI-7147)
 
+- [x] 4.62 For a move, the gateways stop together, stay blocked, and can be released again (CAI-7295)
+
+  Before anything changes, the caller saves what each container was. Every gateway container then loses its restart policy and its name, and all stop as one group. Nothing starts by itself. Release puts name and policy back and starts what ran; removal keeps the volumes.
+
 ## 5. Muse lanes
 
 - [x] 4.61 The Gemini balancer's own page works on the gateway machine, on by default (CAI-7184)
 
   Cairn ships the pinned page and turns it on with the next setup or update, without a restart. The gateway's end of a relay stream passes only model traffic: named Gemini paths, and for Claude only a tunnel to Anthropic. `cairn model-gateway open gemini` copies the management key, and `close gemini` turns the page off before an older Cairn is installed.
+
+- [ ] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
+
+  Functions for the move program, with no new command. They read the old machine, refuse by name and change nothing where the move cannot succeed, bring the same images to the new machine while the old gateways run, and plan each new container stopped.
+
+- [ ] 4.64 Two machines swap the gateway role, and every changed file can be put back exactly (CAI-7297)
+
+  Functions the move program calls on each machine, with no command of their own. Each machine checks its planned files before it writes, keeps the old bytes, and restarts its sidecar, relay and connector through their supervisors.
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
 
@@ -309,10 +321,6 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 - [ ] 5.5 Later: agents sign the Muse CLI in through agent-browser (CAI-4382)
 
   Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
-
-- [ ] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
-
-  Functions for the move program, with no new command. They read the old machine, refuse by name and change nothing where the move cannot succeed, bring the same images to the new machine while the old gateways run, and plan each new container stopped.
 
 ## 6. Antigravity lanes
 
@@ -717,7 +725,9 @@ Their numbers are not used again.
     { "task": "4.59", "ticket": "CAI-7122", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is finished.", "complexity": "judgment", "gate": "none" },
     { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.62", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.64", "ticket": "CAI-7297", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

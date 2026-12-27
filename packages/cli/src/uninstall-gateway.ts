@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { GATEWAY_MOVE_LABEL, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { InstallRecord } from "./install-shared-types.ts";
 import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
 import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume, volumeGone } from "./uninstall-docker.ts";
 import { CODEX_LB_VOLUME, codexLoginPaths } from "./codex-lb-logins.ts";
@@ -9,11 +10,38 @@ import type { KeptPath } from "./uninstall-state.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
 
+/** A gateway this machine handed over, with the adapter for its own Docker address. */
+export type KeptGateway = Readonly<{ gateway: ModelGatewayInstallRecord; docker: ModelGatewayDockerAdapter }>;
+
+export type RecordedGateways = Readonly<{ gateway: ModelGatewayInstallRecord | undefined; keptGateways: readonly KeptGateway[] }>;
+
+/** The present gateway and the handed-over ones; one on the present gateway's Docker goes with it, in one pass. */
+export function recordedGateway(record: InstallRecord, publicCaPath: string, presentHost: string | undefined,
+  dockerAt: (host: string | undefined) => ModelGatewayDockerAdapter): RecordedGateways {
+  let gateway = record.modelGateway;
+  const keptGateways: KeptGateway[] = [];
+  for (const { resources, dockerHost } of record.movedGateways ?? []) {
+    if (gateway !== undefined && dockerHost === presentHost) gateway = { ...gateway, resources: mergedResources(resources, gateway.resources) };
+    else keptGateways.push({ gateway: { resources, publicCaPath }, docker: dockerAt(dockerHost) });
+  }
+  return { gateway, keptGateways };
+}
+
+/** Every Docker that may hold codex-lb's volume. */
+export function codexLoginDockers({ gateway, keptGateways }: RecordedGateways, present: ModelGatewayDockerAdapter): ModelGatewayDockerAdapter[] {
+  const kept = keptGateways.filter((entry) => entry.gateway.resources.some((resource) => resource.kind === "volume" && resource.name === CODEX_LB_VOLUME));
+  return [...gateway !== undefined || kept.length === 0 ? [present] : [], ...kept.map((entry) => entry.docker)];
+}
+
 /** Without its saved logins nobody can sign in to codex-lb's data again, so the file stays as long as that volume may. */
-export async function heldCodexLogins(cairnState: string, adapter: ModelGatewayDockerAdapter): Promise<KeptPath[]> {
+export async function heldCodexLogins(cairnState: string, adapters: readonly ModelGatewayDockerAdapter[]): Promise<KeptPath[]> {
   const path = codexLoginPaths(cairnState).saved;
-  if (await entryAt(path) === undefined || await volumeGone(adapter, CODEX_LB_VOLUME)) return [];
-  return [{ path, reason: `it holds the password for Docker volume ${CODEX_LB_VOLUME}`, volume: CODEX_LB_VOLUME }];
+  if (await entryAt(path) === undefined) return [];
+  const gone = await Promise.all(adapters.map((adapter) => volumeGone(adapter, CODEX_LB_VOLUME)));
+  const holder = adapters.find((_adapter, index) => !gone[index]);
+  if (holder === undefined) return [];
+  const address = ownAddress(holder);
+  return [{ path, reason: `it holds the password for Docker volume ${CODEX_LB_VOLUME}${address === undefined ? "" : ` on ${address}`}`, volume: CODEX_LB_VOLUME }];
 }
 
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
@@ -210,7 +238,13 @@ function createdImages(gateway: ModelGatewayInstallRecord): string[] {
 }
 
 function reportUnavailableDocker(gateway: ModelGatewayInstallRecord, probe: DockerCommandResult | undefined, adapter: ModelGatewayDockerAdapter,
-  print: (line: string) => void, problems: string[], reported: Set<string>): void {
+  print: (line: string) => void, problems: string[], reported: Set<string>, recordPath: string): void {
+  const address = ownAddress(adapter);
+  // Without the record a later run would ask the local Docker, miss these volumes and drop codex-lb's saved login.
+  if (address !== undefined) {
+    problems.push(`Docker at ${address} did not answer. Make it reachable and run the uninstall again. If it is gone for good, remove "modelGateway", or the "movedGateways" entry with this address, from ${recordPath}.`);
+    return;
+  }
   if (!dockerServerUnreachable(adapter, probe)) {
     const reason = adapter.unavailableReason;
     problems.push(`Docker is unavailable for balancer container and volume checks${reason === undefined ? "" : `: ${reason}`}`);
@@ -265,16 +299,22 @@ async function removeMoveContainers(adapter: ModelGatewayDockerAdapter, move: Ga
   return moved;
 }
 
+/** The Docker address of its own that an adapter is aimed at; none for a local Docker. */
+export const ownAddress = (adapter: ModelGatewayDockerAdapter): string | undefined => /^docker --host (\S+)$/u.exec(adapter.commandPrefix ?? "")?.[1];
+
 export async function removeGateway(gateway: ModelGatewayInstallRecord | undefined, adapter: ModelGatewayDockerAdapter,
-  print: (line: string) => void, problems: string[], reported: Set<string> = new Set()): Promise<void> {
-  if (gateway === undefined || !gateway.resources.some((resource) => resource.created)) return;
+  print: (line: string) => void, problems: string[], reported: Set<string> = new Set(), recordPath = "the install record"): Promise<void> {
+  if (gateway === undefined) return;
+  const address = ownAddress(adapter);
+  if (address === undefined && !gateway.resources.some((resource) => resource.created)) return;
   let probe: DockerCommandResult | undefined;
   try { probe = await adapter.run(["info", "--format", "{{.ServerVersion}}"]); }
   catch { probe = undefined; }
   if (probe === undefined || probe.exitCode !== 0 || probe.stdout.trim() === "") {
-    reportUnavailableDocker(gateway, probe, adapter, print, problems, reported);
+    reportUnavailableDocker(gateway, probe, adapter, print, problems, reported, recordPath);
     return;
   }
+  if (!gateway.resources.some((resource) => resource.created)) return;
   const before = problems.length;
   const endpoints = await recordedEndpointLine(gateway, await goingVolumes(gateway, adapter), adapter);
   if (endpoints !== undefined) print(endpoints);
