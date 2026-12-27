@@ -48,7 +48,7 @@ export function resolveHostRecordPaths(environment: ConfigEnvironment = process.
   return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME) };
 }
 
-class UnreadableHostFile extends Error {
+export class UnreadableHostFile extends Error {
   public readonly path: string;
   public readonly reason: string;
   public constructor(path: string, cause: unknown) {
@@ -66,7 +66,8 @@ async function absent(path: string): Promise<boolean> {
   }
 }
 
-async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
+/** Reads a private file of this machine in a state folder; undefined when there is none. */
+export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
   if (await absent(path)) return undefined;
   let cause: unknown = "not a private file";
   const folder = dirname(path);
