@@ -558,6 +558,7 @@ void test("Built Mac capture refuses missing runner inputs, and the built guest 
   context.after(() => rm(folder, { recursive: true, force: true }));
   const entry = join(folder, "drivers", "install-macos-host-guest.mjs");
   await bundleInstallDrivers(dirname(entry));
+  assert.ok((await stat(join(dirname(entry), "corpus-backup", "aidb-conventions.md"))).isFile());
   const result = childProcess.spawnSync(process.execPath, [entry, "capture"],
     { env: { ...process.env, CAIRN_MACOS_GUEST_CONFIG: "", CAIRN_TELEMETRY_HELPER: "" }, encoding: "utf8", timeout: HANG_CEILING_MS, windowsHide: true });
   assert.equal(result.status, 1, result.stderr);
