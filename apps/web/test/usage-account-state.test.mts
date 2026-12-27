@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
 import type { ProviderAccountsResult } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -51,7 +52,7 @@ function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResul
 }
 const providerRows = (markup: string): string[] => markup.split("<li class=\"grid gap-2 border-t").slice(1);
 const links = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/gu)].map((match) => [match[2], match[1]]);
-const docs = "https://github.com/trig-point/cairn/blob/main/docs/";
+const docs = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/`;
 const claudeSetup = ["Set up shared accounts", `${docs}claude-accounts-in-settings.md#set-up-shared-accounts`];
 const codexSetup = ["Set up shared accounts", `${docs}codex-accounts-in-settings.md#set-up-shared-accounts`];
 const loginSetup = ["Set up the login", `${docs}codex-accounts-in-settings.md#set-it-up`];
