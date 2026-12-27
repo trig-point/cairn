@@ -4931,7 +4931,8 @@ export class ActionExecutor {
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
     this.noteMachineLogin(entry, github);
-    const hiddenSkills = await this.resolveHiddenSkills(entry, request.payload.kind, resume, github);
+    const hiddenSkills = await this.resolveHiddenSkills(entry, request.payload, resume, github);
+    this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -5520,17 +5521,37 @@ export class ActionExecutor {
     if (missing !== undefined) this.onDiagnostic(`${missing}. Using the role its name implies.`);
   }
 
-  private async resolveHiddenSkills(entry: PendingAction, kind: string, resume: ResumeTarget | undefined,
-    github: GitHubLaneDecision): Promise<readonly string[] | undefined> {
-    if (entry.startRole !== "lane" || (kind !== "claude" && kind !== "codex")) return undefined;
-    if (resume !== undefined) {
-      if (this.identities === undefined) return [];
-      const stored = await this.identities.read();
-      if (stored.kind !== "ok") return [];
-      const [record, ...others] = sessionRecords(stored.records, resume);
-      return record !== undefined && others.length === 0 && record.hiddenSkills !== undefined ? record.hiddenSkills : [];
+  private async resolveHiddenSkills(
+    entry: PendingAction,
+    payload: Readonly<{ kind: string; name: string; parentAgentId?: string | null | undefined }>,
+    resume: ResumeTarget | undefined,
+    github: GitHubLaneDecision,
+  ): Promise<readonly string[] | undefined> {
+    if (payload.kind !== "claude" && payload.kind !== "codex") return undefined;
+    if (resume !== undefined) return await this.readResumedHiddenSkills(resume, payload.name);
+    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") return undefined;
+    if (payload.parentAgentId === null) return undefined;
+    const hidden = resolveLaneHiddenSkills(this.laneHiddenSkills, "lane", payload.kind, githubRepoForLaunch(github));
+    return hidden.length === 0 ? undefined : hidden;
+  }
+
+  private async readResumedHiddenSkills(resume: ResumeTarget, name: string): Promise<readonly string[] | undefined> {
+    if (this.identities === undefined) return undefined;
+    const stored = await this.identities.read();
+    if (stored.kind !== "ok") {
+      this.onDiagnostic(`Hidden skills unavailable for ${name} (${stored.reason}). Keeping all skills.`);
+      return undefined;
     }
-    return resolveLaneHiddenSkills(this.laneHiddenSkills, entry.startRole, kind, githubRepoForLaunch(github));
+    const [record, ...others] = sessionRecords(stored.records, resume);
+    if (record === undefined || others.length > 0) return undefined;
+    return record.hiddenSkills !== undefined && record.hiddenSkills.length > 0 ? record.hiddenSkills : undefined;
+  }
+
+  private noteClaudeColonSkills(kind: string, hiddenSkills: readonly string[] | undefined): void {
+    if (kind !== "claude" || hiddenSkills === undefined) return;
+    const colonSkills = hiddenSkills.filter((skill) => skill.includes(":"));
+    if (colonSkills.length === 0) return;
+    this.onDiagnostic(`laneHiddenSkills: Claude Code skillOverrides does not hide plugin skills (${colonSkills.join(", ")}).`);
   }
 
   private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {

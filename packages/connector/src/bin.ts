@@ -427,11 +427,16 @@ export async function buildConnector(
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
+    verifyClaudeResume?: typeof verifyMemberClaudeResume;
+    prepareClaudeResume?: typeof prepareMemberClaudeResume;
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
   const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady,
-    reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+    reviewAdmissionService = installedReviewAdmissionService,
+    verifyClaudeResume = verifyMemberClaudeResume,
+    prepareClaudeResume = prepareMemberClaudeResume,
+    onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
@@ -672,13 +677,13 @@ export async function buildConnector(
     },
     startAttemptStateRoot: connectorConfig.paths.stateRoot,
     claudeResume: {
-      verify: (sessionId, cwd, signal) => verifyMemberClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
+      verify: (sessionId, cwd, signal) => verifyClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
         { executable: claudeExecutable(), environment, signal, readApproval: readResumeApproval }),
       launchInPane: resumeClaudeInPane,
       launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, skillOverrides, signal, invoke, seedTrust }) => {
         const executable = claudeExecutable();
         if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
-        const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
+        const launch = await prepareClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
           skillOverrides,
           ownedGateway: modelGateway !== undefined,

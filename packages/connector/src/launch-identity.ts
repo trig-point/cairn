@@ -214,7 +214,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       tuple,
       ...codexProfileFields(request, sessionValue),
       ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
-      ...(request.hiddenSkills === undefined ? {} : { hiddenSkills: request.hiddenSkills }),
+      ...(request.hiddenSkills === undefined || request.hiddenSkills.length === 0 ? {} : { hiddenSkills: request.hiddenSkills }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {

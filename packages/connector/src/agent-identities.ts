@@ -365,7 +365,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
-    ...(record.hiddenSkills === undefined ? {} : { hiddenSkills: record.hiddenSkills }),
+    ...(record.hiddenSkills?.length ? { hiddenSkills: record.hiddenSkills } : {}),
   };
 }
 
@@ -797,7 +797,8 @@ function sameFileIdentity(left: FileIdentity | "missing", right: FileIdentity | 
 
 function storedOf(record: AgentIdentityRecord): StoredRecord {
   return Object.fromEntries(
-    Object.entries(record).filter(([key]) => key !== "cairnAgentId"),
+    Object.entries(record).filter(([key, value]) =>
+      key !== "cairnAgentId" && !(key === "hiddenSkills" && Array.isArray(value) && value.length === 0)),
   ) as StoredRecord;
 }
 
@@ -905,7 +906,8 @@ function storedHintFields(value: Record<string, unknown>): Pick<
 
 function storedHiddenSkillsField(value: unknown): Readonly<{ hiddenSkills?: readonly string[] }> | undefined {
   if (value === undefined) return {};
-  return Array.isArray(value) && value.every(isSafeLaneSkillName) ? { hiddenSkills: value } : undefined;
+  if (!Array.isArray(value) || !value.every(isSafeLaneSkillName)) return undefined;
+  return value.length === 0 ? {} : { hiddenSkills: value };
 }
 
 /** Never dropped alone: a lost switch would leave its agent away with nothing said. */

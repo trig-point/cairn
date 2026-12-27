@@ -346,7 +346,7 @@ void test("a switch that stopped after its start line was written can be cancell
   assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
 });
 
-void test("registerAgentIdentity preserves hiddenSkills on refresh when candidate omits it", async (t) => {
+void test("registerAgentIdentity preserves hiddenSkills on refresh and omits empty lists", async (t) => {
   const path = await scratchStore(t);
   const candidate: AgentIdentityRecord = {
     ...claudeRecord(FIRST_ID, "session-1"),
@@ -359,4 +359,18 @@ void test("registerAgentIdentity preserves hiddenSkills on refresh when candidat
   const refreshed = await registerAgentIdentity(path, candidate, [], "launch-1");
   assert.deepEqual(refreshed.hiddenSkills, ["alpha-skill"]);
   assert.deepEqual((await readAgentIdentities(path)), { kind: "ok", records: [refreshed] });
+
+  const emptyPath = await scratchStore(t);
+  assert.deepEqual(await recordAgentIdentity(emptyPath, { ...candidate, hiddenSkills: [] }, []), { kind: "recorded" });
+  const rawStored = JSON.parse(await readFile(emptyPath, "utf8")) as { records: Record<string, Record<string, unknown>> };
+  assert.equal(Object.hasOwn(rawStored.records[FIRST_ID]!, "hiddenSkills"), false);
+  const parsedRead = await readAgentIdentities(emptyPath);
+  assert.equal(parsedRead.kind, "ok");
+  assert.equal(Object.hasOwn(parsedRead.records[0]!, "hiddenSkills"), false);
+
+  const quotedPath = await scratchStore(t);
+  assert.deepEqual(await recordAgentIdentity(quotedPath, initial, []), { kind: "recorded" });
+  const withSmartQuote = await readFile(quotedPath, "utf8");
+  await writeFile(quotedPath, withSmartQuote.replace("alpha-skill", "bad\\u2019skill"));
+  assert.equal((await readAgentIdentities(quotedPath)).kind, "unreadable");
 });
