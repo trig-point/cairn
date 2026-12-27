@@ -188,7 +188,7 @@ void test("a named machine that is unreported, offline or without agents fails a
     const plane = await startFakePlane({ statuses: [status("host"), member] });
     try {
       const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
-      assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason, fault: "uncertain" }]);
+      assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason, fault: "uncertain", code: "check-failed" }]);
     } finally { await plane.close(); }
   }
 });
@@ -334,7 +334,7 @@ void test("a configured admitted member missing from the feed cannot be silently
     } }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot.", fault: "uncertain" });
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot.", fault: "uncertain", code: "check-failed" });
   } finally { await plane.close(); }
 });
 
@@ -398,7 +398,8 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
         reason: `${input.machine} gemini reply: Agent exited before replying.`, evidence: [] }),
     });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying.", fault: "uncertain" });
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying.", name: result.failure?.name, fault: "uncertain", code: "reply-failed" });
+    assert.ok(result.failure?.name);
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -414,7 +415,7 @@ void test("a machine with only Gemini installed fails at start when the fleet ga
     }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
-    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "start", reason: "Gemini is not set up on the gateway, and no other agent is installed.", fault: "uncertain" });
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "start", reason: "Gemini is not set up on the gateway, and no other agent is installed.", fault: "uncertain", code: "check-failed" });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -434,9 +435,52 @@ void test("Gemini notice stays in the failure report when a later machine fails 
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
     assert.equal(result.ok, false);
     assert.deepEqual(result.notices, ["Gemini is not set up on the gateway."]);
-    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable.", fault: "uncertain" });
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable.", fault: "uncertain", code: "check-failed" });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
+});
+
+// Written out by hand, so a changed row in this package's copy is seen on its own.
+void test("the canary failure table holds exactly these pairs", () => {
+  const rows = (fault: string, keys: string) => keys.split(" ").map(key => [key, fault]);
+  assert.deepEqual(CANARY_FAILURES, Object.fromEntries([
+    ...rows("rollback", "relay:start-only-unsupported admission:start-only-unavailable admission:spawn-unavailable workspace.create:internal workspace.create:transport-failed workspace.create:unsupported-action pane.readiness:internal pane.readiness:transport-failed agent.start:internal agent.start:transport-failed agent.start:unsupported-action agent.start:invalid-payload agent.start:not-authorized agent.start:invalid-start-report"),
+    ...rows("external", "agent.start:claude-signed-out agent.start:codex-signed-out agent.start:claude-cli-missing agent.start:codex-cli-missing agent.start:gemini-cli-missing agent.start:muse-cli-missing agent.start:codex-path-not-set agent.start:agent-cli-resolved-to-script agent.start:agent-presence-unavailable agent.start:codex-version-mismatch agent.start:claude-home-folder agent.start:gateway-unreachable agent.start:gateway_unreachable agent.start:not-connected workspace.create:not-connected pane.readiness:not-connected"),
+    ...rows("cleanup", "validation:agent-name-taken agent.start:agent-name-taken agent.start:name-taken"),
+    ...rows("retry", "relay:machine-not-connected validation:machine-not-connected workspace.create:stale-fence agent.start:stale-fence"),
+  ]));
+});
+
+void test("a machine that changes its build or its tools during the check is uncertain", SOCKET, async () => {
+  for (const changed of [{ build: "b".repeat(40) }, { corpusTools: { claude: "registered" } }] as const) {
+    const before = { agentCliPresence: { claude: "present" }, build: "a".repeat(40) } as const;
+    const statuses = [status("member", before)];
+    const plane = await startFakePlane({ statuses });
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
+        checkAgent: (input, environment, ports) => { statuses[0] = status("member", { ...before, ...changed }); return success(input, environment, ports); } });
+      assert.deepEqual([result.ok, result.failure?.machine, result.failure?.fault, result.failure?.code], [false, "member", "uncertain", "build-changed"], result.failure?.reason);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("a fleet check that cannot start names a code", SOCKET, async () => {
+  const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.reject(new Error("Installed host configuration is missing.")) });
+  assert.deepEqual([result.failure?.fault, result.failure?.code], ["uncertain", "check-failed"]);
+});
+
+void test("the check helper holds the named machine to its --expect-kinds and --build flags", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" }, build: "a".repeat(40) })] });
+  context.after(() => plane.close());
+  await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
+    port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") } }), { mode: 0o600 });
+  for (const [flags, code] of [[["--build", "b".repeat(40)], "build-mismatch"], [["--expect-kinds", "claude"], "kind-missing"]] as const) {
+    const lines: string[] = [];
+    await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, "--only", REMOTE_NODE, ...flags], host.environment, line => lines.push(line));
+    assert.equal((JSON.parse(lines.at(-1)!) as { failure?: { code?: string } }).failure?.code, code, lines.join("\n"));
+  }
 });
 
 void test("the check's copy of the canary failure table matches the deploy runner's", async () => {
@@ -448,7 +492,7 @@ const BUILD = "a".repeat(40);
 for (const [name, member, expect, kind, fault, code] of [
   ["a named kind that is missing", { agentCliPresence: { claude: "missing", codex: "present" } }, { kinds: ["claude"] }, "claude", "uncertain", "kind-missing"],
   ["a named kind that is unreported", { agentCliPresence: { codex: "present" } }, { kinds: ["claude"] }, "claude", "uncertain", "kind-unconfirmed"],
-  ["another build", { build: "b".repeat(40) }, { build: BUILD }, "unknown", "build", "build-mismatch"],
+  ["another build", { build: "b".repeat(40) }, { build: BUILD }, "unknown", "uncertain", "build-mismatch"],
   ["an unreported build", {}, { build: BUILD }, "unknown", "uncertain", "build-unreported"],
 ] as const) {
   void test(`${name} fails the named check and starts nothing`, SOCKET, async () => {

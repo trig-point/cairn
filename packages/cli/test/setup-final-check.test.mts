@@ -56,8 +56,8 @@ async function fixture(testContext: TestContext) {
 }
 
 await test("the probe passes only on a good, saved report, and names the failure otherwise", TEST, async context => {
-  for (const [outcome, line] of [["pass", "Check output: EVIDENCE"], ["machine-failure", "host codex gone: Still running"],
-    ["write-failure", "host unknown start: Check output not saved: Cannot keep evidence"]] as const) {
+  for (const [outcome, line] of [["pass", "Check output: EVIDENCE"], ["machine-failure", "host codex gone: Still running (uncertain, check-failed)"],
+    ["write-failure", "host unknown start: Check output not saved: Cannot keep evidence (uncertain, check-failed)"]] as const) {
     const world = await fixture(context);
     if (outcome === "machine-failure") world.runtime.plane = () => Promise.resolve({ ...report(), ok: false, failure: { machine: "host", kind: "codex", stage: "gone", reason: "Still running" } });
     if (outcome === "write-failure") world.runtime.save = () => Promise.reject(new Error("Cannot keep evidence"));
@@ -87,6 +87,7 @@ await test("readProgress accepts a Gemini progress line on interruption", TEST, 
   assert.deepEqual(interrupted.failure, {
     machine: "host", kind: "gemini", stage: "start",
     reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.", fault: "uncertain",
+    code: "interrupted", name: "setup-check-0123456789abcdef0123",
   });
 });
 
@@ -222,10 +223,11 @@ await test("Windows final runtime opts into EOF cancellation", TEST, async conte
   const member: SetupPlaneReport = { ...report(), machines: [{ nodeId: "member", kinds: ["codex"] }],
     results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
   await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
-  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
   const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
   const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
-  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member" }, new AbortController().signal);
+  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member",
+    expect: { kinds: ["codex"], build: "a".repeat(40) } }, new AbortController().signal);
   assert.deepEqual(passed, member, world.lines.join("\n"));
 });
 

@@ -611,6 +611,39 @@ for (const [name, items, fault, code] of [
   }));
 }
 
+const filler = (count: number): Item[] => Array.from({ length: count }, (_, at) => reply({ itemId: `filler-${String(at)}`, text: "Working." }));
+for (const [name, rows] of [
+  ["more than one page of rows follows the prompt", [asked(), toolItem(TOOL_ANSWER), ...filler(45)]],
+  ["the prompt stands twice with the call between", [asked(), toolItem(TOOL_ANSWER), asked()]],
+] as const) {
+  void test(`the tool call is found when ${name}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [...rows, reply()] } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+  }));
+}
+
+void test("a transcript without the check's own prompt fails as prompt-not-found", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), reply()] } }, async ({ runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+  assert.deepEqual([result.fault, result.code], ["uncertain", "prompt-not-found"], result.reason);
+}));
+
+for (const [code, stop] of [
+  ["time-limit", (limit: AbortController) => limit.abort(new DOMException("Too long.", "TimeoutError"))],
+  ["interrupted", (limit: AbortController) => limit.abort()],
+  ["connection-lost", (_limit: AbortController, closePeers: () => void) => closePeers()],
+] as const) {
+  void test(`a check that ends by ${code} names that code and its agent`, SOCKET_TEST, async () => {
+    const limit = new AbortController();
+    let close = (): void => undefined;
+    const onRequest = (message: ClientMessage): void => { if (message.type === "transcript.read") stop(limit, close); };
+    await withPlane({ briefTranscript: "absent", onRequest }, async ({ plane, runtime }) => {
+      close = plane.closePeers;
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: AbortSignal.any([limit.signal, runtime.signal!]) });
+      assert.deepEqual([result.ok, result.fault, result.code, result.name], [false, "uncertain", code, planeAgentCheckName(NONCE)], result.reason);
+    });
+  });
+}
+
 void test("a tool answer from before the check's prompt does not pass the check", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), asked(), reply()] } }, async ({ runtime }) => {
   const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
   assert.deepEqual([result.ok, result.fault, result.code], [false, "uncertain", "tool-not-called"], result.reason);

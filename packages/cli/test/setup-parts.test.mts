@@ -110,10 +110,10 @@ await test("CAI-3910 a failed or cancelled run leaves its parts unrecorded, even
 const REFUSAL = "spawn not started on host: Codex is not signed in on host; run codex login", SIGNED_OUT = `host codex start: ${REFUSAL}`;
 function probe(ok: boolean, nodeId = "host") {
   let runs = 0;
-  const asked: (string | undefined)[] = [];
+  const asked: (string | undefined)[] = [], expected: unknown[] = [];
   const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId, kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
     results: [{ machine: nodeId, kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
-  return { runs: () => runs, asked, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string) => { runs += 1; asked.push(only); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
+  return { runs: () => runs, asked, expected, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string, expect?: unknown) => { runs += 1; asked.push(only); expected.push(expect); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
 
 async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {
@@ -213,6 +213,9 @@ await test("a named check is unattended, names the machine and saves no confirma
     const finalCheck = { ...fake.finalCheck, progress: { isTerminal: false, write: (text: string) => { written.push(text); } }, clock: { now: () => 0, schedule: () => () => {} } };
     assert.equal(await setup.run(["check", "--machine", "member", ...extra], undefined, undefined, { finalCheck, isTTY: true, prompt: () => assert.fail("must not ask") }), 0, setup.lines.join("\n"));
     assert.deepEqual([fake.asked, setup.lines.at(-1), await setup.tree()], [["member"], "check: member passed (codex).", before]);
+    const named = probe(true, "member"), build = "a".repeat(40);
+    await setup.run(["check", "--machine", "member", "--expect-kinds", "codex", "--build", build, ...extra], undefined, undefined, { finalCheck: { ...named.finalCheck, progress: false } });
+    assert.deepEqual(named.expected, [{ kinds: ["codex"], build }], setup.lines.join("\n"));
     assert.deepEqual(written.filter(text => text.startsWith("cairn:")),
       ["cairn: reading setup state (0s)\n", "cairn: checking plane agents (0s)\n", "cairn: saving check output (0s)\n"]);
   }
@@ -235,6 +238,6 @@ await test("CAI-3918 a refused, failed, declined or machine-only check starts no
     const setup = await machine(context, host, record, true), before = await setup.tree(), fake = probe(ok);
     assert.equal(await setup.run(argumentsList, undefined, undefined, { finalCheck: fake.finalCheck, isTTY: tty, prompt: () => Promise.resolve("no") }), exit, setup.lines.join("\n"));
     assert.deepEqual([setup.lines.at(-1), fake.runs(), await setup.tree()], [line, runs, before]);
-    if (!ok) assert.ok(setup.lines.includes(SIGNED_OUT), setup.lines.join("\n"));
+    if (!ok) assert.ok(setup.lines.includes(`${SIGNED_OUT} (uncertain, check-failed)`), setup.lines.join("\n"));
   }
 }));

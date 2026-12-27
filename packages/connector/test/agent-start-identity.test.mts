@@ -305,6 +305,18 @@ function codexPayload(extra: Readonly<Record<string, unknown>> = {}) {
   return claudePayload({ kind: "codex", name: "lane-c", ...extra });
 }
 
+for (const [kind, payload, flag] of [
+  ["Claude", claudePayload, "--allowedTools=mcp__cairn-corpus__index_status"],
+  ["Codex", codexPayload, "mcp_servers.cairn-corpus.tools.index_status.approval_mode='approve'"],
+] as const) {
+  void test(`${kind}: a check's agent is started with Cairn's status tool allowed`, async (t) => {
+    const harness = await world(t);
+    harness.receive(payload({ name: "setup-check-0123456789abcdef0123" }));
+    await harness.replied();
+    assert.ok((harness.daemon.starts[0]?.args as readonly string[]).includes(flag), JSON.stringify(harness.daemon.starts[0]?.args));
+  });
+}
+
 void test("Claude: the record is written before agent.start, which launches with the recorded session id", async (t) => {
   const harness = await world(t);
   harness.receive(claudePayload({ model: "sonnet", effort: "high" }));

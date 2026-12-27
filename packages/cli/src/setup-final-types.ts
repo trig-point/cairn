@@ -24,7 +24,7 @@ export interface SetupPlaneReport {
   ok: boolean;
   machines: { nodeId: string; kinds: SetupFinalAgent[] }[];
   results: { machine: string; kind: SetupFinalAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string; tools?: SetupToolProof }[];
-  failure?: { machine: string; kind: SetupFinalAgent | "unknown"; stage: string; reason: string; fault?: SetupCheckFault; code?: string };
+  failure?: { machine: string; kind: SetupFinalAgent | "unknown"; stage: string; reason: string; name?: string; fault?: SetupCheckFault; code?: string };
   notices?: readonly string[];
 }
 /** The two names the plane check needs: this machine and the host. */
@@ -63,13 +63,13 @@ export function readInterruptedSetupPlaneOutput(output: ToolProcessResult, expec
   if (output.outputLimitExceeded) {
     const cleanup = output.stdinCancelSent ? "Cleanup unconfirmed after output limit" : "Cleanup not attempted after output limit";
     return { version: 1, ok: false, machines: [], results: [], failure: {
-      machine: latestProgress?.machine ?? "unknown", kind: latestProgress?.kind ?? "unknown", stage: "start", fault: "uncertain",
+      machine: latestProgress?.machine ?? "unknown", kind: latestProgress?.kind ?? "unknown", stage: "start", fault: "uncertain", code: "output-limit", ...(latestProgress === undefined ? {} : { name: latestProgress.name }),
       reason: latestProgress === undefined ? `${cleanup}: agent identity and cleanup unconfirmed.` : `${cleanup}: Agent ${latestProgress.name} may still be running.`,
     } };
   }
   if (latestFailure !== undefined) return latestFailure;
   if (latestProgress !== undefined) return { version: 1, ok: false, machines: [], results: [], failure: {
-    machine: latestProgress.machine, kind: latestProgress.kind, stage: "start", fault: "uncertain", reason: `Agent ${latestProgress.name} may still be running: cleanup unconfirmed.`,
+    machine: latestProgress.machine, kind: latestProgress.kind, stage: "start", fault: "uncertain", code: "interrupted", name: latestProgress.name, reason: `Agent ${latestProgress.name} may still be running: cleanup unconfirmed.`,
   } };
   throw new AggregateError(parseFailure === undefined ? [] : [parseFailure], "Cannot read interrupted final check output.");
 }
@@ -83,7 +83,7 @@ export function readSetupPlaneOutput(stdout: string, expected: readonly string[]
       const progress = readProgress(raw);
       if (progress !== undefined) {
         return { version: 1, ok: false, machines: [], results: [], failure: { machine: progress.machine, kind: progress.kind,
-          stage: "start", fault: "uncertain", reason: `Agent ${progress.name} may still be running: cleanup unconfirmed.` } };
+          stage: "start", fault: "uncertain", code: "interrupted", name: progress.name, reason: `Agent ${progress.name} may still be running: cleanup unconfirmed.` } };
       }
       const report = parseSetupPlaneReport(raw, expected);
       if (failure !== undefined && report.ok) throw new Error("Incomplete final check output.");

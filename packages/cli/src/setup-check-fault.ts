@@ -1,6 +1,9 @@
-import { SETUP_CHECK_CORPUS_TOOL, type ServerMessage } from "@cairn/contract";
+import { SETUP_CHECK_CORPUS_TOOL, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
-/** Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two. */
+/**
+ * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two. The check names facts:
+ * the caller decides by the code, together with what it knows itself, such as whether its own update had finished.
+ */
 export type SetupCheckFault = "build" | "outside" | "uncertain";
 export class SetupCheckFailure extends Error {
   readonly fault: SetupCheckFault;
@@ -44,11 +47,8 @@ export function startRefusalFault(history: readonly ServerMessage[], requestId: 
 const CHECK_TOOL = new RegExp(`cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u");
 
 /** Passes only on the tool's own status lines, which a refusal or an unreachable host never prints. */
-export function requireToolAnswer(page: ServerMessage, marker: string): void {
-  const items = page.type === "transcript.page" ? page.items : [];
-  // A call from before the check's own prompt proves nothing about this one.
-  const asked = items.findLastIndex(item => item.kind === "you" && item.text.includes(marker));
-  const calls = (asked < 0 ? [] : items.slice(asked + 1)).flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []);
+export function requireToolAnswer(sincePrompt: TranscriptPageMessage["items"]): void {
+  const calls = sincePrompt.flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []);
   if (calls.some(call => /^engine: \S/mu.test(call.text ?? "") && /^docs: \d+$/mu.test(call.text ?? ""))) return;
   const answer = calls.at(-1)?.text;
   if (answer === undefined || answer === null) throw new SetupCheckFailure("uncertain", "tool-not-called", "The agent did not call Cairn's tool.");

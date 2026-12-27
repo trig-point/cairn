@@ -13,12 +13,12 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, readExpectation, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, readExpectation, SETUP_FINAL_AGENTS, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
-import { checkPlaneAgent, planeAgentCheckName, type PlaneAgentCheckInput, type PlaneAgentCheckResult } from "./setup-plane-agent.ts";
+import { checkPlaneAgent, fallbackCode, planeAgentCheckName, type PlaneAgentCheckInput, type PlaneAgentCheckResult } from "./setup-plane-agent.ts";
 import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
-import { openPlaneConnection, readPlaneUsage, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
+import { openPlaneConnection, PlaneConnectionError, readPlaneUsage, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { GATEWAY_LOGIN_COMMAND, GEMINI_ACCOUNT_POLL_MILLISECONDS } from "./model-gateway-record.ts";
 
 const UNREPORTED = "Installed agent presence is unreported.";
@@ -145,14 +145,14 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
   if (reason.startsWith(prefix)) reason = reason.slice(prefix.length);
   if (result.cleanup !== "gone") reason += result.cleanup === "unconfirmed"
     ? ` Agent ${result.name} may still be running: ${result.cleanupReason ?? "Cleanup unconfirmed."}` : ` ${result.cleanupReason ?? "No agent was started."}`;
-  return { machine, kind, stage, reason, fault: result.fault ?? "uncertain", ...(result.code === undefined ? {} : { code: result.code }) };
+  return { machine, kind, stage, reason, name: result.name, fault: result.fault ?? "uncertain", code: result.code ?? `${stage}-failed` };
 }
 
 /** Before any agent starts: the machine runs the named build and has every named kind. */
 function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInventory, expect: SetupCheckExpectation, noAccount: boolean, visit: (kind: SetupFinalAgent) => void): void {
   if (expect.build !== undefined && status.build !== expect.build) {
     if (status.build === undefined || !/^[a-f0-9]{40}$/u.test(status.build)) throw new SetupCheckFailure("uncertain", "build-unreported", "The machine's build is unreported.");
-    throw new SetupCheckFailure("build", "build-mismatch", `The machine reports build ${status.build}.`);
+    throw new SetupCheckFailure("uncertain", "build-mismatch", `The machine reports build ${status.build}.`);
   }
   for (const expected of expect.kinds ?? []) {
     if ("kinds" in inventory && inventory.kinds.includes(expected)) continue;
@@ -204,9 +204,20 @@ function passed(report: SetupPlaneReport): void {
   if (notices.length > 0) report.notices = notices;
 }
 
-function startFailure(machine: string, kind: SetupFinalAgent | "unknown", error: unknown): NonNullable<SetupPlaneReport["failure"]> {
+// A machine can change its build or its tools while its agents are checked.
+function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<string, AgentFeedStatusMessage>, after: Map<string, AgentFeedStatusMessage>, visit: (node: string) => void): void {
+  for (const { nodeId } of machines) {
+    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...SETUP_FINAL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
+    if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
+    visit(nodeId);
+    throw new SetupCheckFailure("uncertain", "build-changed", "The machine's build or tools changed during the check.");
+  }
+}
+
+function startFailure(machine: string, kind: SetupFinalAgent | "unknown", error: unknown, signal: AbortSignal): NonNullable<SetupPlaneReport["failure"]> {
   return { machine, kind, stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
-    ...(error instanceof SetupCheckFailure ? { fault: error.fault, code: error.code } : { fault: "uncertain" }) };
+    ...(error instanceof SetupCheckFailure ? { fault: error.fault, code: error.code }
+      : { fault: "uncertain", code: fallbackCode(signal, error instanceof PlaneConnectionError, "check-failed") }) };
 }
 
 /** The machines to check: the named one, or every reported one once none expected is missing. */
@@ -265,8 +276,9 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
         }
       }
     }
+    requireUnchanged(report.machines, statuses, await readFleetSnapshot(endpoint, open, expected[0]!, signal), node => { machine = node; });
     passed(report);
-  } catch (error) { report.failure = startFailure(machine, kind, error); }
+  } catch (error) { report.failure = startFailure(machine, kind, error, signal); }
   return report;
 }
 
@@ -276,7 +288,7 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
   const cancel = (): void => { if (!controller.signal.aborted) controller.abort(); };
   let disposeStdin: (() => void) | undefined;
   const clock = runtime.clock ?? SYSTEM_TOOL_CLOCK;
-  const ceiling = clock.set(cancel, SETUP_FINAL_CHECK_TIMEOUT_MS);
+  const ceiling = clock.set(() => controller.abort(new DOMException("The check reached its time limit.", "TimeoutError")), SETUP_FINAL_CHECK_TIMEOUT_MS);
   process.on("SIGINT", cancel); process.on("SIGTERM", cancel);
   let exitCode = 1;
   try {
@@ -291,7 +303,7 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
     exitCode = result.ok ? 0 : 1;
   } catch (error) {
     print(JSON.stringify({ version: 1, ok: false, machines: [], results: [], failure: {
-      machine: "unknown", kind: "unknown", stage: "start", fault: "uncertain", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
+      machine: "unknown", kind: "unknown", stage: "start", fault: "uncertain", code: "check-failed", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
     } }));
   } finally {
     disposeStdin?.();
