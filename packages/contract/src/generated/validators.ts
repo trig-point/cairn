@@ -1103,6 +1103,8 @@ export const trackedWorkDirectorRequestSchema = zod.object({
   }).strict(), zod.object({
     "action": zod.literal("paid-agents"),
   }).strict(), zod.object({
+    "action": zod.literal("machines"),
+  }).strict(), zod.object({
     "action": zod.literal("board-setting"),
   }).strict(), zod.object({
     "action": zod.literal("set-board-setting"),
@@ -1177,6 +1179,15 @@ export const trackedWorkDirectorResultSchema = zod.object({
         }).strict()]).nullable(),
       }).strip().nullable(),
     }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("machines"),
+    "machines": zod.array(zod.object({
+      "name": zod.string().min(1),
+      "nodeId": zod.string().min(1).optional(),
+      "connected": zod.boolean(),
+      "build": zod.string().min(1).optional(),
+      "update": zod.string().min(1).optional(),
+    }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address", "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable", "invalid-setting"]),
@@ -2470,6 +2481,7 @@ export const agentStateSchema = zod.object({
     "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
     "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
   }).strip().optional(),
+  "away": zod.boolean().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
     "description": zod.string().regex(new RegExp("^[^\\r\\n]{0,240}$", "u")),
@@ -2634,6 +2646,7 @@ export const agentGoneSchema = zod.object({
     "occurrenceId": zod.string().min(1),
     "sessionId": zod.string().min(1).optional(),
   }).strip().optional(),
+  "switched": zod.boolean().optional(),
 }).strip().superRefine((message, context) => {
   if (message["reason"] === "pane-closed" && (message["replacedBy"] !== null && message["replacedBy"] !== undefined)) {
     context.addIssue({

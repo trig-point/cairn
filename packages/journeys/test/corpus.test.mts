@@ -4,7 +4,7 @@ import { readFile, writeFile, access } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "../support/fixtures.mts";
 import type { JourneyHarness } from "../support/harness.mts";
-import { CorpusClient } from "../support/corpus-client.mts";
+import { journeyCorpusClient } from "../support/corpus-client.mts";
 
 test.use({ corpus: true });
 
@@ -15,7 +15,7 @@ async function promote(harness: JourneyHarness, relativePath: string, requestId:
 }
 
 void test("journey 8: MCP write survives a fresh client and is searchable with explicit empty results @smoke", async ({ harness }) => {
-  const writer = new CorpusClient(harness, harness.signal);
+  const writer = journeyCorpusClient(harness);
   await writer.connect();
   const relativePath = "journey-search.md";
   const phrase = "tangerine observatory notebook";
@@ -23,7 +23,7 @@ void test("journey 8: MCP write survives a fresh client and is searchable with e
   assert.match(await readFile(join(harness.corpusRoot, "_inbox", relativePath), "utf8"), /tangerine observatory notebook/u);
   const promoted = await promote(harness, relativePath, "search-promote");
   assert.equal(promoted.type, "corpus.promoted", JSON.stringify(promoted));
-  const reader = new CorpusClient(harness, harness.signal);
+  const reader = journeyCorpusClient(harness);
   await reader.connect();
   assert.match(await reader.call("aidb_get", { relative_path: relativePath }), /tangerine observatory notebook/u);
   const hits = await reader.call("aidb_search", { query: phrase });
@@ -33,7 +33,7 @@ void test("journey 8: MCP write survives a fresh client and is searchable with e
 });
 
 void test("journey 9: inbox promotion removes staging and refuses a conflicting destination without data loss @smoke", async ({ harness }) => {
-  const writer = new CorpusClient(harness, harness.signal);
+  const writer = journeyCorpusClient(harness);
   await writer.connect();
   const relativePath = "journey-promote.md";
   await writer.call("aidb_write", { relative_path: relativePath, content: "# Promotion\n\nOriginal staged content.\n" });

@@ -16,7 +16,8 @@ export const GATHER_MS = 60_000;
 export const REMIND_MS = 60 * 60_000;
 export const WAKE_INTERVAL_MS = 15 * 60_000;
 const RETRY_MS = 60_000;
-export const WAKE_TEXT = "Automated notice: director inbox entries wait. If they are not shown here, run: cairn director read";
+// An interactive Codex can take a bare command for one of its tools, find none and give up; "shell command" prevents that.
+export const WAKE_TEXT = "Automated notice: director inbox entries wait. If they are not shown here, run this shell command: cairn director read";
 const NOT_READ = "prompt written, not read";
 
 type Target = NonNullable<ReturnType<typeof directorNoticeTarget>>;
