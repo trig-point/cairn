@@ -84,6 +84,12 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Three checks after the first install that carries 3.22, read from the host's own results: a pull request that goes from draft to ready on the same commit, a repository the key may not read, and the cost of a call with many pull requests. 3.23 waits for it.
 - [x] 3.30 Projects whose pull request status reads are due together share one GitHub call (CAI-6694)
   Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
+- [x] 3.32 A tracked initiative takes in its projects that are already on the board, keeps their orchestrators, and leaves finished projects out (CAI-7358) (merged: #1134)
+  A project that was added on its own before is grouped under its initiative.
+- [x] 3.33 The board shows an initiative the way the fleet shows an orchestrator (CAI-7359) (merged: #1166)
+  Follows 3.32, which puts the projects under their initiative.
+- [x] 3.34 The board calls a pull request failed only when the newest run of a check failed, not an old run that was replaced (CAI-7366) (merged: #1145)
+  The board and the hover card of a pull request link read the newest run of each check.
 
 Tasks 1.2, 1.3 and 2.2 can land after the tasks that read their observations. Until a reader lands, its required read stays unread, so the item shows Not read yet or In review for that step, never a later state.
 
@@ -220,10 +226,18 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Labels and states are read once for a round of polls, and the light batches ask for 25 tickets a request. Tests: the requests of a quiet round; one missing ticket in a batch leaves the others stored; the host's log names the hour's requests.
 - [ ] 6.57 The board keeps each project's plan itself: tasks are added, reordered and finished there, without a pull request (CAI-7125)
   Today every small change of a plan costs a pull request and a CI run, and counts only after the merge. It needs an approach check and a split before a build. Tests: named by the split.
-- [x] 6.58 A planned ticket with an open Linear blocker or a description starting with "Waits for:" or "Trigger:" is never ready (CAI-7145)
+- [x] 6.58 A ticket with an open Linear blocker, or whose description says that it waits, is never ready (CAI-7145) (merged: #1126)
   One pure readiness rule feeds `readinessOf` and the board's next step; outside tickets store their blockers and description wait, and the newest read by issue ID decides closing and reopening.
-- [x] 6.59 A plan's rows and its ready count show the same readiness verdict as the next step: a held ticket reads Waiting, one that cannot be judged reads Not read (CAI-7389)
+- [x] 6.59 The Tracked work page calls a planned ticket "Ready" only when no Linear blocker and no wait holds it (CAI-7389) (merged: #1150)
   Tests: an open blocker, a leading wait and unread blockers on the row and as the next step; an old read of the plan.
+- [ ] 6.60 A ticket without a row in the plan is judged from Linear and shown as ready, in projects with and without a plan (CAI-7292)
+  Follows 6.58 and 6.59: a ticket with no row gets the same readiness rule.
+- [ ] 6.61 The board names the project whose unreadable plan leaves other projects' tickets in doubt (CAI-7425)
+  Split from 6.60.
+- [ ] 6.62 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
+  The check before a lane start follows the board's readiness rule.
+- [ ] 6.63 The notices about ready tickets cover tickets without a row, and a crew gets one short message for all of them (CAI-7294)
+  Comes before 4.8, the switch to the host's notices.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -276,7 +290,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
 - [x] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
   The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
-- [ ] 9.9 The page shows the board's next steps, how often they matched, and the last two of the four numbers (CAI-6971)
+- [x] 9.9 The page shows the board's next steps, what happened after each, and the last two of the four numbers (CAI-6971) (merged: #1088)
   It shows what 9.28, 9.29 and 9.30 give, with the stops by type in three groups. Tests: a record that cannot be read; a project that the setting does not name; a week that was recorded only in part.
 - [x] 9.10 The result of an approach check is stored with its ticket, where the board can read it (CAI-6973)
   Split from 9.6: today the result stays in a folder on the machine where the check ran. It takes the route that review rounds take and builds on the read of 9.6. Approved with an approach check on Dec 24. Tests: a missing seat is not an approval; a result that could not be stored is an error.
@@ -318,7 +332,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.9: the host's answer and its two readers beside the page. Nothing new is stored. Tests: a stop that came back without being cleared counts once; a damaged entry is named and hides no other; a gap in the recorded time; a setting that names no project.
 - [x] 9.29 The host measures how long a question waited for the director, and what the director looked up (CAI-7054)
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
-- [ ] 9.30 The board's list shows what happened on the ticket after each step, without judging it (CAI-7055)
+- [x] 9.30 The board's list shows what happened on the ticket after each step, without judging it (CAI-7055) (merged: #989)
   Split from 9.9. The stored facts cannot prove that a step was followed, so a person or an agent reads both sides. Tests: a source that was not read; a thing on two tickets; a pull request that was reopened and merged; a reply that is too large.
 - [x] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
   Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
@@ -332,10 +346,12 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Today the old project stays on screen until the answer arrives, about three seconds. Tests: a second click before the first answer; a late answer of the first click; a failed read; a project opened before; the way back to a link's ticket.
 - [x] 9.36 A box on the map says only what it waits for when that is known, without "Waiting" beside it (CAI-7089)
   The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
-- [ ] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083)
+- [x] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083) (merged: #989)
   Split from 9.30, which accepts the field before anything sends it. Tests: a round with a start; an older round without one; a start after the end.
 - [x] 9.38 The host loads a tracked project's stored facts again only when they changed (CAI-7064) (merged: #1026)
   Today one click reads the facts of every project, about 1.3 seconds on the real host, and the board's pass reads them all again for each listed project. Tests: two reads without a change; a change of a ticket, a merge and a project; a removed project; a restored store; a pass over several projects.
+- [ ] 9.39 The board says "clear to merge" once a passed review's findings are repaired and the checks are green (CAI-7365)
+  Follows 6.60.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -377,6 +393,9 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "3.23", "ticket": "CAI-6286", "noPr": null, "dependsOn": ["3.22", "3.30", "3.31"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.30", "ticket": "CAI-6694", "noPr": null, "dependsOn": ["3.22"], "complexity": "judgment", "gate": "none" },
     { "task": "3.31", "ticket": "CAI-6715", "noPr": "OPS", "dependsOn": ["3.22"], "complexity": "standard", "gate": "none" },
+    { "task": "3.32", "ticket": "CAI-7358", "noPr": null, "dependsOn": ["6.58"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.33", "ticket": "CAI-7359", "noPr": null, "dependsOn": ["3.32"], "complexity": "standard", "gate": "none" },
+    { "task": "3.34", "ticket": "CAI-7366", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.24", "ticket": "CAI-6188", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.25", "ticket": "CAI-6174", "noPr": null, "dependsOn": ["3.24"], "complexity": "standard", "gate": "none" },
     { "task": "3.26", "ticket": "CAI-6069", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -390,7 +409,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "4.5", "ticket": "CAI-6841", "noPr": null, "dependsOn": ["4.4"], "complexity": "judgment", "gate": "none" },
     { "task": "4.6", "ticket": "CAI-6842", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "The host has sent the ready tickets for 7 good days.", "complexity": "standard", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-6921", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
-    { "task": "4.8", "ticket": "CAI-6922", "noPr": "OPS", "dependsOn": ["4.2", "4.7"], "waitsFor": "The host runs a release with 4.2 and 4.7 and has written its log for a day.", "complexity": "standard", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-6922", "noPr": "OPS", "dependsOn": ["4.2", "4.7", "6.63"], "waitsFor": "The host runs a release with 4.2 and 4.7 and has written its log for a day.", "complexity": "standard", "gate": "none" },
     { "task": "4.9", "ticket": "CAI-6938", "noPr": null, "dependsOn": ["4.2"], "waitsFor": "A ticket with an open question moves to another team, or such a move is planned.", "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5398", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "5.2", "ticket": "CAI-5399", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "mutation" },
@@ -454,6 +473,10 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "6.57", "ticket": "CAI-7125", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is released.", "complexity": "judgment", "gate": "none" },
     { "task": "6.58", "ticket": "CAI-7145", "noPr": null, "dependsOn": ["6.39", "6.44", "9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "6.59", "ticket": "CAI-7389", "noPr": null, "dependsOn": ["6.58"], "complexity": "standard", "gate": "none" },
+    { "task": "6.60", "ticket": "CAI-7292", "noPr": null, "dependsOn": ["6.58", "6.59"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.61", "ticket": "CAI-7425", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
+    { "task": "6.62", "ticket": "CAI-7293", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
+    { "task": "6.63", "ticket": "CAI-7294", "noPr": null, "dependsOn": ["6.60"], "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
@@ -508,7 +531,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.35", "ticket": "CAI-7088", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.36", "ticket": "CAI-7089", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.37", "ticket": "CAI-7083", "noPr": null, "dependsOn": ["9.30"], "complexity": "standard", "gate": "none" },
-    { "task": "9.38", "ticket": "CAI-7064", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "9.38", "ticket": "CAI-7064", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.39", "ticket": "CAI-7365", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

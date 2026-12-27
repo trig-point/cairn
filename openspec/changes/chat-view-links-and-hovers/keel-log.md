@@ -11,3 +11,5 @@
 - 2026-12-24 | 5.27 | added | bug | A host restart took the text of an open waiting document away and lost the reader's place.
 - 2026-12-25 | 5.28 | added | bug | An open document was measured at 116 pixels wide on a phone, beside the document list.
 - 2026-12-26 | 5.15 | dependency | bug | What it waited for has happened: after an early Stop, the next message went out together with the stopped one.
+- 2026-12-27 | 5.29, 5.30 | added | bug | A photo did not reach the message box, and a canceled message went out later.
+- 2026-12-27 | 5.31, 5.32 | added | operator | Cancel a waiting message from the chat.
