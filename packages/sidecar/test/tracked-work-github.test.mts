@@ -480,6 +480,7 @@ void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the def
   assert.equal(calls.length, 1);
   assert.deepEqual([calls[0]!.url, calls[0]!.authorization, calls[0]!.variables], [GITHUB_GRAPHQL_ENDPOINT, `Bearer ${TOKEN}`, { owner: "trig-point", name: "cairn", expression: KEEL_EXPRESSION, revision: "HEAD" }]);
   assert.match(calls[0]!.query, /\.\.\. on Blob \{ text isTruncated \}/u);
+  assert.match(calls[0]!.query, /revision: object\(expression: \$revision\) \{ oid \}/u);
   assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
 });
 
