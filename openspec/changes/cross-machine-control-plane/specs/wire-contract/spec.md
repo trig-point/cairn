@@ -119,7 +119,7 @@ read it. The host keeps the value with the machine's build. The command for such
 `updateCommand` the status MAY carry `updateBlocked`, why the machine has no Update now: `updating` (its run is going, or waits
 for a report), `no-terminal` (it cannot run a command in a terminal now) or `mac-password`. The host makes the same checks at the
 click, and it sends the status again when the answer changes. The status also carries `updateBuild`, the build the command
-installs. `machine.update.run` names it as `build`; if the host offers another build by then, nothing starts. Like `updateCommand`, only the operator's connections get it.
+installs. The click names it as `build`; if the host offers another build by then, nothing starts. Like `updateCommand`, only the operator's connections get it.
 
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
