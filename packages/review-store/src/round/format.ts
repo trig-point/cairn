@@ -43,6 +43,8 @@ export interface ReviewRoundInput {
   readonly changedFiles: readonly string[];
   readonly selectedSeatIds?: readonly string[] | undefined;
   readonly expectedSeats?: number | undefined;
+  /** Set by the recorder of a run whose Neon seat had a vote. */
+  readonly neonVotes?: boolean | undefined;
   readonly census: readonly SeatCensus[];
   readonly findings: readonly ReviewFinding[];
   readonly adjudicator?: string | undefined;

@@ -24,7 +24,7 @@ import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
 import { RELAY_HANDSHAKE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
 import { GatewayStreamPool } from "../src/model-gateway/gateway-pool.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { openReviewClaudeRoute, openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiRoute } from "../src/model-gateway/launch-route.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import type { WindowsPrivacy } from "../src/model-gateway/windows-privacy.ts";
@@ -135,6 +135,38 @@ void test("a local Codex review route opens only once the gateway accepts the ke
   assert.deepEqual(await openReviewCodexRoute({ paths: connector.paths }), { refusal: "This machine's config has no Codex gateway route" });
   rmSync(paths.keyPath);
   assert.deepEqual(await openReviewCodexRoute(connector), { refusal: "The pool route is unusable: gateway-key-missing" });
+  assert.equal(heads.length, before);
+});
+
+void test("a local Gemini review route needs a config, a safe key file and an accepted key, and closes its listener", posixOnly, async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  let status = "200 OK";
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const connector = { paths: { stateRoot: join(paths.root, "state") }, modelGateway: { mode: "gateway" as const, relayUrl: "wss://127.0.0.1",
+    clientKeyPath: paths.keyPath, gemini: { port: (gateway.address() as AddressInfo).port } } };
+
+  const opened = await openReviewGeminiRoute(connector);
+  assert.ok("env" in opened, JSON.stringify(opened));
+  assert.match(heads[0]!, /^GET \/v1beta\/models [\s\S]*authorization: Bearer clk-gateway-key/iu);
+  assert.doesNotMatch(JSON.stringify(opened.env), new RegExp(KEY, "u"));
+  const lane = Number(new URL(opened.env.GOOGLE_GEMINI_BASE_URL!).port);
+  opened.release();
+  await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+
+  status = "401 Unauthorized";
+  assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The Gemini gateway refused this machine's key" });
+  const before = heads.length;
+  assert.deepEqual(await openReviewGeminiRoute(connector, { platform: "win32" }), { refusal: "The Neon seat is unavailable on Windows" });
+  assert.deepEqual(await openReviewGeminiRoute({ paths: connector.paths }), { refusal: "This machine's config has no Gemini gateway route" });
+  chmodSync(paths.keyPath, 0o644);
+  assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The pool route is unusable: gateway-key-unsafe" });
   assert.equal(heads.length, before);
 });
 
