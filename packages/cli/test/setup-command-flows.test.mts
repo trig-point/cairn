@@ -150,7 +150,7 @@ const START = ["node-version", "setup-answers", "setup-parts-started"];
 // Test contract corrected because: setup now runs the check-only webhook route plan before the tunnel step.
 const CLOUDFLARE = ["cloudflare-token", "cloudflare-account", "cloudflare-zone", "cloudflare-organization", "cloudflare-identity-provider", "cloudflare-webhook-route", "cloudflare-tunnel",
   "cloudflare-dns-browserHostname", "cloudflare-dns-uplinkHostname", "cloudflare-access", "cloudflare-install-arguments"];
-const HOST_CORPUS = ["host-config", "corpus-init", "review-activation"];
+const HOST_CORPUS = ["review-history", "host-config", "corpus-init", "review-activation"];
 for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
   await test(`default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
     const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-flows-"));

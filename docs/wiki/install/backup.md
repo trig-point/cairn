@@ -14,6 +14,7 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 | Machine config, which includes your saved setup answers | The `cairn` folder in `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if you set it. |
 | Corpus config, on the host | The `aidb-corpus` folder in `.config` under `~`, even if you set `XDG_CONFIG_HOME`. |
 | Machine credentials and other Cairn state | The `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set. |
+| Review database, on the host | `reviewHistory.databasePath` in the machine config. Setup makes it as `cairn/reviews.db` in the `.cache` folder under `~`. |
 | Corpus write-lock database | `~/.local/state/cairn/corpus-write-lock.db`, even if you set `XDG_STATE_HOME`. |
 | Cloudflare tunnel credentials | The file named by `tunnel.credentialsFile` in the machine config. |
 | herdr sessions and history you want to keep | `~/.config/herdr/`, or `XDG_CONFIG_HOME/herdr` if set. |
