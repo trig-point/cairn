@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
-import { parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
@@ -21,6 +21,7 @@ import {
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
+  completeAgentSwitch,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -248,6 +249,10 @@ const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | unde
 const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
   codexSessionRoute === undefined ? {} : { codexSessionRoute };
 
+function switchRouteOption(switchRoute: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"]) {
+  return switchRoute === undefined ? {} : { switchRoute };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -279,6 +284,7 @@ async function world(t: test.TestContext, options: Readonly<{
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
   claudeLister?: true;
   sessionSettings?: SessionSettingsReader;
+  switchRoute?: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"];
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   windowsLane?: typeof windowsLaneOptions;
@@ -451,6 +457,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.lister === "absent" ? {} : { sessionLister }),
     ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...switchRouteOption(options.switchRoute),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
     executor.receive({
@@ -1113,6 +1120,77 @@ void test("a switch's start launches a conversation filed under another folder's
   const args = harness.daemon.starts[0]?.args;
   assert.ok(Array.isArray(args));
   assert.deepEqual(args.slice(-2), ["--resume", SESSION]);
+});
+
+void test("a switch saved on the own login does not start through a route configured since", async (context) => {
+  // Own logins, so no start gets a managed route: only the configured one says the sign-in changed.
+  const harness = await world(context, { ownLogins: true, claudeLister: true,
+    switchRoute: () => ({ managed: undefined, current: { route: "configured", label: "Gateway" } }) });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  // Any other start without an expected route goes on as before.
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a switch saved on the own login is refused when its start gets a managed route, and a paid one still starts", async (context) => {
+  // The route read before the start showed none configured; the start's own route is managed.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  const paid = await paidWorld(context);
+  await recordLaunch(paid.path, "claude", "work");
+  await paid.resume({ ...claudeResumeTarget(paid.directory), ownLogin: true }, 0);
+  assert.deepEqual(await paid.launchedKeys(), ["work"]);
+});
+
+void test("a saved switch starts on its route under a new revision, and not on another route", async (context) => {
+  // A connector started again signs the same way in with a new key, so the saved revision no longer matches.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  const saved = (label: string) => ({ ...target, expectedRoute: { label, revision: "e".repeat(64) } });
+  await assert.rejects(harness.resume(saved("Another route"), 0), { code: "invalid-payload" });
+  assert.deepEqual(harness.daemon.starts, []);
+  await harness.resume(saved("model gateway"), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("only a resume that asks for it names the default mode", async (context) => {
+  for (const asked of [{ sayDefaultMode: true as const }, {}]) {
+    const harness = await world(context, { gatewayMember: "configured" });
+    const target = restoreTarget(harness.directory);
+    harness.daemon.cwd = target.cwd;
+    await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
+  }
+});
+
+void test("every start Cairn makes of a conversation switched to default names the mode", async (context) => {
+  for (const [way, extra] of [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
+    ["cairn lane resume", {}], ["ordinary default record", {}]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const saved = way === "ordinary default record" ? {} : { switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+      process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } };
+    await recordLaunch(harness.path, "claude", undefined, saved);
+    await completeAgentSwitch(harness.path, "switch-1");
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);
+  }
 });
 
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {

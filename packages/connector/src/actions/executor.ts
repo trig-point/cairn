@@ -966,6 +966,8 @@ type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
   target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
+  /** A finished switch set this conversation to default. */
+  choseDefault?: boolean;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
@@ -4276,7 +4278,7 @@ export class ActionExecutor {
     const account = this.switchPaidAccount(saved);
     const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
-    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameManagedRoute(route?.managed, expectedRoute)) {
+    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
     }
     if (expectedRoute === undefined && this.ownSignIn?.() !== true) throw switchRefusal("signIn");
@@ -4473,6 +4475,7 @@ export class ActionExecutor {
     const tree = captureProcessTree({ processInfo, rows: table.rows, agentKind: "unknown", platform: "windows",
       capturedAtMs, startResolutionMs: START_TIME_RESOLUTION_MS.windows, maxProcesses: DEFAULT_KILL_MAX_CAPTURED_PROCESSES });
     if (tree.status !== "observed") throw switchRefusal("tree");
+    if (!tree.processes.some((member) => member.pid === target.pid)) throw switchRefusal("processChanged");
     const branch = switchWindowsBranch(tree, target.pid);
     if (branch === "outside") throw switchRefusal("outsideChild");
     if (branch === undefined) throw switchRefusal("tree");
@@ -4885,6 +4888,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
+    requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
@@ -4916,7 +4920,8 @@ export class ActionExecutor {
       if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
-      assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      assertManagedRoute(route.managedRoute, request.payload.expectedRoute, local?.expectedRoute !== undefined);
+      refuseManagedOwnLogin(local, account, route.managedRoute);
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
@@ -5283,6 +5288,7 @@ export class ActionExecutor {
     if (record === undefined) return;
     // The launch writes only over the record its settings came from.
     local.priorLaunch = record;
+    local.choseDefault = record.defaultModeSession === local.target.sessionId;
     local.ranHere = ranInPane(record, stored, local.target.paneId, this.identities?.herdrSession);
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
@@ -5293,6 +5299,8 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
+    // Kept even where the settings below come from the old daemon's own reading.
+    local.choseDefault = record !== undefined && record.defaultModeSession === target.sessionId;
     if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
@@ -5551,7 +5559,8 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : [];
+    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
+    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -8779,8 +8788,28 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
   return startRefusal(SWITCH_WORDS[words]);
 }
 
-function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
-  if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+// Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
+function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+}
+
+// A paid key always runs through the gateway, whatever the switch was saved on.
+function refuseManagedOwnLogin(local: LocalResume | undefined, account: LaunchAccount, selected: ManagedRoute | undefined): void {
+  if (local?.ownLogin === true && account === null && selected !== undefined) throw switchRefusal("routeChanged");
+}
+
+// A revision is signed with a key each connector process makes anew, so a saved switch is held to the way in itself.
+function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boolean {
+  return selected?.label === saved.label && selected.native === saved.native;
+}
+
+// Without the argument, settings naming bypass override the default a person switched to.
+function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
+}
+
+function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
+  if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }

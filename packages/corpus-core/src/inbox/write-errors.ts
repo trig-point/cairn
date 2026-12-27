@@ -49,6 +49,7 @@ export class WriteError extends Error {
 export type CorpusWriteRefusalCode =
 	| "NO_CANONICAL_CONFIG" // this host has no publisher config file, or it is malformed
 	| "NOT_CANONICAL_HOST" // hostname does not match canonical.host
+	| "HOST_STOPPED" // the host record or a fault says this machine is not the host
 	| "ROOT_IS_SNAPSHOT" // the root resolves under <corpusHome>/snapshots/, whatever the config claims
 	| "NOT_AUTHORING_ROOT" // the root is not canonical.authoringRoot
 	| "SNAPSHOT_MARKER_PRESENT" // a .snapshot.json sits in the root the operator called authoring
@@ -63,6 +64,7 @@ export type CorpusWriteRefusalCode =
 const CORPUS_WRITE_REFUSAL_REASONS: Readonly<Record<CorpusWriteRefusalCode, string>> = {
 	NO_CANONICAL_CONFIG: "no canonical configuration on this host",
 	NOT_CANONICAL_HOST: "host is not the canonical host",
+	HOST_STOPPED: "this machine is not the host",
 	ROOT_IS_SNAPSHOT: "root is an installed snapshot",
 	NOT_AUTHORING_ROOT: "root is not the authoring root",
 	SNAPSHOT_MARKER_PRESENT: "root carries a snapshot marker",
