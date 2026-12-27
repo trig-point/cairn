@@ -2,6 +2,7 @@ import type {
   EncodedPromptAttachment,
   ErrorMessage,
   InputAcceptedMessage,
+  InputLineRows,
   KeysAcceptedMessage,
   PromptAcceptedMessage,
   PromptDeliveredMessage,
@@ -23,6 +24,7 @@ type SendStatus =
   | "pending"
   | "seen"
   | "not-received"
+  | "canceled"
   | "not-seen"
   | "unconfirmed"
   | "failed"
@@ -48,6 +50,8 @@ export interface SendRecord {
   readonly errorCode?: ErrorMessage["code"];
   /** The host's whole line for a refused prompt; only its known short lines are shown as written. */
   readonly errorMessage?: string;
+  /** The rows in the agent's input line on a refused send. */
+  readonly inputLine?: InputLineRows;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;
   readonly startedBy?: PromptAcceptedMessage["startedBy"];
@@ -247,10 +251,21 @@ export class SendStateStore {
           status: "failed",
           errorCode: message.code,
           ...(currentRecord.kind === "prompt" ? { errorMessage: message.message } : {}),
+          ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }),
         };
     this.records.set(currentRecord.requestId, nextRecord);
     this.publish();
     return true;
+  }
+
+  /** Drops a refused send's rows once the composer has taken them over. */
+  public forgetInputLine(requestId: string): void {
+    const record = this.records.get(requestId);
+    if (record?.inputLine === undefined) return;
+    const { inputLine, ...rest } = record;
+    void inputLine;
+    this.records.set(requestId, rest);
+    this.publish();
   }
 
   public markConnectionLost(reason = "connection lost while pending"): void {
@@ -296,12 +311,18 @@ export class SendStateStore {
 
   /** A send is received once the host's page of its own machine and session names its ID. */
   public receivePage({ nodeId, sessionId, items }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items">): void {
-    const received = items.flatMap((item) => (item.kind === "you" ? item.sends ?? [] : []))
+    const mine = (canceled: boolean): SendRecord[] => items
+      .flatMap((item) => (item.kind === "you" && (item.canceled === true) === canceled ? item.sends ?? [] : []))
       .flatMap((requestId) => this.records.get(requestId) ?? [])
       .filter((record) => record.nodeId === nodeId && record.sessionId === sessionId
         && record.status !== "seen" && record.status !== "failed");
-    if (received.length === 0) return;
+    const received = mine(false);
+    const takenBack = mine(true).filter((record) => record.status !== "canceled" && !received.includes(record));
+    if (received.length === 0 && takenBack.length === 0) return;
     const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
+    for (const record of takenBack) {
+      this.records.set(record.requestId, { ...record, status: "canceled", pageImageIds });
+    }
     for (const record of received) {
       this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
     }
@@ -311,7 +332,7 @@ export class SendStateStore {
   private publish(): void {
     for (const [requestId, cancel] of this.receiptTimers) {
       const status = this.records.get(requestId)?.status;
-      if (status === "seen" || status === "failed") {
+      if (status === "seen" || status === "failed" || status === "canceled") {
         cancel();
         this.receiptTimers.delete(requestId);
       }

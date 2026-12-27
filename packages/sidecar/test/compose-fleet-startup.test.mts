@@ -24,7 +24,10 @@ import { REPOSITORY_LIST_PATH, repositoryListResponseSchema, SIDECAR_TOKEN_SUBPR
 import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { openWebSocket, VALID_TOKEN } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openWebSocket, VALID_TOKEN } from "./helpers.mts";
+import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
+import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
@@ -39,7 +42,7 @@ import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { dialOutcome,upgradeRefusal } from "./connector-uplink-harness.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { TEST_HANG_CEILING_MILLISECONDS,waitForTestCondition } from "./helpers.mts";
-import { privateTempDirectory } from "./private-file-fixtures.mts";
+import { assertHostStateListed, privateTempDirectory } from "./private-file-fixtures.mts";
 
 const ALLOWED_ORIGIN = "https://127.0.0.1";
 const A_SECRET = "machine-a-secret-value-here";
@@ -289,6 +292,7 @@ async function withFleetWorld(
   const world = await fleetWorld((release) => releases.push(release), withUnrelatedListener);
   try {
     await body(world);
+    assertHostStateListed(world.statePath);
   } finally {
     for (const release of releases.reverse()) {
       await release();
@@ -588,6 +592,28 @@ void test("a start that fails after the fleet-state lock opens reports its own e
     });
     await next.close();
     await rm(join(world.statePath, ".."), { recursive: true });
+  });
+});
+
+void test("the move route reads the state folder the sidecar was given", async () => {
+  await withFleetWorld(async (world) => {
+    const pair = await generateKeyPair("RS256", { extractable: true });
+    const accessKeySet = createLocalJWKSet({ keys: [{ ...await exportJWK(pair.publicKey), kid: "move-key", alg: "RS256", use: "sig" }] });
+    const operatorEmail = `operator@${ACCESS_TEAM_DOMAIN}`;
+    const assertion = await new SignJWT({ type: "app", email: operatorEmail }).setProtectedHeader({ alg: "RS256", kid: "move-key" })
+      .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(pair.privateKey);
+    const base = world.configWith([world.rowA]);
+    const stateHome = join(world.statePath, "..", "..", "move-state");
+    await mkdir(join(stateHome, "cairn"), { recursive: true, mode: 0o700 });
+    // Damaged on purpose: 503 means that this file was read, "none" that another folder was.
+    await writeFile(join(stateHome, "cairn", HOST_MOVE_FILE_NAME), "damaged", { mode: 0o600 });
+    const composed = await composeSidecar(world, configSchema.parse({ ...base,
+      sidecar: { ...base.sidecar, authToken: null, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail } } }),
+    { accessKeySet, stateEnvironment: { XDG_STATE_HOME: stateHome }, onDiagnostic: (message) => world.diagnostics.push(message) });
+    try {
+      const answer = await fetch(`http://${composed.address.host}:${String(composed.address.port)}${MOVE_VIEW_API_PATH}`, { headers: { "cf-access-jwt-assertion": assertion } });
+      assert.deepEqual([answer.status, await answer.json()], [503, { error: "The move plan can't be read" }]);
+    } finally { await composed.close(); }
   });
 });
 

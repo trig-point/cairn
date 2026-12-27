@@ -1,9 +1,5 @@
 import { spawn } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
 import { devNull } from "node:os";
-import { resolve } from "node:path";
-
-import type { HarnessReading, HarnessRevision } from "@cairn/contract/fleet";
 
 import { killWindowsTree } from "./launch-models.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
@@ -13,14 +9,10 @@ export const GIT_DEADLINE_MS = 10_000;
 export const GIT_KILL_GRACE_MS = 2_000;
 const GIT_MAX_BYTES = 1024 * 1024;
 
-const COMMIT_PATTERN = /^[0-9a-f]{40}$/u;
 const REVISION_PATTERN = /^[0-9a-f]{7,40}$/u;
 
-/** The only git commands the report runs. Each maps to a fixed argument list. */
-type GitCommand =
-  | Readonly<{ kind: "head" }>
-  | Readonly<{ kind: "status" }>
-  | Readonly<{ kind: "count"; revision: "HEAD" | Readonly<{ commit: string }> }>;
+/** The only git command the report runs: how many commits a release holds. */
+type GitCommand = Readonly<{ kind: "count"; revision: "HEAD" | Readonly<{ commit: string }> }>;
 
 /**
  * The settings background status readers use. Without them git can start an fsmonitor daemon or a
@@ -33,17 +25,9 @@ const GIT_READER_SETTINGS: readonly string[] = [
 ];
 
 /** Undefined for a count of anything but HEAD or a commit id, so no other input reaches argv. */
-function gitArguments(command: GitCommand): readonly string[] | undefined {
-  switch (command.kind) {
-    case "head": return [...GIT_READER_SETTINGS, "rev-parse", "--show-toplevel", "HEAD"];
-    case "status": return [...GIT_READER_SETTINGS, "status", "--porcelain", "--untracked-files=no"];
-    case "count": {
-      if (command.revision === "HEAD") return [...GIT_READER_SETTINGS, "rev-list", "--count", "HEAD", "--"];
-      return REVISION_PATTERN.test(command.revision.commit)
-        ? [...GIT_READER_SETTINGS, "rev-list", "--count", command.revision.commit, "--"]
-        : undefined;
-    }
-  }
+function gitArguments({ revision }: GitCommand): readonly string[] | undefined {
+  if (revision === "HEAD") return [...GIT_READER_SETTINGS, "rev-list", "--count", "HEAD", "--"];
+  return REVISION_PATTERN.test(revision.commit) ? [...GIT_READER_SETTINGS, "rev-list", "--count", revision.commit, "--"] : undefined;
 }
 
 type GitRun =
@@ -99,7 +83,7 @@ export function createRunGit(options: RunGitOptions = {}): RunGit {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
       detached: platform !== "win32",
-      // A status read must never take the index lock a running agent's git may want.
+      // A read must never take the index lock a running agent's git may want.
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
     });
     const signal = (name: NodeJS.Signals): void => {
@@ -144,68 +128,9 @@ export function createRunGit(options: RunGitOptions = {}): RunGit {
 
 export const systemRunGit: RunGit = createRunGit();
 
-function exists(path: string): boolean {
-  try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function unknownFromGit(run: GitRun): HarnessReading<never> {
-  switch (run.kind) {
-    case "missing": return { status: "unknown", reason: "git-missing" };
-    case "timed-out": return { status: "unknown", reason: "timed-out" };
-    case "exited": return { status: "unknown", reason: run.code === 128 ? "not-a-checkout" : "command-failed" };
-    case "overflow": return { status: "unknown", reason: "unparsed" };
-    case "output":
-    case "failed": return { status: "unknown", reason: "command-failed" };
-  }
-}
-
-function sameDirectory(left: string, right: string, platform: NodeJS.Platform): boolean {
-  const normalise = (path: string) => {
-    let real = path;
-    try { real = realpathSync.native(path); } catch { /* compared as given */ }
-    const absolute = resolve(real);
-    return platform === "win32" ? absolute.toLowerCase() : absolute;
-  };
-  return normalise(left) === normalise(right);
-}
-
 /** A commit count, or null when git could not count. */
 export function generationOf(run: GitRun): number | null {
   if (run.kind !== "output") return null;
   const text = run.stdout.trim();
   return /^\d{1,12}$/u.test(text) ? Number(text) : null;
-}
-
-/**
- * HEAD, commit count and local changes of the checkout at `directory`. With `ownRoot`, the directory
- * must be the checkout's root, so a home directory that is itself a repository is not mistaken for it.
- */
-export async function readCheckout(
-  directory: string,
-  runGit: RunGit,
-  options: Readonly<{ ownRoot: boolean; platform: NodeJS.Platform }>,
-): Promise<HarnessReading<HarnessRevision>> {
-  if (!exists(directory)) return { status: "unknown", reason: "not-installed" };
-  const head = await runGit(directory, { kind: "head" });
-  if (head.kind !== "output") return unknownFromGit(head);
-  const [topLevel, commit] = head.stdout.split(/\r?\n/u);
-  if (topLevel === undefined || commit === undefined || !COMMIT_PATTERN.test(commit)) {
-    return { status: "unknown", reason: "unparsed" };
-  }
-  if (options.ownRoot && !sameDirectory(topLevel, directory, options.platform)) {
-    return { status: "unknown", reason: "not-a-checkout" };
-  }
-  const status = await runGit(directory, { kind: "status" });
-  // Output too long to hold is certainly not clean; any other failure proves nothing either way.
-  if (status.kind !== "output" && status.kind !== "overflow") return unknownFromGit(status);
-  const count = await runGit(directory, { kind: "count", revision: "HEAD" });
-  return {
-    status: "read",
-    value: { commit, generation: generationOf(count), dirty: status.kind === "overflow" || status.stdout.trim() !== "" },
-  };
 }

@@ -56,6 +56,81 @@ const markedRole = async (page: Page): Promise<string> => {
   return marked.replace("✓", "").trim();
 };
 
+/** Every role's word begins at the same place, whichever entry is checked; closes the menu. */
+const assertOneLabelColumn = async (page: Page): Promise<void> => {
+  await openRoles(page);
+  const starts = await Promise.all(["Director", "Orchestrator", "Lane", "Use name"].map((name) => page.getByRole("menuitem", { name, exact: true }).evaluate((item) => {
+    const range = document.createRange();
+    range.selectNodeContents([...item.childNodes].findLast((node) => node.nodeType === Node.TEXT_NODE)!);
+    return Math.round(range.getBoundingClientRect().left);
+  })));
+  assert.equal(new Set(starts).size, 1, `words begin at ${starts.join(", ")}`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+};
+
+void test("the Fleet page's cards put a role's symbol before the name, and read it after", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await openDashboardPage(browser, { width: 412, height: 915 });
+  try {
+    const head = page.locator("[data-dashboard-head]").first();
+    const [mark, name, dot] = await Promise.all([".role-symbol", ".fleet-dashboard__name", ".fleet-dashboard__dot"]
+      .map(async (selector) => (await head.locator(selector).first().boundingBox())!));
+    assert.ok(dot!.x + dot!.width <= mark!.x && mark!.x + mark!.width <= name!.x, "dot, symbol, name");
+    assert.ok(Math.abs((mark!.y + mark!.height / 2) - (name!.y + name!.height / 2)) < 2, "centred on the name's line");
+    assert.match(await head.textContent() ?? "", /claude-cairn-orchOrchestrator/u);
+  } finally {
+    await closeDashboardPage(page);
+  }
+  const directed = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "director" as const } : row)),
+  });
+  try {
+    const head = directed.locator('[data-dashboard-head][data-agent-name="claude-cairn-orch"]');
+    await head.waitFor();
+    assert.equal(await head.locator(".lucide-crown").count(), 1, "a director's head");
+    assert.match(await head.textContent() ?? "", /claude-cairn-orchDirector/u);
+  } finally {
+    await closeDashboardPage(directed);
+  }
+  // An orchestrator under another has a plain card, and keeps its symbol.
+  const nested = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "codex-cairn-orch" ? { ...row, role: "orchestrator" as const,
+      parentRef: { kind: "name", node: row.machine, name: "claude-cairn-orch" } as const } : row)),
+  });
+  try {
+    const card = nested.locator('[data-agent-name="codex-cairn-orch"]').first();
+    await card.waitFor();
+    assert.equal(await card.locator(".lucide-shield").count(), 1, "a nested orchestrator's card");
+    for (const line of [card, nested.locator("[data-dashboard-head]").first()]) {
+      const [mark, name] = await Promise.all([".role-symbol", ".fleet-dashboard__name"].map(async (selector) => (await line.locator(selector).first().boundingBox())!));
+      assert.equal(Math.round(name!.x - mark!.x - mark!.width), 4, "symbol to name");
+    }
+  } finally {
+    await closeDashboardPage(nested);
+  }
+  const orphaned = await openDashboardPage(browser, { width: 412, height: 915 }, {
+    snapshot: storyFleet((rows) => rows.map((row) => row.name === "codex-cairn-orch"
+      ? { ...row, parentRef: { kind: "name", node: row.machine, name: "gone-orch" } as const } : row)),
+  });
+  try {
+    const head = orphaned.locator('[data-agent-name^="gone-orch ("]');
+    await head.waitFor();
+    assert.equal(await head.locator(".role-symbol").count(), 0, "a parent that is not there");
+  } finally {
+    await closeDashboardPage(orphaned);
+  }
+  const snapshot = storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "lane" as const } : row));
+  const asLane = await openDashboardPage(browser, { width: 412, height: 915 }, { snapshot });
+  try {
+    const head = asLane.locator('[data-dashboard-head][data-agent-name="claude-cairn-orch"]');
+    await head.waitFor();
+    assert.equal(await head.locator(".role-symbol").count(), 0, "a head with lanes whose role is lane");
+  } finally {
+    await closeDashboardPage(asLane);
+  }
+});
+
 void test("Set role stores the chosen role, keeps it on a refusal, and Use name clears every stored ref", async () => {
   const snapshot = storyFleet((rows) => rows.map((row) => row.name === NAME
     ? { ...row, cairnAgentId: "cairn-orch", cairnAgentIdStatus: "bound" } : row));
@@ -68,9 +143,20 @@ void test("Set role stores the chosen role, keeps it on a refusal, and Use name 
     assert.deepEqual(await sidecar(), { action: "list" });
     assert.equal(await markedRole(page), "Lane");
 
+    // The menu is where a symbol is learned: each stands beside its word, and a lane has none.
+    await openRoles(page);
+    for (const [role, symbols] of [["Director", ".lucide-crown"], ["Orchestrator", ".lucide-shield"], ["Lane", "svg"]] as const) {
+      assert.equal(await page.getByRole("menuitem", { name: role, exact: true }).locator(symbols).count(), role === "Lane" ? 0 : 1, role);
+    }
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+    await assertOneLabelColumn(page);
+
     await choose(page, "Director");
     assert.deepEqual(await sidecar(), { action: "set", ref: cairn, role: "director" });
     assert.equal(await markedRole(page), "Director");
+    await assertOneLabelColumn(page);
 
     await choose(page, "Orchestrator");
     await sidecar("internal");

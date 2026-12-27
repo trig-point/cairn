@@ -168,6 +168,14 @@ void test("a malformed item or chunk is refused rather than read as a default", 
   }
 });
 
+void test("a canceled prompt stays canceled across the uplink, and only a prompt can be one", () => {
+  const sent = [{ ...items[0], canceled: true }, { ...items[5], canceled: true }];
+  const frame = parseConnectorFrame(replyText({ items: sent, cursor: "c", reachedEnd: false }));
+  assert.deepEqual(frame.type === "connector.action.reply" && frame.action === "transcript.read" && frame.outcome === "ok" ? frame.result.items : undefined,
+    [sent[0], items[5]]);
+  assert.throws(() => parseConnectorFrame(replyText({ items: [{ ...items[0], canceled: "yes" }], cursor: "c", reachedEnd: false })), UplinkWireError);
+});
+
 void test("a prompt's sent IDs cross the uplink up to their limit, and a malformed list is refused", () => {
   const parse = (item: unknown) => parseConnectorFrame(replyText({ items: [item], cursor: "c", reachedEnd: false }));
   const sentIds = Array.from({ length: 64 }, (_, offset) => ({ id: "0123456789abcdef", offset }));

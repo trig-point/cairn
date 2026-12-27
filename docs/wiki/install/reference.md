@@ -71,7 +71,7 @@ To change a saved choice, omit this flag.
 
 ## Bootstrap commit selector
 
-To install another public build, give both the base and `--ref`:
+To install another public build, give `--ref`; `--downloads` is optional:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url> --ref <full-commit-SHA>
@@ -241,8 +241,9 @@ Once the gateway machine is connected, rerun the same member install.
 Each member keeps its route in `fleet-mode.json` in its connector's state directory, and the
 connector reads that file before every spawn. On a member's first install, spawns wait until
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
-keeps refusing spawns until a rerun writes the route. Only an install changes that file; nothing
-the host says while the fleet is running does.
+keeps refusing spawns until a rerun writes the route. After that, a member changes the file by
+itself in one case: the host announces that the gateways have moved to another machine. The member
+then switches to that machine without a rerun.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
@@ -268,14 +269,15 @@ reached, so spawn one agent of each kind to check.
 
 ### Gemini on the gateway
 
-Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
+Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
 keeps the route it began on. A new setup includes Gemini unless you leave it out. A rerun or an upgrade never adds it.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
-or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
+or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a
+Gemini API key on the gateway machine with `cairn model-gateway login gemini`. The gateway takes one of
+the two, not both. Kinds that are already running stay as they are. Upgrades keep it.
 
 To see quotas and settings on the balancer's own page, run this on the gateway machine:
 
@@ -619,6 +621,10 @@ release still opens that store, but a read of any project that kept such history
 `Could not read tracked work` until you restore the backup. Other projects still read. Take the backup above
 before upgrading.
 
+A release that lets a tracked initiative take in projects already on the board moves the store to version 17,
+and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
+tracked or changed on the board after the backup is lost.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
@@ -658,6 +664,8 @@ before the upgrade.
 A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
 version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
 backup is then gone.
+
+A release that reads leading "Waits for:" and "Trigger:" lines from ticket descriptions stores them on each tracked member and outside ticket on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 

@@ -42,7 +42,7 @@ function instant(value: string): number {
   return parsed;
 }
 
-function prNumber(recorded: unknown, label: string): number | null {
+export function prNumber(recorded: unknown, label: string): number | null {
   if (recorded !== null) {
     if (!isPrNumber(recorded)) throw new Error("Review round contains an invalid recorded PR number");
     return recorded;
@@ -103,20 +103,23 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
 
 type StoredPayload = {
   selectedSeatIds?: string[];
+  neonVotes?: boolean;
   census?: { seatId: string; outcome: Record<string, unknown> }[];
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
 /** Starts the seat ID of the caller's own review, which is no panel seat. */
 const callerSeat = "caller:";
+const neonSeat = "neon-agy";
 const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
 
-function reportSeat(seatId: string, outcome: Record<string, unknown>): ReportSeat {
+function reportSeat(seatId: string, outcome: Record<string, unknown>, neonVotes: boolean): ReportSeat {
   const status = String(outcome.status);
   return {
     reviewed: status === "reviewed",
     reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
-    votes: !nonVoting.has(seatId),
+    // Rounds stored before this seat had a vote carry no mark and keep their count.
+    votes: !nonVoting.has(seatId) && (seatId !== neonSeat || neonVotes),
     vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
   };
 }
@@ -139,7 +142,7 @@ function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, jud
   return {
     selected,
     runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry.outcome)])),
+    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry.outcome, payload.neonVotes === true)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
       assessment: finding.assessment ?? "unadjudicated",
@@ -195,7 +198,7 @@ export function readReportRounds(database: DatabaseSync, detailed: (at: number) 
 const inOrder = (left: ReportRound, right: ReportRound) => left.at - right.at ||
   instant(left.recordedAt) - instant(right.recordedAt) || (left.key < right.key ? -1 : 1);
 /** A target may be stored as `<ref>@<commit>`. */
-const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
+export const commitOf = (target: string) => /@([0-9a-f]{40})$/u.exec(target)?.[1] ?? target;
 
 /** Gives a correction what it does not say itself: the pull request of the nearest round it replaced in its repository, and the time of the first. */
 function completeCorrection(database: DatabaseSync, times: Times, display: ReadonlyMap<string, string>): (round: ReportRound) => ReportRound {

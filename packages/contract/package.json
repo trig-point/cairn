@@ -4,6 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./browser-validation": {
+      "types": "./dist/browser-validation.d.ts",
+      "import": "./dist/browser-validation.js"
+    },
+    "./web-content-policy": {
+      "types": "./dist/web-content-policy.d.ts",
+      "import": "./dist/web-content-policy.js"
+    },
     "./operator-ruling": {
       "types": "./dist/operator-ruling.d.ts",
       "import": "./dist/operator-ruling.js"
@@ -56,6 +64,22 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./program-run": {
+      "types": "./dist/program-run.d.ts",
+      "import": "./dist/program-run.js"
+    },
+    "./host-record": {
+      "types": "./dist/host-record.d.ts",
+      "import": "./dist/host-record.js"
+    },
+    "./host-move": {
+      "types": "./dist/host-move.d.ts",
+      "import": "./dist/host-move.js"
+    },
+    "./host-move-view": {
+      "types": "./dist/host-move-view.d.ts",
+      "import": "./dist/host-move-view.js"
+    },
     "./connect-retry": {
       "types": "./dist/connect-retry.d.ts",
       "import": "./dist/connect-retry.js"
@@ -71,6 +95,10 @@
     "./corpus-home-policy": {
       "types": "./dist/corpus-home-policy.d.ts",
       "import": "./dist/corpus-home-policy.js"
+    },
+    "./host-state-list": {
+      "types": "./dist/host-state-list.d.ts",
+      "import": "./dist/host-state-list.js"
     },
     "./install-receipt": {
       "types": "./dist/install-receipt.d.ts",

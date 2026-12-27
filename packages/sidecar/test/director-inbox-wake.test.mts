@@ -1,0 +1,436 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import {
+  DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, parseServerMessage,
+  type DirectorInboxRequestMessage, type DirectorInboxResultMessage,
+} from "@cairn/contract";
+import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { directorInboxWake, GATHER_MS, REMIND_MS, WAKE_INTERVAL_MS, WAKE_TEXT } from "../src/director-inbox-wake.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
+import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { directorNoticeTarget } from "../src/operator-ask-delivery.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
+import type { RouterHandlerContext } from "../src/router/router.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
+
+const node = "test-host";
+const director = { kind: "session", node, value: JSON.stringify(["claude", "session-director"]) } as const;
+const successor = { kind: "session", node, value: JSON.stringify(["claude", "session-other"]) } as const;
+const poster = { kind: "session", node, value: JSON.stringify(["claude", "session-orch"]) } as const;
+const start = Date.parse("2026-12-17T14:00:00.000Z");
+type Operation = DirectorInboxRequestMessage["operation"];
+type Result = DirectorInboxResultMessage["result"];
+type Port = Parameters<DaemonInputPort["submitPrompt"]>;
+type Send = (validator: Port[3]) => Promise<void>;
+const written: Send = validator => { validator.onWriteSent?.(); return Promise.resolve(); };
+const refusedByConnector: Send = () => Promise.reject(Object.assign(new Error("the input line holds a draft"), { nothingTyped: true }));
+const brokeAfterSending: Send = validator => { validator.onWriteSent?.(); return Promise.reject(new Error("socket closed")); };
+const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+
+async function fixture(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "director-wake-"));
+  const source = new ScriptedFeedSource(node);
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
+  source.open(1);
+  const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle") => {
+    source.emit(agentList([rawAgent("orch"), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
+  };
+  status("idle");
+  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)")
+    .run(JSON.stringify({ ref: director, label: null, updatedAt: new Date(start).toISOString() }));
+  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
+  identities.setRole(poster, "orchestrator");
+
+  let clock = start;
+  const timers = new Set<{ at: number; callback: () => void }>();
+  const timer = (callback: () => void, delayMs: number) => {
+    const armed = { at: clock + delayMs, callback };
+    timers.add(armed);
+    return () => { timers.delete(armed); };
+  };
+  async function advance(milliseconds: number): Promise<void> {
+    const end = clock + milliseconds;
+    await settle();
+    for (;;) {
+      const next = [...timers].filter(armed => armed.at <= end).sort((left, right) => left.at - right.at)[0];
+      if (next === undefined) break;
+      timers.delete(next);
+      clock = next.at;
+      next.callback();
+      await settle();
+    }
+    clock = end;
+  }
+
+  const registry = new LeaseRegistry({ ttlMs: timeout });
+  let claims = 0;
+  let wakeReads = 0;
+  const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
+  let directorChanged: () => void = () => undefined;
+  function designate(ref: typeof director | typeof successor): void {
+    asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
+      .run(JSON.stringify({ ref, label: null, updatedAt: new Date(clock).toISOString() }));
+    directorChanged();
+  }
+  const typed: { at: number; text: string; options: Port[6] }[] = [];
+  const failures: unknown[] = [];
+  const inboxPath = join(directory, "inbox.sqlite");
+  function open() {
+    const input = new SessionInputHandler({
+      leases: registry, occurrenceLocator: feed,
+      locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
+      port: {
+        submitPrompt: async (...[, , text, validator, , , options]: Port) => {
+          assert.equal(validator.admit().kind, "ok");
+          await port.send(validator);
+          typed.push({ at: clock - start, text, options });
+        },
+      } as Partial<DaemonInputPort> as DaemonInputPort,
+      observer: { readRecent: () => Promise.resolve("") },
+      readScreen: () => {
+        const meanwhile = port.onScreenRead;
+        port.onScreenRead = undefined;
+        meanwhile?.();
+        return Promise.resolve(port.screen);
+      },
+      occupiedLineReason: screen => screen === "" ? undefined : screen,
+      deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
+    });
+    const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
+      crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
+    const wake = directorInboxWake({
+      inbox: { ...inbox, openEntries: ref => {
+        wakeReads += 1;
+        if (port.failLook) { port.failLook = false; throw new Error("store busy"); }
+        return inbox.openEntries(ref);
+      } },
+      asks: { onDirectorChange: listener => { directorChanged = listener; return () => undefined; },
+        readDirectorDesignation: () => { wakeReads += 1; return asks.readDirectorDesignation(); } },
+      feed: {
+        getRoster: options => feed.getRoster(options).map(frame => port.question ? { ...frame, message: { ...frame.message, state: "question" as const } } : frame),
+        locateOccurrence: (...args) => feed.locateOccurrence(...args), rosterGenerationFor: nodeId => feed.rosterGenerationFor(nodeId),
+        subscribe: listener => feed.subscribe(listener), onRosterComplete: listener => feed.onRosterComplete(listener),
+      },
+      director: () => { wakeReads += 1; return directorNoticeTarget(feed, asks.readDirectorDesignation()); },
+      authority: { holderOf: () => undefined, onFenceAcknowledged: () => () => undefined,
+        controlReadiness: () => ({ leg: undefined, acknowledgedFence: 1, daemonGeneration: 1 }) },
+      isConnected: () => port.connected, holdsOperatorView: () => false,
+      leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
+      input, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
+    });
+    return { inbox, wake, close: () => { wake.close(); inbox.close(); } };
+  }
+  let instance = open();
+  context.after(async () => {
+    instance.close();
+    feed.close();
+    identities.close();
+    asks.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function request<Kind extends Result["kind"]>(operation: Operation, kind: Kind, pane = "director") {
+    const replies: unknown[] = [];
+    const caller: RouterHandlerContext = {
+      ownerId: pane, laneNodeId: node, laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true,
+      socketOpen: () => true, nodeIdDefault: node, version: 1, peerCapabilities: [],
+      send: message => { replies.push(message); }, sendWithCompletion: () => Promise.resolve(), terminate: reason => assert.fail(reason),
+    };
+    await instance.inbox.handle({ type: "director.inbox.request", requestId: randomUUID(), paneId: `pane-${pane}`, operation }, caller);
+    const reply = parseServerMessage(replies[0]);
+    if (reply.type !== "director.inbox.result" || reply.result.kind !== kind) assert.fail(JSON.stringify(reply));
+    await settle();
+    return reply.result as Extract<Result, { kind: Kind }>;
+  }
+  const post = async (need = "Select a release") => (await request({ action: "post", id: randomUUID(),
+    body: { kind: "decision", ticket: "CAI-7345", need, evidence: "#1", options: ["Ship"] } }, "entry", "orch")).entry;
+  const read = () => request({ action: "read" }, "unread");
+  const stored = () => {
+    const database = new DatabaseSync(inboxPath);
+    try { return database.prepare("SELECT record FROM entries ORDER BY sequence").all().map(row => JSON.parse(String(row.record)) as { id: string; readAt?: string; wakeProblem?: string }); }
+    finally { database.close(); }
+  };
+  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath,
+    claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
+}
+
+const times = (typed: readonly { at: number }[]) => typed.map(prompt => prompt.at);
+
+void test("three entries within a minute bring one prompt", { timeout }, async context => {
+  const { advance, post, typed } = await fixture(context);
+  await post();
+  await advance(20_000);
+  await post();
+  await advance(20_000);
+  await post();
+  await advance(GATHER_MS);
+  assert.deepEqual(typed.map(({ at, text }) => ({ at, text })), [{ at: GATHER_MS, text: WAKE_TEXT }]);
+});
+
+void test("an empty inbox brings no prompt in an hour", { timeout }, async context => {
+  const { advance, typed, claims } = await fixture(context);
+  await advance(REMIND_MS);
+  assert.equal(typed.length, 0);
+  assert.equal(claims(), 0);
+});
+
+void test("a working, asking or occupied director is not typed at and takes no lease, then gets one prompt", { timeout }, async context => {
+  const { advance, status, post, port, typed, claims } = await fixture(context);
+  status("working");
+  await post();
+  await advance(GATHER_MS);
+  status("blocked");
+  await advance(GATHER_MS);
+  port.screen = "text in the line";
+  status("idle");
+  await advance(GATHER_MS);
+  assert.deepEqual([typed.length, claims()], [0, 0]);
+  port.screen = "";
+  await advance(GATHER_MS);
+  assert.deepEqual([typed.length, claims()], [1, 1]);
+});
+
+for (const [name, change] of [
+  ["starts to work", (fake: Awaited<ReturnType<typeof fixture>>) => { fake.status("working"); }],
+  ["gets a question", (fake: Awaited<ReturnType<typeof fixture>>) => { fake.port.question = true; }],
+] as const) {
+  void test(`a director that ${name} during the screen read is not typed at`, { timeout }, async context => {
+    const fake = await fixture(context);
+    fake.port.onScreenRead = () => { change(fake); };
+    await fake.post();
+    await fake.advance(GATHER_MS);
+    assert.deepEqual([fake.typed.length, fake.claims()], [0, 0]);
+  });
+}
+
+void test("each director keeps its own interval and refusal", { timeout }, async context => {
+  const { advance, status, post, port, request, typed, stored, designate } = await fixture(context);
+  designate(successor);
+  await post();
+  designate(director);
+  await post();
+  await advance(GATHER_MS);
+  designate(successor);
+  await advance(0);
+  await request({ action: "read" }, "unread", "other");
+  designate(director);
+  await advance(0);
+  assert.equal(typed.length, 2);
+  status("idle", "working");
+  port.send = validator => { designate(successor); return refusedByConnector(validator); };
+  await advance(WAKE_INTERVAL_MS);
+  assert.equal(stored()[0]!.wakeProblem, undefined);
+});
+
+void test("a read before the text goes out does not answer the prompt", { timeout }, async context => {
+  const { advance, post, read, port, typed } = await fixture(context);
+  for (let index = 0; index <= DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) await post();
+  port.onScreenRead = () => { void read(); };
+  await advance(GATHER_MS + WAKE_INTERVAL_MS + REMIND_MS);
+  assert.deepEqual(times(typed), [GATHER_MS, GATHER_MS + WAKE_INTERVAL_MS, GATHER_MS + WAKE_INTERVAL_MS + REMIND_MS]);
+});
+
+void test("a look that fails is tried again", { timeout }, async context => {
+  const { advance, post, port, typed } = await fixture(context);
+  await post();
+  port.failLook = true;
+  await advance(GATHER_MS);
+  assert.equal(typed.length, 0);
+  await advance(60_000);
+  assert.equal(typed.length, 1);
+});
+
+void test("a draft that appears after the host's check is refused by the Claude connector check", { timeout }, async context => {
+  const { advance, post, port, typed, stored } = await fixture(context);
+  const checks: unknown[] = [];
+  port.send = validator => { checks.push(validator); return refusedByConnector(validator); };
+  await post();
+  await advance(GATHER_MS);
+  assert.equal(typed.length, 0);
+  assert.equal(checks.length, 1);
+  assert.match(stored()[0]!.wakeProblem!, /holds a draft/);
+  port.send = written;
+  await advance(GATHER_MS);
+  assert.deepEqual(typed.map(prompt => (prompt.options as { requireIdleEmpty?: unknown }).requireIdleEmpty), [{ claudeSessionId: "session-director" }]);
+});
+
+void test("an escalated entry never wakes", { timeout }, async context => {
+  const { advance, post, request, typed } = await fixture(context);
+  const entry = await post();
+  await request({ action: "escalate", id: entry.id }, "entry");
+  await advance(2 * REMIND_MS);
+  assert.equal(typed.length, 0);
+});
+
+void test("a frame reads nothing while no prompt is due", { timeout }, async context => {
+  const { advance, status, post, typed, wakeReads } = await fixture(context);
+  const unmoved = async () => {
+    await advance(0);
+    const before = wakeReads();
+    status("working");
+    status("idle");
+    await advance(0);
+    assert.equal(wakeReads(), before);
+  };
+  await unmoved();
+  await post();
+  await unmoved();
+  status("working");
+  await advance(GATHER_MS);
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 1);
+});
+
+void test("a read entry wakes only after 60 minutes", { timeout }, async context => {
+  const { advance, post, read, typed } = await fixture(context);
+  await post();
+  await read();
+  await advance(REMIND_MS - 1);
+  assert.equal(typed.length, 0);
+  await advance(1);
+  assert.equal(typed.length, 1);
+});
+
+void test("a refused prompt is tried again after 60 seconds and shows on the entry", { timeout }, async context => {
+  const { advance, status, post, port, typed, stored, read, failures } = await fixture(context);
+  let tries = 0;
+  port.send = validator => { tries += 1; return refusedByConnector(validator); };
+  await post();
+  await advance(GATHER_MS);
+  for (let frame = 0; frame < 3; frame += 1) status("idle");
+  await advance(59_999);
+  assert.equal(tries, 1);
+  await advance(1);
+  assert.equal(tries, 2);
+  assert.equal(failures.filter(failure => /holds a draft/.test(String(failure))).length, 1);
+  assert.match((await read()).entries[0]!.wakeProblem!, /holds a draft/);
+  assert.equal(stored()[0]!.wakeProblem, undefined);
+  assert.equal(typed.length, 0);
+});
+
+void test("a possibly written prompt starts the 15 minutes", { timeout }, async context => {
+  const { advance, post, port, typed } = await fixture(context);
+  port.send = brokeAfterSending;
+  await post();
+  await advance(GATHER_MS);
+  port.send = written;
+  await advance(WAKE_INTERVAL_MS - 1);
+  assert.equal(typed.length, 0);
+  await advance(1);
+  assert.equal(typed.length, 1);
+});
+
+void test("a prompt that is never read is repeated after 15 minutes, then every 60", { timeout }, async context => {
+  const { advance, status, post, typed, stored } = await fixture(context);
+  await post();
+  await advance(GATHER_MS + WAKE_INTERVAL_MS + REMIND_MS);
+  assert.deepEqual(times(typed), [GATHER_MS, GATHER_MS + WAKE_INTERVAL_MS, GATHER_MS + WAKE_INTERVAL_MS + REMIND_MS]);
+  status("working");
+  await advance(WAKE_INTERVAL_MS);
+  assert.equal(stored()[0]!.wakeProblem, "prompt written, not read");
+});
+
+void test("an entry posted while the director works is found when the turn ends", { timeout }, async context => {
+  const { advance, status, post, typed } = await fixture(context);
+  status("working");
+  await post();
+  await advance(5 * GATHER_MS);
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 1);
+});
+
+void test("a new entry behind a full page is returned first", { timeout }, async context => {
+  const { post, read } = await fixture(context);
+  for (let index = 0; index < DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) await post();
+  for (let page = 0; page < 2; page += 1) await read();
+  const newest = await post();
+  assert.equal((await read()).entries[0]!.id, newest.id);
+});
+
+void test("read entries beyond one page are all shown again without a wake every 15 minutes", { timeout }, async context => {
+  const { advance, post, read, typed } = await fixture(context);
+  const ids: string[] = [];
+  for (let index = 0; index <= DIRECTOR_INBOX_MAX_UNREAD_ENTRIES; index += 1) ids.push((await post()).id);
+  const first = await read();
+  await advance(1_000);
+  const second = await read();
+  assert.equal(new Set([...first.entries, ...second.entries].map(entry => entry.id)).size, ids.length);
+  await advance(REMIND_MS);
+  assert.equal(typed.length, 1);
+  const third = await read();
+  const fourth = await read();
+  assert.equal(new Set([...third.entries, ...fourth.entries].map(entry => entry.id)).size, ids.length);
+  await advance(3 * WAKE_INTERVAL_MS);
+  assert.equal(typed.length, 1);
+});
+
+void test("a full page stays within its limits once stamped", { timeout }, async context => {
+  const { post, read, request } = await fixture(context);
+  const probe = await post("x");
+  await request({ action: "ack", id: probe.id }, "entry");
+  // Sixteen of 500 bytes fit a page as saved, and only fifteen once each carries its read time.
+  const need = "x".repeat(501 - JSON.stringify(probe).length);
+  for (let index = 0; index < 16; index += 1) assert.equal(JSON.stringify(await post(need)).length, 500);
+  const page = await read();
+  assert.ok(page.hasMore);
+  assert.equal(page.entries.length, 15);
+  assert.ok(page.entries.every(entry => entry.readAt !== undefined));
+  assert.ok(Buffer.byteLength(JSON.stringify(page.entries)) <= DIRECTOR_INBOX_MAX_UNREAD_BYTES);
+});
+
+void test("a machine without a connection takes no lease", { timeout }, async context => {
+  const { advance, post, port, claims } = await fixture(context);
+  port.connected = false;
+  await post();
+  await advance(REMIND_MS);
+  assert.equal(claims(), 0);
+});
+
+void test("a restart finds the unread entries", { timeout }, async context => {
+  const { advance, status, post, restart, typed } = await fixture(context);
+  status("working");
+  await post();
+  await advance(GATHER_MS);
+  restart();
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 1);
+});
+
+void test("a restart between send and answer releases the lease and prompts again", { timeout }, async context => {
+  const { advance, post, port, restart, typed, stored } = await fixture(context);
+  port.send = validator => { validator.onWriteSent?.(); return new Promise(() => undefined); };
+  await post();
+  await advance(GATHER_MS);
+  restart();
+  await settle();
+  assert.equal(stored()[0]!.wakeProblem, undefined);
+  port.send = written;
+  restart();
+  await advance(GATHER_MS);
+  assert.equal(typed.length, 1);
+});
+
+void test("a row without the new fields is read and a failed stamp still answers", { timeout }, async context => {
+  const { post, read, stored, failures, inboxPath } = await fixture(context);
+  await post();
+  assert.equal(stored()[0]!.readAt, undefined);
+  const database = new DatabaseSync(inboxPath);
+  database.exec("CREATE TRIGGER no_stamp BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'no stamp'); END");
+  database.close();
+  const page = await read();
+  assert.equal(page.entries.length, 1);
+  assert.equal(page.entries[0]!.readAt, undefined);
+  assert.match(String(failures.at(-1)), /no stamp/);
+});

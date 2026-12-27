@@ -759,6 +759,26 @@ void test("a start that was not seen yet is waited out, and an agent the connect
   assert.equal(installCommandResult(result).exitCode, 0, installCommandResult(result).stderr);
 });
 
+void test("an agent that runs with an open switch is back", launchdOnly, async context => {
+  const { install } = await upgradeUnderAgents(context, agents => agents, [notBack("stuck", "switch open")]);
+  const result = installCommandResult(await install());
+  assert.equal(result.exitCode, 0, result.stderr);
+});
+
+void test("an agent with an open switch that this look does not list is still waited for", launchdOnly, async context => {
+  let asked = 0;
+  const { install } = await upgradeUnderAgents(context, agents => asked > 3 ? agents : [], () => { asked++; return listed([notBack("stuck", "switch open")]); });
+  const result = installCommandResult(await install());
+  assert.equal(result.exitCode, 0, result.stderr);
+});
+
+void test("an agent Herdr still lists is not back when the connector says its switch stopped", launchdOnly, async context => {
+  const away = { ...notBack("stuck", "switch stopped"), switch: { id: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", permissionMode: "default" as const, state: "stopped" as const } };
+  const { install, seen } = await upgradeUnderAgents(context, agents => agents, () => listed([away]));
+  assert.equal(installCommandResult(await install()).stderr, "herdr-resume-unconfirmed (w1:p2): stuck: switch stopped\n1 agent needs a manual resume.\n");
+  assert.equal(seen.filter(line => line.startsWith("asked")).length, 1);
+});
+
 void test("an agent Herdr still lists is not back while the connector does not agree", launchdOnly, async context => {
   const { install } = await upgradeUnderAgents(context, agents => agents, [notBack("stuck", "restarting")]);
   assert.equal(installCommandResult(await install()).stderr, "herdr-resume-restarting (w1:p2): stuck: restarting; Cairn is still bringing it back\n");

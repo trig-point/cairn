@@ -73,6 +73,7 @@ export const roundInput = z.strictObject({
   changedFiles: z.array(z.string()),
   selectedSeatIds: z.array(text).optional(),
   expectedSeats: count.optional(),
+  neonVotes: z.boolean().optional(),
   census: z.array(z.strictObject({
     seatId: text, outcome, inspected: z.array(text),
     startedAt: dateTime.optional(), durationMs: count.optional(),

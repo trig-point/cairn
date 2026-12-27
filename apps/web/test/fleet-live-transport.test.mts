@@ -1860,24 +1860,24 @@ void test("CAI-5482: from an empty page, a project URL is sent by its slug, says
   assert.equal(shown.kind === "ready" && shown.page.request.project, "muse");
 });
 
-void test("CAI-5732: an initiative URL is sent as an initiative and the page is read again with no project selected, and removing it drops its projects from the shown page", async (context) => {
+void test("CAI-5732: an initiative URL is sent as an initiative and the page is read again with no project selected, and removing it drops the projects the host deleted and ungroups the one that stays", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();
   const sample = trackedWorkSamplePage();
-  const grouped = { ...sample, rail: sample.rail.map((entry, index) => (index < 2 ? { ...entry, initiative: { id: "tare", name: "Tare 1.0" } } : entry)) };
+  const grouped = { ...sample, initiatives: [{ id: "launch", name: "Launch 1.0" }], rail: sample.rail.map((entry, index) => (index < 2 ? { ...entry, initiative: { id: "launch", name: "Launch 1.0" } } : entry)) };
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
   const outcome = tracked.reader.register("https://linear.app/cairn/initiative/Tare-1-0-A1B2C3D4E5F6/overview");
   const message = lastSent(tracked.sent, "tracked-work.register");
   assert.deepEqual(JSON.parse(message.registration), { initiativeRef: { externalId: "a1b2c3d4e5f6" }, tier: "now", workspace: "cairn" });
-  tracked.deliver(registered(message.requestId, "tare", true));
+  tracked.deliver(registered(message.requestId, "launch", true));
   assert.equal(registerText(await outcome), "Tracking");
   assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.page.get").request), select(null), "an initiative has no page to select");
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
-  const removal = tracked.reader.remove("tare");
-  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
-  assert.equal(await removal, true);
+  const removal = tracked.reader.remove("launch");
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true, itemIds: [sample.rail[0]!.itemId] }));
+  assert.deepEqual(await removal, [sample.rail[0]!.itemId]);
   const shown = tracked.reader.read();
-  assert.deepEqual(shown.kind === "ready" && shown.page.rail.map((entry) => entry.itemId), sample.rail.slice(2).map((entry) => entry.itemId));
+  assert.deepEqual(shown.kind === "ready" && [shown.page.rail.map((entry) => [entry.itemId, entry.initiative]), shown.page.initiatives], [sample.rail.slice(1).map((entry) => [entry.itemId, undefined]), []]);
 });
 
 void test("CAI-5729: a registration carries only the project, never a keel source, and a repeat says nothing changed", async (context) => {
@@ -2177,7 +2177,7 @@ void test("CAI-7088: a request without a project shows what is kept of the rail'
   assert.equal(shownOf(tracked.reader.read())?.project, first);
   tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
   const removal = tracked.reader.remove(first);
-  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true, itemIds: [first] }));
   await removal;
   assert.equal(shownOf(tracked.reader.read())?.project, second);
 });
@@ -2232,7 +2232,7 @@ void test("CAI-7088: a kept project is forgotten once it leaves the rail or is r
   assert.equal(keeps(unlisted), false, "it left the rail");
   const removed = visit();
   const removal = removed.reader.remove("tracker");
-  removed.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(removed.sent, "tracked-work.remove").requestId, removed: true }));
+  removed.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(removed.sent, "tracked-work.remove").requestId, removed: true, itemIds: ["tracker"] }));
   await removal;
   assert.equal(keeps(removed), false, "it was removed");
   const otherHost = visit();
@@ -2441,8 +2441,8 @@ void test("CAI-5522: a removal acknowledged, then a disconnect before the fresh 
   tracked.deliver(trackedReply(tracked.requestId(), page));
   const removal = tracked.reader.remove(gone);
   const { requestId } = lastSent(tracked.sent, "tracked-work.remove");
-  assert.equal(tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId, removed: true })), true);
-  assert.equal(await removal, true);
+  assert.equal(tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId, removed: true, itemIds: [gone] })), true);
+  assert.deepEqual(await removal, [gone]);
   tracked.disconnect();
   const view = tracked.reader.read();
   assert.ok(view.kind === "disconnected" && view.last !== null);
@@ -2470,4 +2470,26 @@ void test("CAI-5428: naming an orchestrator reads the page again once saved or u
   tracked.disconnect();
   assert.equal(await tracked.reader.setOrchestrator("tracker", null), "refused");
   assert.match(requestId, /^web-tracked-orchestrator-/u);
+});
+
+void test("CAI-6971: a board read outlives a change of selection, and ends with null on an error reply, a lost connection or a left page", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const list = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+  const sentId = () => lastSent(tracked.sent, "tracked-work.slice.get").requestId;
+  const answered = tracked.reader.readBoard("muse");
+  assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.slice.get").request), { list: "board", project: "muse" });
+  tracked.reader.select(select("nova"));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.slice.snapshot", requestId: sentId(), slice: JSON.stringify(list) }));
+  assert.deepEqual(await answered, list);
+  const refused = tracked.reader.readBoard();
+  tracked.deliver(trackedError(sentId(), "internal"));
+  assert.equal(await refused, null);
+  const lost = tracked.reader.readBoard();
+  tracked.disconnect();
+  assert.equal(await lost, null);
+  tracked.connect();
+  const left = tracked.reader.readBoard();
+  tracked.leave();
+  assert.equal(await left, null);
 });

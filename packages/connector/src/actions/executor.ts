@@ -566,6 +566,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
+  /** The single input-line check for a marked prompt, shared by both runs of a write hook. */
+  inputLineCheck?: Promise<string | undefined>;
   /** A Codex resume with no paid record, until its file has been looked at. */
   codexSession?: { sessionId: string; named?: string };
   /** A resume replaces it once, to add the saved model and effort. */
@@ -711,6 +713,8 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+/** Maximum time the input-line check may delay an operator's message. */
+const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
 const COMMAND_PROOF_POLL_MILLISECONDS = 250;
 /** Past Claude's own start limit, for it to write the two entries. */
@@ -775,6 +779,15 @@ const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
+
+class InputLineRefusalError extends ActionRefusalError {
+  public readonly reason: Extract<UplinkRefusalReason, { code: "prompt-draft-present" }>;
+
+  public constructor(rows: readonly string[]) {
+    super("prompt-draft-present", "Input line has text");
+    this.reason = { code: "prompt-draft-present", inputLine: inputLineRows(rows) };
+  }
+}
 
 class NodeVersionRefusalError extends ActionRefusalError {
   public readonly reason: Extract<UplinkRefusalReason, { code: "node-version-unavailable" }>;
@@ -947,6 +960,8 @@ type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
   target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
+  /** A finished switch set this conversation to default. */
+  choseDefault?: boolean;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
@@ -3069,12 +3084,54 @@ export class ActionExecutor {
   private writeAgentPrompt(entry: PendingAction, paneId: string, text: string) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
-    const hooks = checkGemini || checkImages ? { beforeWrite: async () => {
+    const checkLine = entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true;
+    const hooks = checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
+      // Ahead of the held image draft, so text that stands there is shown with its rows.
+      if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
       if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
     } } : undefined;
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
+  }
+
+  /**
+   * Refuses, with nothing typed, when a Claude pane's input line holds text. A read that is late, fails or stays
+   * unclear lets the message go. Returns the screen it read, undefined without one.
+   */
+  private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
+    return entry.inputLineCheck;
+  }
+
+  private async readInputLineBeforeTyping(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    let screen: string | undefined;
+    let line: InputLineReading = { state: "unclear" };
+    let outcome: string = "failed";
+    try {
+      if (deadline.expired() || classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true }, deadline)) !== "claude") return undefined;
+      for (;;) {
+        screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+        entry.composerReads += 1;
+        line = readInputLine(screen);
+        // A redraw reads unclear for a moment.
+        if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
+      outcome = line.state;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
+    }
+    this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
+    if (line.state !== "text") return screen;
+    entry.composerReading = "draft";
+    throw new InputLineRefusalError(line.rows);
+  }
+
+  private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
+    this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
   }
 
   private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
@@ -3089,7 +3146,8 @@ export class ActionExecutor {
     occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
     const { paneId } = payload;
     await this.resizesSettled(entry, paneId);
-    const baseline = await this.promptBaselineOf(entry, paneId);
+    const screen = payload.inputLineCheck === true ? await this.checkInputLine(entry, paneId) : undefined;
+    const baseline = screen === undefined ? await this.promptBaselineOf(entry, paneId) : promptBaseline(screen);
     this.refuseHeldImageDraft(paneId, baseline);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
     const imagePaths = result.attachmentPaths ?? [];
@@ -3184,8 +3242,15 @@ export class ActionExecutor {
       beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
     });
     try {
-      const screen = await this.visibleScreen(entry, paneId, { readOnly: true });
-      return { accepted: true, sessionCommand: readComposer(screen) === "menu" ? "menu-open" : "delivered" };
+      // Claude lists the command's matches until Enter lands; only a menu that outlasts this wait is one.
+      const listDeadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
+      for (;;) {
+        const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, listDeadline);
+        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered" };
+        if (listDeadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS
+          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open" };
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
     } catch (error: unknown) {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown" };
@@ -3213,10 +3278,21 @@ export class ActionExecutor {
     const idle = status === "idle" || status === "done";
     if (!idle && terminalId === undefined) refuse("busy", "the agent is not idle");
     const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
+    const startedAt = this.clock();
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
-    const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
+    const shown = requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read");
     entry.composerReads += 1;
+    if (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true) {
+      // Asked before busy and menu: text in the box is what the operator can clear.
+      const line = readInputLine(shown);
+      this.logInputLineCheck(entry.request.requestId, line.state, this.clock() - startedAt);
+      if (line.state === "text") {
+        entry.composerReading = "draft";
+        throw new InputLineRefusalError(line.rows);
+      }
+    }
+    const reading = readIdleEmptyComposer(shown);
     if (reading !== "ready") {
       refuse(reading, `the composer reads ${reading}`, terminalId === undefined ? undefined : SESSION_COMMAND_SCREEN_REFUSALS.get(reading));
     }
@@ -4191,7 +4267,7 @@ export class ActionExecutor {
     const account = this.switchPaidAccount(saved);
     const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
-    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameManagedRoute(route?.managed, expectedRoute)) {
+    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
     }
     if (expectedRoute === undefined && this.ownSignIn?.() !== true) throw switchRefusal("signIn");
@@ -4388,6 +4464,7 @@ export class ActionExecutor {
     const tree = captureProcessTree({ processInfo, rows: table.rows, agentKind: "unknown", platform: "windows",
       capturedAtMs, startResolutionMs: START_TIME_RESOLUTION_MS.windows, maxProcesses: DEFAULT_KILL_MAX_CAPTURED_PROCESSES });
     if (tree.status !== "observed") throw switchRefusal("tree");
+    if (!tree.processes.some((member) => member.pid === target.pid)) throw switchRefusal("processChanged");
     const branch = switchWindowsBranch(tree, target.pid);
     if (branch === "outside") throw switchRefusal("outsideChild");
     if (branch === undefined) throw switchRefusal("tree");
@@ -4795,6 +4872,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
+    requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
@@ -4826,7 +4904,8 @@ export class ActionExecutor {
       if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
-      assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      assertManagedRoute(route.managedRoute, request.payload.expectedRoute, local?.expectedRoute !== undefined);
+      refuseManagedOwnLogin(local, account, route.managedRoute);
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
@@ -5150,6 +5229,7 @@ export class ActionExecutor {
     if (record === undefined) return;
     // The launch writes only over the record its settings came from.
     local.priorLaunch = record;
+    local.choseDefault = record.defaultModeSession === local.target.sessionId;
     local.ranHere = ranInPane(record, stored, local.target.paneId, this.identities?.herdrSession);
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
@@ -5160,6 +5240,8 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
+    // Kept even where the settings below come from the old daemon's own reading.
+    local.choseDefault = record !== undefined && record.defaultModeSession === target.sessionId;
     if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
@@ -5418,7 +5500,8 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : [];
+    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
+    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -7865,7 +7948,7 @@ export class ActionExecutor {
         entry.startFailureDetail = loggableId(`HerdrDaemonResponseError:${error.daemonError.code}`);
       } else entry.startInternalFailure ??= redactedStartFailure(error);
     }
-    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError) && !entry.sent) {
+    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError || error instanceof InputLineRefusalError) && !entry.sent) {
       this.settle(entry, {
         type: "connector.action.reply", requestId: entry.request.requestId, action: entry.request.action,
         outcome: "refused", reason: error.reason,
@@ -8641,8 +8724,28 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
   return startRefusal(SWITCH_WORDS[words]);
 }
 
-function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
-  if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+// Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
+function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+}
+
+// A paid key always runs through the gateway, whatever the switch was saved on.
+function refuseManagedOwnLogin(local: LocalResume | undefined, account: LaunchAccount, selected: ManagedRoute | undefined): void {
+  if (local?.ownLogin === true && account === null && selected !== undefined) throw switchRefusal("routeChanged");
+}
+
+// A revision is signed with a key each connector process makes anew, so a saved switch is held to the way in itself.
+function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boolean {
+  return selected?.label === saved.label && selected.native === saved.native;
+}
+
+// Without the argument, settings naming bypass override the default a person switched to.
+function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
+}
+
+function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
+  if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }

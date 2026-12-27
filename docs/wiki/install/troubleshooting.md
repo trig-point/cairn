@@ -152,7 +152,11 @@ leftover files the refusal names, and only while nothing is signing or updating 
 
 - At the root of the folder browser, **Use this folder** can leave the working directory empty.
   Type the full path into the spawn form instead, such as `C:\Users\yourname\project`.
-- **Software out of date** means a machine's Cairn build, Claude config, Claude Code or Codex differs from the
+- **Behind master** means the agent config installed on a machine is not the newest one. The hourly sync
+  installs it; check that the sync runs on that machine.
+- **Agent config sync failed** means the last sync on a machine failed. The **Agent config** row shows the
+  reason.
+- **Software out of date** means a machine's Cairn build, Claude Code or Codex differs from the
   host's. Compare `cairn --version`, `claude --version` and `codex --version` on both machines, then update the
   older one. Lane starts accept any Codex at or above the required version; a lower one is refused with
   `Codex <version> or newer required`.
@@ -271,6 +275,38 @@ The host keeps its saved node ID, and an explicit `--node-id` must match it.
 The gateway member still needs `--model-gateway`. See [Install flags](reference.md#install-flags).
 On Windows, stay logged on and keep the [WSL holder](reference.md#windows-wsl-gateway) running
 if Docker uses WSL.
+
+## This machine stopped as host
+
+Each machine records the host you chose in `host-record.json` in Cairn's state folder
+(the `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set). The newest entry decides. A machine starts as host
+only if that entry names it.
+
+If the sidecar log says `Stopped: <machine> answers as host`, your public address reached another machine
+whose record is at least as new as this one's. This machine no longer runs as host or writes to the corpus, and
+a restart doesn't clear that.
+
+First find out which machine should be host. Look at both machines' records, and check in Cloudflare which
+machine's tunnel your connector address uses. This is your decision, so make the change yourself.
+
+- **The other machine is right.** Leave this one stopped. To keep using it, [uninstall](day-two.md#uninstall)
+  Cairn and add it again as a member.
+- **This machine is right.**
+  1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
+  2. On this machine, add an entry at the end of `entries` in `host-record.json`. Use a `number` one higher
+     than the number in `host-fault.json` and the current UTC time. `machine` and `previousMachine` are node IDs:
+     each machine's is `daemon.nodeId` in its Cairn config.
+
+     ```json
+     { "role": "host", "number": 5, "machine": "this-machine", "previousMachine": "other-machine",
+       "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
+     ```
+
+  The sidecar starts at its next retry: within about 10 seconds on macOS and a minute on Windows. If a Windows
+  machine has been stopped for more than 16 hours, sign out and back in. The old `host-fault.json` no longer
+  counts, so you can leave it.
+
+`Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
 
 ## Revoke recovery
 

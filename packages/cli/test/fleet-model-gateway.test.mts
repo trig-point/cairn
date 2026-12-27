@@ -438,7 +438,7 @@ void test("CAI-6888 an answers file from before the question leaves an installed
 
 void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(async () => {
   const rows = [
-    { answer: "claude, codex", expected: TWO_KINDS, says: ["New Gemini agents use each machine's own sign-in; small apps and the review judge lose Gemini. Its keys stay."] },
+    { answer: "claude, codex", expected: TWO_KINDS, says: ["New Gemini agents use each machine's own sign-in; small apps lose Gemini. Its keys stay."] },
     { answer: "claude gemini", expected: ["claude", "gemini"], says: ["Codex agents will not start on any machine. Codex accounts stay."] },
     { answer: "gemini, codex", expected: ["codex", "gemini"], says: ["Claude Code agents will not start on any machine. Claude accounts stay."] },
     { answer: "gemini", first: true, expected: ["gemini"], says: ["Claude Code agents will not start on any machine.", "Codex agents will not start on any machine."] },
@@ -921,6 +921,44 @@ void test("a refused rerun keeps a gateway route the fleet already applied", asy
   assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
   assert.equal((await runMemberInstall({ ...rerun, modelGateway: true }, member.context)).status, "refused");
   assert.deepEqual(await memberRecord(member), { mode: "gateway", gatewayNodeId: "gateway-node", relayUrl: RELAY_URL });
+}));
+
+void test("a member update keeps the machine and number it followed, and refuses a host that is behind", async () => withMember(async (member) => {
+  const numbered = (gatewayNodeId: string, number?: number) => ({ ...gatewayChoice(CA), gatewayNodeId, ...(number === undefined ? {} : { recorded: { role: "gateways", number } as const }) });
+  const followed = { mode: "gateway", gatewayNodeId: "new-gateway", relayUrl: RELAY_URL, recorded: [{ role: "gateways", number: 3, machine: "new-gateway" }] };
+  admitWith(member, numbered("new-gateway", 3));
+  assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), followed);
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), followed);
+  admitWith(member, numbered("new-gateway"));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written", "a host without a number for the same machine was refused");
+  assert.deepEqual(await memberRecord(member), followed);
+  for (const [fleet, reason] of [
+    [numbered("gateway-node", 2), "The host's gateway record is older than this machine's (2, not 3)."],
+    [numbered("gateway-node"), "The host's gateway record is older than this machine's (no number, not 3)."],
+    [numbered("gateway-node", 3), "The host names gateway-node under number 3, this machine new-gateway."],
+  ] as const) {
+    admitWith(member, fleet);
+    const outcome = await runMemberInstall(rerun, member.context);
+    assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, reason);
+    assert.deepEqual(await memberRecord(member), followed, reason);
+    assert.equal(readGatewayCaFile(fleetGatewayCaPath(member.paths.cairnState))?.gatewayNodeId, "new-gateway", reason);
+  }
+  admitWith(member, { ...numbered("newest-gateway", 4), balancersUnavailable: true });
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "refused");
+  assert.deepEqual(await memberRecord(member), { mode: "pending", gatewayNodeId: "newest-gateway", recorded: followed.recorded }, "a held member forgot its number");
+  const change = join(dirname(await memberRecordPath(member)), "fleet-gateway-change.json");
+  await writeFile(change, "{}");
+  admitWith(member, numbered("new-gateway", 3));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written", "a held member refused its own machine");
+  assert.deepEqual(await memberRecord(member), followed);
+  assert.equal(existsSync(change), false, "the next start would have finished an old change");
+  admitWith(member, { mode: "own-logins" });
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), { mode: "own-logins", recorded: followed.recorded }, "a change of mode forgot the number");
+  admitWith(member, numbered("gateway-node", 2));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "refused", "own logins hid the number from a restored host");
 }));
 
 /** A socket that opens, then answers the probe's hello with this acknowledgment. */

@@ -328,7 +328,11 @@ export {
   type HarnessReading,
   type HarnessRelease,
   type HarnessReport,
-  type HarnessRevision,
+  type HarnessAgentConfig,
+  type AgentConfigHead,
+  AGENT_CONFIG_REASON_MAX,
+  classifyAgentConfig,
+  parseHarnessAgentConfig,
   type HarnessRoute,
   type HarnessVersion,
 } from "./fleet/harness.ts";
@@ -348,6 +352,7 @@ export {
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
+export { compareRoleNumber, recordedRolesOf, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,

@@ -6,7 +6,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
-type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
+export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
 type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings"; livePath: string }>;
 type Seen = Readonly<{ version: number; sha256: string }>;
 type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
@@ -34,8 +34,18 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
   ticket_requirements: "Refresh asks Linear again for the ticket descriptions it judges in #askTicketRequirements (tracked-work-refresh.ts), and this table holds only those answers.",
+  "tracked_initiatives.name": "Each initiative read sets the name through syncInitiative (tracked-work-store.ts).",
+  "tracked_items.initiative_id": "Each initiative read groups the listed projects through syncInitiative (tracked-work-store.ts), and the next read groups them again.",
   "tracked_items.canonical_project_id": "The project read fills the cached Linear ID through #readMembership (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts).",
 });
+
+/** Before this version a cleared group was how a project got tracked on its own, so a restore must not pass over it. */
+const GROUP_IS_REFRESHED_FROM = 17;
+
+function trackedWorkExclusions(liveVersion: number): Readonly<Record<string, string>> {
+  if (liveVersion >= GROUP_IS_REFRESHED_FROM) return TRACKED_WORK_REFRESH_EXCLUSIONS;
+  return Object.fromEntries(Object.entries(TRACKED_WORK_REFRESH_EXCLUSIONS).filter(([name]) => name !== "tracked_items.initiative_id"));
+}
 
 const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
@@ -84,7 +94,7 @@ async function takeTrackedWorkHold(fleetStatePath: string): Promise<Hold> {
 }
 
 /** The fleet state lock protects asks and rulings, and the run lock protects tracked work. */
-async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
+export async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
   const held: Extract<Hold, { kind: "held" }>[] = [];
   try {
     for (const take of [() => takeFleetStateLock(fleetStatePath), () => takeTrackedWorkHold(fleetStatePath)]) {
@@ -250,7 +260,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
-    const exclusions = store.name === "tracked-work" ? TRACKED_WORK_REFRESH_EXCLUSIONS
+    const exclusions = store.name === "tracked-work" ? trackedWorkExclusions(liveVersion)
       : store.name === "operator-asks" ? OPERATOR_ASKS_EXCLUSIONS : undefined;
     return compareSaved(live, savedPath, liveVersion, exclusions);
   } finally { live.close(); }

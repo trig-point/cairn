@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { KeelNote, Observation, ScopeFor, StoredSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { ExternalRef, KeelNote, Observation, ScopeFor, StoredSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { checkKeel, KEEL_BEHIND_MEMBERSHIP_MS, type KeelCheckInput } from "../src/tracked-work-keel-notes.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
@@ -34,7 +34,7 @@ function task(number: string, ticket: string | null, options: Partial<Pick<Task,
 const keelRead = (tasks: readonly Task[], readAt?: string) => observed({ role: "keel", ...KEEL_SOURCE }, { sections: [{ section: 1, title: "Build" }], tasks: [...tasks] }, readAt);
 const membershipRead = (members: readonly Present[], readAt?: string) => observed({ role: "membership" }, { members: [...members] }, readAt);
 const check = (tasks: readonly Task[], members: readonly Present[], overrides: Partial<KeelCheckInput> = {}) =>
-  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, closedSince: () => false, ...overrides });
+  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, blockerState: ({ identifier, category }) => ({ open: category !== "completed" && category !== "canceled", identifier }), ...overrides });
 const ref = (identifier: string) => ({ connectionId: "linear", externalId: `id-${identifier}` });
 
 /** A keel and project that agree on tickets, states and edges; each test breaks one thing. */
@@ -109,7 +109,9 @@ void test("a finished ticket at either end of a Linear link gives no line, and t
     assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1", { "CAI-1": finished })), [], `blocker ${finished}`);
     assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1", { "CAI-5": finished })), [], `blocked ticket ${finished}`);
   }
-  const closedAt = (readAt: number) => ({ closedSince: ({ identifier }: { identifier: string }, since: number) => identifier === "CAI-1" && readAt > since });
+  const closedAt = (readAt: number) => ({ blockerState: ({ identifier, category }: { identifier: string; category: WorkflowCategory }, since: number) => ({
+    open: identifier === "CAI-1" && readAt > since ? false : category !== "completed" && category !== "canceled", identifier,
+  }) });
   assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0 + 1)), [], "a newer read shows the blocker closed");
   assert.deepEqual(dependencies(CHAIN, linked("CAI-5", "CAI-1"), closedAt(T0)), [onlyInLinear("1.5", "CAI-5", "CAI-1")], "that read is not newer");
   const readElsewhere = (linkCategory: WorkflowCategory, ownCategory: WorkflowCategory, linkReadAt: number, closedReadAt = -Infinity) => {
@@ -172,4 +174,16 @@ void test("CAI-5430: a membership read that is unread, absent, failed or stale g
   assert.deepEqual(check([], [], { keel: { outcome: "unread" }, membership: { outcome: "unread" } }), [...unavailable("keel", "unread"), ...unavailable("membership", "unread")], "both reads named");
   const old = { keel: keelRead(AGREED_TASKS, at(-1e9)), membership: membershipRead(AGREED_MEMBERS, at(-1e9)) };
   assert.deepEqual(check(AGREED_TASKS, AGREED_MEMBERS, { ...old, staleAfterMs: null }), [], "a null limit never makes a read stale");
+});
+
+void test("a blocker closed in the link and reopened in a newer read by issue ID restores dependency-disagrees under its current key", () => {
+  const blocked = member("CAI-5", "unstarted", ["CAI-1"]);
+  const closedLink = { ...blocked, blockedBy: blocked.blockedBy.map((link) => ({ ...link, category: "completed" as const })) };
+  const members = [...linked("", "").filter(({ identifier }) => identifier !== "CAI-5" && identifier !== "CAI-1"), closedLink];
+  const reopenedAt = (readAt: number) => ({
+    blockerState: ({ issueRef, identifier, category }: { issueRef: ExternalRef; identifier: string; category: WorkflowCategory }, since: number) =>
+      issueRef.externalId === "id-CAI-1" && readAt > since ? { open: true, identifier: "OPS-1" } : { open: category !== "completed" && category !== "canceled", identifier },
+  });
+  assert.deepEqual(dependencies(CHAIN, members, reopenedAt(T0)), []);
+  assert.deepEqual(dependencies(CHAIN, members, reopenedAt(T0 + 1)), [onlyInLinear("1.5", "CAI-5", "OPS-1")]);
 });

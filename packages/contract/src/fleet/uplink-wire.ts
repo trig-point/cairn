@@ -106,6 +106,7 @@ import {
   type GatewayKeysReconcileActionPayload,
   type GatewayKeysReconcileActionResult,
 } from "./gateway-keys.ts";
+import { roleNumberOf, roleReportsOf, type RoleNumber, type RoleReport } from "./role-number.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
@@ -628,6 +629,8 @@ export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  /** The rows in the input line, sent only to a sender that set inputLineCheck. */
+  | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
   | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;
 
@@ -814,6 +817,8 @@ export type CorpusWriteActionPayload = (
       create?: boolean;
       status?: string;
       clearStatus?: boolean;
+      expectedSha256?: string;
+      allowWipe?: boolean;
     }>
   | Readonly<{
       kind: "handoff-create";
@@ -1161,6 +1166,8 @@ export type PromptInputActionPayload = Readonly<{
   attachments?: readonly EncodedPromptAttachment[];
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
+  /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
+  inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
@@ -1369,6 +1376,8 @@ type TranscriptMessageItem = TranscriptItemBase & Readonly<{
   abandoned: boolean;
   /** Only on "you": every sender ID in the whole record, unchecked, so the sidecar never passes it on. */
   sentIds?: readonly SentId[];
+  /** Only on "you": Claude took this message back out of its queue. */
+  canceled?: boolean;
 }>;
 
 type TranscriptToolItem = TranscriptItemBase & Readonly<{
@@ -2043,6 +2052,8 @@ export type ConnectorHelloFrame = Readonly<{
   slashCommands?: MachineSlashCommands;
   /** The gateway machine's TeamClaude public CA, PEM; absent on every other machine. */
   gatewayCa?: string;
+  /** Who holds each role as far as this machine knows; absent when it knows no number. A refusal comes with the heartbeats. */
+  roles?: readonly RoleReport[];
 }>;
 
 const HELLO_BYPASS_VALUES = ["allowed", "not-allowed"] as const;
@@ -2082,11 +2093,12 @@ export type ConnectorHelloAckFrame = Readonly<{
 
 /**
  * Chosen once at host install for the whole fleet (CAI-2562). `claudeCa` is the gateway machine's
- * TeamClaude public CA, absent until that machine has reported it.
+ * TeamClaude public CA, absent until that machine has reported it. `recorded` is the number of the
+ * operator's yes for that machine, absent while host-record.json has no entry for the gateways.
  */
 type FleetModelGateway =
   | Readonly<{ mode: "own-logins" }>
-  | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[] }>;
+  | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[]; recorded?: RoleNumber }>;
 
 export type MemberLaunchVersions = Readonly<{ fence: number; claudeVersion: string; codexVersion: string }>;
 
@@ -2147,6 +2159,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   slashCommands?: MachineSlashCommands;
   /** Carried so a key the balancers stopped accepting is replaced without a reconnect. */
   gatewayKey?: GatewayKeyReport;
+  /** Carried so the host sees that this machine followed a move, or refused it, without a reconnect. */
+  roles?: readonly RoleReport[];
 }>;
 
 export type HeartbeatCorpusPublication =
@@ -2367,6 +2381,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   memberLaunchVersions?: MemberLaunchVersions;
   slashCommands?: MachineSlashCommands | undefined;
   gatewayKey?: GatewayKeyReport | undefined;
+  roles?: readonly RoleReport[] | undefined;
 }>): string {
   const { corpusPublication, reviewCapacityProbe, reviewCapacity, providerUsageProbe, gatewayHealth, laneCredentials, reviewCredentials, signInPairRequest, ...frame } = heartbeat;
   const pair = parseSignInPairRequest(signInPairRequest);
@@ -3242,6 +3257,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
       ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
+    ...offeredFlag(payload, "inputLineCheck"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -3771,6 +3787,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         ...(kind === "agent" || item.sentIds === undefined
           ? {}
           : { sentIds: arrayOf(item, "sentIds", context, MAX_SENT_IDS).map(parseSentId) }),
+        ...(kind === "agent" || item.canceled === undefined ? {} : { canceled: requiredBoolean(item, "canceled") }),
       };
     case "tool": {
       const text = item.text === null ? null : requiredText(item, "text");
@@ -4104,6 +4121,15 @@ function droppableGatewayCaOf(record: Record<string, unknown>, onDropped?: Launc
   catch { onDropped?.(["gatewayCa: not a certificate bundle"]); return undefined; }
 }
 
+// Advisory on every frame, so a bad report costs only itself.
+function roleReportField(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): { roles?: readonly RoleReport[] } {
+  if (record.roles === undefined) return {};
+  const roles = roleReportsOf(record.roles);
+  if (roles !== undefined) return { roles };
+  onDropped?.(["roles: invalid role report"]);
+  return {};
+}
+
 // A malformed choice reads as the host saying nothing, never as a mode, and the ack still admits.
 function droppableFleetModelGatewayOf(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): FleetModelGateway | undefined {
   try { return optionalFleetModelGatewayOf(record, onDropped); }
@@ -4176,7 +4202,7 @@ function parseQualificationGateway(record: Record<string, unknown>): FleetModelG
   if (record.modelGateway === undefined) return undefined;
   const gateway = asRecord(record.modelGateway, "Member qualification gateway");
   const allowed = gateway.mode === "own-logins" ? ["mode"]
-    : ["mode", "relayUrl", "gatewayNodeId", "claudeCa", "balancers", "balancersUnavailable"];
+    : ["mode", "relayUrl", "gatewayNodeId", "claudeCa", "balancers", "balancersUnavailable", "recorded"];
   refuseUnknownFields(gateway, allowed, "Member qualification gateway");
   if ("balancersUnavailable" in gateway && gateway.balancersUnavailable !== true) {
     throw new UplinkWireError("Invalid qualification gateway availability");
@@ -4247,7 +4273,9 @@ function optionalFleetModelGatewayOf(record: Record<string, unknown>, onDropped?
   // A malformed CA reads as not yet reported, so the member waits rather than losing the whole choice.
   try { claudeCa = optionalGatewayCaOf(choice, "claudeCa"); }
   catch { onDropped?.(["modelGateway.claudeCa: not a certificate bundle"]); claudeCa = undefined; }
-  return { mode: "gateway", relayUrl, gatewayNodeId, ...(claudeCa === undefined ? {} : { claudeCa }), ...(balancers === undefined ? {} : { balancers: balancers as readonly ModelBalancerId[] }), ...(invalidBalancers || choice.balancersUnavailable === true ? { balancersUnavailable: true } : {}) };
+  const recorded = choice.recorded === undefined ? undefined : roleNumberOf(choice.recorded, "gateways");
+  if (choice.recorded !== undefined && recorded === undefined) onDropped?.(["modelGateway.recorded: not a record number for the gateways"]);
+  return { mode: "gateway", relayUrl, gatewayNodeId, ...(recorded === undefined ? {} : { recorded }), ...(claudeCa === undefined ? {} : { claudeCa }), ...(balancers === undefined ? {} : { balancers: balancers as readonly ModelBalancerId[] }), ...(invalidBalancers || choice.balancersUnavailable === true ? { balancersUnavailable: true } : {}) };
 }
 
 function optionalGatewayKeyReportOf(record: Record<string, unknown>): GatewayKeyReport | undefined {
@@ -4615,7 +4643,10 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
         content: requiredText(payload, "content"),
         source,
         ...operationFields,
+        ...(payload.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
         ...presentFields({
+          expectedSha256: optionalText(payload, "expectedSha256"),
+          allowWipe: optionalBoolean(payload, "allowWipe"),
           section: optionalText(payload, "section"),
           topics: optionalStringArray(payload, "topics"),
           create: optionalBoolean(payload, "create"),
@@ -4655,7 +4686,7 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
 
 const CORPUS_RELAY_PAYLOAD_FIELDS: Readonly<Record<CorpusWriteKind, readonly string[]>> = {
   write: ["kind", "relativePath", "content", "topics", "create", "status"],
-  update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus"],
+  update: ["kind", "relativePath", "mode", "content", "section", "topics", "create", "status", "clearStatus", "expectedSha256", "allowWipe"],
   "handoff-create": ["kind", "relativePath", "content", "scope", "summary", "status"],
   "topic-proposal": ["kind", "slug", "title", "description", "seedDocs"],
   "knowledge-record": ["kind", "statement"],
@@ -5190,6 +5221,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   if (reasonFields.some((fieldName) => fieldName !== "code"
     && !((action === "agent.start" || action === "agent.switch") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
+    && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
     && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
@@ -5216,6 +5248,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     }
     return { code, requiredVersion, found };
   }
+  if (code === "prompt-draft-present") return "inputLine" in reason ? { code, inputLine: parseInputLine(reason.inputLine) } : { code };
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
@@ -5827,6 +5860,7 @@ function parseHelloFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...(claudeSessionStatus === undefined ? {} : { claudeSessionStatus }),
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
+    ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
@@ -5986,6 +6020,7 @@ function parseHeartbeatFrame(
     ...(harness === undefined ? {} : { harness }),
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
+    ...roleReportField(record, options.onLaunchStatusDropped),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;

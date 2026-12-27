@@ -12,7 +12,7 @@ import { approachTickets, type ApproachRecord } from "@cairn/contract/review-his
 import { APPROACH_WORDS } from "@cairn/contract/tracked-work";
 import { requestIdOption } from "./options.ts";
 import { roundStopReason, timedOut } from "./round-stop.ts";
-import { openSeatLogins, usesLogin, type SeatLogin, type SeatLogins } from "./seat-login.ts";
+import { openSeatLogins, usesClaude, usesCodex, type SeatLogin, type SeatLogins } from "./seat-login.ts";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
@@ -79,7 +79,7 @@ export function parseApproachOptions(args: string[], stored = true): ApproachOpt
     if (!repo?.trim() || !commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) {
       throw new Error("Pair --repo with a full --commit SHA");
     }
-    if (seats.every(seat => seat.kind === "direct" || seat.kind === "gateway")) throw new Error("Repository evidence needs a CLI seat");
+    if (seats.every(seat => seat.kind === "gateway" || seat.kind === "gemini")) throw new Error("Repository evidence needs a CLI seat");
     repository = { path: resolve(repo), commit };
   }
   return { mode: "approach", requestId, promptFile: resolve(values["prompt-file"]), tickets: tickets.data, round, seats,
@@ -140,7 +140,7 @@ export async function prepareApproach(options: ApproachOptions, routes: Routes, 
     }
   }
   const entries = await Promise.all(options.seats.map(async seat => {
-    const route = seat.kind === "direct" || seat.kind === "gateway" ? routes[seat.kind] : undefined;
+    const route = seat.kind === "gateway" ? routes.gateway : undefined;
     const launcher = await approachLauncher(seat, cwd, excluded);
     return { seat, route, launcher };
   }));
@@ -185,16 +185,16 @@ interface Artifact {
 /** Which sign-in the reviewer was given, never whose; a refused one was given none. */
 function billingPath(seat: ApproachSeat, login: SeatLogin, refused: boolean): string {
   if (refused) return "none";
-  return login.kind === "pool" && usesLogin(seat) ? `${seat.billing}, gateway shared accounts` : seat.billing;
+  return login.kind === "pool" && (usesClaude(seat) || usesCodex(seat)) ? `${seat.billing}, gateway shared accounts` : seat.billing;
 }
 
-function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean; refused?: boolean },
+function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean; refused?: boolean; cannotRunHere?: boolean },
   round: ApproachRound, login: SeatLogin) {
   const { exitCode, text, reason, reasoningTokens } = answer;
   const observedModel = answer.observedModel ?? null;
   const verdict = exitCode === 0 && text ? approachVerdict(text, round) ?? null : null;
-  const api = seat.kind === "direct" || seat.kind === "gateway";
-  const autonomy = api ? "none (api transport)" : answer.repoAccess ? "read-only committed view" : "isolated workspace; tools disabled";
+  const api = seat.kind === "gateway" || seat.kind === "gemini";
+  const autonomy = answer.repoAccess ? "read-only committed view" : api ? "none (api transport)" : "isolated workspace; tools disabled";
   const body = [
     `SEAT: ${seat.id}`, `REQUESTED_MODEL: ${seat.model}`, `REQUESTED_EFFORT: ${seat.effort}`,
     `OBSERVED_MODEL: ${observedModel ?? "unobserved"}`,
@@ -212,6 +212,7 @@ function persistSeat(runDir: string, seat: typeof approachSeats[number], answer:
   const requirements = round === "R2" && text && verdict === "APPROVE WITH REQUIREMENTS" ? approachRequirements(text) : undefined;
   return { ...artifact, ...(requirements !== undefined && { requirements }), exitCode, model: seat.model, observedModel, verdict: verdict?.slice(0, 512) ?? null,
     ...(verdict && verdict.length > 512 && { verdictTruncated: true }), ...(reason && { reason }), ...(answer.timedOut && { timedOut: true }),
+    ...(answer.cannotRunHere && { notRun: true }),
     ...(answer.repoAccess && { commit: answer.repoAccess }) };
 }
 
@@ -220,7 +221,7 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
   if (!result.stdout) return undefined;
   const runDir = join(root, options.requestId);
   const receipt = JSON.parse(result.stdout) as { version: number; mode: string; runId: string; manifestPath: string;
-    seats: (Artifact & Pick<ApproachAnswer, "exitCode"> & { verdict: string | null; requirements?: number | "not-numbered"; timedOut?: true })[] };
+    seats: (Artifact & Pick<ApproachAnswer, "exitCode"> & { verdict: string | null; requirements?: number | "not-numbered"; timedOut?: true; notRun?: true })[] };
   if (!lstatSync(runDir, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Invalid approach run directory");
   const manifestPath = join(runDir, "run.json");
   const manifest = parseReviewRunManifest(boundedFile(manifestPath, 4_096).toString("utf8"));
@@ -242,10 +243,10 @@ export function readApproachRun(result: ReviewRequestResult, root: string, optio
   // The ID and the end time come from the finished run, so a repeat sends the same write.
   return { name: "approach_record", operationId: `approach-${digest(options.requestId)}`, arguments: {
     tickets: [...options.tickets], runId: options.requestId, round: options.round, endedAt: manifest.manifest.endedAt, complete: result.exitCode === 0,
-    seats: [...receipt.seats.map(({ seatId, exitCode, verdict, requirements, timedOut }) => {
+    seats: [...receipt.seats.map(({ seatId, exitCode, verdict, requirements, timedOut, notRun }) => {
       const word = APPROACH_WORDS.find(known => verdict === known || !known.startsWith("APPROVE") && verdict?.startsWith(`${known} `));
       return word !== undefined ? { seatId, word, ...(requirements !== undefined && { requirements }) }
-        : { seatId, noWord: exitCode === 4 ? "no-verdict" as const : timedOut ? "time-limit" as const : "unavailable" as const };
+        : { seatId, noWord: notRun ? "not-run" as const : exitCode === 4 ? "no-verdict" as const : timedOut ? "time-limit" as const : "unavailable" as const };
     }), ...options.notRun.map(seatId => ({ seatId, noWord: "not-run" as const }))],
   } satisfies ApproachRecord };
 }
@@ -343,10 +344,10 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const opened = openSeatLogins(prepared.login, options.seats, signal);
     logins = opened;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const launch = async (): Promise<ApproachAnswer & { refused?: true }> => {
-        const { refusal, ...signIn } = await opened.for(entry.seat);
+      const launch = async (): Promise<ApproachAnswer & { refused?: true; cannotRunHere?: true }> => {
+        const { refusal, cannotRunHere, ...signIn } = await opened.for(entry.seat);
         // A refused reviewer never starts, so it cannot fall back to the machine's own sign-in.
-        if (refusal !== undefined) return { exitCode: 3, reason: refusal, refused: true };
+        if (refusal !== undefined) return { exitCode: 3, reason: refusal, refused: true, ...(cannotRunHere && { cannotRunHere }) };
         return launchApproachSeat({ ...entry, ...signIn, cwd: prepared.cwd, prompt, round: options.round,
           signal, ...gates.forSeat(entry.seat.id), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline });
       };

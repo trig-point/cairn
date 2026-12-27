@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentStateMessage, ClientMessage, ServerMessage, TranscriptPageMessage } from "@cairn/contract";
 import { isValidAgentName } from "@cairn/contract";
+import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "@cairn/sidecar";
 import { checkPlaneAgent, planeAgentCheckName } from "../src/setup-plane-agent.ts";
 import { openPlaneConnection, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { REMOTE_NODE, startFakePlane, type FakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
@@ -72,6 +73,163 @@ void test("Claude's immediate brief reply still completes with one marker", SOCK
   assert.equal(result.ok, true, result.reason); assert.equal(markers(plane).length, 1);
   assert.equal(plane.received.filter(message => message.type === "transcript.read").length, 2);
 }));
+
+void test("Gemini's immediate brief reply completes with one marker and leaves the agent gone", SOCKET_TEST, async () => withPlane({}, async ({ plane, runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.cleanup, "gone", result.cleanupReason);
+  const briefKeys = plane.received.filter(message => message.type === "occurrence.keys");
+  assert.equal(briefKeys.length, 1);
+  assert.equal(briefKeys[0]?.data, "Reply with READY. Do not use tools.\r");
+  const checkPrompts = markers(plane);
+  assert.equal(checkPrompts.length, 1);
+  assert.equal(checkPrompts[0]?.type === "session.prompt" ? checkPrompts[0].prompt : undefined, `Reply with exactly ${MARKER}. Do not use tools.`);
+  assert.deepEqual(plane.received.filter(message => message.type === "transcript.read").map(message => message.vendor), ["gemini", "gemini"]);
+}));
+
+void test("Gemini releases its brief lease under the transferred session and epoch", SOCKET_TEST, async () => {
+  await withPlane({}, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    const release = plane.received.find(message => message.type === "lease.release" && message.requestId === "lane-start-release");
+    assert.ok(release !== undefined && release.type === "lease.release", "Missing lane-start lease release");
+    assert.equal("occurrenceId" in release, false, JSON.stringify(release));
+    assert.equal("sessionId" in release ? release.sessionId : undefined, GONE.sessionId);
+    assert.equal(release.epoch, 8);
+  });
+});
+
+void test("Gemini waits for a known input reading and resends its initial brief once when refused", SOCKET_TEST, async () => {
+  await withPlane({ briefRefusals: { count: 1, readingAfter: "starting" } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.deepEqual(
+      plane.received.filter(message => message.type === "occurrence.keys").map(message => message.requestId),
+      ["lane-start-brief", "lane-start-brief-resend"],
+    );
+    assert.equal(markers(plane).length, 1);
+  });
+});
+
+void test("Gemini refuses immediately at a screen question before sending occurrence keys", SOCKET_TEST, async () => withPlane({ output: "Do you trust the files in this folder?\n" }, async ({ plane, runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+  assert.equal(result.ok, false);
+  assert.equal(result.stage, "start");
+  assert.equal(result.cleanup, "gone", result.cleanupReason);
+  assert.equal(plane.received.filter(message => message.type === "occurrence.keys").length, 0);
+  assert.equal(markers(plane).length, 0);
+  assert.ok(result.reason?.includes("folder-trust"), result.reason);
+}));
+
+void test("cleanup kills and confirms departure when a Gemini session appears halfway", SOCKET_TEST, async () => {
+  let plane!: FakePlane;
+  const onRequest = (message: ClientMessage): void => {
+    if (message.type === "lease.claim" && message.requestId.startsWith("check-lease")) {
+      plane.broadcast({ type: "agent.state", nodeId: INPUT.machine, agentId: GONE.agentId, occurrenceId: GONE.occurrenceId,
+        sessionId: GONE.sessionId, paneId: GONE.paneId, name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "running" });
+      plane.broadcast({ type: "lease.transferred", nodeId: INPUT.machine, sessionId: GONE.sessionId, replacedOccurrenceId: GONE.occurrenceId,
+        ownerId: "owner-1", epoch: 8, expiresAt: "2026-10-19T18:00:00.000Z", expiresInMilliseconds: 60_000 });
+    }
+  };
+  await withPlane({ initialBriefError: true, delaySessionAfterBrief: true, onRequest }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, world.runtime);
+    assert.equal(result.ok, false);
+    assert.equal(result.stage, "start");
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(kills(plane).length, 1);
+    assert.equal(kills(plane)[0]?.sessionId, GONE.sessionId);
+    assert.equal(kills(plane)[0]?.epoch, 8);
+  });
+});
+
+void test("cleanup claims and kills once more when a session appears after lease claim and before kill reply", SOCKET_TEST, async () => {
+  for (const secondKillFails of [false, true]) {
+    let plane!: FakePlane;
+    let firstKillSeen = false;
+    const onRequest = (message: ClientMessage): void => {
+      if (message.type !== "agent.kill" || firstKillSeen) return;
+      firstKillSeen = true;
+      plane.broadcast({ type: "agent.state", nodeId: INPUT.machine, agentId: GONE.agentId, occurrenceId: GONE.occurrenceId,
+        sessionId: GONE.sessionId, paneId: GONE.paneId, name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "running" });
+    };
+    await withPlane({ initialBriefError: true, delaySessionAfterBrief: true, onRequest, ...(secondKillFails ? { kill: "refused" } : {}) }, async world => {
+      plane = world.plane;
+      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, world.runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, "start");
+      assert.equal(result.cleanup, secondKillFails ? "unconfirmed" : "gone", result.cleanupReason);
+      assert.equal(kills(plane).length, 2);
+      assert.equal(kills(plane)[1]?.sessionId, GONE.sessionId);
+      if (!secondKillFails) assert.equal(result.cleanupReason, undefined);
+    });
+  }
+});
+
+void test("Gemini start is unconfirmed names the machine and agent as possibly running", SOCKET_TEST, async () => {
+  for (const message of [
+    "Gemini start is unconfirmed (request=spawn-1)",
+    `Could not start agent setup-check on ${INPUT.machine} in pane w9:p1: Gemini start is unconfirmed. The daemon did not report whether an agent is present, so pane w9:p1 was left open.`,
+  ]) {
+    await withPlane({ spawnError: { code: "spawn-failed", daemonCode: GEMINI_UNCONFIRMED_FAILURE, message } }, async ({ runtime }) => {
+      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, "start");
+      assert.equal(result.cleanup, "unconfirmed");
+      assert.equal(result.cleanupReason, "No kill attempted: spawned identity is unavailable.");
+      assert.equal(result.reason?.includes(INPUT.machine), true, result.reason);
+      assert.equal(result.reason?.includes(result.name), true, result.reason);
+      assert.equal(result.reason?.includes("may still be running"), true, result.reason);
+      assert.equal(result.reason?.includes("No agent was started"), false, result.reason);
+      assert.equal(result.reason?.includes("spawn not started"), false, result.reason);
+    });
+  }
+});
+
+void test("a pending spawn reports that the agent was not ready and may still be running", SOCKET_TEST, async () => {
+  for (const kind of ["claude", "codex", "gemini"] as const) {
+    await withPlane({ spawn: "pending" }, async ({ runtime }) => {
+      const result = await checkPlaneAgent({ ...INPUT, kind }, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, "start");
+      assert.equal(result.cleanup, "unconfirmed");
+      assert.equal(result.reason?.includes("was not ready after 30000 ms"), true, result.reason);
+      assert.equal(result.reason?.includes("may still be running"), true, result.reason);
+      assert.equal(result.reason?.includes("spawn not started"), false, result.reason);
+    });
+  }
+});
+
+void test("Gemini fails within the session wait limit when no session appears after its brief", SOCKET_TEST, async () => {
+  await withPlane({ delaySessionAfterBrief: true }, async ({ runtime }) => {
+    const controller = new AbortController();
+    let calls = 0;
+    const inputWaitSignal = () => {
+      calls += 1;
+      // First call is refuseStartupScreen; second call is the post-brief session wait.
+      return calls >= 2 ? controller.signal : new AbortController().signal;
+    };
+    const open: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return {
+        ...connection,
+        send(message) {
+          connection.send(message);
+          if (message.type === "occurrence.keys") {
+            void connection.waitFor(reply => "requestId" in reply && reply.requestId === message.requestId && reply.type === "prompt.accepted" ? reply : undefined, signal)
+              .then(() => controller.abort(new Error("session wait elapsed")), () => undefined);
+          }
+        },
+      };
+    };
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...runtime, openPlane: open, inputWaitSignal });
+    assert.equal(result.ok, false);
+    assert.equal(result.stage, "start");
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.match(result.reason ?? "", /session was not reported after initial brief/u);
+  });
+});
 
 for (const [name, briefTranscript, reason] of [
   ["unanswered", { items: [] }, "No exact assistant reply"],
@@ -235,6 +393,36 @@ for (const [name, options, started] of [
     });
   });
 }
+
+void test("Gemini without a usable sign-in or gateway refuses immediately without starting", SOCKET_TEST, async () => {
+  for (const spawnError of [
+    { code: "validation-failed" as const, message: `The gemini launch route on machine ${INPUT.machine} is unusable: Model gateway unreachable.` },
+    { code: "machine-not-connected" as const, message: `Machine ${INPUT.machine} is not connected` },
+    { code: "spawn-failed" as const, daemonCode: "gemini-signed-out", message: `Gemini is not signed in on ${INPUT.machine}; run agy and sign in` },
+    { code: "spawn-failed" as const, daemonCode: "gemini-never-opened", message: `agy was never opened on ${INPUT.machine}; run agy once` },
+    { code: "spawn-failed" as const, daemonCode: GEMINI_REFUSED_FAILURE, message: "Model gateway unreachable." },
+    { code: "spawn-failed" as const, daemonCode: GATEWAY_UNREACHABLE_FAILURE, message: "Model gateway unreachable (request=spawn-1)" },
+  ]) {
+    await withPlane({ spawnError }, async ({ runtime }) => {
+      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, "start");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(result.cleanupReason, "No agent was started.");
+      assert.equal(result.reason, `${INPUT.machine} gemini start: ${spawnError.message}`);
+    });
+  }
+});
+
+void test("Gemini gateway refusal whose pane failed to close keeps unconfirmed cleanup", SOCKET_TEST, async () => {
+  await withPlane({ spawnError: { code: "spawn-failed", message: "Model gateway unreachable. close unconfirmed, pane pane-1 is possibly live." } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.ok, false);
+    assert.equal(result.stage, "start");
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.equal(result.cleanupReason, "No kill attempted: spawned identity is unavailable.");
+  });
+});
 
 const BLOCK_WAIT = INPUT_READING_WAIT_MILLISECONDS;
 const LIMIT_SCREEN = "You've hit your weekly limit · resets Dec 27, 1am (America/New_York)\nWhat do you want to do?\n";

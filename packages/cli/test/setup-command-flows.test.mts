@@ -21,6 +21,8 @@ import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.t
 import { buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
+import { recordFirstHost, writeHostFault } from "@cairn/contract/host-record";
+import { treeBytes } from "./host-install-fixture.mts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
 import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
@@ -566,6 +568,24 @@ await test("an update reuses the host and member answers and keeps the terminal 
   assert.equal(await runSetupCommand([], { ...updateSetupOptions(root, { ...environment, CAIRN_SETUP_SELECTION: JSON.stringify(member) }, lines), prompt: plain.prompt }), 0);
   assert.ok(plain.questions.some(question => question.startsWith(SCHEDULED_QUESTION)));
   assert.ok(plain.questions.some(question => question.startsWith("Continue with host")));
+});
+
+await test("a host setup on a stopped host refuses before it changes a byte", async context => {
+  const root = await adoptRoot(context, "setup-stopped-host-");
+  const environment = { HOME: root };
+  const saved = resolveSetupAnswersPath(environment), file = join(root, "answers.json");
+  await mkdir(dirname(saved), { recursive: true });
+  await writeFile(saved, JSON.stringify(hostAnswers()), { mode: 0o600 });
+  await writeFile(file, JSON.stringify({ confirmed: true, answers: hostAnswers() }), { mode: 0o600 });
+  await recordFirstHost(hostAnswers().nodeId, environment);
+  await writeHostFault("other-node", 2, environment);
+  const before = await treeBytes(root);
+  for (const command of [[], ["install"], ["connect"], ["install", "--answers", file]]) {
+    const lines: string[] = [];
+    assert.equal(await runSetupCommand(command, { ...updateSetupOptions(root, environment, lines), prompt: question => Promise.reject(new Error(question)) }), 1);
+    assert.match(lines.join("\n"), /^Stopped: other-node answers as host \(number 2\)\. .*; nothing was written$/u);
+    assert.deepEqual(await treeBytes(root), before, command.join(" "));
+  }
 });
 
 await test("an update asks again and saves answers when the original answers are unusable", { skip: process.platform === "win32" }, async context => {

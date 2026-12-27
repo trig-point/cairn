@@ -83,10 +83,41 @@ void test("lineage shows the name of the remote parent's machine", () => {
   assert.match(markup, /data-agent-lineage=""[^>]*>under parent-orch \(Parent host\)/u);
 });
 
+void test("the agent page puts a role's symbol before the name, and a lane has none", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const unparented = { ...props.agent };
+  delete unparented.parentRef;
+  const page = (role: "director" | "orchestrator" | "lane") =>
+    renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...unparented, role, parentId: null } }));
+  const afterName = (word: string, icon: string) => new RegExp(`data-agent-heading=""[\\s\\S]*?</h1>[\\s\\S]*?<span class="order-first[^"]*"><span class="role-mark" title="${word}"><svg[^>]*lucide-${icon}[\\s\\S]*?<span class="sr-only">${word}</span>`, "u");
+  assert.match(page("director"), afterName("Director", "crown"));
+  assert.match(page("orchestrator"), afterName("Orchestrator", "shield"));
+  assert.doesNotMatch(page("director"), /data-agent-lineage/u);
+  assert.doesNotMatch(page("lane"), /role-mark/u);
+  assert.match(page("lane"), /data-agent-lineage=""[^>]*>no orchestrator<\/p>/u);
+});
+
 void test("the degraded feed tooltip shows the machine name", () => {
   const props = surfaceStories.LeaseYours.args;
   const machineFeed = { ...props.machineFeed, feed: "dropped" as const };
   const machineNames = new Map([[machineFeed.machine, "Build host"]]);
   const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineFeed, machineNames }));
   assert.match(markup, /title="Build host feed dropped[^"]*">Machine feed dropped/u);
+});
+
+void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+  const story = surfaceStories.LeaseYours.args;
+  const idle: AgentSurfaceProps["agent"] = { ...story.agent, agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, background: false } as unknown as AgentSurfaceProps["agent"];
+  const button = (overrides: Partial<AgentSurfaceProps>) => renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story, question: null, agent: idle, onCompact: {} as NonNullable<AgentSurfaceProps["onCompact"]>, ...overrides,
+  } as AgentSurfaceProps)).match(/<button[^>]*>Compact<\/button>/u)?.[0];
+  assert.doesNotMatch(button({}) ?? "disabled", /disabled=""/u);
+  assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
+  assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question ?? null }) ?? "", /disabled=""/u);
+  // A freshly opened page holds nothing, and sending takes control as a message does.
+  const unheld = surfaceStories.LeaseUnclaimed.args.leaseState;
+  assert.doesNotMatch(button({ leaseState: unheld, takeoverAvailable: true }) ?? "disabled", /disabled=""/u);
+  assert.match(button({ leaseState: unheld, takeoverAvailable: false }) ?? "", /disabled=""/u);
+  assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
+  assert.equal(button({ onCompact: undefined }), undefined);
 });

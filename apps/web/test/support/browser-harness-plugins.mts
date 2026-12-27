@@ -327,7 +327,8 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       '    center: createElement("div"),',
       '  });',
       '}',
-      'export { createElement };',
+      // The shell sets the rail's width itself, so a case about one width draws the rail alone.
+      'export { createElement, FleetRail };',
     ].join("\n"),
   },
   {
@@ -342,6 +343,23 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
       'import { LinearAccessSection } from "/src/features/settings/linear-access/LinearAccessSection.tsx";',
       'export function mountLinearAccess(container) {',
       '  createRoot(container).render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(LinearAccessSection)));',
+      '}',
+    ].join("\n"),
+  },
+  {
+    pluginName: "move-browser-harness",
+    publicId: "/move-browser-harness.js",
+    virtualId: "\0move-browser-harness",
+    source: [
+      'import "/src/styles.css";',
+      'import { createElement } from "react";',
+      'import { createRoot } from "react-dom/client";',
+      'import { QueryClient, QueryClientProvider } from "@tanstack/react-query";',
+      'import { AuthProvider } from "/src/app/auth.ts";',
+      'import { MovePage } from "/src/app/pages/MovePage.tsx";',
+      'export function mountMove(container, accessSession) {',
+      '  const screen = createElement(AuthProvider, { value: { token: "local", accessSession } }, createElement(MovePage));',
+      '  createRoot(container).render(createElement(QueryClientProvider, { client: new QueryClient() }, screen));',
       '}',
     ].join("\n"),
   },

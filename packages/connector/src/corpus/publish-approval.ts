@@ -6,9 +6,11 @@ import {
 } from "@cairn/contract/fleet";
 import {
   bindPublishPolicy, publishFileIdentity, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readPrivatePublishFile,
-  type PublishPolicyBinding, type StoredPublishPolicy,
+  type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy,
 } from "@cairn/corpus-core";
 import { corpusConfigPath } from "@cairn/corpus-core/corpus-write-guard";
+import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { createWindowsConfigWriteOperations, type WindowsPrivateWriteOperations } from "@cairn/host-service";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably, type writeFileDurablyExclusive } from "../durable-write.ts";
 
 export interface CorpusApprovalPort {
@@ -79,6 +81,26 @@ function writeAudit(binding: ApprovalBinding, path: string, contents: string, in
   });
 }
 
+type ApprovalWrite = Readonly<{ written: true }> | Readonly<{ written: false; installed: boolean }>;
+
+async function writeWindowsAudit(binding: ApprovalBinding, path: string, contents: string,
+  operations: WindowsPrivateWriteOperations, check: () => void): Promise<ApprovalWrite> {
+  try {
+    await writeConfigFileAtomically(path, contents, { replaceExisting: false }, {
+      ...operations,
+      commitWithoutReplacing(temporary, target, baseline) {
+        assertBindingCurrent(binding);
+        check();
+        return operations.commitWithoutReplacing(temporary, target, baseline);
+      },
+    });
+    return { written: true };
+  } catch (error) {
+    console.error("[cairn-connector] corpus approval audit write failed:", error);
+    return { written: false, installed: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" };
+  }
+}
+
 type ApprovalWrites = Pick<typeof SYSTEM_DURABLE_WRITE_OPERATIONS, "rename" | "syncDirectory">;
 type ApprovalOptions = Readonly<{
   root: () => Promise<string>;
@@ -86,6 +108,9 @@ type ApprovalOptions = Readonly<{
   managedConfigPath?: string;
   audit?: typeof writeFileDurablyExclusive;
   writes?: ApprovalWrites;
+  /** Required on Windows, where the POSIX owner and mode checks do not apply. */
+  privacy?: PublishPrivacy;
+  windowsWrites?: WindowsPrivateWriteOperations;
 }>;
 
 export class CanonicalCorpusApproval implements CorpusApprovalPort {
@@ -96,6 +121,14 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     this.#options = options;
   }
 
+  #unsupported(): boolean {
+    return process.platform === "win32" && this.#options.privacy === undefined;
+  }
+
+  #windowsWrites(): WindowsPrivateWriteOperations | undefined {
+    return process.platform === "win32" ? this.#options.windowsWrites ?? createWindowsConfigWriteOperations() : undefined;
+  }
+
   #queue<Result>(turn: () => Promise<Result>): Promise<Result> {
     const result = this.#tail.then(turn);
     this.#tail = result.then(() => undefined, () => undefined);
@@ -103,10 +136,10 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
   }
 
   async #bind(): Promise<ApprovalBinding> {
-    const { environment, managedConfigPath, root } = this.#options;
+    const { environment, managedConfigPath, privacy, root } = this.#options;
     const configs = new Map([corpusConfigPath(environment), ...(managedConfigPath === undefined ? [] : [managedConfigPath])]
       .map((path) => [path, publishFileIdentity(statSync(path, { bigint: true }))]));
-    const binding = { ...await bindPublishPolicy(await root(), environment), configs };
+    const binding = { ...await bindPublishPolicy(await root(), environment, privacy), configs };
     assertBindingCurrent(binding);
     return binding;
   }
@@ -115,12 +148,13 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     return this.#queue(async () => {
       check();
       if (!payload.accessIdentity.trim()) return { outcome: "refused" };
-      if (process.platform === "win32") return { outcome: "unsupported" };
+      if (this.#unsupported()) return { outcome: "unsupported" };
       const binding = await this.#bind().catch(() => undefined);
       if (binding === undefined) return { outcome: "refused" };
       const policy = await readBoundPublishPolicy(binding);
       check();
       assertBindingCurrent(binding);
+      if (!("approvalRequired" in policy)) console.error("[cairn-connector] corpus approval read failed:", policy);
       return "approvalRequired" in policy ? state(binding, policy.approvalRequired) : { outcome: policy.kind };
     });
   }
@@ -131,7 +165,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       if (!payload.accessIdentity.trim() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(payload.saveId)) {
         return { outcome: "refused" };
       }
-      if (process.platform === "win32") return { outcome: "unsupported" };
+      if (this.#unsupported()) return { outcome: "unsupported" };
       const binding = await this.#bind().catch(() => undefined);
       if (binding === undefined) return { outcome: "refused" };
       return this.#saveBound(binding, payload, check, onAccepted);
@@ -164,25 +198,35 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     }
 
     const policy = await readBoundPublishPolicy(binding);
-    const prepared = await this.#prepare(binding, payload, policy).catch((): CorpusApprovalResult => ({ outcome: "refused" }));
+    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown): CorpusApprovalResult => {
+      console.error("[cairn-connector] corpus approval check failed:", error);
+      return { outcome: "refused" };
+    });
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
       rootId, old: "approvalRequired" in policy ? policy.approvalRequired : null, requested };
     const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested });
     if (Buffer.byteLength(largestOutcome) > PUBLISH_FILE_BYTE_LIMIT) return { outcome: "refused" };
-    let installed = false;
     const audit = this.#options.audit;
-    const write = (path: string, contents: string) => audit === undefined
-      ? writeAudit(binding, path, contents, () => { installed = true; }, this.#options.writes?.syncDirectory)
-      : audit(path, contents, 0o600);
+    const windows = this.#windowsWrites();
+    // The outcome is written even for a cancelled save, because the change may already be in place.
+    const write = async (path: string, contents: string, current = () => {}): Promise<ApprovalWrite> => {
+      if (audit === undefined && windows !== undefined) return writeWindowsAudit(binding, path, contents, windows, current);
+      let installed = false;
+      const result = audit === undefined
+        ? writeAudit(binding, path, contents, () => { installed = true; }, this.#options.writes?.syncDirectory)
+        : audit(path, contents, 0o600);
+      return result.written ? { written: true } : { written: false, installed };
+    };
     check();
-    if (!write(intentPath, JSON.stringify(intent)).written) {
-      if (!installed) return { outcome: "audit-failed" };
+    const recorded = await write(intentPath, JSON.stringify(intent), check);
+    if (!recorded.written) {
+      if (!recorded.installed) return { outcome: "audit-failed" };
       onAccepted();
       return { outcome: "unknown" };
     }
     onAccepted();
-    const result = this.#finish(binding, prepared, requested, check);
-    return write(outcomePath, JSON.stringify({ ...result, ...intent, time: new Date().toISOString() })).written
+    const result = await this.#finish(binding, prepared, requested, check);
+    return (await write(outcomePath, JSON.stringify({ ...result, ...intent, time: new Date().toISOString() }))).written
       ? result : { outcome: "unknown" };
   }
 
@@ -193,10 +237,14 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     if (rootIdentity(fresh) !== payload.rootId || fresh.directory !== binding.directory
       || fresh.directoryIdentity.dev !== binding.directoryIdentity.dev || fresh.directoryIdentity.ino !== binding.directoryIdentity.ino
       || !unchanged(before, await readBoundPublishPolicy(fresh))) return { outcome: "refused" };
+    // Do not report "approval off" as saved if the next read would reject it.
+    // A stored "off" was already proved by the read above.
+    if (!payload.approvalRequired && before.approvalRequired) await fresh.privacy.assertApprovalOff(fresh.directory);
     return before;
   }
 
-  #finish(binding: ApprovalBinding, prepared: ReadyPolicy | CorpusApprovalResult, approvalRequired: boolean, check: () => void): CorpusApprovalResult {
+  async #finish(binding: ApprovalBinding, prepared: ReadyPolicy | CorpusApprovalResult, approvalRequired: boolean,
+    check: () => void): Promise<CorpusApprovalResult> {
     if ("outcome" in prepared) return prepared;
     const destination = join(binding.directory, PUBLISH_POLICY_FILENAME);
     if (prepared.approvalRequired !== approvalRequired) return this.#commit(binding, destination, prepared, approvalRequired, check);
@@ -208,7 +256,10 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     }
   }
 
-  #commit(binding: ApprovalBinding, destination: string, before: ReadyPolicy, approvalRequired: boolean, check: () => void): CorpusApprovalResult {
+  async #commit(binding: ApprovalBinding, destination: string, before: ReadyPolicy, approvalRequired: boolean,
+    check: () => void): Promise<CorpusApprovalResult> {
+    const windows = this.#windowsWrites();
+    if (windows !== undefined) return this.#commitWindows(binding, destination, before, approvalRequired, check, windows);
     const writes = this.#options.writes ?? SYSTEM_DURABLE_WRITE_OPERATIONS;
     let issued = false;
     const result = writeFileDurably(destination,
@@ -226,5 +277,36 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         },
       });
     return result.written ? state(binding, approvalRequired) : { outcome: issued ? "unknown" : "refused" };
+  }
+
+  async #commitWindows(binding: ApprovalBinding, destination: string, before: ReadyPolicy, approvalRequired: boolean,
+    check: () => void, operations: WindowsPrivateWriteOperations): Promise<CorpusApprovalResult> {
+    const contents = JSON.stringify({ version: 1, authoringRoot: binding.root, approvalRequired });
+    const assertCurrent = () => {
+      assertPolicyTarget(binding, before, destination);
+      check();
+    };
+    try {
+      // Read before comparing the target, so a later change to the file fails the writer's baseline.
+      const snapshot = before.kind === "missing" ? undefined
+        : await operations.readSnapshot?.(destination, (bytes) => bytes.toString("utf8"));
+      assertCurrent();
+      await writeConfigFileAtomically(destination, contents,
+        { replaceExisting: before.kind !== "missing", baseline: snapshot?.baseline ?? null }, {
+          ...operations,
+          commitWithoutReplacing(temporary, target, baseline) {
+            assertCurrent();
+            return operations.commitWithoutReplacing(temporary, target, baseline);
+          },
+          commitReplacing(temporary, target, baseline) {
+            assertCurrent();
+            return operations.commitReplacing(temporary, target, baseline);
+          },
+        });
+      return state(binding, approvalRequired);
+    } catch (error) {
+      console.error("[cairn-connector] corpus approval save failed:", error);
+      return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "unknown" : "refused" };
+    }
   }
 }

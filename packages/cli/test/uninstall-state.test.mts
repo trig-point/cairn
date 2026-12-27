@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { applyState, planState } from "../src/uninstall-state.ts";
 import { ownedLaunchers, stateLayout } from "../src/uninstall-layout.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { resolveProgramRunPath } from "@cairn/contract/program-run";
 
 const roots: string[] = [];
 test.after(async () => { for (const root of roots) await rm(root, { recursive: true, force: true }); });
@@ -49,6 +50,30 @@ void test("uninstall removes the folder of sent images beside the default and a 
   for (const folder of folders) await mkdir(folder, { recursive: true });
   const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, [], { fleetState }));
   for (const folder of folders) assert.ok(plan.remove.includes(folder), folder);
+});
+
+void test("uninstall removes a move's plan and yes with a cut-off write of each, and no look-alike", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const stage = ".123.0b9d0f6e-2f0c-4a56-9a52-0d6a5b0c7e11.tmp";
+  const own = ["host-move.json", "host-move-yes.json", `host-move.json${stage}`, `host-move-yes.json${stage}`];
+  const personal = ["host-move.json.backup", `my-host-move.json${stage}`];
+  await mkdir(paths.cairnState, { recursive: true });
+  for (const name of [...own, ...personal]) await writeFile(join(paths.cairnState, name), "{}\n");
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []));
+  for (const name of own) assert.ok(plan.remove.includes(join(paths.cairnState, name)), name);
+  for (const name of personal) assert.ok(!plan.remove.includes(join(paths.cairnState, name)), name);
+});
+
+void test("uninstall removes the journals of runs that go on after a break", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const journal = resolveProgramRunPath("role-move", environment);
+  await mkdir(dirname(journal), { recursive: true });
+  await writeFile(journal, "{}\n");
+  const plan = await planState(await stateLayout(resolveHostInstallPaths(environment, "local-node"), environment, process.platform, [], process.execPath, [], false, []));
+  assert.ok(plan.remove.includes(dirname(journal)));
 });
 
 async function scratch() {

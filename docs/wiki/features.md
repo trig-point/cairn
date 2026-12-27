@@ -53,6 +53,16 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
+Claude Code can have text standing in its input line, for example a message you stopped within a few
+seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
+text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
+slash command held back this way returns to the box too. On the Operator asks page the same notice
+names the agent, and **Retry delivery** sends the saved answer once the line is clear.
+
+Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
+Clear line yet, and for agents other than Claude Code.
+A starting agent's page shows the rows without **Clear line**.
+
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first.
 
@@ -67,11 +77,17 @@ the oldest message go first.
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
   `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
-  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
-  the composer is gone, or after images can no longer be added to it, is not added, and a message
-  at the top says `Photo not added`.
+  opens the camera and **Choose photo** opens your existing photos. A photo goes to the
+  agent you took it for, even while the connection is down or another agent is on screen. If that
+  agent is gone, or a question is waiting for it while it is on screen, it is not added, and a message at the top says
+  `Photo not added`. If the browser reloaded the page while the camera was open, your typed text
+  comes back and the composer says `Photo not added` until you edit it.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
+  It sends `/compact`, which frees context and keeps the same conversation. It is off while the
+  agent works, while a question or approval is open, and whenever the message box cannot send.
+  The page says `Compacted` once the conversation shows the new compaction.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -200,7 +216,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
-- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+- The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
   New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
@@ -389,8 +405,12 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens
 `/corpus/inbox`, which lists documents agents have staged, with `N staged · review then promote or
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
-**Require my approval before agent docs are published** is on in Settings, new agent documents wait
-here. The inbox is open only to an operator signed in through Cloudflare Access.
+**Require my approval before agent docs are published** is on in Settings, new agent documents and
+agents' changes to live documents wait here. When it is off, both are live as soon as the agent's
+write answers, from any machine. A change that proposes a new topic still waits. An agent's change is refused if the document changed since the agent
+read it, or if it would remove more than half of a longer document without saying so. An older copy
+that was already waiting stays in the inbox and can no longer be promoted. The inbox is open only to
+an operator signed in through Cloudflare Access.
 
 A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
 If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
@@ -417,9 +437,10 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 ## Releases and versions
 
 Every merge to `main` adds a build to the **Builds** prerelease on GitHub
-(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
-versioned releases stay there. A host deploy installs one of those builds. When the deploy
-finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
+(`.github/workflows/build-archive.yml`). The newest 180 builds, the builds of the newest 30
+versioned releases and the 10 newest builds that passed all their tests stay there. A host deploy
+installs one of those builds. When the deploy finishes and verifies, it makes the commit's release
+the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 

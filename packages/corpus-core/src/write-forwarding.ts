@@ -1,6 +1,7 @@
 /*
  * Routes corpus writes and formats their replies the same way on either machine.
  */
+import {matchDocKind} from "@cairn/core";
 import {prependTopicWarning} from "./topic-warning.ts";
 import {sanitizeFilesystemRefusalMessage, sanitizeFilesystemRefusalValue} from "./errors.ts";
 import type {KnowledgeNameReceipt, KnowledgeRecordReceipt} from "@cairn/contract/fleet";
@@ -53,7 +54,7 @@ export function writeSuccessText(result: {
 	return prependTopicWarning(result.topicWarning, successText);
 }
 
-/** A staged path always sits under `_inbox/`; an update that names any other path wrote a live handoff. */
+/** A staged path always sits under `_inbox/`; an update that names any other path wrote the live file. */
 export function isLiveUpdate(result: {stagedRelativePath: string}): boolean {
 	return !result.stagedRelativePath.startsWith("_inbox/");
 }
@@ -68,7 +69,9 @@ export function updateSuccessText(result: {
 	topicWarning?: string | undefined;
 }): string {
 	if (isLiveUpdate(result)) {
-		return `Handoff updated live at ${result.promotesTo} (${result.bytesWritten} bytes). sha256=${result.contentSha256}. base_sha256=${result.baseSha256}.`;
+		const label = matchDocKind(result.promotesTo)?.id === "handoff" ? "Handoff updated" : "Updated";
+		return prependTopicWarning(result.topicWarning,
+			`${label} live at ${result.promotesTo} (${result.bytesWritten} bytes). sha256=${result.contentSha256}. base_sha256=${result.baseSha256}.`);
 	}
 	const successText = result.inPlace
 		? `Edited staged doc ${result.stagedRelativePath} in place (${result.bytesWritten} bytes). It remains in the Inbox quarantine for review; promote to apply it (or discard).`
