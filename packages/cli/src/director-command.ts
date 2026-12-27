@@ -18,6 +18,7 @@ export const DIRECTOR_USAGE = [
   "  cairn director status --body-file <json>",
   "  cairn director status --read",
   "  cairn director role set|clear <agent> [--machine <node>]",
+  "  cairn director crew add|remove <name>",
   "  Run it in the session's own Herdr pane; a Claude background or moved session is refused.",
   "  Retry an unconfirmed post with its --id.",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused, 6 not found.",
@@ -156,9 +157,9 @@ async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo)
   }
 }
 
-async function runRole(args: readonly string[], io: DirectorIo): Promise<number> {
-  const [{ runDirectorRoleCommand, RoleConnectError }, { connectLanePlane, LANE_PLANE_SOURCES }] = await Promise.all([
-    import("./director-role-command.ts"), import("./lane-set-parent.ts")]);
+async function runPlaneVerb(verb: "role" | "crew", args: readonly string[], io: DirectorIo): Promise<number> {
+  const [{ runDirectorRoleCommand, RoleConnectError }, { runDirectorCrewCommand }, { connectLanePlane, LANE_PLANE_SOURCES }] = await Promise.all([
+    import("./director-role-command.ts"), import("./director-crew-command.ts"), import("./lane-set-parent.ts")]);
   const notConfigured = (cause: unknown): never => { throw new RoleConnectError(EXIT["not-configured"], "Could not load the Cairn connection", { cause }); };
   const sources = { ...LANE_PLANE_SOURCES,
     readNodeId: (environment: NodeJS.ProcessEnv) => LANE_PLANE_SOURCES.readNodeId(environment).catch(notConfigured),
@@ -169,7 +170,7 @@ async function runRole(args: readonly string[], io: DirectorIo): Promise<number>
     }) };
   const started = process.hrtime.bigint();
   const written: Promise<void>[] = [];
-  const exitCode = await runDirectorRoleCommand(args, {
+  const exitCode = await (verb === "role" ? runDirectorRoleCommand : runDirectorCrewCommand)(args, {
     environment: io.environment, warn: io.warn, checkPane: io.checkPane, print: line => { written.push(io.print(`${line}\n`)); },
     progress: { write: text => { process.stderr.write(text); }, isTerminal: process.stderr.isTTY === true },
     connect: (signal, report) => connectLanePlane(io.environment, signal, report, sources),
@@ -185,7 +186,7 @@ export async function runDirectorCommand(args: readonly string[], io: DirectorIo
     await io.print(`${DIRECTOR_USAGE}\n`);
     return 0;
   }
-  if (args[0] === "role") return await runRole(args.slice(1), io);
+  if (args[0] === "role" || args[0] === "crew") return await runPlaneVerb(args[0], args.slice(1), io);
   const started = process.hrtime.bigint();
   let exitCode = 0;
   let id: string | undefined;
