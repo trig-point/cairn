@@ -95,6 +95,43 @@ void test("only a Windows lane is told where its helper files go, when the brief
 
 const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
 
+const director = (order: string[] = []): NonNullable<Options["director"]> => ({
+  check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
+  record: (_spawned, _director, orchestrator) => { order.push("recorded"); return orchestrator ? "set" : undefined; },
+});
+
+void test("an orchestrator start is refused before anything starts unless it is a fresh one from the director's pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, calls } = harness();
+  const relay = new SpawnRelay({ ...options, director: director() });
+  const asked = { ...frame, orchestrator: true as const, senderPane: "director-pane" };
+  for (const [request, message] of [
+    [{ ...asked, senderPane: undefined }, /director's own pane/u],
+    [{ ...asked, senderPane: "lane-pane" }, /not the director/u],
+    [{ ...asked, resumeSessionId: "session" }, /resume/u],
+    [{ ...asked, oneShot: true }, /one-shot/u],
+    [{ ...asked, kind: "muse" as const, profile: null }, /Muse/u],
+  ] as const) {
+    const reply = await relay.relay("source", request, new AbortController().signal);
+    assert.ok("outcome" in reply && reply.outcome === "refused");
+    assert.match(reply.message ?? "", message);
+  }
+  assert.deepEqual(calls, []);
+});
+
+void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const order: string[] = [];
+  const { options, requesters } = harness();
+  const input = options.input;
+  const relay = new SpawnRelay({ ...options, director: director(order), input: { ...input,
+    handleClientMessage: (...args) => { order.push("briefed"); return input.handleClientMessage(...args); } } });
+  const reply = await relay.relay("source", { ...frame, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+  assert.partialDeepStrictEqual(reply, { outcome: "started", orchestratorRole: "set" });
+  assert.deepEqual([order, requesters[0]?.orchestrator], [["recorded", "briefed"], true]);
+  order.length = 0;
+  await relay.relay("source", { ...frame, requestId: "again", resumeSessionId: "session", senderPane: "director-pane" }, new AbortController().signal);
+  assert.deepEqual(order, ["briefed"]);
+});
+
 void test("the relay marks its first session prompt as a kickoff", async () => {
   const { options } = harness();
   const normalInput = options.input;
