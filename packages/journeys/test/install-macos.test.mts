@@ -102,11 +102,26 @@ void test("installed health checks the authenticated tunnel response without a b
     assert.deepEqual(options?.headers, { "CF-Access-Client-Id": secret.clientId, "CF-Access-Client-Secret": secret.clientSecret });
     return Promise.resolve(url.pathname === "/healthz"
       ? Response.json({ status: "ok", accessVerification: "on" })
-      : new Response('<title>Cairn</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
+      : new Response('<title>Tidewaiter</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
   };
   await requireAuthenticatedHealth(origin, secret, healthy);
   assert.deepEqual(paths, ["/healthz", "/"]);
   await assert.rejects(requireAuthenticatedHealth(origin, secret, () => Promise.resolve(Response.json({ status: "ok", accessVerification: "off" }))), /ACCESS_HEALTH_RESPONSE/u);
+});
+
+const appRootTitled = (title: string): typeof fetch => url => {
+  assert.ok(url instanceof URL);
+  return Promise.resolve(url.pathname === "/healthz"
+    ? Response.json({ status: "ok", accessVerification: "on" })
+    : new Response(`<title>${title}</title><div id="root"></div>`, { headers: { "content-type": "text/html" } }));
+};
+
+void test("installed health accepts the app page of a build from before the rename", async () => {
+  await requireAuthenticatedHealth("https://localhost", { clientId: "fixture-id", clientSecret: "fixture-secret" }, appRootTitled("Cairn"));
+});
+
+void test("installed health refuses an app page with another title", async () => {
+  await assert.rejects(requireAuthenticatedHealth("https://localhost", { clientId: "fixture-id", clientSecret: "fixture-secret" }, appRootTitled("Sign in")), /ACCESS_APP_RESPONSE/u);
 });
 
 void test("installed health fails when the authenticated app root returns 503", async context => {
@@ -734,7 +749,7 @@ void test("Windows verification observes after-exit removal and names an unremov
   await waitForWindowsRemoval(directory, [launcher], AbortSignal.abort());
 });
 
-void test("public bootstrap plans carry no GitHub token and keep the explicit previous-release exception", async context => {
+void test("public bootstrap plans carry no GitHub token, and previous-release mode installs only the chosen release", async context => {
   const environment = { CAIRN_INSTALL_BUILD: "a".repeat(40), CAIRN_INSTALL_DOWNLOADS: "https://localhost/downloads", GH_TOKEN: "fake-token", GITHUB_TOKEN: "fake-token", gh_token: "fake-token", GH_ENTERPRISE_TOKEN: "fake-token", GITHUB_ENTERPRISE_TOKEN: "fake-token", CAIRN_BOOTSTRAP_TOKEN: "fake-token", PATH: "tools" };
   const args = installBootstrapArguments(environment), child = bootstrapEnvironment(args, environment);
   assert.deepEqual(args, ["--ref", environment.CAIRN_INSTALL_BUILD, "--downloads", environment.CAIRN_INSTALL_DOWNLOADS]);
@@ -745,9 +760,9 @@ void test("public bootstrap plans carry no GitHub token and keep the explicit pr
   const probe = 'if (Object.keys(process.env).some(name => ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CAIRN_BOOTSTRAP_TOKEN"].includes(name.toUpperCase()))) process.exitCode = 1; console.log("token-free");';
   assert.match(await privateBootstrap(process.execPath, ["-e", probe, "--", ...args], directory, directory, join(directory, "summary.md")), /^token-free\r?\n$/u);
   for (const change of [{ CAIRN_INSTALL_BUILD: "" }, { CAIRN_INSTALL_BUILD: "main" }, { CAIRN_INSTALL_DOWNLOADS: "" }]) assert.throws(() => installBootstrapArguments({ ...environment, ...change }), /missing|invalid/u);
-  const previous = installBootstrapArguments({ CAIRN_INSTALL_MODE: "previous-release" });
-  assert.deepEqual(previous, ["--ref", "0c9a276f4061347a9328e3af101a409932e71d92"]);
-  assert.equal(bootstrapEnvironment(previous, environment).GH_TOKEN, "fake-token");
+  const previousMode = { ...environment, CAIRN_INSTALL_MODE: "previous-release" }, release = { tag: "v0.26.2", commit: "b".repeat(40), digest: "d".repeat(64), passedOver: [] };
+  assert.throws(() => installBootstrapArguments(previousMode), /Previous release is not chosen/u);
+  assert.deepEqual(installBootstrapArguments(previousMode, { release, head: environment.CAIRN_INSTALL_BUILD }), ["--ref", release.commit, "--downloads", environment.CAIRN_INSTALL_DOWNLOADS]);
 });
 
 void test("Windows Claude status requires an explicit signed-in response", async () => {

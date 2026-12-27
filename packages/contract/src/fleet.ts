@@ -1,5 +1,5 @@
 export { MAX_LANE_EVIDENCE_BYTES, parseLaneCalibrationSample, type LaneCalibrationObservation, type LaneCalibrationReceipt, type LaneCalibrationSample } from "./fleet/lane-calibration.ts";
-export { githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
+export { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
   type GitHubTokenRequestFrame, type GitHubTokenResult } from "./github-access.ts";
 export {
   REVIEW_ACTIVITY_FRESHNESS_MS,
@@ -44,6 +44,7 @@ export type {
   RawActiveRun,
   RawAgentSnapshot,
   RawFeedEvent,
+  OpenSwitch,
   RawObservedLaunch,
   RawCairnAgentIdStatus,
   RawPaneAgentDetected,

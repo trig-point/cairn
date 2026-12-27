@@ -10,7 +10,7 @@ export function RoutePending(): React.JSX.Element {
     <main className="page-shell" aria-live="polite">
       <Panel>
         <p className="eyebrow">Loading</p>
-        <h1>Preparing Cairn</h1>
+        <h1>Preparing Tidewaiter</h1>
         <p className="lede">The requested view is loading.</p>
       </Panel>
     </main>

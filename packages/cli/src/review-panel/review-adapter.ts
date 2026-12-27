@@ -185,7 +185,7 @@ function validateEnvelope(value: unknown): Fields {
     reject("unsupported-version", `review envelope version ${describe(value.version)} is unsupported; expected version ${currentEnvelopeVersion}`,
       { field: "version", supportedVersion: currentEnvelopeVersion, receivedVersion: value.version });
   }
-  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields, "stopReason", "verdictSeatCount"])[0];
+  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields, "stopReason", "verdictSeatCount", "filesNotInPatch"])[0];
   if (extra !== undefined) reject("unknown-envelope-field", `review envelope contains unknown field '${extra}'`, { field: extra });
   requireFields(value, envelopeFields.slice(0, -1), "", "missing-envelope-field",
     name => `review envelope must declare '${name}' as an own property`);
@@ -209,6 +209,12 @@ function validateEnvelope(value: unknown): Fields {
   checkOwn(value, "stopReason", "stopReason");
   if (own(value, "stopReason") && !nonBlank(value.stopReason)) {
     reject("invalid-envelope-field", "stopReason must be a non-empty string", { field: "stopReason" });
+  }
+  checkOwn(value, "filesNotInPatch", "filesNotInPatch");
+  if (own(value, "filesNotInPatch")) {
+    list(value.filesNotInPatch, "filesNotInPatch", "invalid-envelope-field", (entry, field) => {
+      if (typeof entry !== "string" || !entry) reject("invalid-envelope-field", "filesNotInPatch must contain non-empty strings", { field });
+    });
   }
   list(value.selectedSeatIds, "selectedSeatIds", "invalid-envelope-field", (entry, field) => {
     if (!nonBlank(entry)) reject("invalid-envelope-field", "selectedSeatIds must contain non-empty strings", { field });
