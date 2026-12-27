@@ -5,7 +5,7 @@ import test from "node:test";
 import { reviewRoundDirectory } from "../src/review-round-destination.ts";
 import { adapterConfigPath, alertStatePath } from "../src/yo-adapter/paths.ts";
 
-void test("review round and yo adapter folders on each system, with and without the variables that move them", () => {
+void test("review round and yo adapter folders, with and without the variables that move them", () => {
   for (const home of ["/fixture/mac", "/fixture/linux", "/fixture/windows"]) {
     const state = normalize(`${home}/.local/state/cairn`);
     assert.equal(reviewRoundDirectory({ XDG_STATE_HOME: "/moved/state" }, home), normalize(`${state}/review-round-overrides`));
