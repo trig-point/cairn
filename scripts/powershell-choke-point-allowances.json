@@ -2804,9 +2804,6 @@
     "packages/host-service/src/windows-powershell.ts#copyPrivateText": {
       "reason": "copyPrivateText runs a fixed clipboard script and returns whether it held"
     },
-    "packages/host-service/src/windows-powershell.ts#isTaskRunning": {
-      "reason": "isTaskRunning runs a fixed query of one scheduled task and returns whether it runs"
-    },
     "packages/host-service/src/windows-powershell.ts#nativeArgumentProblem": {
       "reason": "nativeArgumentProblem checks one launch argument and returns a refusal message; it starts nothing"
     },
