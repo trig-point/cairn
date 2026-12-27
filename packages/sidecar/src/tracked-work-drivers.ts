@@ -1,4 +1,3 @@
-import type { ListedProject } from "./tracked-work-store.ts";
 import type { RefreshResult, StoredSnapshot, TrackedState } from "@cairn/contract/tracked-work";
 
 /** What a read spent at its source: requests sent and summed points, null when any request got no reply or a reply did not report them. */
@@ -19,6 +18,9 @@ export type MembershipBaseline = Readonly<{ members: StoredSnapshot<"membership"
 
 /** One links result per asked issue ID, keyed by that ID; a member's failure never takes its siblings' results with it. */
 export type LinkReads = ReadonlyMap<string, RefreshResult<"links">> & Readonly<{ cost: ReadCost }>;
+
+/** A project as its initiative's list gives it; a finished one is never newly tracked. */
+export type ListedProject = Readonly<{ slugId: string; id: string; finished: boolean }>;
 
 /** An initiative's name and every project under it, child initiatives' and archived ones included. `absent` is Linear's own not-found for the initiative. */
 export type InitiativeRead = Readonly<{ cost: ReadCost }> & (

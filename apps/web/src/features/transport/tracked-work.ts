@@ -161,6 +161,12 @@ function decodeSummaryReply(frame: unknown) {
   return envelope.success ? decodeTrackedWorkSummaryTolerant(envelope.data.summary) : null;
 }
 
+/** The items the host says it deleted, or null when the reply is not a removal. */
+function deletedItems(frame: unknown): readonly string[] | null {
+  const reply = trackedWorkRemovedSchema.safeParse(frame);
+  return reply.success ? reply.data.itemIds : null;
+}
+
 export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "offline" = "connecting";
@@ -433,8 +439,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       return true;
     }
     if ((frame.type === "tracked-work.removed" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${removePrefix}-`)) {
-      const reply = trackedWorkRemovedSchema.safeParse(frame);
-      settleRemove(requestId, reply.success ? reply.data.itemIds : null);
+      settleRemove(requestId, deletedItems(frame));
       return true;
     }
     if ((frame.type === "tracked-work.orchestrator.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${orchestratorPrefix}-`)) {

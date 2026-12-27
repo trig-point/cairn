@@ -4,7 +4,7 @@ import {
   KEEL_CHANGES_PATH, KEEL_LINK_LABEL, keelSourceSchema, TICKET_CLASSES,
   type ClassChange, type KeelSource, type RefreshResult, type SourceSnapshot, type TicketClass, type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import type { InitiativeRead, LinkReads, MembershipBaseline, MembershipRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
+import type { InitiativeRead, LinkReads, ListedProject, MembershipBaseline, MembershipRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
 import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
@@ -14,7 +14,6 @@ import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-loo
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
-import type { ListedProject } from "./tracked-work-store.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
 /** A connection's settings without where its key comes from; the key source answers that. */

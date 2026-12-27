@@ -42,6 +42,7 @@ import {
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
+import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -66,8 +67,6 @@ export type OpenResult = Readonly<{ kind: "opened"; store: TrackedWorkStore; cre
 export type RegisterResult = Readonly<{ kind: "registered"; itemId: string; created: boolean }> | Invalid | Busy;
 export type InitiativeRegisterResult = Readonly<{ kind: "registered"; initiativeId: string; created: boolean }> | Invalid | Busy;
 export type StoredInitiative = Readonly<{ initiativeId: string; ref: ExternalRef; name: string | null; tier: string; addedBy?: TrackedActor }>;
-/** A project as its initiative's list gives it; a finished one is never newly tracked. */
-export type ListedProject = Readonly<{ slugId: string; id: string; finished: boolean }>;
 export type SyncResult = Readonly<{ kind: "synced"; added: readonly string[]; removed: readonly string[] }> | Readonly<{ kind: "not-found" }> | Busy;
 export type UpdateResult =
   | Readonly<{ kind: "updated" | "conflict"; item: TrackedItem }>
