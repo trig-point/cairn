@@ -80,22 +80,20 @@ function scopedJobReading(target: string, job: FakeJob): string {
   return `${target} = {\n\tpath = ${job.path}\n${process}\tprogram = ${job.program}\n${username}\truns = ${job.runs}\n${environment}}\n`;
 }
 
-function fakeLaunchdPrint(target: string | undefined, loaded: Set<string>, jobs: Map<string, FakeJob> | undefined, missingGui: boolean): ToolRun {
+function fakeLaunchdPrint(target: string | undefined, loaded: Set<string>, jobs: Map<string, FakeJob> | undefined, missingGui: ToolRun | undefined): ToolRun {
   const missing = { exitCode: 113, stdout: "", stderr: "Could not find service" };
   if (jobs === undefined) {
     const label = target?.split("/").at(-1) ?? "";
     return loaded.has(label) ? { exitCode: 0, stderr: "", stdout: "job = {\n\tpath = /fixture.plist\n\tstate = waiting\n}\n" } : missing;
   }
-  if (missingGui && target?.startsWith("gui/")) {
-    return { exitCode: 112, stdout: "", stderr: "Could not find domain for user gui: 70" };
-  }
+  if (missingGui !== undefined && target?.startsWith("gui/")) return missingGui;
   const job = jobs.get(String(target));
   return job === undefined ? missing : { exitCode: 0, stderr: "", stdout: scopedJobReading(String(target), job) };
 }
 
 const ok = (stdout = ""): ToolRun => ({ exitCode: 0, stdout, stderr: "" });
 
-function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui = false): FakeLaunchd {
+function fakeLaunchd(scopedJobs?: Map<string, FakeJob>, missingGui?: ToolRun): FakeLaunchd {
   let nextPid = 123;
   const startAgain = (job: FakeJob) => {
     job.runs += 1;
@@ -160,7 +158,11 @@ function fakeProcess(pid: string | undefined, jobs: Map<string, FakeJob> | undef
   return running ? ok(`  ${USER_ID} Sat Dec 26 23:00:00 2026\n`) : { exitCode: 1, stdout: "", stderr: "" };
 }
 
-async function bootServices(context: TestContext, missingGui = false) {
+const NOBODY_SIGNED_IN = { exitCode: 112, stdout: "", stderr: "Could not find domain for user gui: 70" };
+/** What macOS 26.6.2 printed after a restart, before anyone signed in. */
+const NOBODY_SIGNED_IN_SINCE_RESTART = { exitCode: 125, stdout: "", stderr: "Could not print domain: 125: Domain does not support specified action\n" };
+
+async function bootServices(context: TestContext, missingGui?: ToolRun) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-boot-services-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const agentsDirectory = join(root, "LaunchAgents");
@@ -209,7 +211,7 @@ async function bootServices(context: TestContext, missingGui = false) {
 }
 
 void test("boot services publish user-scoped daemon plists and load them in system", { skip: process.platform === "win32" }, async context => {
-  const { manager, job, jobs, directory } = await bootServices(context, true);
+  const { manager, job, jobs, directory } = await bootServices(context, NOBODY_SIGNED_IN);
   const install = manager(true);
   for (const label of ["cairn.connector", "cairn.herdr"]) {
     const service = job(label);
@@ -285,8 +287,8 @@ function nextBuild(service: ServiceSpec): ServiceSpec {
     environment: { ...service.environment, CAIRN_INSTALLED_AGENT_KINDS: "claude" } };
 }
 
-async function installedConnector(context: TestContext, machine: boolean) {
-  const services = await bootServices(context);
+async function installedConnector(context: TestContext, machine: boolean, missingGui?: ToolRun) {
+  const services = await bootServices(context, missingGui);
   const connector = services.job("cairn.connector");
   assert.equal((await services.manager(machine).register(connector)).outcome, "registered");
   services.denySudo();
@@ -399,6 +401,14 @@ void test("a connector update ends one process and leaves Herdr with its termina
   assert.equal((await updating.replace(nextBuild(connector), undefined, { expectedDefinitions: prior.definitions })).outcome, "replaced");
   assert.deepEqual(ended, [oldConnector]);
   assert.equal(pids()[1], runningHerdr);
+});
+
+void test("a Mac that restarted with nobody signed in updates without sudo", { skip: process.platform === "win32" }, async context => {
+  const { connector, jobs, update } = await installedConnector(context, true, NOBODY_SIGNED_IN_SINCE_RESTART);
+  const before = jobs.get("system/cairn.connector")!.pid;
+  const result = await update(nextBuild(connector));
+  assert.equal(result.outcome, "replaced", JSON.stringify(result));
+  assert.notEqual(jobs.get("system/cairn.connector")!.pid, before);
 });
 
 void test("a process number that changes hands before the signal is read again", { skip: process.platform === "win32" }, async context => {
