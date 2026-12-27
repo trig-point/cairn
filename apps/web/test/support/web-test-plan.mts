@@ -70,7 +70,7 @@ export function readWebTestPlan(environment: NodeJS.ProcessEnv, webRoot = resolv
     storybookStoryFiles: readNullableStringList(fields.storybookStoryFiles, "storybookStoryFiles", source),
     lines: readStringList(fields.lines, "lines", source),
   };
-  return shardSetting === undefined ? plan : shardWebTestPlan(plan, parseWebTestShard(shardSetting), isBrowserTestFile(webRoot), testFileLines(webRoot));
+  return shardSetting === undefined ? plan : shardWebTestPlan(plan, parseWebTestShard(shardSetting), isBrowserTestFile(webRoot), testFileWeight(webRoot));
 }
 
 /**
@@ -94,40 +94,40 @@ export function parseWebTestShard(setting: string): WebTestShard {
   return { shard, count };
 }
 
-/** A test file's line count, which no checkout's line endings change. */
-function testFileLines(webRoot: string): (testFile: string) => number {
-  return (testFile) => readFileSync(resolve(webRoot, testFile), "utf8").split("\n").length;
+/** One plus the number of times a test file says `await`, so that a file without any still weighs something. */
+function testFileWeight(webRoot: string): (testFile: string) => number {
+  return (testFile) => 1 + (readFileSync(resolve(webRoot, testFile), "utf8").match(/\bawait\b/gu)?.length ?? 0);
 }
 
-// Browser files by shard: one to each per group, longest to the shortest shard. Length only stands in
-// for run time, of which the repository keeps no record. A short last group goes to the first shards.
-function dealBrowserFiles(browserFiles: readonly string[], lengthOf: (testFile: string) => number, count: number): Map<string, number> {
-  const longestFirst = browserFiles
-    .map((testFile) => ({ testFile, length: lengthOf(testFile) }))
-    .toSorted((left, right) => right.length - left.length || (left.testFile < right.testFile ? -1 : 1));
+// One browser file per shard in each group, heaviest to the lightest shard; a short last group goes to the first.
+// The weight stands in for run time. Lines did not: shards with equal lines took 233 and 676 file seconds.
+function dealBrowserFiles(browserFiles: readonly string[], weightOf: (testFile: string) => number, count: number): Map<string, number> {
+  const heaviestFirst = browserFiles
+    .map((testFile) => ({ testFile, weight: weightOf(testFile) }))
+    .toSorted((left, right) => right.weight - left.weight || (left.testFile < right.testFile ? -1 : 1));
   const loads = Array.from({ length: count }, () => 0);
   const dealt = new Map<string, number>();
-  for (let start = 0; start < longestFirst.length; start += count) {
-    const group = longestFirst.slice(start, start + count);
-    const shortestFirst = loads.slice(0, group.length).map((load, shardIndex) => ({ load, shardIndex }))
+  for (let start = 0; start < heaviestFirst.length; start += count) {
+    const group = heaviestFirst.slice(start, start + count);
+    const lightestFirst = loads.slice(0, group.length).map((load, shardIndex) => ({ load, shardIndex }))
       .toSorted((left, right) => left.load - right.load || left.shardIndex - right.shardIndex);
-    for (const [position, { testFile, length }] of group.entries()) {
-      const { shardIndex } = shortestFirst[position]!;
+    for (const [position, { testFile, weight }] of group.entries()) {
+      const { shardIndex } = lightestFirst[position]!;
       dealt.set(testFile, shardIndex);
-      loads[shardIndex]! += length;
+      loads[shardIndex]! += weight;
     }
   }
   return dealt;
 }
 
 /**
- * Splits test files into `count` shards with no timing data: browser test files are dealt by length
+ * Splits test files into `count` shards with no timing data: browser test files are dealt by weight
  * first, then the rest continue the deal round-robin, so shard sizes and browser-file counts each
  * differ by at most one. Each shard keeps the files in plan order.
  */
-export function splitWebTestFiles(testFiles: readonly string[], isBrowserFile: (testFile: string) => boolean, lengthOf: (testFile: string) => number, count: number): string[][] {
+export function splitWebTestFiles(testFiles: readonly string[], isBrowserFile: (testFile: string) => boolean, weightOf: (testFile: string) => number, count: number): string[][] {
   const browserFiles = testFiles.filter(isBrowserFile);
-  const dealt = dealBrowserFiles(browserFiles, lengthOf, count);
+  const dealt = dealBrowserFiles(browserFiles, weightOf, count);
   for (const [position, testFile] of testFiles.filter((testFile) => !isBrowserFile(testFile)).entries()) {
     dealt.set(testFile, (browserFiles.length + position) % count);
   }
@@ -135,8 +135,8 @@ export function splitWebTestFiles(testFiles: readonly string[], isBrowserFile: (
 }
 
 /** One shard of a plan. Story selections stay whole, so every shard's Storybook build sees every planned story. */
-export function shardWebTestPlan(plan: WebTestPlan, { shard, count }: WebTestShard, isBrowserFile: (testFile: string) => boolean, lengthOf: (testFile: string) => number): WebTestPlan {
-  const testFiles = splitWebTestFiles(plan.testFiles, isBrowserFile, lengthOf, count)[shard - 1]!;
+export function shardWebTestPlan(plan: WebTestPlan, { shard, count }: WebTestShard, isBrowserFile: (testFile: string) => boolean, weightOf: (testFile: string) => number): WebTestPlan {
+  const testFiles = splitWebTestFiles(plan.testFiles, isBrowserFile, weightOf, count)[shard - 1]!;
   const browserFiles = testFiles.filter(isBrowserFile).length;
   const plannedBrowserFiles = plan.testFiles.filter(isBrowserFile).length;
   return {

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
-import { toast } from "sonner";
-import { isSlashPrompt } from "@cairn/contract";
+import { isSlashPrompt, type InputLineRows } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
-import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome } from "../surfaceState.ts";
-import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
+import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type HeldSendOutcome } from "../surfaceState.ts";
+import { claimFreeComposerDraft, composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { clearPhotoNote, refusePhoto, writePhotoNote } from "../photoNote.ts";
 import type { SendStateStore } from "../../send/index.ts";
 import {
   ATTACHMENT_HINT_TEXT,
@@ -16,7 +16,10 @@ import {
 
 const ACCEPTED_IMAGES = "image/png,image/jpeg";
 
-interface PromptAttachmentsControl {
+/** The text that held the last send back. */
+type InputLineControl = Readonly<{ inputLine: InputLineRows | undefined; setInputLine: (next: InputLineRows | undefined) => void }>;
+
+interface PromptAttachmentsControl extends InputLineControl {
   readonly attachments: readonly DraftAttachment[];
   /** True while a file is still being read; sending now would leave that image behind. */
   readonly reading: boolean;
@@ -28,7 +31,7 @@ interface PromptAttachmentsControl {
 type RefusedSend = Readonly<{ requestId: string; text: string; notice: string }>;
 
 /** Every send of the page by its request ID, whatever session or launch it went to. */
-export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe">;
+export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe"> & Partial<Pick<SendStateStore, "forgetInputLine">>;
 
 /**
  * Holds sent messages until the machine replies; a refused one returns to an empty composer, in the
@@ -37,7 +40,12 @@ export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe">;
 function useHeldSendRestore(
   draft: ComposerDraft,
   options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
-): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> {
+): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> & InputLineControl {
+  const [inputLine, setInputLineState] = useState(draft.inputLine);
+  const setInputLine = useCallback((next: InputLineRows | undefined): void => {
+    draft.inputLine = next;
+    setInputLineState(next);
+  }, [draft]);
   const [held, setHeldState] = useState(draft.held);
   const setHeld = useCallback((next: readonly HeldDraft[]): void => {
     draft.held = next;
@@ -56,14 +64,21 @@ function useHeldSendRestore(
     let earlierPending = false;
     // Read from the draft, not the render: a replayed effect must find a settled send already gone.
     for (const sent of draft.held) {
-      const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+      const outcome = draftOutcome(sent, sendStore);
       if (outcome.kind === "unlisted") continue;
+      // The line's text shows at once, even while the message waits for an empty box.
+      if (outcome.kind === "refused" && outcome.inputLine !== undefined && sent === draft.held.at(-1) && sent.rowsShown !== true) {
+        sent.rowsShown = true;
+        setInputLine(outcome.inputLine);
+      }
       if (outcome.kind === "waiting" || (outcome.kind === "refused" && (!boxFree || earlierPending))) {
         earlierPending = true;
         continue;
       }
       setHeld(draft.held.filter((other) => other !== sent));
       if (outcome.kind === "refused") {
+        if (outcome.inputLine !== undefined && sent.rowsShown !== true) setInputLine(outcome.inputLine);
+        sendStore?.forgetInputLine?.(sent.requestId);
         boxFree = false;
         draft.route = sent.route;
         list.restore(sent.drafts);
@@ -75,12 +90,22 @@ function useHeldSendRestore(
         onNotice(outcome.notice);
       }
     }
-  }, [draft, held, sendStore, statuses, composerEmpty, images, list, restoreText, onNotice, setHeld]);
+  }, [draft, held, sendStore, statuses, composerEmpty, images, list, restoreText, onNotice, setHeld, setInputLine]);
   const refused = held.flatMap((sent) => {
-    const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+    const outcome = draftOutcome(sent, sendStore);
     return outcome.kind === "refused" ? [{ requestId: sent.requestId, text: sent.text, notice: outcome.notice }] : [];
   });
-  return { hold: (sent) => setHeld([...draft.held, sent]), refused };
+  return { hold: (sent) => setHeld([...draft.held, sent]), refused, inputLine, setInputLine };
+}
+
+/**
+ * A slash command drives the agent's own interface, so a refused one is not typed again, except one held back for
+ * text in the input line: that one waits for Clear line like any message.
+ */
+function draftOutcome(sent: HeldDraft, sendStore: HeldSendStore | undefined): HeldSendOutcome {
+  const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+  if (!isSlashPrompt(sent.text) || outcome.kind === "waiting" || outcome.kind === "unlisted") return outcome;
+  return outcome.kind === "refused" && outcome.inputLine !== undefined ? outcome : { kind: "settled" };
 }
 
 /** The list belongs to the agent's draft and outlives this composer, so unmounting keeps its images. */
@@ -91,17 +116,19 @@ function usePromptAttachments(
   const list = draft.images;
   const readSnapshot = (): DraftImageSnapshot => list.snapshot;
   const snapshot = useSyncExternalStore(list.subscribe, readSnapshot, readSnapshot);
-  const { hold, refused } = useHeldSendRestore(draft, options);
+  const { hold, refused, inputLine, setInputLine } = useHeldSendRestore(draft, options);
   return {
     attachments: snapshot.drafts,
     reading: snapshot.reading,
     refused,
+    inputLine,
+    setInputLine,
     addFiles: (files) => list.add(files),
     remove: (id) => list.remove(id),
     holdForSend: (text, route, requestId) => {
       const drafts = list.release();
-      // A slash command drives the agent's own interface, and a refused one is not typed again.
-      if (requestId === undefined || isSlashPrompt(text)) {
+      setInputLine(undefined);
+      if (requestId === undefined) {
         list.discard(drafts);
         return;
       }
@@ -127,6 +154,8 @@ export interface ComposerImages extends PromptAttachmentsControl {
   readonly refused: readonly RefusedSend[];
   readonly hasImages: boolean;
   readonly addImages: (files: readonly File[]) => void;
+  /** Called as a picker opens; returns where that trip's files go, on screen or not. */
+  readonly openPicker: () => (files: readonly File[]) => void;
   readonly onPaste: (clipboardEvent: FilePaste) => void;
   readonly onDragOver: (dragEvent: FileDrag) => void;
   readonly onDrop: (dragEvent: FileDrag) => void;
@@ -178,6 +207,9 @@ export function useComposerImages(options: Readonly<{
   draft: ComposerDraft;
   pageRef: RefObject<HTMLDivElement | null>;
   attachmentsAvailable: boolean;
+  /** True only when it is known that no image can go; a lost connection does not say. */
+  refusesImages: boolean;
+  occupant: PaneOccupant;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
   sendStore: HeldSendStore | undefined;
@@ -195,12 +227,37 @@ export function useComposerImages(options: Readonly<{
   };
   const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);
   useViewImageEvents(options.pageRef, handlers);
-  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
+  const mounted = useRef(false);
+  const refusing = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    refusing.current = options.refusesImages;
+    return () => {
+      mounted.current = false;
+      refusing.current = false;
+    };
+  });
+  const openPicker = (): ((files: readonly File[]) => void) => {
+    const { draft, occupant, onRouteChosen, onNotice } = options;
+    // Claimed now, so an agent that leaves while the picker is open takes even an untouched draft.
+    claimFreeComposerDraft(occupant);
+    writePhotoNote({ pane: draft.paneKey, terminalId: occupant.id, occurrenceId: occupant.occurrenceId, text: draft.text, route: draft.route });
+    return (files) => {
+      if (!composerDraftHolds(draft, occupant.id) || refusing.current) {
+        refusePhoto();
+        return;
+      }
+      onRouteChosen();
+      void draft.images.add(files).then((refusal) => {
+        if (mounted.current) onNotice(refusal);
+        else if (refusal !== null) refusePhoto();
+      });
+    };
+  };
+  return { ...control, hasImages: control.attachments.length > 0, addImages, openPicker, ...handlers };
 }
 
-export function refusePhoto(): void {
-  toast.error("Photo not added");
-}
+export { refusePhoto };
 
 export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
   Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {
@@ -270,11 +327,13 @@ export function AttachImageButton({
   visible,
   disabled,
   onFiles,
+  onOpen,
   sizeClass,
 }: {
   visible: boolean;
   disabled: boolean;
   onFiles: (files: readonly File[]) => void;
+  onOpen?: () => (files: readonly File[]) => void;
   /** The icon button's size, matched to the text box beside it. */
   sizeClass: string;
 }): React.JSX.Element | null {
@@ -294,6 +353,7 @@ export function AttachImageButton({
       receiver.current = null;
     };
   });
+  const trip = useRef<typeof onFiles | null>(null);
   // Set on the element, not through React, so it still fires after React has removed the input.
   const listen = (kept: RefObject<HTMLInputElement | null>) => (element: HTMLInputElement | null): void => {
     kept.current = element;
@@ -303,19 +363,27 @@ export function AttachImageButton({
     element.onchange = () => {
       const files = Array.from(element.files ?? []);
       element.value = "";
+      const take = trip.current ?? receiver.current;
+      trip.current = null;
+      clearPhotoNote();
       if (files.length === 0) {
         return;
       }
-      if (receiver.current === null) {
+      if (take === null) {
         refusePhoto();
       } else {
-        receiver.current(files);
+        take(files);
       }
+    };
+    element.oncancel = () => {
+      trip.current = null;
+      clearPhotoNote();
     };
   };
   // Clicked inside the tap itself: a phone's browser refuses to open a file input later.
   const open = (input: RefObject<HTMLInputElement | null>): void => {
     setChoosing(false);
+    trip.current = onOpen?.() ?? null;
     input.current?.click();
   };
   const buttonProps = {

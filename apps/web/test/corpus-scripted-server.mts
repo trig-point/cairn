@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {mkdtemp, rm} from "node:fs/promises";
+import type {Server} from "node:http";
 import {createRequire} from "node:module";
 import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
@@ -60,7 +61,7 @@ interface WebSocketExports {
     host: string;
     port: number;
     handleProtocols: (protocols: Set<string>) => string | false;
-  }) => CorpusScriptedServer;
+  } | {server: Server; path: string}) => CorpusScriptedServer;
 }
 
 type HeldRead = Readonly<{
@@ -533,6 +534,12 @@ function handleRequest(
       }
       break;
   }
+}
+
+export function attachWebSocketProbe(httpServer: Server, path: string): void {
+  const server = new wsExports.WebSocketServer({server: httpServer, path});
+  server.on("connection", (socket) => socket.close());
+  httpServer.once("close", () => server.close(() => {}));
 }
 
 export async function startCorpusScriptedServer(

@@ -79,14 +79,19 @@ import { isQuietInputUnknown } from "../../../shared/fleet/model.ts";
 import { QuestionBox, useAnswerForm, type AnswerFormInput } from "./QuestionBox.tsx";
 import { SlashCommandPicker, filterSlashCommands, slashCommandOptionId } from "./SlashCommandPicker.tsx";
 import { mergeSlashCommands, slashTokenFromPrompt } from "../slashCommands.ts";
-import { claimComposerDraft, composerPaneKey, useComposerDraft, type ComposerDraft } from "../composerDrafts.ts";
+import { claimComposerDraft, composerPaneKey, settleLostPhoto, useComposerDraft, type ComposerDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { PHOTO_NOT_ADDED } from "../photoNote.ts";
 import { useComposerHeightControls } from "../state/useComposerHeightStore.ts";
 import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
+import { AgentCompactControl } from "./AgentCompactControl.tsx";
+import { agentIsIdle, type CompactActions } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { InputLineNotice } from "./InputLineNotice.tsx";
+import type { ClearLineReply } from "../../send/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -203,6 +208,10 @@ interface PromptInputProps {
   draft: ComposerDraft;
   /** Runs on every edit, so the agent shown becomes the draft's owner. */
   onDraftEdit: () => void;
+  occupant: PaneOccupant;
+  /** True only once the machine's status has said it takes no images. */
+  machineTakesNoImages: boolean;
+  questionWaiting: boolean;
   agentKind?: AgentRow["agentKind"];
   customCommands?: AgentRow["slashCommands"];
   feedState: FeedState;
@@ -226,6 +235,7 @@ interface PromptInputProps {
   outcomeShown: boolean;
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
+  onClearLine?: AgentSurfaceProps["onClearLine"];
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
@@ -466,6 +476,8 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
+  /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
+  onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
@@ -473,6 +485,8 @@ interface AgentSurfaceBaseProps {
   onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
+  /** Absent where the agent takes no session command. */
+  onCompact?: CompactActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -902,8 +916,14 @@ function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcome
 
 function composerStatusNotice(
   unavailableReason: string | undefined,
-  submissionNotice: string | null,
+  rowNotice: string | null,
+  photoLost: boolean,
 ): React.JSX.Element | null {
+  // A queued question's line is not left to hide that a photo was lost.
+  if (photoLost && unavailableReason !== undefined) {
+    return <>{composerStatusNotice(unavailableReason, null, false)}{composerStatusNotice(undefined, PHOTO_NOT_ADDED, false)}</>;
+  }
+  const submissionNotice = rowNotice ?? (photoLost ? PHOTO_NOT_ADDED : null);
   if (unavailableReason !== undefined) {
     return <span className="text-step--1 text-caution" data-composer-status="" role="status" title={unavailableReason}>{unavailableReason}</span>;
   }
@@ -954,7 +974,11 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
+  machineTakesNoImages,
+  occupant,
+  questionWaiting,
   sendStore,
+  onClearLine,
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -990,8 +1014,12 @@ function PromptInput({
     draft,
     pageRef,
     attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
+    // A question takes no images even while its box is shut.
+    refusesImages: questionWaiting || (!attachmentsAvailable && machineTakesNoImages),
+    occupant,
     onRouteChosen: () => {
       onDraftEdit();
+      settleLostPhoto(draft);
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
@@ -1032,6 +1060,7 @@ function PromptInput({
     setSubmissionNotice(successNotice ?? null);
     setSubmittedAt(new Date().toISOString());
     onDraftEdit();
+    settleLostPhoto(draft);
     draft.route = null;
     replacePrompt("");
     images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
@@ -1062,7 +1091,7 @@ function PromptInput({
 
   const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
-  const statusNotice = composerStatusNotice(unavailableReason, rowNotice);
+  const statusNotice = composerStatusNotice(unavailableReason, rowNotice, draft.photoLost);
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
     <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
       <SlashCommandPicker
@@ -1087,6 +1116,7 @@ function PromptInput({
       const nextPrompt = changeEvent.currentTarget.value;
       // Editing the draft is the operator choosing where it goes now.
       onDraftEdit();
+      settleLostPhoto(draft);
       draft.route = nextPrompt.length === 0 ? null : sendRoute;
       handlePromptChange(nextPrompt);
     },
@@ -1120,11 +1150,14 @@ function PromptInput({
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
+      {images.inputLine === undefined ? null : <InputLineNotice className="order-first basis-full"
+        inputLine={images.inputLine} onClear={onClearLine} onChange={images.setInputLine} />}
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
         sizeClass={composerClasses.button}
         onFiles={images.addImages}
+        onOpen={images.openPicker}
       />
       <div className={composerClasses.column}>
         <AttachmentStrip attachments={images.attachments} disabled={promptIsDisabled} onRemove={(id) => {
@@ -1353,6 +1386,11 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   );
 }
 
+/** True only once a status has said so; a feed that is away, or awaiting one, has not. */
+function machineTakesNoImages(machineFeed: MachineFeed): boolean {
+  return machineFeed.feed === "live" && machineFeed.promptAttachments !== true && machineFeed.promptAttachmentsAwaited !== true;
+}
+
 function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["machineFeed"]): AgentRow["slashCommands"] {
   const machineCommands = agent.agentKind === undefined ? undefined : machineFeed.slashCommands?.[agent.agentKind];
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
@@ -1384,6 +1422,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
+    onCompact,
     onBack,
     backCount,
   } = props;
@@ -1447,6 +1486,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       sentToPane={sentInComposer}
       outcomeShown={rowNotice !== null}
       onDraftEdit={() => claimComposerDraft(agent)}
+      occupant={agent}
+      questionWaiting={question !== null}
+      machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
       customCommands={agentSlashCommands(agent, props.machineFeed)}
@@ -1463,6 +1505,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       stopIsVisible={stopIsVisible}
       onStop={onStop}
       sendStore={props.sendStore}
+      onClearLine={props.onClearLine}
       phone={phone}
     />
   ) : promptSlot ?? null;
@@ -1509,14 +1552,31 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             backCount={backCount}
             chat={terminal.chat ?? null}
             classes={classes}
-            effortControls={hasEffortControls ? (
-              <AgentEffortControls
-                key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
-                disabled={!canChangeEffort}
-                send={onSendEffortKey}
+            effortControls={<>
+              {hasEffortControls ? (
+                <AgentEffortControls
+                  key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+                  disabled={!canChangeEffort}
+                  send={onSendEffortKey}
+                  noticeTarget={noticeTarget}
+                />
+              ) : null}
+              <HeaderCompact
+                agent={agent}
+                actions={onCompact}
+                asking={question !== null}
+                // The message box's own reading: sending takes control, so nobody need hold the agent first.
+                canSend={question === null && !promptComposerState({
+                  feed: effectiveFeedState,
+                  leaseOwner,
+                  currentUser,
+                  leaseState,
+                  unavailableReason: controlsUnavailableReason ?? promptUnavailableReason,
+                  takeoverAvailable,
+                }).inputDisabled}
                 noticeTarget={noticeTarget}
               />
-            ) : null}
+            </>}
             identity={identity}
             notices={phone ? null : notices}
             onBack={phone ? onBack : undefined}
@@ -1598,6 +1658,28 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   frameSlot: "row-start-4 grid min-h-0 pt-2",
   composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
+
+/** Beside effort, for an idle Claude agent the message box could send to. */
+function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
+  agent: AgentSurfaceProps["agent"];
+  actions: CompactActions | undefined;
+  canSend: boolean;
+  asking: boolean;
+  noticeTarget: HTMLElement | null;
+}): React.JSX.Element | null {
+  if (agent.agentKind !== "claude") return null;
+  const idle = agentIsIdle(agent);
+  return (
+    <AgentCompactControl
+      key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+      actions={actions}
+      disabled={!canSend || !idle}
+      idle={idle}
+      asking={asking || agent.questionId !== null}
+      noticeTarget={noticeTarget}
+    />
+  );
+}
 
 function SurfaceHeadSlots({
   backCount,

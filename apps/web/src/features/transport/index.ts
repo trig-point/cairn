@@ -23,6 +23,7 @@ export type { SidecarSocketFailure } from "./hooks/useSidecarSocket.ts";
 export type { UsageReader, UsageReading } from "./usage.ts";
 export {
   trackedWorkAccess,
+  type BoardReader,
   type SliceReader,
   type SliceReply,
   type TrackedWorkAccess,
