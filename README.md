@@ -4,17 +4,17 @@
 
 ![The Cairn agent list with one agent asking a question and one blocked, on several computers. Sample data.](docs/images/agent-list.png)
 
-One of your agents has a question. It's running on the desktop in the other room, you're on the couch, and it's been sitting there since you got up. Open Cairn on your phone, read the question, tap an answer, and it goes back to work.
+One of your agents has a question. It's running on the desktop in the other room, you're on the couch, and it's been sitting there since you got up. Open Cairn on your phone, read the question, type your answer, and it goes back to work.
 
-Cairn puts Claude Code, Codex, Gemini and Muse from your Macs and Windows PCs into one list in the browser. From your phone you can start an agent on any of those computers, answer its question with a tap, a sentence or a photo, or watch its terminal live and type into it when you'd rather do it yourself.
+Cairn puts the Claude Code, Codex, Gemini and Muse agents from your Macs and Windows PCs into one list in the browser. They run in [Herdr](https://herdr.dev), a terminal that keeps them going when you close the window. From your phone you can start Claude Code, Codex or Gemini on any of those computers, answer Claude Code and Codex when they ask, or watch any agent's terminal live and type into it when you'd rather do it yourself. An agent can also send you a question with buttons to tap, and you can answer that one with a photo.
 
 Then another agent says it's done. Is it?
 
 ![The Cairn work board with tickets in review and waiting for an answer. Sample data.](docs/images/work-board.png)
 
-Connect Linear and GitHub, and the board helps you find out. For each ticket it shows whether an agent is on it, whether checks are failing, whether it was reviewed, and whether that review was for this code or for last night's. A review it couldn't read says "Could not be read", not yes.
+Connect Linear and GitHub, and the board helps you find out. It shows which tickets are blocked or waiting for you, and which ones have failing checks while no agent is working on them. For an open pull request it can also show the last review, and whether that review was for this code or for last night's. When it can't read a review, it says so. The reviews come from Cairn's own review history, which you still have to set up by hand.
 
-It all runs on your own machines. There's no Cairn cloud: you reach it through your own Cloudflare account, and your agents keep using the logins they already have.
+It all runs on your own machines. There's no Cairn cloud: you reach it through your own Cloudflare account, and your agents run on your own accounts.
 
 It's early, and I built it for one person: me. You need a Cloudflare account and a domain, it runs on macOS and Windows, and things still change a lot. [Here's how to install it](#install-cairn). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
 
@@ -22,7 +22,7 @@ It's early, and I built it for one person: me. You need a Cloudflare account and
 
 Start with the [install guide](docs/wiki/onboarding.md), or go straight to the page for your machine: [macOS](docs/wiki/install/macos.md) or [Windows](docs/wiki/install/windows.md). To have your own agent follow it with you, use [Install Cairn with an agent](docs/install-with-an-agent.md). [Day two](docs/wiki/install/day-two.md) covers upgrades, uninstall and revocation.
 
-You need a Cloudflare account with a domain. Install the coding agents you want to run. Cairn supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine. The installer and local corpus don't need a GitHub account.
+You need a Cloudflare account with a domain. Install the coding agents you want to run. Cairn supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine, and Codex if the host is an Intel Mac. The installer and local corpus don't need a GitHub account.
 
 ## What runs where
 
