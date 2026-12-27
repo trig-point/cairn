@@ -62,6 +62,8 @@ export type HostInstallRequest = Readonly<{
   dropGatewayKinds?: true;
   /** The install sets it when `overwrite` comes with `modelGatewayKinds` that omit `gemini`: Gemini's container and keys are deleted. */
   removeGemini?: boolean;
+  /** Set by the host install: whether --model-gateway-kinds was given, before the saved kinds or the defaults filled them in. */
+  gatewayKindsNamed?: boolean;
   gatewayClientPorts?: GatewayClientPorts;
   relayHostname?: string;
   /** Served by the loopback webhook listener, with no Access login. */

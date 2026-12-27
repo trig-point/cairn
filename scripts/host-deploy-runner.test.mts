@@ -13,6 +13,7 @@ import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
+import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { decide } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
@@ -716,6 +717,45 @@ void test("a dry run removes the release it unpacked and nothing else, so the sa
   assert.equal(freshReleaseFolder(releaseDir), releaseDir);
 });
 
+void test("a run that has too little time left refuses before it stops anything, and one with just enough goes on", async (context) => {
+  const needed = runner.SWITCH_MS + runner.CANARY_ROLLBACK_RESERVE_MS, started = Date.now();
+  for (const [left, code, outcome, reason, kept] of [[needed, 0, "DONE", undefined, true], [needed - 1000, 2, "REFUSED", "not enough time left to switch: 479 s of 480 s", false]] as const) {
+    await context.test(outcome, async (inner) => {
+      let now = started, saved = 0;
+      inner.mock.method(Date, "now", () => now);
+      const { paths, steps, releaseDir } = harness(inner, goAt("run"));
+      const { unpack: unpacking, saveStores } = steps;
+      steps.unpack = (...given) => { now = started + 14 * 60_000 - left; return unpacking(...given); };
+      steps.saveStores = (...given) => { saved += 1; return saveStores(...given); };
+      assert.equal(await runGo(paths, steps), code);
+      const receipt = receiptsIn(paths.receipts.run)[0] as { outcome: string; reason?: string; secondsLeftToSwitch?: number } | undefined;
+      assert.deepEqual([receipt?.outcome, receipt?.reason, receipt?.secondsLeftToSwitch, saved, existsSync(releaseDir)], [outcome, reason, left / 1000, kept ? 1 : 0, kept]);
+    });
+  }
+});
+
+void test("a run whose time runs out while it reads the host refuses with every task still running", async (context) => {
+  const started = Date.now();
+  let now = started;
+  context.mock.method(Date, "now", () => now);
+  const { paths, steps, releaseDir, neighbour } = harness(context, goAt("run"));
+  const [configPath, recordPath, releases] = ["config.json", "install.json", "releases"].map((name) => join(paths.root, name)) as [string, string, string];
+  for (const path of [configPath, recordPath]) writeFileSync(path, "{}");
+  mkdirSync(releases);
+  symlinkSync(neighbour, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+  const { preflight } = steps, fake = fakeIo();
+  steps.preflight = async (run) => ({ ...await preflight(run), configPath });
+  wire(steps, releaseDir, { ...fake.io, releasePaths: { releases, recordPath }, powershell: (script, env, timeout) => {
+    if (env.CAIRN_RUNNER_EXPORT === undefined) return fake.io.powershell(script, env, timeout);
+    now = started + 14 * 60_000 - runner.SWITCH_MS - runner.CANARY_ROLLBACK_RESERVE_MS + 1000;
+    return Promise.resolve({ definitions: Object.fromEntries(env.CAIRN_RUNNER_EXPORT.split(",").map((task) => [task, Buffer.from("<Task />").toString("base64")])) });
+  } });
+  assert.equal(await runGo(paths, steps), 2);
+  const receipt = receiptOf(paths);
+  assert.deepEqual([receipt.outcome, receipt.reason, fake.events, existsSync(releaseDir)], ["REFUSED", "not enough time left to switch: 479 s of 480 s", [], false]);
+  assert.equal(stepsIn(paths.receipts.run).includes("stop-tasks"), false);
+});
+
 void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
   const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
   const cases: [string, Partial<Steps>, number, boolean][] = [
@@ -1185,13 +1225,14 @@ void test("install never sees a disabled Cairn task, judged by install's own own
 void test("the runner rolls back itself only when the rollback installer takes the track's flags and wants the runner's Node", (context) => {
   const folder = scratch(context);
   writeFileSync(join(folder, ".nvmrc"), `${process.version.slice(1)}\n`);
-  const consenting = { code: 0, stdout: "  cairn install --role host [--restart-herdr] [--check]\n" };
-  const older = { code: 0, stdout: "  cairn install --role host [--check]\n" };
+  const answered = (stdout: string) => ({ reply: { code: 0, stdout, timedOut: false }, problem: undefined });
+  const consenting = answered("  cairn install --role host [--restart-herdr] [--check]\n");
+  const older = answered("  cairn install --role host [--check]\n");
   const go = (track: "cairn" | "herdr") => parseGo(encode({ ...goFields(), track }), issued);
   assert.equal(selfRollbackProblem(go("herdr"), folder, consenting), undefined);
   assert.equal(selfRollbackProblem(go("cairn"), folder, older), undefined, "the cairn track passes no Herdr flag");
   assert.equal(selfRollbackProblem(go("herdr"), folder, older), "unavailable: the rollback installer does not take --restart-herdr");
-  assert.equal(selfRollbackProblem(go("cairn"), folder, { code: 1, stdout: "" }), "unavailable: the rollback installer --help exited 1");
+  assert.equal(selfRollbackProblem(go("cairn"), folder, { reply: { code: 1, stdout: "", timedOut: true }, problem: "rollback --help: no answer" }), "unavailable: rollback --help: no answer");
   assert.equal(selfRollbackProblem(go("cairn"), join(folder, "missing"), older), "unavailable: the rollback release has no .nvmrc");
   writeFileSync(join(folder, ".nvmrc"), "20.0.0\n");
   assert.equal(selfRollbackProblem(go("cairn"), folder, older), `unavailable: the rollback release wants Node v20.0.0, the runner has ${process.version}`);
@@ -1674,6 +1715,66 @@ void test("the launcher's arguments are read only from one line exactly as the p
   assert.throws(() => herdrFromLauncher(`${base}$programArguments = @('a')\r\n$programArguments = @('b')`), /no readable \$programArguments/u, "a repeated line");
 });
 
+void test("the update program waits for a first answer as long as the installer does", () => {
+  assert.equal(runner.FIRST_ANSWER_CEILING_MS, FIRST_ANSWER_CEILING_MS);
+});
+
+void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
+  const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n${canaryHelp}`, seconds: 100 };
+  const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
+  const all = ["target --version", "target --help", "rollback --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
+  const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
+    ["slow and good", {}, undefined, all],
+    ["no version in time", { "target --version": { ...version, seconds: 301 } }, `target --version: ${late}`, all.slice(0, 1)],
+    ["a crash", { "target --version": crash }, `target --version: ${crashed}`, all.slice(0, 1)],
+    ["another commit", { "target --version": { ...version, stdout: `cairn ${rollback}\n` } }, `target --version: reports cairn ${rollback}, not the target sha`, all.slice(0, 1)],
+    ["no text", { "target --version": { ...version, stdout: "" } }, "target --version: reports nothing, not the target sha", all.slice(0, 1)],
+    ["no help in what is left of the window", { "target --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
+    ["no help from the rollback in time", { "rollback --help": { ...help, seconds: 261 } }, `rollback install check: rollback --help: ${late}`, all],
+    ["neither help in time", { "target --help": { ...help, seconds: 261 }, "rollback --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
+    ["the rollback's help crashes", { "rollback --help": crash }, `rollback install check: rollback --help: ${crashed}`, all],
+  ];
+  for (const [name, changed, refused, asked] of cases) {
+    const root = scratch(context), owned = join(root, "private"), rollbackDir = join(root, "rollback-release"), releases = join(root, "releases");
+    mkdirSync(owned);
+    mkdirSync(rollbackDir);
+    writeFileSync(join(rollbackDir, ".nvmrc"), process.version.slice(1));
+    let clock = 0;
+    context.mock.method(performance, "now", () => clock);
+    const runChild: RunChild = async (_file, args, ceiling) => {
+      if (args[0] === "-tf") return { code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false };
+      if (args[0] === "-tvf") return { code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false };
+      if (args[0] === "-xf") {
+        const release = join(args[3]!, `cairn-${target}`);
+        mkdirSync(release);
+        writeFileSync(join(release, "SOURCE_SHA.txt"), target);
+        writeFileSync(join(release, ".nvmrc"), process.version.slice(1));
+        return { code: 0, stdout: "", timedOut: false };
+      }
+      if (args.includes("--check")) return { code: 0, stdout: "Host install check passed\n", timedOut: false };
+      const asking = `${args[0]!.startsWith(rollbackDir) ? "rollback" : "target"} ${args[1]!}`;
+      const { seconds, ...reply } = changed[asking] ?? (args[1] === "--version" ? version : help);
+      const began = clock;
+      // Both help questions run at the same time.
+      await Promise.resolve();
+      clock = Math.max(clock, began + Math.min(seconds * 1000, ceiling));
+      // taskkill ends a child that is too late with code 1.
+      return seconds * 1000 > ceiling ? { code: 1, stdout: "", timedOut: true } : { ...reply, timedOut: false };
+    };
+    const go = parseGo(encode({ ...goFields(), mode: "run" }), issued), receipt: Record<string, unknown> = {};
+    const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt, left: (ceiling: number) => ceiling, step: () => {} };
+    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir, managedHerdr: "herdr" }, { runChild }, releases);
+    if (refused === undefined) assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
+    else await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
+    const answers = receipt.firstAnswers as { asked: string; seconds: number }[];
+    assert.deepEqual(answers.map((answer) => answer.asked).sort(), [...asked].sort(), name);
+    const slowest = changed["target --version"]?.seconds ?? version.seconds;
+    assert.equal(answers[0]?.seconds, Math.min(slowest, 300), name);
+    if (asked === all) assert.equal(receipt.selfRollback, changed["rollback --help"] === undefined ? "available" : `unavailable: rollback --help: ${changed["rollback --help"] === crash ? crashed : late}`, name);
+  }
+});
+
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
   const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
   for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
@@ -1706,7 +1807,9 @@ void test("unpack refuses a target without the consent flag or the store backup 
     if (refused !== undefined) await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
     else {
       assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
-      assert.deepEqual(run.receipt, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: { plan: "skip" } } },
+      const { firstAnswers, ...recorded } = run.receipt;
+      assert.deepEqual((firstAnswers as { asked: string }[]).map((answer) => answer.asked), ["target --version", "target --help", "rollback --help"]);
+      assert.deepEqual(recorded, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: { plan: "skip" } } },
         "the self-rollback status and both checks are recorded before the switch");
       assert.equal(calls.filter((args) => args[1] === "--help")[1]?.[0], join(root, "rollback-release", "packages", "cli", "dist", "bin.js"));
     }
@@ -1733,7 +1836,11 @@ void test("a failed PowerShell read says PowerShell's own reason", () => {
   // As Windows PowerShell 5.1 writes it for an encoded command.
   const stderr = '#< CLIXML\r\n<Objs><S S="Error">Get-ScheduledTask : No matching objects found for _x000D__x000A_</S><S S="Error">&apos;not-there&apos;._x000D__x000A_</S><S S="Error">At line:2 char:1_x000D__x000A_</S></Objs>';
   assert.equal(runner.childReason(stderr), "Get-ScheduledTask : No matching objects found for 'not-there'.");
+  assert.equal(runner.childReason(stderr.replace("At line:2 char:1", "In Zeile:2 Zeichen:1").replace("not-there", "caf_x00E9_")), "Get-ScheduledTask : No matching objects found for 'caf\u00e9'.");
+  assert.equal(runner.childReason('#< CLIXML\r\n<Objs><Obj S="progress"></Obj></Objs>'), "");
   assert.equal(runner.childReason("plain\r\n"), "plain");
+  assert.equal(runner.childReason("Error: bad token in config.json:12:40\n"), "Error: bad token in config.json:12:40");
+  assert.equal(runner.childReason("node:internal/modules/run_main:107\n    throw err;\n    ^\n\nError: Cannot find module 'x'\n    at a (b:1:2)\n"), "Error: Cannot find module 'x'");
 });
 
 void test("on Windows, a folder is made private again and again, for its owner and SYSTEM alone", { skip: process.platform === "win32" ? false : "the rights are Windows rights" }, async (context) => {
@@ -1742,7 +1849,7 @@ void test("on Windows, a folder is made private again and again, for its owner a
   assert.equal(rights.length, 3);
   assert.equal(rights[0], "protected=True");
   assert.ok(rights.includes("S-1-5-18 Allow FullControl ContainerInherit, ObjectInherit None"));
-  assert.ok(rights.slice(1).every((rule) => /^S-1-5-(?:18|21-[\d-]+) Allow FullControl ContainerInherit, ObjectInherit None$/u.test(rule)), rights.join("; "));
+  assert.ok(rights.slice(1).every((rule) => /^S-1-(?:5-18|5-21-[\d-]+|12-1-[\d-]+) Allow FullControl ContainerInherit, ObjectInherit None$/u.test(rule)), rights.join("; "));
   assert.deepEqual((await runner.makePrivate(folder)).rights, rights);
   await assert.rejects(runner.makePrivate(join(folder, "missing")), /PowerShell read exited 1: Exception calling "SetAccessControl"/u);
 });

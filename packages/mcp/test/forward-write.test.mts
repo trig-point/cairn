@@ -87,7 +87,7 @@ function lastRequest(): CorpusRelayLocalRequest {
 }
 
 function relayed(payload: Record<string, unknown>): CorpusRelayLocalRequest {
-	return {relay: 1, operationId: "caller:operation-001", canonicalNodeId: "mac", payload, ...(payload.kind === "write" || payload.kind === "update" ? {directWriteReceipts: true} : {})} as CorpusRelayLocalRequest;
+	return {relay: 1, operationId: "caller:operation-001", canonicalNodeId: "mac", payload, ...(payload.kind === "write" || payload.kind === "update" || payload.kind === "topic-proposal" ? {directWriteReceipts: true} : {})} as CorpusRelayLocalRequest;
 }
 
 void test("knowledge_record returns a typed receipt and keeps the operation ID outside the statement", async () => {

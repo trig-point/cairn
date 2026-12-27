@@ -18,6 +18,7 @@ import {
   rewriteIdentityHints,
   readAgentIdentities,
   recordAgentIdentity,
+  saveAgentSwitch,
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
@@ -459,7 +460,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
     ...switchRouteOption(options.switchRoute),
   });
-  const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
+  const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create" | "bulk-move.hold") => {
     executor.receive({
       type: "connector.action.request",
       requestId,
@@ -2246,6 +2247,71 @@ function resumeInPane(harness: Awaited<ReturnType<typeof world>>) {
   return harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION }, 0);
 }
+
+/** An open switch of the recorded conversation, at home in w1:p1. */
+async function saveOpenSwitch(harness: Awaited<ReturnType<typeof world>>) {
+  const outcome = await saveAgentSwitch(harness.path, { ...keptIdentity("claude"), switch: { id: "switch-1", permissionMode: "default",
+    state: "waiting", sessionId: SESSION, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 900_000,
+    home: { paneId: "w1:p1", terminalId: "term-w1:p1", cwd: harness.directory } } });
+  assert.equal(outcome.kind, "saved");
+}
+
+void test("an open switch refuses every other start in its pane or of its conversation, and lets its own through", async (context) => {
+  const harness = await paneWithRecord(context, { ownLogins: true, causes: true }, undefined);
+  await saveOpenSwitch(harness);
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }), "same-pane");
+  await harness.replied(1);
+  harness.receive(resumePayload("claude", { workingDirectory: harness.directory, paneId: "w2:p1" }), "same-conversation");
+  await harness.replied(2);
+  assert.deepEqual([harness.reply(0).reason?.code, harness.reply(1).reason?.code], ["source-held", "source-held"]);
+  assert.deepEqual([harness.reply(0).reason, harness.reply(1).reason].map((reason) => reason !== undefined && "cause" in reason && reason.cause),
+    ["A switch is already open", "A switch is already open"]);
+  await assert.rejects(resumeInPane(harness), /^Error: A switch is already open/u);
+  assert.equal(harness.daemon.starts.length, 0);
+  await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
+    paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, switchId: "switch-1" }, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
+void test("a move whose time ran out while the switches were read holds nothing", async (context) => {
+  const harness = await world(context, { admitted: true, startAttempts: true });
+  const executor = harness.executor as unknown as { openSwitches(): Promise<unknown> };
+  const read = executor.openSwitches.bind(executor);
+  context.mock.method(executor, "openSwitches", async () => {
+    const open = await read();
+    harness.passDeadline();
+    return open;
+  });
+  harness.receive({ operationId: "move-1" }, "move-1", "bulk-move.hold");
+  await harness.replied(1);
+  // The reply goes out at the deadline; what follows the read runs on before the next turn of the loop.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(harness.attempts?.sourceHold(), null);
+});
+
+void test("an open switch answers a move as refused and holds nothing, and an unreadable record lets no move through", async (context) => {
+  const machine = { admitted: true, startAttempts: true } as const;
+  const harness = await world(context, machine);
+  await saveOpenSwitch(harness);
+  harness.receive({ operationId: "move-1" }, "move-1", "bulk-move.hold");
+  await harness.replied(1);
+  assert.deepEqual(harness.reply(0).result, { operationId: "move-1", inventory: { kind: "unknown", reason: "switch-open" } });
+  assert.equal(harness.attempts?.sourceHold(), null);
+  await writeFile(harness.path, "not json");
+  harness.receive({ operationId: "move-1" }, "move-2", "bulk-move.hold");
+  await harness.replied(2);
+  assert.equal(harness.reply(1).outcome, "refused");
+  for (const [index, requestId] of ["start-unreadable", "start-unreadable-again"].entries()) {
+    harness.receive(startPayload("claude", { paneId: `w${String(index + 1)}:p1`, name: requestId }), requestId);
+    await harness.replied(3 + index);
+  }
+  assert.equal(harness.diagnostics.filter((line) => line.includes("without checking for an open switch")).length, 1);
+  assert.deepEqual([harness.reply(2).outcome, harness.reply(3).outcome], ["ok", "ok"]);
+  const other = await paneWithRecord(context, { ownLogins: true }, undefined);
+  await writeFile(other.path, "not json");
+  await resumeInPane(other);
+  assert.equal(harness.attempts?.sourceHold(), null);
+});
 
 void test("a resume in a pane starts in the recorded mode, model and effort and keeps them recorded", async (context) => {
   for (const [machine, login] of [[{ gatewayMember: "configured" }, "gateway"], [{ ownLogins: true }, "own logins"]] as const) {

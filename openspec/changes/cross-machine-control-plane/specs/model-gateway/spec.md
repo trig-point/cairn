@@ -76,9 +76,9 @@ Cairn's own management SHALL run only through a digest-pinned helper sharing the
 - **THEN** it cannot read or change the pool
 - **AND** a Claude stream that names the balancer's address, by CONNECT or by plain HTTP, is refused before TeamClaude sees it
 
-### Requirement: Gemini is opt-in and leaves cleanly before a rollback
+### Requirement: A new install includes Gemini, and it leaves cleanly before a rollback
 
-No default SHALL include the Gemini balancer; an install adds it only when the operator names it. Before switching any node to a build without the Gemini parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
+A new install SHALL default to the Claude, Codex and Gemini balancers. An update or a rerun SHALL NOT add a balancer the operator did not name, and a saved config that names none SHALL mean Claude and Codex. Before switching any node to a build without the Gemini parsers, rollback SHALL remove the Gemini balancer entry from host and member configuration and verify removal, or refuse the switch.
 
 Live Gemini Docker, config and service changes SHALL wait for Migration M. Each live Gemini probe before Migration M SHALL use an isolated harness with a separate container name, throwaway volume, ephemeral loopback port and temporary state. It SHALL leave the live install, relay config and the Claude and Codex containers untouched.
 

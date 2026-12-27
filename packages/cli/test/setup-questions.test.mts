@@ -293,7 +293,7 @@ await test("add-gateway asks only the gateway and relay questions, keeps every o
   }
   input.lines.length = 0;
   assert.equal(await runSetupCommand(["--add-gateway"], answering(["", "", "", "yes"])), 0, input.lines.join("\n"));
-  assert.deepEqual(await readSavedSetupAnswers(input.environment, process.platform), { ...saved, gatewayKinds: ["claude", "codex"],
+  assert.deepEqual(await readSavedSetupAnswers(input.environment, process.platform), { ...saved, gatewayKinds: ["claude", "codex", "gemini"],
     destination: { ...saved.destination, modelGatewayMachine: "host" }, cloudflare: { ...names, relayHostname: `cairn-relay.${names.domain}` } });
   assert.ok(input.lines.includes("Adding a gateway can't be undone.") && !input.lines.includes(hint));
   assert.equal(await runSetupCommand(["--add-gateway"], answering([])), 0);

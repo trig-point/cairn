@@ -7,8 +7,8 @@
  * the conventions forbid. This is the one sanctioned path past the generic
  * `_topics/` write refusal (sanitize.ts / update.ts): it stages a
  * `_topics/<slug>.md` manifest into `_inbox/` marked `inbox_op: create-topic`,
- * so the human-reviewed promote step (Tauri) mints the topic: nothing goes live
- * unreviewed.
+ * so the human-reviewed promote step (Tauri) mints the topic. With the approval
+ * switched off the topic is published live instead (publishTopic).
  *
  * The manifest is built by @cairn/core's topic writer (never hand-rolled YAML)
  * and validated by `parseTopic`, NOT `validateDocConvention`: a topic manifest
@@ -17,11 +17,17 @@
  */
 import {readFile} from "node:fs/promises";
 import {resolve} from "node:path";
+import {stat} from "node:fs/promises";
+import {join} from "node:path";
 import {isValidSlug, parseTopic, serializeTopicFile} from "@cairn/core";
+import {planTopicWrite, publishTopic, type PublishedTopic} from "./inbox-publisher.ts";
+import type {WriteDeadline} from "./stage-live.ts";
+import type {DirectPublishAdmission} from "./publish-policy.ts";
+import {redactSecrets} from "./redact.ts";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {isTopicCoverageFailureForSlug, loadTopics} from "./corpus.ts";
-import {formatCorpusCoverageFailures, WriteError} from "./errors.ts";
+import {formatCorpusCoverageFailures, WriteError, type WriteErrorCode} from "./errors.ts";
 import {stampProvenance} from "./frontmatter.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {sanitizeRelativePath} from "./sanitize.ts";
@@ -43,6 +49,9 @@ export interface ProposeTopicRequest {
 	source: string;
 	aidbRoot?: string;
 	now?: () => Date;
+	/** Publish the topic live instead of staging it for review. */
+	directPublish?: DirectPublishAdmission;
+	deadline?: WriteDeadline | undefined;
 }
 
 /** Turn a kebab slug into a default title, e.g. `macro-economics` →
@@ -118,7 +127,137 @@ async function prepareTopicManifest(
 	);
 }
 
-async function performProposeTopic(req: ProposeTopicRequest, now: Date): Promise<StageResult> {
+export interface ProposedTopicResult extends StageResult {
+	/** Lines about a published topic that the answer adds. */
+	topicWarning?: string | undefined;
+}
+
+async function isLiveDocument(root: string, docRel: string): Promise<boolean> {
+	return stat(join(root, docRel)).then((found) => found.isFile(), (error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+		throw error;
+	});
+}
+
+/** Asked after something is live, so a failed lookup costs only its line. */
+async function waitingProposalLine(root: string, slug: string): Promise<string | undefined> {
+	const waiting = `_inbox/${topicRel(slug)}`;
+	return isLiveDocument(root, waiting).then(
+		(found) => found ? `A proposal for this topic still waits at ${waiting}.` : undefined,
+		(error: NodeJS.ErrnoException) => `Could not check whether a proposal still waits at ${waiting} (${error.code}).`,
+	);
+}
+
+/** What the topic file says after a failed write. Asked after the document is live, so it never throws. */
+async function topicState(root: string, slug: string, docPath: string): Promise<string> {
+	const rel = topicRel(slug);
+	const unread = (code: string) => `Could not read topic "${slug}" to see whether the document is in it (${code}); check with aidb_topics before repeating.`;
+	const rewrite = `It is not in topic "${slug}". Repeat with aidb_update of ${docPath}: mode "replace", content the document's current body without frontmatter, ` +
+		`expected_sha256 from aidb_get, and topics ["${slug}"].`;
+	return readFile(join(root, rel), "utf8").then(
+		(text) => {
+			const topic = parseTopic(rel, text, 0);
+			if (topic === null) return unread("malformed");
+			return topic.docs.includes(docPath) ? `Topic "${slug}" lists the document; check it with aidb_topics.` : rewrite;
+		},
+		(error: NodeJS.ErrnoException) => error.code === "ENOENT"
+			? `It is not in topic "${slug}". Repeat with aidb_propose_topic: slug "${slug}", title "${titleFromSlug(slug)}", seed_docs ["${docPath}"].`
+			: unread(error.code ?? "unknown"),
+	);
+}
+
+/** The approval is switched off: the topic goes live with the seed documents that exist. */
+async function publishProposal(
+	req: ProposeTopicRequest, slug: string, title: string, seedDocs: string[], admission: DirectPublishAdmission,
+): Promise<ProposedTopicResult> {
+	const root = await assertWriteAuthorized(admission.root);
+	const live: string[] = [];
+	for (const doc of seedDocs) {
+		if (await isLiveDocument(root, doc)) live.push(doc);
+	}
+	if (live.length === 0) {
+		throw new WriteError("NOT_FOUND", "Name at least one live document in seed_docs, or write the document with create:true.");
+	}
+	const missing = seedDocs.filter((doc) => !live.includes(doc));
+	const lines = missing.length === 0 ? [] : [`Left out, not found: ${missing.join(", ")}.`];
+	const published = await publishTopic(root, slug, live, {
+		seed: {title, body: req.description ?? ""}, admission, deadline: req.deadline,
+		reportReleaseFailure: () => { lines.push("The topic write lock could not be released."); },
+	});
+	const waiting = await waitingProposalLine(root, slug);
+	if (waiting !== undefined) lines.push(waiting);
+	const {kind, ...saved} = published;
+	if (kind !== "create") lines.push("The topic was there already; the documents were added, title and description were not used.");
+	return {
+		...saved, stagedRelativePath: topicRel(slug), promotesTo: topicRel(slug),
+		...(lines.length === 0 ? {} : {topicWarning: lines.join("\n")}),
+	};
+}
+
+/** Refuses a document write whose topic text holds a secret, before the document is live. */
+export async function checkTopicText(root: string, docPath: string, topics: readonly string[], toMint: readonly string[]): Promise<void> {
+	for (const slug of topics) {
+		const seed = toMint.includes(slug) ? {title: titleFromSlug(slug), body: ""} : undefined;
+		try {
+			await planTopicWrite(root, slug, [docPath], seed, () => Promise.resolve(true));
+		} catch (error) {
+			// An unreadable or missing topic is reported after the document is live.
+			if (!(error instanceof WriteError && error.code.startsWith("SECRET_"))) continue;
+			const found = error.code === "SECRET_DETECTED" ? "holds secret-like text" : "could not be checked for secrets";
+			throw Object.assign(new WriteError(error.code,
+				`Nothing was written: topic "${slug}" ${found}. The document can be written without this topic.`), {cause: error});
+		}
+	}
+}
+
+/** Records why a topic was not written and words it for the live document's answer. */
+async function topicFailureLine(
+	root: string, slug: string, docPath: string, error: unknown, failed: (slug: string, code: WriteErrorCode, cause: string) => void,
+): Promise<string> {
+	const code = error instanceof WriteError ? error.code : "IO_ERROR";
+	const cause = redactSecrets(error instanceof Error ? error.message : String(error)).text;
+	failed(slug, code, cause);
+	const reason = code === "DURABILITY_UNCONFIRMED" ? "The save is unconfirmed: it may have been published." :
+		error instanceof WriteError ? `[${code}] ${cause}` : `[${code}]`;
+	return `The document is live at ${docPath}. Topic "${slug}": ${reason} ${await topicState(root, slug, docPath)}`;
+}
+
+/** Publishes a live document's topics, after the document's lock is released. */
+export async function publishDocumentTopics(
+	root: string,
+	docPath: string,
+	topics: readonly string[],
+	toMint: readonly string[],
+	options: {
+		admission: DirectPublishAdmission;
+		deadline?: WriteDeadline | undefined;
+		published: (slug: string, topic: PublishedTopic) => void;
+		failed: (slug: string, code: WriteErrorCode, cause: string) => void;
+	},
+	warnings: string[],
+): Promise<void> {
+	for (const slug of new Set(topics)) {
+		const minting = toMint.includes(slug);
+		try {
+			const topic = await publishTopic(root, slug, [docPath], {
+				...(minting ? {seed: {title: titleFromSlug(slug), body: ""}} : {}),
+				admission: options.admission,
+				deadline: options.deadline,
+				reportReleaseFailure: () => { warnings.push("A topic write lock could not be released."); },
+			});
+			// A topic that already listed the document was not written, so there is nothing to record.
+			if (topic.kind !== "unchanged") options.published(slug, topic);
+			if (!minting) continue;
+			warnings.push(`Topic "${slug}" is live at ${topicRel(slug)}.`);
+			const waiting = await waitingProposalLine(root, slug);
+			if (waiting !== undefined) warnings.push(waiting);
+		} catch (error) {
+			warnings.push(await topicFailureLine(root, slug, docPath, error, options.failed));
+		}
+	}
+}
+
+async function performProposeTopic(req: ProposeTopicRequest, now: Date): Promise<ProposedTopicResult> {
 	const slug = req.slug.trim();
 	if (!isValidSlug(slug)) {
 		throw new WriteError(
@@ -134,7 +273,7 @@ async function performProposeTopic(req: ProposeTopicRequest, now: Date): Promise
 	// Proposing a slug that already exists LIVE is an assignment, not a proposal.
 	// This is a stage-time courtesy only: `loadTopics` is TTL-cached, so the real
 	// collision guard is the atomic create-only promote (Tauri writeTextNew).
-	const loaded = await loadTopics(req.aidbRoot);
+	const loaded = await loadTopics(req.directPublish?.root ?? req.aidbRoot);
 	const existing = loaded.topics;
 	if (existing.some((topic) => topic.slug === slug)) {
 		throw new WriteError(
@@ -157,11 +296,16 @@ async function performProposeTopic(req: ProposeTopicRequest, now: Date): Promise
 	// be stored in the manifest (the exact rot the original friction report hit).
 	const seedDocs = [...new Set((req.seedDocs ?? []).map((path) => sanitizeRelativePath(path)))];
 
+	if (req.directPublish !== undefined) {
+		const admission = req.directPublish;
+		return runInboxPromotion(() => publishProposal(req, slug, title, seedDocs, admission));
+	}
+
 	const stage = await prepareTopicManifest(slug, title, seedDocs, [], req.description ?? "", req, now);
 	return runInboxPromotion(stage);
 }
 
-export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<StageResult> {
+export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<ProposedTopicResult> {
 	const now = req.now ? req.now() : new Date();
 	// Audit EVERY outcome to stderr, like aidb_write/aidb_update: the propose
 	// path also stages into _inbox and must leave the same durable trail (design
@@ -172,24 +316,27 @@ export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<StageR
 			ts: now.toISOString(),
 			tool: "aidb_propose_topic",
 			source: req.source,
-			requested: `_topics/${req.slug}.md`,
+			requested: topicRel(req.slug.trim()),
 			resolved: result.absolutePath,
 			sha256: result.contentSha256,
-			outcome: "created",
+			...(req.directPublish === undefined ? {outcome: "created"}
+				: {publicationMode: "direct" as const, bytesWritten: result.bytesWritten, outcome: "published"}),
 		});
 		return result;
 	} catch (e) {
+		const unconfirmed = req.directPublish !== undefined && e instanceof WriteError && e.code === "DURABILITY_UNCONFIRMED";
 		auditLog({
 			ts: now.toISOString(),
 			tool: "aidb_propose_topic",
 			source: req.source,
-			requested: `_topics/${req.slug}.md`,
+			requested: topicRel(req.slug.trim()),
 			resolved: null,
 			sha256: null,
-			outcome: "rejected",
+			outcome: unconfirmed ? "published-unconfirmed" : "rejected",
 			code: e instanceof WriteError ? e.code : "IO_ERROR",
 			error: e instanceof Error ? e.message : String(e),
 		});
+		if (unconfirmed) throw new WriteError("LIVE_DURABILITY_UNCONFIRMED", "The topic may have been published");
 		throw e;
 	}
 }
