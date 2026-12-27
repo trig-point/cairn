@@ -136,6 +136,7 @@ void test("the Agent config row shows a failed sync as failed, never as installe
   const failed: HarnessReport = { ...report, agentConfig: { status: "read", value: { result: "failed", commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", time: "2026-12-26T21:27:00.000Z", reason: "install refused" } } };
   const row = harnessRow(renderHarness({ ...allCurrent, report: failed, drift: { ...allCurrent.drift, agentConfig: { state: "failed" } } }), "Agent config");
   assert.match(row, />Failed<.*Sync of d7e4dea failed Dec 26, 4:27 PM ET: install refused/u);
+  assert.doesNotMatch(row, /synced/u);
   assert.match(harnessRow(renderHarness(allCurrent), "Agent config"), />Current<.*d7e4dea, synced Dec 26, 4:27 PM ET/u);
 });
 
