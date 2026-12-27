@@ -12,6 +12,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_REVOKED, decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { recordFirstHost } from "@cairn/contract/host-record";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { TEST_HANG_CEILING_MILLISECONDS } from "../test/helpers.mts";
@@ -138,6 +139,7 @@ async function run(): Promise<void> {
   const text = serializeConfig(config, configPath);
   await writeFile(configPath, text, { mode: 0o600 });
   await writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }), { mode: 0o600 });
+  await recordFirstHost("smoke-host", environment);
   child = startSidecar();
   const pid = child.pid;
   const deadline = deadlineAt;
