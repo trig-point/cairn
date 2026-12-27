@@ -2093,14 +2093,16 @@ async function saveOpenSwitch(harness: Awaited<ReturnType<typeof world>>) {
 }
 
 void test("an open switch refuses every other start in its pane or of its conversation, and lets its own through", async (context) => {
-  const harness = await paneWithRecord(context, { ownLogins: true }, undefined);
+  const harness = await paneWithRecord(context, { ownLogins: true, causes: true }, undefined);
   await saveOpenSwitch(harness);
   harness.receive(startPayload("claude", { workingDirectory: harness.directory }), "same-pane");
   await harness.replied(1);
   harness.receive(resumePayload("claude", { workingDirectory: harness.directory, paneId: "w2:p1" }), "same-conversation");
   await harness.replied(2);
   assert.deepEqual([harness.reply(0).reason?.code, harness.reply(1).reason?.code], ["source-held", "source-held"]);
-  await assert.rejects(resumeInPane(harness));
+  assert.deepEqual([harness.reply(0).reason, harness.reply(1).reason].map((reason) => reason !== undefined && "cause" in reason && reason.cause),
+    ["A switch is already open", "A switch is already open"]);
+  await assert.rejects(resumeInPane(harness), /^Error: A switch is already open/u);
   assert.equal(harness.daemon.starts.length, 0);
   await harness.resume({ type: "session.resume", kind: "claude", name: "resume-claude", cwd: harness.directory,
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: SESSION, switchId: "switch-1" }, 0);

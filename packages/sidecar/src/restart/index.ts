@@ -29,6 +29,7 @@ import type {
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
+import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
@@ -43,10 +44,6 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
 const EXIT_COMMAND = "/exit";
 const GEMINI_GATEWAY_REFUSAL = "Gemini gateway cannot switch permissions";
 const RELAUNCH_ATTEMPTS = 3;
-const PAID_RECORD_REFUSALS = {
-  unreadable: "Paid record unreadable.",
-  unmatched: "This conversation is recorded on a paid key.",
-} as const;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";

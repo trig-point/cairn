@@ -1,3 +1,6 @@
+import { stampAgentReadings } from "../src/agent-readings.ts";
+import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
+import { LaunchReadback } from "../src/launch-readback.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -730,6 +733,24 @@ void test("a list names each switch that is still open, its agent listed or away
     assert.ok(read.event === "agent.list");
     assert.deepEqual(read.open_switches, named ? [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }] : undefined, state);
   }
+});
+
+void test("the names of open switches are still on the list after every reading has stamped it", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p9", terminalId: "term-9", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(undefined), onDiagnostic: () => undefined });
+  const status = new ClaudeSessionStatusReader({ source: { listFileNames: () => Promise.resolve([]), readFile: () => Promise.resolve(undefined),
+    readProcessStartTimes: () => Promise.resolve(undefined), isAlive: () => false } });
+  const event = stampAgentReadings(CLAUDE_LIST, {
+    identities: { apply: (list) => stampFeedEvent(list, { kind: "ok", records }, "default").event },
+    dispatchRoster: { apply: (list) => mergeDispatchRoster(list, new Map(), "node") },
+    launchReadback: readback, claudeSessionStatus: status,
+    unroutedGemini: undefined, laneTickets: undefined, paidPanes: undefined, parentLinks: undefined,
+    livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined,
+  });
+  assert.ok(event.event === "agent.list");
+  assert.deepEqual(event.open_switches, [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }]);
 });
 
 void test("a switch's home follows the list while its agent is listed there, and then stays", () => {

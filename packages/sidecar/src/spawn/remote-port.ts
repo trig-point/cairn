@@ -1,7 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
@@ -1495,6 +1495,12 @@ function sessionNotFoundFailure(reason: unknown, machine: string, dispatch: stri
     : `Conversation not found on ${machine}.`, { code: "session-not-found", agentPresent: false, dispatch });
 }
 
+// Its own line: the bare code would read as a hold for a move.
+function openSwitchStartFailure(reason: unknown, dispatch: Parameters<typeof codexVersionStartFailure>[1]): SpawnAdapterFailure | undefined {
+  if (typeof reason !== "object" || reason === null || !("cause" in reason) || reason.cause !== AGENT_SWITCH_REFUSALS.open) return undefined;
+  return new SpawnAdapterFailure(AGENT_SWITCH_REFUSALS.open, { agentPresent: false, dispatch });
+}
+
 function startFailure(settlement: Readonly<{
   outcome: string;
   cause: string;
@@ -1510,7 +1516,7 @@ function startFailure(settlement: Readonly<{
     return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
   }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
-  const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);
+  const codexVersion = openSwitchStartFailure(reason, settlement.dispatch) ?? codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
   if (refusalCode === "session-not-found") return sessionNotFoundFailure(reason, machine, settlement.dispatch);
   if (refusalCode !== undefined && (PRE_START_REFUSAL_CODES.has(refusalCode)

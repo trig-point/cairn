@@ -528,12 +528,12 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
 }
 
-/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
 /** Not yet over: a stopped one still holds its pane and conversation until a person decides. */
 export function switchOpen(saved: SavedSwitch): boolean {
   return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
+/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
   return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
 }

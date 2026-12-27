@@ -3,6 +3,7 @@ import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, RawAgentSnaps
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
 import { recognizeEmptyPrompt } from "../answer/index.ts";
+import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartPort, RestartStep, RestartTimer } from "./index.ts";
 
 export type SwitchStep =
@@ -39,6 +40,7 @@ export type SavedSwitchDependencies = Readonly<{
   inAgentOrder: <Result>(nodeId: string, sessionId: string, occurrenceId: string, operation: () => Promise<Result>) => Promise<Result>;
   schedule: RestartTimer;
   wrapUpWaitMs: number;
+  onDiagnostic: (message: string, error?: unknown) => void;
 }>;
 
 export type SavedSwitchStop =
@@ -81,7 +83,8 @@ function sameAgent(deps: SavedSwitchDependencies, request: SavedSwitchRequest, s
 }
 
 /** Saved twice before anything is typed: the second answer proves the machine kept the first. */
-async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object): Promise<Stopped | undefined> {
+async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object,
+  onSaved: () => void): Promise<Stopped | undefined> {
   const { switchId, nodeId, agentId, permissionMode, expectedRoute, caller } = request;
   const payload: AgentSwitchActionPayload = {
     step: "save", switchId, paneId: target.paneId, terminalId: agentId, sessionId: target.sessionId, permissionMode,
@@ -90,6 +93,7 @@ async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, 
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const saved = await deps.port.switchStep(nodeId, caller, payload);
+    if (saved.kind === "done") onSaved();
     if (deps.port.connection(nodeId) !== link) return stopped("connection-lost");
     if (saved.kind !== "done") return stopped("not-saved", saved.kind === "refused" ? saved.code : undefined);
     if (saved.switch.id !== switchId || saved.switch.state !== "waiting") return stopped("not-saved", saved.switch.state);
@@ -194,6 +198,14 @@ async function countList(deps: SavedSwitchDependencies, request: SavedSwitchRequ
   return undefined;
 }
 
+async function paidKeyStop(deps: SavedSwitchDependencies, nodeId: string, snapshot: RawAgentSnapshot,
+  paidKey: string | undefined): Promise<Stopped | undefined> {
+  if (snapshot.paid_record !== undefined) return stopped("paid-key", PAID_RECORD_REFUSALS[snapshot.paid_record]);
+  if (snapshot.paid_key !== paidKey) return stopped("paid-key", "Paid key changed.");
+  const refusal = paidKey === undefined ? undefined : await deps.paidKeyRefusalFor(nodeId, paidKey);
+  return refusal === undefined ? undefined : stopped("paid-key", refusal);
+}
+
 /** Why the run may not go on, asked again after every wait. */
 function interrupted(deps: SavedSwitchDependencies, request: SavedSwitchRequest, link: object): Stopped | undefined {
   if (deps.port.connection(request.nodeId) !== link) return stopped("connection-lost");
@@ -245,15 +257,26 @@ async function requestEnd(deps: SavedSwitchDependencies, request: SavedSwitchReq
   const { nodeId, caller, switchId } = request;
   const latest = sameAgent(deps, request, target.sessionId);
   if (latest === undefined) return stopped("gone");
-  if (latest.paid_record !== undefined || latest.paid_key !== target.paidKey) return stopped("paid-key");
-  // Asked while the old agent still runs: a key removed meanwhile would leave nothing to start it again with.
-  const refusal = target.paidKey === undefined ? undefined : await deps.paidKeyRefusalFor(nodeId, target.paidKey);
-  if (refusal !== undefined) return stopped("paid-key", refusal);
+  // Asked again while the old agent still runs: a key removed meanwhile would leave nothing to start it again with.
+  const unpaid = await paidKeyStop(deps, nodeId, latest, target.paidKey);
+  if (unpaid !== undefined) return unpaid;
   const before = interrupted(deps, request, link);
   if (before !== undefined) return before;
   const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId });
   if (ended.kind === "done") return { kind: "end-requested", switch: ended.switch };
   return ended.kind === "refused" ? stopped("end-refused", ended.code) : stopped("end-unconfirmed");
+}
+
+/** Where the run stops without cancelling: the saved switch decides, or the cancel could not be sent. */
+const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lost", "operator-required", "end-unconfirmed"]);
+
+/** A switch that will not be carried out must not keep holding its pane, or refuse the next click. */
+async function cancel(deps: SavedSwitchDependencies, { nodeId, caller, switchId }: SavedSwitchRequest, link: object): Promise<void> {
+  if (deps.port.connection(nodeId) !== link) return;
+  const cancelled = await deps.port.switchStep(nodeId, caller, { step: "cancel", switchId });
+  if (cancelled.kind !== "done") {
+    deps.onDiagnostic(`Could not cancel switch ${switchId}: ${cancelled.kind === "refused" ? cancelled.code : "no answer"}`);
+  }
 }
 
 /**
@@ -270,9 +293,12 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
   const link = deps.port.connection(request.nodeId);
   if (link === undefined) return stopped("connection-lost");
   const target: Target = { sessionId, paneId: record.paneId, paidKey: snapshot.paid_key };
-  const unsaved = await save(deps, request, target, link);
-  if (unsaved !== undefined) return unsaved;
-  const wrapped = await wrapUp(deps, request, target, link);
-  if (wrapped !== undefined) return wrapped;
-  return await requestEnd(deps, request, target, link);
+  const unpaid = await paidKeyStop(deps, request.nodeId, snapshot, target.paidKey);
+  if (unpaid !== undefined) return unpaid;
+  let saved = false;
+  const outcome = await save(deps, request, target, link, () => { saved = true; })
+    ?? await wrapUp(deps, request, target, link)
+    ?? await requestEnd(deps, request, target, link);
+  if (saved && outcome.kind === "stopped" && !LEFT_SAVED.has(outcome.reason)) await cancel(deps, request, link);
+  return outcome;
 }
