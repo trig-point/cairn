@@ -560,7 +560,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 - [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
-- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.95, 12.96, 12.98)
+- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.95, 12.96, 12.98, 12.99)
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
 - [x] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90) (merged: #1049)
 - [x] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73) (merged: #974)
@@ -572,7 +572,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
 - [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 - [ ] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
-- [x] 12.99 CAI-7223 A coding lane starts without the skills its machine's settings name outside listed repositories
+- [ ] 12.99 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 12.98)
+- [x] 12.100 CAI-7223 A coding lane starts without the skills its machine's settings name outside listed repositories
 
 ## Keel
 
@@ -827,7 +828,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
-    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.95", "12.96", "12.98"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.95", "12.96", "12.98", "12.99"], "complexity": "judgment", "gate": "none" },
     { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
@@ -839,7 +840,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.96", "ticket": "CAI-7364", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.97", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.98", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["12.89", "12.90", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.99", "ticket": "CAI-7223", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.99", "ticket": "CAI-7410", "noPr": null, "dependsOn": ["12.98"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.100", "ticket": "CAI-7223", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
