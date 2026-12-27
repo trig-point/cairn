@@ -116,10 +116,10 @@ process.env.TEAMCLAUDE_CONFIG = "/v/teamclaude.json";
 const fs = require("node:fs");
 (async () => {
   const { chainShortfall, mitmHosts, TEST_HOST } = await import("/app/src/mitm.js");
-  const read = (name) => fs.readFileSync("/v/" + name, "utf8");
-  const hosts = [...new Set([...mitmHosts(JSON.parse(read("teamclaude.json"))), TEST_HOST])];
-  const { signed, shortfall } = chainShortfall(read("teamclaude-ca.pem"), read("teamclaude-leaf.pem"), hosts);
-  read("teamclaude-leaf.key");
+  const read = (path) => fs.readFileSync(path, "utf8");
+  const hosts = [...new Set([...mitmHosts(JSON.parse(read("/v/teamclaude.json"))), TEST_HOST])];
+  const { signed, shortfall } = chainShortfall(read("/v/teamclaude-ca.pem"), read("/v/teamclaude-leaf.pem"), hosts);
+  read("/v/teamclaude-leaf.key");
   process.stdout.write(signed && !shortfall ? "kept" : "renewed");
 })().catch(() => process.stdout.write("renewed"));
 `;
