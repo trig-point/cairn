@@ -22,6 +22,7 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
   --timeout-ms <number>             Review budget (default: 1200000)
   --expected-head <sha>             Require this exact commit and a clean checkout
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
+  --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally)
   --codex-command <absolute path>    Signed-in Codex executable
   --tool-capability <value>         full, degraded, or undetermined
   --disposition needs-rewrite       Requires --disposition-reason <text>
@@ -65,6 +66,8 @@ interface PanelOptions {
   readonly targetBranch: string;
   readonly sidecarDir?: string;
   readonly codexCommand?: string;
+  /** Sorted paths kept out of the patch; absent when none were named. */
+  readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
   readonly seats: readonly ReviewPanelSeat[];
   readonly toolCapability: PanelEnvelope["toolCapability"];
@@ -95,6 +98,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
+    "leave-out": { type: "string", multiple: true },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
     "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
@@ -133,6 +137,9 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (values["sidecar-dir"] !== undefined && !values["sidecar-dir"].trim()) throw new Error("--sidecar-dir is empty");
   const codexCommand = values["codex-command"];
   if (codexCommand !== undefined && !isAbsolute(codexCommand)) throw new Error("--codex-command must be absolute");
+  const leftOutPaths = [...new Set(values["leave-out"])].sort();
+  // An empty literal path covers every file.
+  if (leftOutPaths.includes("")) throw new Error("--leave-out is empty");
   const targetBranch = values["target-branch"].trim();
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
@@ -142,6 +149,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
     ...(codexCommand !== undefined ? { codexCommand } : {}),
+    ...(leftOutPaths.length ? { leftOutPaths } : {}),
     ...(finalDisposition ? { finalDisposition } : {}),
   };
 }

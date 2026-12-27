@@ -19,6 +19,8 @@ export interface EvidenceRequest {
   readonly patch: string;
   readonly files: readonly SnapshotFile[];
   readonly patchOver?: number | undefined;
+  /** The caller kept files out of the patch, so the prompt must not call it complete. */
+  readonly excluded?: boolean;
   /** "select" leaves files out to fit, "inline" refuses with the full size. */
   readonly mode: "select" | "inline";
   /** Text the evidence boundary must not appear in. */
@@ -48,7 +50,8 @@ function leftOutNotice(leftOut: readonly LeftOutFile[]): string[] {
   return notice;
 }
 
-function statement(leftOut: readonly LeftOutFile[]): string {
+function statement(leftOut: readonly LeftOutFile[], excluded: boolean): string {
+  if (excluded) return `The evidence holds the patch without the files the caller left out${leftOut.length ? "; the files listed as not fitting are not in this prompt either" : ""}. Binary bytes use Base64.`;
   if (leftOut.length) return "The patch in the evidence is complete. The files listed as left out are not in this prompt. Binary bytes use Base64.";
   return "Evidence includes the complete patch, changed files at head, and applicable committed convention files. Binary bytes use Base64.";
 }
@@ -69,7 +72,7 @@ export function assembleEvidence(request: EvidenceRequest): { prompt: string; bo
   do { boundary = `REVIEW-EVIDENCE-${randomUUID()}`; }
   while ([request.callerPrompt, request.patch, ...candidates.map(({ block }) => block)].some(text => text.includes(boundary)));
   const render = (included: readonly Candidate[], leftOut: readonly LeftOutFile[], patch = request.patch) => [
-    ...request.lead, ...leftOutNotice(leftOut), statement(leftOut),
+    ...request.lead, ...leftOutNotice(leftOut), statement(leftOut, request.excluded === true),
     `BEGIN ${boundary}`, patch, ...included.map(({ block }) => block), `END ${boundary}`,
   ].join("\n\n");
   const full = render(candidates, []);

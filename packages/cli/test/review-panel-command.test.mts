@@ -1818,6 +1818,26 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   assert.equal(now("codex-gpt-6.2-sol", { kind: "own" }), earlier("codex-gpt-6.2-sol", []));
 });
 
+void test("a request without --leave-out keeps the fingerprint of earlier releases, and each set of left-out paths has its own", posix, context => {
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: undefined });
+  const fingerprint = (...more: string[]) => {
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+      "--include", "sonnet", ...more]);
+    assert.ok(options !== "help");
+    return requestFingerprint(options, "Focus", undefined, { gateway: undefined, direct: undefined },
+      { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" });
+  };
+  // Printed by commit a201c5ee's command, which had no --leave-out.
+  const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
+  assert.equal(fingerprint(), earlier);
+  const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
+  assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
+  assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);
+  assert.throws(() => fingerprint("--leave-out="), /--leave-out is empty/u);
+  assert.throws(() => calibrationPanelIdentity(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--leave-out", "a.txt"]),
+    /Calibration does not take --leave-out/u);
+});
+
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
   const { scratch, prompt, args } = requestSandbox(context);
   const directory = join(scratch, "admission");
