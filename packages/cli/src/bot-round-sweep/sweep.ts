@@ -161,7 +161,8 @@ export async function runSweep(options: Options, source: Source, store: Store, l
   log({event: 'complete', prs: result.prs, candidates: result.candidates, written: result.written, checksUnread: result.checksUnread, unreachable: result.unreachable.map(entry => entry.repo), dryRun: options.dryRun});
   return result;
 }
+export const RUN_LIMIT_MINUTES = 60;
 export function runDeadline(expire: () => void): () => void {
-  const timer = setTimeout(expire, 30 * 60 * 1000);
+  const timer = setTimeout(expire, RUN_LIMIT_MINUTES * 60 * 1000);
   return () => clearTimeout(timer);
 }
