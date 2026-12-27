@@ -25,14 +25,16 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
   `Don't ask` for Claude Code, and `Bypass` for Codex.
 - **A note on the row** sometimes: `started, not grouped: <reason>` when the agent started but
   couldn't be put under its orchestrator (see [Fleet grouping](fleet-grouping.md)),
-  `same conversation as <names>` when another row shares its conversation, and, after two minutes
+  `shared` when another row shares its conversation (`paid` for a paid key); hover for the whole note, and, after two minutes
   of starting, `Stuck starting`. Its page keeps the live terminal, so you can answer what it
   is waiting on.
 
-The narrow rail has no room for the word. It shows a dot in the word's colour instead, plus a
-`starting` or `stale` tag where one applies. A screen reader still hears the word.
+The narrow rail shows a lane's word and age like a wider one, without the permission. A wider rail
+drops the permission too when the line has no room for the whole of it. In the rail, a row whose
+machine stopped reporting reads `stale`, and a lane with an open pull request reads `in PR`; hover
+for its number.
 
-A collapsed group row shows a summary instead of one agent's word; see
+An orchestrator's card shows a second line about its lanes; see
 [Reading a group in the rail](fleet-grouping.md#reading-a-group-in-the-rail).
 
 How the terminal is connected isn't on the row. It shows on the agent page. See
@@ -53,7 +55,7 @@ doesn't know what this one is doing, so it doesn't guess. Look at the machine fi
 
 ## When a word is not about the agent
 
-`as of <time>` and the narrow rail's `stale` tag are about the machine's feed, not the agent. A
+`as of <time>` and the rail's `stale` are about the machine's feed, not the agent. A
 transport notice above the board, `transport <state> since <time>`, means the browser's own
 socket isn't live, and then nothing anywhere on the screen is current. See
 [The feed and the transport](agent-states.md#the-feed-and-the-transport).

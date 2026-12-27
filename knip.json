@@ -87,6 +87,8 @@
         "src/index.ts",
         "src/config.ts",
         "src/config-values.ts", // Browser-safe values the web app imports by subpath.
+        "src/browser-validation.ts", // The web app imports it by this subpath.
+        "src/web-content-policy.ts", // The sidecar imports it by this subpath.
         "src/config-schema.ts",
         "src/config-writer.ts",
         "src/install-config.ts",
