@@ -1,24 +1,41 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { HOST_STATE, hostStatePath, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
-import { securePrivateDirectory } from "@cairn/host-service";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/fleet-revocation";
+import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
+import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
-import { existingDatabaseUri } from "@cairn/sidecar";
-import { whileSidecarStopped, type Output } from "./tracked-work-rollback.ts";
+import { existingDatabaseUri, nodeRevocationStateFilesystem } from "@cairn/sidecar";
+import { parse as parseToml } from "smol-toml";
+import { LANE_CANARY_NAME } from "@cairn/connector";
+import { isHerdrService } from "./host-install-record.ts";
+import { sessionTable } from "./member-herdr-restore.ts";
+import { checkUnchanged, ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
 /** The parts of a host's state that are not files. */
 export type HostSystem = Readonly<{
   readTasks: (names: readonly string[]) => Promise<Readonly<Record<string, string>>>;
+  /** Registers `tasks`, on or off as their definition says, and starts none; removes `gone` and switches `off` off, each if it is there. */
+  putTasks: (tasks: Readonly<Record<string, string>>, gone: readonly string[], off: readonly string[]) => Promise<void>;
+  /** Which of these tasks still have a program running; a task that is switched off can have one too. */
+  running: (names: readonly string[]) => Promise<readonly string[]>;
   variable: UserEnvironment;
   /** The release folder `current` names; undefined when there is no link. A link that cannot be read throws. */
   readRelease: () => string | undefined;
+  /** The agents whose own config names Cairn's MCP server, and those whose config cannot be read. */
+  registeredAgents: () => Promise<Readonly<{ found: string[]; unread: string[] }>>;
+  /** Why the link cannot be switched to this release, or undefined. */
+  releaseProblem: (release: string) => string | undefined;
+  switchRelease: (release: string) => Promise<void>;
 }>;
 export type HostStatePaths = Readonly<{ fleetStatePath: string; roots: Readonly<Partial<Record<Exclude<HostStateRoot, "fleet">, string>>> }>;
-type HostMachine = Readonly<{ nodeId: string; computer: string }>;
-type SaveHost = Readonly<{ system: HostSystem | undefined; machine: HostMachine; output: Output; paths: HostStatePaths; historyChangedFrom?: readonly string[] }>;
+/** `nodeId` is undefined when the config that names it cannot be read. */
+type HostMachine = Readonly<{ nodeId: string | undefined; computer: string }>;
+type Host = Readonly<{ system: HostSystem | undefined; machine: HostMachine; output: Output; renamer?: Renamer; /** What a person runs for `cairn`: this release's own program, because the restore puts the old command back. */ program: string }>;
+type SaveHost = Host & Readonly<{ paths: HostStatePaths; historyChangedFrom?: readonly string[] }>;
 
 type StateFile = Readonly<{ entry: HostStateEntry; live: string; saved: string }>;
 type SavedSet = Readonly<{
@@ -31,18 +48,25 @@ type SavedSet = Readonly<{
   tasks: Readonly<Record<string, string>>;
   variables: Readonly<Record<string, string | null>>;
   release: string | null;
-  /** What Cairn's folders hold that is on no list. For a folder: all its files together. */
   /** Listed names that had no file at the save. */
   absent: readonly string[];
+  /** Agents with Cairn's MCP server in their own config. */
+  registered: readonly string[];
+  /** What Cairn's folders hold that is on no list. For a folder: all its files together. */
   unlisted: readonly Readonly<{ path: string; bytes: number; modifiedAt: number }>[];
 }>;
 
 /** Written last, so a folder without it is a save that did not finish. */
 const SET_FILE = "set.json";
+/** In the saved set from before the first change until the restore has ended. */
+const PLAN_FILE = "restore-plan.json";
+export const HERDR_WENT_BACK = "Herdr's task went back. Restart it.";
 const VARIABLES = [HERDR_SOCKET_VARIABLE, HERDR_CONFIG_VARIABLE] as const;
 const SQLITE_BUSY = 5;
 /** The lock file of a key folder. */
 const FOLDER_LOCK = /^write\.sqlite(?:-wal|-shm|-journal)?$/u;
+
+const LEFT_BESIDE = new RegExp(`${LEFT_BY_A_RESTORE}$`, "u");
 
 /** Only "it does not exist" counts as absent. Any other answer would make a set that lacks a file without saying so. */
 function present(path: string, name: string): boolean {
@@ -61,9 +85,9 @@ function unlistedNow({ fleetStatePath, roots }: HostStatePaths): SavedSet["unlis
   });
 }
 
-/** The files on the list that exist now. */
-function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
-  const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !/\.(?:original|restore)$/u.test(name);
+/** The files on the list that exist now, without what a restore left beside them. */
+export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
+  const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !LEFT_BESIDE.test(name);
   return HOST_STATE.flatMap((entry) => [entry.path, ...entry.also ?? []].flatMap((place): StateFile[] => {
     const root = entry.root === "fleet" ? fleetStatePath : roots[entry.root];
     if (root === undefined) return [];
@@ -74,7 +98,7 @@ function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] 
     }
     if (!path.includes("*")) return present(path, entry.name) ? [{ entry, live: path, saved: entry.also === undefined ? entry.name : join(entry.name, basename(path)) }] : [];
     const [before, after] = basename(path).split("*") as [string, string];
-    return !present(dirname(path), entry.name) ? [] : readdirSync(dirname(path)).filter((name) => name.startsWith(before) && name.endsWith(after))
+    return !present(dirname(path), entry.name) ? [] : readdirSync(dirname(path)).filter((name) => name.startsWith(before) && name.endsWith(after) && named(name))
       .map((name) => ({ entry, live: join(dirname(path), name), saved: join(entry.name, name) }));
   }));
 }
@@ -169,10 +193,12 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
         else if (file.entry.linked === true) linkSync(file.live, target);
         else copyFileSync(file.live, target);
       }
+      const registered = await system?.registeredAgents() ?? { found: [], unread: [] };
+      registered.unread.forEach((agent) => { output.warn(`${agent}'s MCP servers cannot be read.`); });
       const set: SavedSet = {
         version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
         tasks: system === undefined ? {} : await readRecordedTasks(system, paths), variables: system === undefined ? {} : await readVariables(system),
-        release: system?.readRelease() ?? null, absent: absent.map(({ name }) => name), unlisted: unlistedNow(paths),
+        release: system?.readRelease() ?? null, absent: absent.map(({ name }) => name), registered: registered.found, unlisted: unlistedNow(paths),
       };
       writeFileSync(join(folder, SET_FILE), JSON.stringify(set), { flag: "wx", mode: 0o600 });
       const megabytes = files.reduce((sum, { saved }) => sum + statSync(join(folder, saved)).size, 0) / 1e6;
@@ -187,4 +213,465 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       throw error;
     }
   });
+}
+
+const entryOf = (saved: string): HostStateEntry | undefined => HOST_STATE.find(({ name }) => name === saved.split(/[\\/]/u)[0]);
+
+/** The saved set, or why it cannot be used here. */
+function readSet(folder: string, machine: HostMachine): SavedSet | string {
+  const path = join(folder, SET_FILE);
+  if (!isAbsolute(folder) || !existsSync(path)) return "The folder holds no complete saved set.";
+  const set = JSON.parse(readFileSync(path, "utf8")) as SavedSet;
+  const lists = [set.files, set.absent, set.registered, set.unlisted], records = [set.paths, set.machine, set.tasks, set.variables];
+  if (set.version !== 1 || set.release === undefined || !lists.every(Array.isArray) || !records.every((value) => typeof value === "object")) return "The folder holds no complete saved set.";
+  const field = machine.nodeId === undefined ? "computer" : "nodeId";
+  if (set.machine[field] !== machine[field]) return `The saved set is from ${set.machine[field] ?? set.machine.computer}.`;
+  for (const { saved, sha256: expected } of set.files) {
+    if (entryOf(saved) === undefined) return `This build does not know the saved ${saved}.`;
+    if (!existsSync(join(folder, saved)) || expected !== null && sha256(join(folder, saved)) !== expected) return `The saved ${saved} is missing or damaged.`;
+  }
+  return set;
+}
+
+/** Who may connect, and as what. Typed names do not count: the live registry stays when this is the same. */
+function registeredMachines(bytes: Buffer): string | undefined {
+  try {
+    const { admitted, revokedHashes } = parseRevocationDocument(bytes.toString("utf8"));
+    return JSON.stringify([admitted.map(({ nodeId, secretHash, credentialGeneration, role, crew }) => [nodeId, secretHash, credentialGeneration, role, crew].join(" ")).sort(), [...revokedHashes].sort()]);
+  } catch (error) {
+    if (error instanceof RevocationStateError) return undefined;
+    throw error;
+  }
+}
+
+/** A list in a form this build cannot read counts as changed, unless its bytes are the saved ones. A missing one holds nothing to lose. */
+function sameMachines(live: string, saved: string): boolean {
+  if (!existsSync(live)) return true;
+  if (!existsSync(saved)) return false;
+  const [now, before] = [readFileSync(live), readFileSync(saved)];
+  const machines = registeredMachines(now);
+  return now.equals(before) || machines !== undefined && machines === registeredMachines(before);
+}
+
+/** Setting up a corpus writes this one, an install never does. Undefined for a config that a failed update left unreadable. */
+function corpusOwner(path: string): string | null | undefined {
+  try { return (JSON.parse(readFileSync(path, "utf8")) as { corpus?: { canonicalNodeId?: string } }).corpus?.canonicalNodeId ?? null; }
+  catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** The config would go back without the corpus that somebody set up after the save. */
+function corpusChanged(set: SavedSet, folder: string): boolean {
+  const file = set.files.find(({ saved }) => entryOf(saved)?.name === "config");
+  const now = file === undefined ? undefined : corpusOwner(file.live);
+  return file !== undefined && now !== undefined && now !== null && now !== corpusOwner(join(folder, file.saved));
+}
+
+function changedSince(set: SavedSet, folder: string, output: Output): number {
+  const { paths } = set;
+  // What only came after the save has nothing to go back to, so it stays.
+  const compares = ({ name, after }: HostStateEntry): boolean => after === "refuses" && !set.absent.includes(name);
+  const asSaved = ({ live, saved }: StateFile): boolean => existsSync(live) && existsSync(join(folder, saved)) && readFileSync(live).equals(readFileSync(join(folder, saved)));
+  // The saved files too: one that is gone was taken away, and must not come back without a word.
+  const known = [...hostStateFiles(paths), ...set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! }))];
+  const changed = corpusChanged(set, folder) ? "config" : !set.absent.includes("fleet-registry") && !sameMachines(paths.fleetStatePath, join(folder, "fleet-registry")) ? "fleet-registry"
+    : known.find((file) => compares(file.entry) && file.entry.kind === "folder" && !asSaved(file))?.entry.name;
+  if (changed !== undefined) {
+    output.warn(`Restore blocked by changes in ${changed}.`);
+    return RESTORE_CHANGED_EXIT_CODE;
+  }
+  const compared = HOST_STATE.filter((entry) => compares(entry) && entry.kind === "sqlite");
+  return checkUnchanged(compared.map(({ name, path }) => ({ name: name as Parameters<typeof checkUnchanged>[0][number]["name"], livePath: paths.fleetStatePath + path })), folder, output);
+}
+
+async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
+  const target = stagedPath({ livePath: live });
+  mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
+  rmSync(target, { force: true });
+  if (process.platform === "win32" && entry.keys === true && entry.kind !== "sqlite") {
+    // Made private while empty; the bytes then go in as they are.
+    await createWindowsConfigWriteOperations().writeNewFile(target, "");
+    writeFileSync(target, readFileSync(join(folder, saved)), { flush: true });
+    return;
+  }
+  copyFileSync(join(folder, saved), target);
+  if (entry.kind === "sqlite") chmodSync(target, 0o600);
+}
+
+const schemaOf = (database: DatabaseSync): string =>
+  JSON.stringify([database.prepare("PRAGMA user_version").get()?.user_version, [...tableDefinitions(database, "main")]]);
+
+/** What the old release has to be able to read: a store's tables, a document's version, and Herdr's one setting that Cairn writes. */
+async function formOf(file: StateFile): Promise<string> {
+  const { entry, live } = file;
+  if (entry.linked === true) return "";
+  if (entry.kind === "sqlite") {
+    try { return await withLiveStore(file, "", schemaOf); }
+    catch (error) {
+      if (error instanceof StoreBusyError) throw error;
+      return `unreadable: ${String(error)}`;
+    }
+  }
+  const text = readFileSync(live, "utf8");
+  try {
+    return String(entry.name === "herdr-config" ? sessionTable(parseToml(text))?.resume_agents_on_restore : (JSON.parse(text) as { version?: unknown } | null)?.version);
+  } catch (error) { return error instanceof Error ? "no version" : String(error); }
+}
+
+type Files = Readonly<{ back: readonly StateFile[]; extra: readonly StateFile[]; inPlace: readonly StateFile[]; missing: readonly string[]; reformed: readonly string[]; appeared: readonly string[] }>;
+/** Written before the first change, so that a second run ends where the first one would have, and says the same. */
+type Plan = Readonly<Record<"back" | "extra" | "inPlace", readonly Omit<StateFile, "entry">[]> & {
+  tasks: Readonly<{ off: readonly string[]; gone: readonly string[]; put: readonly string[]; changed: readonly string[] }>;
+  /** The release and the digests of all that goes back, as the restore found them. */
+  from: string | null;
+  found: Readonly<Record<string, readonly (string | null)[]>>;
+  /** The tasks and variables that go back. */
+  settings: readonly string[];
+  lines: readonly string[];
+  /** Where a file goes that somebody changed after an earlier run stopped. */
+  kept?: Readonly<Record<string, string>>;
+  /** `begun`: files may have changed. `files`: only the tasks and the commands are left, and Cairn may run again. */
+  step?: "begun" | "files";
+}>;
+
+const isHostOnly = ({ after }: HostStateEntry): boolean => typeof after === "object" && after.hostOnly === true;
+const names = (files: readonly StateFile[]): string[] => [...new Set(files.map(({ entry }) => entry.name))];
+
+/** What goes back. Reads only. */
+async function filesToRestore(set: SavedSet, folder: string): Promise<Files> {
+  const saved: StateFile[] = set.files.map(({ live, saved: copy }) => ({ live, saved: copy, entry: entryOf(copy)! }));
+  const stays = ({ entry }: StateFile): boolean => entry.after === "stays" || entry.name === "fleet-registry";
+  const present = saved.filter(({ live }) => existsSync(live));
+  const held = new Set(hostStateFiles(set.paths).map(({ entry }) => entry.name));
+  // In a folder that stays, its own service removes single files; only an empty one is missing.
+  const missing = saved.filter((file) => !existsSync(file.live) && !(stays(file) && file.entry.kind === "folder" && held.has(file.entry.name)));
+  const changed: StateFile[] = [];
+  for (const file of present) {
+    if ((stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
+  }
+  const reformed = names(changed);
+  const back = present.filter((file) => file.entry.inPlace !== true && (stays(file) ? reformed.includes(file.entry.name)
+    : file.entry.kind === "sqlite" || !readFileSync(file.live).equals(readFileSync(join(folder, file.saved)))));
+  const known = new Set(saved.map(({ live }) => live));
+  // A second file of an entry goes with the first one.
+  const goes = (file: StateFile): boolean => typeof file.entry.after !== "string" || file.entry.also !== undefined && reformed.includes(file.entry.name);
+  return {
+    back: [...missing, ...back], inPlace: present.filter(({ entry }) => entry.inPlace === true && reformed.includes(entry.name)),
+    extra: hostStateFiles(set.paths).filter((file) => file.entry.inPlace !== true && goes(file) && !known.has(file.live)),
+    missing: names(missing), reformed, appeared: set.absent.filter((name) => held.has(name) && typeof HOST_STATE.find((entry) => entry.name === name)?.after === "string"),
+  };
+}
+
+/** Everything the restore needs free, asked before its first change. Returns what it says about damaged stores. */
+async function checkFree(set: SavedSet, files: Files, { system, renamer = nodeRevocationStateFilesystem }: Host): Promise<string[]> {
+  const damaged: string[] = [];
+  const problem = set.release === null || system === undefined || system.readRelease() === set.release ? undefined : system.releaseProblem(set.release);
+  if (problem !== undefined) throw new Error(problem);
+  const stores = hostStateFiles(set.paths).filter(({ entry }) => entry.kind === "sqlite" && entry.inPlace !== true);
+  for (const file of [...stores, ...files.inPlace]) {
+    try { await withLiveStore(file, file.entry.inPlace === true ? "BEGIN IMMEDIATE; ROLLBACK;" : ALONE, () => undefined); }
+    catch (error) {
+      if (error instanceof StoreBusyError) throw error;
+      // A damaged store is no reason to stop.
+      damaged.push(`${file.entry.name}: ${String(error)}`);
+    }
+  }
+  for (const { entry, live } of [...files.back, ...files.extra].filter((file) => existsSync(file.live))) {
+    // Windows lets a file move onto itself exactly when it can also move aside.
+    try { await renamer.renameTemporaryDocument(live, live); }
+    catch (error) { throw new Error(`${entry.name} is held by another program.`, { cause: error }); }
+  }
+  return damaged;
+}
+
+function unlistedLine(set: SavedSet): string[] {
+  let now: SavedSet["unlisted"];
+  try { now = unlistedNow(set.paths); }
+  catch (error) { return [`Cairn's folders cannot be searched for files that are not on its list: ${(error as Error).message}`]; }
+  const said = set.unlisted.map(({ path, bytes, modifiedAt }) => {
+    const live = now.find((each) => each.path === path);
+    return `${path} (${live === undefined ? "gone" : live.bytes === bytes && live.modifiedAt === modifiedAt ? "unchanged" : "changed"})`;
+  });
+  said.push(...now.filter(({ path }) => !set.unlisted.some((each) => each.path === path)).map(({ path }) => `${path} (new)`));
+  return said.length === 0 ? [] : [`Not on Cairn's list, not put back: ${said.join(", ")}`];
+}
+
+/** What the saved set cannot repair or prove. */
+async function unfinishedLines(set: SavedSet, folder: string, system: HostSystem | undefined): Promise<string[]> {
+  const lines = set.files.some((file) => file.sha256 === null) ? ["Sent images were not checked. They have no checksum."] : [];
+  if (system === undefined) return lines;
+  const now = await system.registeredAgents();
+  lines.push(...now.unread.map((agent) => `${agent}'s MCP servers cannot be read.`));
+  lines.push(...set.registered.filter((name) => ![...now.found, ...now.unread].includes(name)).map((agent) => `Cairn's MCP server is gone from ${agent}. Run cairn setup to add it.`));
+  const record = set.files.find(({ saved }) => entryOf(saved)?.name === "install-record");
+  const intended = record === undefined ? undefined : (JSON.parse(readFileSync(join(folder, record.saved), "utf8")) as { releaseLink?: { intended?: string | null } }).releaseLink?.intended;
+  if (typeof intended === "string" && intended !== set.release) lines.push(`An install of ${basename(intended)} had not finished before the save.`);
+  return lines;
+}
+
+/** Names the agents whose start the saved lane store does not know. The update starts one itself to try the new release. */
+async function startedSince(set: SavedSet, folder: string): Promise<string[]> {
+  const saved = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).find(({ entry }) => entry.name === "lane-attempts");
+  if (saved === undefined || !existsSync(saved.live)) return [];
+  try {
+    const names = await withLiveStore(saved, "", (store) => {
+      store.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(join(folder, saved.saved), "ro"));
+      return store.prepare("SELECT name FROM main.launches WHERE phase <> 'ended' AND name <> ? AND id NOT IN (SELECT id FROM saved.launches) ORDER BY rowid").all(LANE_CANARY_NAME);
+    });
+    return names.length === 0 ? [] : [`Started after the save: ${names.map(({ name }) => String(name)).join(", ")}. Their model and effort are no longer known.`];
+  } catch (error) { return [`Agents that started after the save are not known: ${(error as Error).message}`]; }
+}
+
+async function planTasks(set: SavedSet, { system }: Host, lines: string[]): Promise<Plan["tasks"]> {
+  if (system === undefined) return { off: [], gone: [], put: [], changed: [] };
+  let added: string[] = [];
+  try { added = recordedTasks(set.paths).map(({ name }) => name); }
+  catch (error) { lines.push(`The update's install record cannot be read (${(error as Error).name}). Tasks it added stay.`); }
+  const now = await system.readTasks([...new Set([...Object.keys(set.tasks), ...added])]);
+  const gone = Object.keys(now).filter((name) => set.tasks[name] === undefined);
+  const changed = Object.keys(set.tasks).filter((name) => now[name] !== set.tasks[name]);
+  // Agents live in Herdr, and it writes nothing of Cairn's: its task stays on.
+  return { gone, changed, off: Object.keys(now).filter((name) => !gone.includes(name) && !isHerdrService(name)),
+    put: Object.keys(set.tasks).filter((name) => changed.includes(name) || !isHerdrService(name)) };
+}
+
+const both = (one: readonly string[], other: readonly string[]): string[] => [...new Set([...one, ...other])];
+
+/** What goes back now, with every line that is not about a file. */
+async function lookAround(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined) {
+  const { system } = host, files = await filesToRestore(set, folder), notes = await checkFree(set, files, host);
+  const now = await planTasks(set, host, notes), started = await startedSince(set, folder);
+  // An earlier run may have switched tasks off or removed them already. Herdr's stays on, so a change there is somebody's.
+  const tasks = earlier === undefined ? now : { changed: both(earlier.tasks.changed, now.changed.filter(isHerdrService)),
+    gone: both(earlier.tasks.gone, now.gone), off: both(earlier.tasks.off, now.off), put: both(earlier.tasks.put, now.put) };
+  const variables = system === undefined ? {} : await readVariables(system);
+  const settings = [...tasks.changed, ...tasks.gone, ...Object.keys(set.variables).filter((name) => system !== undefined && variables[name] !== set.variables[name])];
+  notes.push(...files.appeared.length > 0 ? [`Came after the save, not removed: ${files.appeared.join(", ")}.`] : [], ...started, ...unlistedLine(set), ...await unfinishedLines(set, folder, system));
+  return { files, tasks, settings, notes };
+}
+
+type Moved = Pick<Files, "back" | "extra" | "inPlace">;
+
+const movedLines = ({ back, extra, inPlace }: Moved, settings: readonly string[]): string[] => [
+  ...inPlace.map(({ entry }) => `Put back ${entry.name}.`),
+  ...back.length > 0 ? [`Put back: ${names(back).join(", ")}.`] : [],
+  ...settings.length > 0 ? [`Tasks and settings put back: ${settings.join(", ")}.`] : [],
+  ...extra.length > 0 ? [`Removed what the update added: ${names(extra).join(", ")}.`] : [],
+];
+
+/** Every file that the plan moves has its digest here, or a later run could not tell that somebody changed it. */
+function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, inPlace }: Moved, tasks: Plan["tasks"], settings: readonly string[], lines: readonly string[]): Plan {
+  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
+  const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
+  const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
+  return {
+    back: plain(back), extra: plain(extra), inPlace: plain(inPlace), tasks, settings, from: system?.readRelease() ?? null,
+    found: Object.fromEntries([...compared, ...back, ...extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, digests(live)])),
+    lines: [...new Set([...lines.filter((line) => line !== HERDR_WENT_BACK), ...herdr ? [HERDR_WENT_BACK] : []])],
+  };
+}
+
+async function planRestore(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined): Promise<Plan> {
+  const { files, tasks, settings, notes } = await lookAround(set, folder, host, earlier);
+  return planFor(set, host.system, files, tasks, settings, [
+    ...files.missing.map((name) => `${name} was missing. The saved one is used.`),
+    ...files.reformed.map((name) => `${name} went back. The update changed its form.`), ...movedLines(files, settings), ...notes,
+  ]);
+}
+
+/** A file and its side files, null for one that is not there. */
+const digests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES].map((side) => existsSync(live + side) ? sha256(live + side) : null);
+
+/** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
+function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
+  const moves = new Set([...back, ...extra].map(({ live }) => live));
+  return Object.entries(found).filter(([live, before]) => {
+    // Only a file that this restore moves can be missing because of the stop.
+    if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
+    const file = set.files.find((each) => each.live === live);
+    const saved = file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
+    return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && now === saved));
+  }).map(([live]) => live);
+}
+
+const otherRelease = (set: SavedSet, plan: Plan, system: HostSystem | undefined): boolean => {
+  const release = system?.readRelease();
+  return release !== undefined && release !== plan.from && release !== set.release;
+};
+
+/** The same plan, going on over what was changed since. Such a file moves beside, under a name of its own. */
+async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan): Promise<Plan> {
+  const now = await lookAround(set, folder, host, earlier);
+  const merged = (one: Plan["back"], other: readonly StateFile[]): StateFile[] => [...new Map([...planned(one), ...other].map((file) => [file.live, file])).values()];
+  const all = { back: merged(earlier.back, now.files.back), extra: merged(earlier.extra, now.files.extra), inPlace: merged(earlier.inPlace, now.files.inPlace) };
+  const before = new Set([...earlier.back, ...earlier.extra, ...earlier.inPlace].map(({ live }) => live)), named = new Set<string>();
+  // A file that the first run did not know came since.
+  const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
+  const changed = new Set(changedSinceStop(set, { ...earlier, found }, folder)), kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
+  if (otherRelease(set, earlier, host.system)) lines.push("The current release was changed since. The saved one is back.");
+  for (const { live, entry } of [...all.back, ...all.extra]) {
+    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+    named.add(live);
+    if (!there) {
+      lines.push(`${live} was deleted since. The saved one is back.`);
+      continue;
+    }
+    let count = 1;
+    while (existsSync(`${live}.changed-${String(count)}`)) count += 1;
+    const own = `${live}.changed-${String(count)}`;
+    kept.set(live, own);
+    lines.push(`${live} was changed since. It is kept as ${own}`);
+  }
+  const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
+  lines.push(...movedLines({ back: fresh(all.back), extra: fresh(all.extra), inPlace: fresh(all.inPlace) }, now.settings.filter((name) => !earlier.settings.includes(name))), ...now.notes);
+  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines), kept: Object.fromEntries(kept), step: "begun" };
+}
+
+/** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
+async function stillRunning({ system, output }: Host, tasks: readonly string[]): Promise<boolean> {
+  const running = system === undefined ? [] : await system.running(tasks.filter((name) => !isHerdrService(name)));
+  if (running.length > 0) output.warn(`Still running: ${running.join(", ")}. Stop ${running.length === 1 ? "it" : "them"} first. Nothing was changed.`);
+  return running.length > 0;
+}
+
+async function savePlan(folder: string, plan: Plan): Promise<Plan> {
+  await writeConfigFileAtomically(join(folder, PLAN_FILE), JSON.stringify(plan), { replaceExisting: true, flushFolder: true });
+  return plan;
+}
+
+const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher" || entry.root === "commands";
+const planned = (files: Plan["back"]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
+
+/** A file that somebody changed goes to its `own` name once; what is there afterwards is this restore's. */
+async function moveAside(live: string, own: string | undefined, renamer: Renamer): Promise<void> {
+  for (const side of ["", ...SIDE_SUFFIXES].filter((each) => existsSync(live + each))) {
+    await renamer.renameTemporaryDocument(live + side, own === undefined || existsSync(own + side) ? live + side + ORIGINAL_SUFFIX : own + side);
+  }
+}
+
+async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void> {
+  const variables = await readVariables(system);
+  for (const [name, value] of Object.entries(set.variables)) {
+    if (variables[name] !== value) await system.variable(name, value === null ? { action: "delete" } : { action: "set", value });
+  }
+  if (set.release !== null && system.readRelease() !== set.release) await system.switchRelease(set.release);
+}
+
+async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
+  const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
+  for (const file of back) await stage(file, folder);
+  // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
+  for (const file of [...back, ...extra]) {
+    await moveAside(file.live, plan.kept?.[file.live], renamer);
+    if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
+  }
+  for (const { live, saved } of plan.inPlace) {
+    // The same file, whose identity its users have pinned.
+    const source = new DatabaseSync(join(folder, saved), { readOnly: true });
+    try { await backup(source, live); } finally { source.close(); }
+  }
+  if (system !== undefined) await putSettingsBack(set, system);
+  for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
+}
+
+/** Last, and `cairn.mjs` last of all: the old release's command may not know this restore. Each is replaced in one step, so `cairn` always starts. */
+async function putCommandsBack(plan: Plan, folder: string, { output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
+  const [back, extra] = [planned(plan.back).filter(isCommand), planned(plan.extra).filter(isCommand)];
+  const isLast = ({ live }: StateFile): number => Number(basename(live) === "cairn.mjs");
+  for (const file of [...extra, ...back].sort((one, other) => isLast(one) - isLast(other))) {
+    const own = plan.kept?.[file.live];
+    if (own !== undefined && !existsSync(own) && existsSync(file.live)) linkSync(file.live, own);
+    if (back.includes(file)) {
+      await stage(file, folder);
+      await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
+    } else if (existsSync(file.live)) {
+      await renamer.renameTemporaryDocument(file.live, file.live + ORIGINAL_SUFFIX);
+      removeLeftover(file.live + ORIGINAL_SUFFIX, output);
+    }
+  }
+}
+
+/** The restore registers the tasks as they were at the save and starts none, so the person has to know. */
+async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSystem | undefined): Promise<string[]> {
+  const ours = put.filter((name) => !isHerdrService(name)), running = await system?.running(ours) ?? ours, idle = ours.filter((name) => !running.includes(name));
+  if (idle.length === 0) return [];
+  const off = idle.filter((name) => /<Settings>(?:(?!<\/Settings>)[\s\S])*<Enabled>false<\/Enabled>/u.test(set.tasks[name]!));
+  const each = "ForEach-Object { Enable-ScheduledTask -TaskPath '\\' -TaskName $_; Start-ScheduledTask -TaskPath '\\' -TaskName $_ }";
+  return [...off.length > 0 ? [`Switched off at the save, and still off: ${off.join(", ")}.`] : [],
+    `${idle.length === ours.length ? "Cairn is" : `${idle.join(", ")} ${idle.length === 1 ? "is" : "are"}`} not started. In PowerShell: ${idle.map((name) => `'${name}'`).join(", ")} | ${each}`];
+}
+
+/** With `replaceChanged`, a stopped restore goes on over what somebody changed since. It does nothing for a first run. */
+export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
+  const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
+  const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
+  let tasks: "may be off" | "are off" | "are registered again" | undefined, wayOn = `Run it again: ${again}${replaceChanged ? " --replace-changed" : ""}`;
+  const over = `To put the saved files back and keep the changed ones beside them, run: ${again} --replace-changed`;
+  const finish = async (plan: Plan, set: SavedSet): Promise<number> => {
+    tasks = "may be off";
+    // An install that stopped in its own switch can leave no link at all.
+    if (system !== undefined && set.release !== null && system.readRelease() === undefined) await system.switchRelease(set.release);
+    await system?.putTasks(Object.fromEntries(plan.tasks.put.map((name) => [name, set.tasks[name]!])), [], []);
+    tasks = "are registered again";
+    await putCommandsBack(plan, folder, host);
+    [...plan.lines, ...await startLines(set, plan.tasks, system)].forEach(output.print);
+    rmSync(planPath);
+    return 0;
+  };
+  const restore = async (): Promise<number> => {
+    const set = readSet(folder, host.machine);
+    if (typeof set === "string") {
+      output.warn(set);
+      wayOn = `Keep "${folder}" as it is and get help.`;
+      return 1;
+    }
+    if (earlier?.step === "files") {
+      const release = system?.readRelease();
+      if (release === undefined || set.release === null || release === set.release) return finish(earlier, set);
+      output.warn(`${basename(release)} was installed after this restore, and it counts.`);
+      wayOn = `If Cairn is off, run that install again. Then delete "${planPath}"`;
+      return 1;
+    }
+    return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
+      if (earlier !== undefined && await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
+      if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
+        const refused = changedSince(set, folder, output);
+        if (refused !== 0) {
+          wayOn = over;
+          return refused;
+        }
+      } else if (!replaceChanged) {
+        const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
+        if (changed.length > 0) {
+          output.warn(`Changed since this restore stopped: ${changed.join(", ")}`);
+          wayOn = over;
+          return 1;
+        }
+      }
+      const plan = earlier !== undefined && replaceChanged ? await planOver(set, folder, host, earlier) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
+      if (plan !== earlier && await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
+      await savePlan(folder, plan);
+      tasks = "may be off";
+      await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
+      tasks = "are off";
+      await savePlan(folder, { ...plan, step: "begun" });
+      await putBack(set, plan, folder, host);
+      return finish(await savePlan(folder, { ...plan, step: "files" }), set);
+    });
+  };
+  let code = 1;
+  try { code = await restore(); }
+  catch (error) {
+    if (tasks === undefined && earlier === undefined) throw error;
+    output.warn(`${tasks === undefined ? "" : "The restore stopped halfway: "}${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (code === 0) return 0;
+  if (tasks !== undefined) output.warn(`Cairn's tasks ${tasks}.`);
+  else if (earlier !== undefined) output.warn("An earlier run of this restore stopped. Nothing more was changed, and Cairn's tasks may be off.");
+  else if (code === RESTORE_CHANGED_EXIT_CODE) output.warn("Nothing was changed. To stay on this release, start Cairn's tasks.");
+  if (tasks !== undefined || earlier !== undefined) output.warn(wayOn);
+  return code;
 }

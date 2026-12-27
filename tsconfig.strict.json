@@ -26,6 +26,7 @@
       "@cairn/host-service/gemini-key-errors": ["packages/host-service/src/gemini-key-errors.ts"],
       "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
       "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
+      "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
       "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
     }
   },

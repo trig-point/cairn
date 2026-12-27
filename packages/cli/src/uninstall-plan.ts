@@ -689,8 +689,9 @@ async function recordlessCleanup(inputs: ArtifactInputs, context: UninstallConte
   for (const path of receiptPaths) if (!proofs.has(path) && !owned.has(launcherKey(context.platform, path))) proofs.set(path, { path, reason: replayCheck });
   const state = await planNamedState({ ...inputs, config: undefined, proofs }, context, [], marked);
   // The tools and bin folders this run executes from stay kept for the after-exit removal, even when the receipt names them.
+  // The replay skips Cairn's own launchers, so one that stays is named here.
   const afterExit = state.afterExit === undefined ? [] : [state.afterExit.tools, state.afterExit.bin];
-  state.kept.splice(0, state.kept.length, ...state.kept.filter((kept) => kept.volume !== undefined || !receiptPaths.includes(kept.path) || inputs.proofs.has(kept.path) || afterExit.includes(kept.path) && kept.reason !== replayCheck));
+  state.kept.splice(0, state.kept.length, ...state.kept.filter((kept) => kept.volume !== undefined || !receiptPaths.includes(kept.path) || inputs.proofs.has(kept.path) || owned.has(launcherKey(context.platform, kept.path)) || afterExit.includes(kept.path) && kept.reason !== replayCheck));
   if (!marked && inputs.standaloneCorpusHome === undefined) for (const path of [producer.key, producer.publicKey]) if (!inputs.proofs.has(path) && await entryAt(path) !== undefined) {
     const retained = await inputs.retained.protects(path);
     state.kept.push({ path, reason: retained ? "existing member data" : "nothing shows Cairn made this snapshot deploy key", removable: !retained });
