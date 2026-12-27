@@ -2,7 +2,8 @@ import type { MachineAuthorityRegistry } from "../connector-uplink/machine-autho
 import type { GatewayCleanupPass, ModelBalancerId } from "@cairn/contract/fleet";
 import type { RevocableMachineRegistry } from "../connector-uplink/registry.ts";
 import { GatewayKeyCoordinator } from "./coordinator.ts";
-import { admittedNodeIds, dispatchGatewayKeyAction, type CapabilitySource } from "./dispatch.ts";
+import type { GatewayPause } from "../gateway-pause.ts";
+import { admittedNodeIds, dispatchGatewayKeyAction, GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS, type CapabilitySource } from "./dispatch.ts";
 
 export type GatewayKeyComposition = Readonly<{
   /** Absent when no model relay is configured, which turns gateway keys off. */
@@ -16,6 +17,7 @@ export type GatewayKeyComposition = Readonly<{
   registry: RevocableMachineRegistry;
   onDiagnostic: (message: string) => void;
   onPass?: (pass: GatewayCleanupPass) => Promise<void>;
+  pause?: GatewayPause;
 }>;
 
 /** The sidecar's key coordinator, or undefined where this plane has no gateway or no machine uplink. */
@@ -37,6 +39,7 @@ export function composeGatewayKeys(options: GatewayKeyComposition): GatewayKeyCo
       now: () => performance.now(),
     },
     onDiagnostic: options.onDiagnostic,
+    ...(options.pause === undefined ? {} : { pause: options.pause, actionMilliseconds: GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS }),
     ...(options.onPass === undefined ? {} : { onPass: options.onPass }),
   });
 }

@@ -22,6 +22,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "read-failed": "read failed",
   "too-large": "too many accounts",
   "invalid-inventory": "unexpected reply",
+  moving: "Gateways are moving",
   unreachable: "gateway machine unreachable",
   unsupported: "gateway machine needs an update",
   "not-codex-lb": "codex-lb not on its port",

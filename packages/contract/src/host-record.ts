@@ -113,6 +113,23 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
   }
 }
 
+/**
+ * Whether a move of the gateways is open here, worked out from the record each time. It doesn't ask who the old machine
+ * is, so the new one pauses too. A record that can't be read pauses writes: a move may be open behind it.
+ */
+export async function readGatewayWritesPaused(environment: ConfigEnvironment = process.env,
+  onUnreadable: (error: Error) => void = () => undefined): Promise<boolean> {
+  try {
+    const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
+    const outcome = record?.entries.findLast(({ role }) => role === "gateways")?.outcome;
+    return outcome === "open" || outcome === "started";
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    onUnreadable(error);
+    return true;
+  }
+}
+
 /** Why this machine may not act as host, in one sentence. */
 export function hostStandingProblem(standing: Exclude<HostStanding, { kind: "host" }>): string {
   switch (standing.kind) {

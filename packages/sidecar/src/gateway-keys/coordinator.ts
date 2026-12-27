@@ -9,6 +9,7 @@ import type {
   GatewayCleanupPass,
   ModelBalancerId,
 } from "@cairn/contract/fleet";
+import type { GatewayPause, GatewayWrite } from "../gateway-pause.ts";
 import { acceptsKey, GatewayKeyFailures, type GatewayKeyFailure } from "./failures.ts";
 
 /*
@@ -46,7 +47,8 @@ export type GatewayKeyAction = keyof GatewayKeyResults;
 export type GatewayKeyDispatchResult<TAction extends GatewayKeyAction> =
   | Readonly<{ kind: "ok"; result: GatewayKeyResults[TAction] }>
   /** `refused` marks an answer the machine itself sent; anything else never reached it or never came back. */
-  | Readonly<{ kind: "failed"; reason: string; refused?: true }>;
+  /** `lost`: it was sent and no answer came, so it may still run. */
+  | Readonly<{ kind: "failed"; reason: string; refused?: true; lost?: true }>;
 
 export type GatewayKeyDispatch = <TAction extends GatewayKeyAction>(
   nodeId: string,
@@ -74,6 +76,10 @@ export type GatewayKeyCoordinatorOptions = Readonly<{
   timer: GatewayKeyTimer;
   onDiagnostic(message: string): void;
   onPass?(pass: GatewayCleanupPass): Promise<void>;
+  /** No pass and no new key while the gateways move. */
+  pause?: GatewayPause | undefined;
+  /** The longest one key action may run; needed with `pause`. */
+  actionMilliseconds?: number;
 }>;
 
 const PASS_INTERVAL_MILLISECONDS = 60_000;
@@ -149,8 +155,17 @@ export class GatewayKeyCoordinator {
   async #passLoop(): Promise<void> {
     while (this.#wanted && !this.#stopped) {
       this.#wanted = false;
-      await this.#pass();
+      await this.#held("key-pass", async (held) => { await this.#pass(held); }, () => { this.#failures.skipped(); });
     }
+  }
+
+  async #held(name: string, work: (held: GatewayWrite | undefined) => Promise<void>, refused: () => void = () => undefined): Promise<void> {
+    const { pause, actionMilliseconds = 0 } = this.#options;
+    if (pause === undefined) return await work(undefined);
+    const held = await pause.begin(name, actionMilliseconds);
+    if (held === undefined) { refused(); return; }
+    try { await work(held); }
+    finally { held.end(); }
   }
 
   #armPeriodicPass(): void {
@@ -161,7 +176,7 @@ export class GatewayKeyCoordinator {
     }, PASS_INTERVAL_MILLISECONDS);
   }
 
-  async #pass(): Promise<void> {
+  async #pass(held: GatewayWrite | undefined): Promise<void> {
     const gateway = this.#options.gatewayNodeId;
     const snapshot = this.#options.admissionSnapshot?.();
     const admitted = this.#options.admissionSnapshot === undefined ? this.#options.admittedNodeIds() : snapshot?.admitted;
@@ -178,6 +193,7 @@ export class GatewayKeyCoordinator {
     }
     const listed = await this.#options.dispatch(gateway, "gateway.keys.reconcile", { admitted: [...admitted], ...(snapshot === undefined ? {} : { generation: snapshot.generation }) });
     if (listed.kind === "failed") {
+      if (listed.lost) held?.lost();
       this.#options.onDiagnostic(`gateway key pass incomplete (${listed.reason}); the next pass retries`);
       this.#failures.unlisted(listed.refused === true ? "refused" : "no-answer", admitted, this.#readyReports(admitted), this.#options.timer.now());
       return;
@@ -220,14 +236,18 @@ export class GatewayKeyCoordinator {
       const lastLegacy = this.#lastIssue.get(nodeId) ?? -Infinity;
       const lastAttempt = needsLegacy ? lastLegacy : Math.max(lastLegacy, last?.recoveryAt ?? -Infinity);
       if (now - lastAttempt >= ISSUE_INTERVAL_MILLISECONDS) {
-        void this.#issue(nodeId, fingerprint, needsLegacy ? "legacy" : "recovery", mixed);
+        this.#startIssue(nodeId, fingerprint, needsLegacy ? "legacy" : "recovery", mixed);
       }
       return;
     }
     if (needsGemini && !recovery && !this.#geminiIssuing.has(nodeId) &&
       (last === undefined || last.fingerprint !== fingerprint || now - last.at >= ISSUE_INTERVAL_MILLISECONDS)) {
-      void this.#issue(nodeId, fingerprint, "gemini", mixed);
+      this.#startIssue(nodeId, fingerprint, "gemini", mixed);
     }
+  }
+
+  #startIssue(nodeId: string, fingerprint: string | undefined, mode: "legacy" | "gemini" | "recovery", mixed: boolean): void {
+    void this.#held("key-issue", async (held) => { await this.#issue(held, nodeId, fingerprint, mode, mixed); });
   }
 
   #dispatchIssue(nodeId: string, inUseFingerprint: string | undefined, only?: "gemini"): Promise<GatewayKeyDispatchResult<"gateway.key.issue">> {
@@ -258,7 +278,7 @@ export class GatewayKeyCoordinator {
     if (mode === "recovery" || (mode === "gemini" && report?.state === "present" && report.fingerprint !== fingerprint)) this.requestPass();
   }
 
-  async #issue(nodeId: string, inUseFingerprint: string | undefined, mode: "legacy" | "gemini" | "recovery", mixed: boolean): Promise<void> {
+  async #issue(held: GatewayWrite | undefined, nodeId: string, inUseFingerprint: string | undefined, mode: "legacy" | "gemini" | "recovery", mixed: boolean): Promise<void> {
     const only = mode === "gemini" ? mode : undefined;
     const issuing = only === "gemini" ? this.#geminiIssuing : this.#issuing;
     const legacyIssue = this.#lastIssue.get(nodeId);
@@ -270,6 +290,7 @@ export class GatewayKeyCoordinator {
     try {
       const issued = await this.#dispatchIssue(nodeId, inUseFingerprint, only);
       if (issued.kind === "failed") {
+        if (issued.lost) held?.lost();
         if (only === "gemini" && mixed && inUseFingerprint !== undefined && issued.reason === "gateway-key-unwritable") {
           this.#lastGeminiIssue.set(nodeId, { at, fingerprint: inUseFingerprint, recoveryAt: -Infinity });
           this.requestPass();

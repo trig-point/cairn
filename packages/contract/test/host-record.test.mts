@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, readGatewayWritesPaused, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -237,4 +237,27 @@ void test("a move the record could not be read with is refused before anything i
     await assert.rejects(recordOpenMove({ ...MOVE, ...wrong }, environment), /^Error: This entry can't be recorded: (?:by|machine|at): /u, JSON.stringify(wrong));
     assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), before, JSON.stringify(wrong));
   }
+});
+
+void test("gateway writes are paused while a gateways move is open or started, on any machine of it, and after an unreadable record", async (context) => {
+  const move = (machineName: string, outcome: HostRecordEntry["outcome"]) => entry(1, machineName, { role: "gateways", previousMachine: "old", outcome });
+  const rows: ReadonlyArray<Readonly<{ name: string; entries?: HostRecordEntry[]; paused: boolean }>> = [
+    { name: "no file", paused: false },
+    { name: "an open host move", entries: [entry(1, "other", { outcome: "open" })], paused: false },
+    { name: "open", entries: [move("new", "open")], paused: true },
+    { name: "started, on the new machine", entries: [move("this", "started")], paused: true },
+    { name: "done", entries: [move("new", "done")], paused: false },
+    { name: "went back", entries: [move("new", "went-back")], paused: false },
+    { name: "a newer host entry does not end it", entries: [move("new", "started"), entry(1, "this")], paused: true },
+  ];
+  for (const row of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
+    assert.equal(await readGatewayWritesPaused(environment), row.paused, row.name);
+  }
+  const { environment, recordPath, save } = await machine(context);
+  await save(recordPath, "{");
+  const reported: Error[] = [];
+  assert.equal(await readGatewayWritesPaused(environment, (error) => reported.push(error)), true);
+  assert.equal(reported.length, 1);
 });

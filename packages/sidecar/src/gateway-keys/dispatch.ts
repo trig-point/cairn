@@ -5,7 +5,7 @@ import type { RevocableMachineRegistry } from "../connector-uplink/registry.ts";
 import type { GatewayKeyAction, GatewayKeyDispatchResult } from "./coordinator.ts";
 
 /** Inside the connector's 60 s budget cap; the gateway machine's own budget for one action is 45 s. */
-const GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS = 50_000;
+export const GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS = 50_000;
 
 export type CapabilitySource = Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }>;
 
@@ -29,7 +29,7 @@ export async function dispatchGatewayKeyAction<TAction extends GatewayKeyAction>
   if (outcome.kind === "refused") return { kind: "failed", reason: outcome.reason };
   const { settlement } = await outcome.settled;
   if (settlement.outcome === "ok") return { kind: "ok", result: settlement.result as never };
-  if (settlement.outcome === "unknown") return { kind: "failed", reason: `unknown after ${settlement.cause}` };
+  if (settlement.outcome === "unknown") return { kind: "failed", reason: `unknown after ${settlement.cause}`, lost: true };
   return { kind: "failed", reason: refusalWord(settlement.reason), ...(settlement.cause === "reply" ? { refused: true as const } : {}) };
 }
 

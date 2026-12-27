@@ -9,6 +9,7 @@ import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
 import { createOperatorPostHandler } from "./provider-accounts.ts";
 
 export type ProviderKeysDispatch = (request: ProviderKeysRequest, live: () => boolean) => Promise<ProviderKeysResult | undefined>;
@@ -23,13 +24,14 @@ function withoutKey(request: ProviderKeysRequest, result: ProviderKeysResult): P
 }
 
 /** Sends a request to the gateway machine's connector and keeps nothing of it; undefined when the operator's session ended before the send. */
-export function createProviderKeysDispatch({ relay, authority, uplink, debugEnabled = transportDebugEnabled }: Readonly<{
+export function createProviderKeysDispatch({ relay, authority, uplink, pause, debugEnabled = transportDebugEnabled }: Readonly<{
   relay: CairnConfig["modelRelay"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
   debugEnabled?: () => boolean;
+  pause?: GatewayPause;
 }>): ProviderKeysDispatch {
-  return async (request, live) => {
+  const send = async (request: ProviderKeysRequest, live: () => boolean, held: GatewayWrite | undefined): Promise<ProviderKeysResult | undefined> => {
     if (relay === undefined || !relay.balancers.includes(request.balancer === "codex" ? "gemini" : request.balancer)) return unavailable("not-configured");
     // With transport debug on, Node prints what this host sends and receives.
     if (debugEnabled()) return unavailable("debug-on");
@@ -49,9 +51,17 @@ export function createProviderKeysDispatch({ relay, authority, uplink, debugEnab
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
+    if (settlement.outcome === "unknown" || settlement.outcome === "ok" && settlement.result.status === "unconfirmed") held?.lost();
     if (settlement.outcome === "ok") return withoutKey(request, settlement.result);
     // A key that left this host may be stored, whatever became of the reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
+  };
+  return async (request, live) => {
+    if (pause === undefined || request.op === "list") return await send(request, live, undefined);
+    const held = await pause.begin("keys", PROVIDER_KEYS_DEADLINE_MILLISECONDS);
+    if (held === undefined) return unavailable("moving");
+    try { return await send(request, live, held); }
+    finally { held.end(); }
   };
 }
 

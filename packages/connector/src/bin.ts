@@ -4,6 +4,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind } from "@cairn/contract";
 import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
+import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
@@ -847,6 +848,7 @@ export async function buildConnector(
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
     ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
+    gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {

@@ -8,6 +8,12 @@ import { PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH } from "@cairn/contract
 import { createProviderAccountsDispatch, createProviderAccountsHandler } from "../src/provider-accounts.ts";
 import { createProviderEndpointsDispatch, createProviderEndpointsHandler } from "../src/provider-endpoints.ts";
 
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readGatewayWritesPaused, recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { GatewayPause } from "../src/gateway-pause.ts";
+
 const origin = "https://localhost:8443";
 const available = { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [] } as const;
 const body = JSON.stringify({ balancer: "codex", op: "list" });
@@ -336,4 +342,92 @@ void test("the host sends a Google sign-in only to a connector that can take it,
     authority: () => assert.fail("nothing is sent"), uplink: () => ({ actionCapabilitiesFor: () => [] }),
   });
   assert.deepEqual(await away(steps[0], () => true), { status: "unavailable", reason: "unreachable" });
+});
+
+/** A throwaway state folder whose record the pause reads, and the three dispatches over one stepped clock. */
+async function movingHost(context: TestContext, settlement: () => object = () => ({ outcome: "ok", result: { status: "done" } })) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-gateway-pause-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, ".local", "state", "cairn"), { recursive: true, mode: 0o700 });
+  const environment = { HOME: root };
+  const clock = { now: 0 };
+  const newPause = () => new GatewayPause({ paused: () => readGatewayWritesPaused(environment), now: () => clock.now });
+  const pause = newPause();
+  const sent: unknown[] = [];
+  const wiring = {
+    pause, relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude", "gemini"] } as never, debugEnabled: () => false,
+    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement: settlement() }) }; } }) as never,
+    uplink: () => ({ takesGoogleSignIn: () => true, actionCapabilitiesFor: () => ["balancer.accounts", "balancer.providerKeys", "balancer.gatewayEndpoints"] as never }),
+  };
+  const accounts = createProviderAccountsDispatch({ ...wiring, usage: undefined, onAccountsAdded: () => undefined });
+  const keys = createProviderKeysDispatch(wiring);
+  const endpoints = createProviderEndpointsDispatch(wiring);
+  const handle = "a".repeat(43);
+  const attemptId = "a".repeat(22);
+  const writes = () => [
+    accounts({ balancer: "codex", op: "add" }, () => true),
+    accounts({ balancer: "claude", op: "sign-in-code", attemptId, code: "made-up" } as never, () => true),
+    accounts({ balancer: "codex", op: "sign-in-status", attemptId }, () => true),
+    accounts({ balancer: "claude", op: "remove", handle }, () => true),
+    keys({ balancer: "codex", op: "remove", name: "work" }, () => true),
+    endpoints({ balancer: "endpoints", op: "off", name: "local", revision: handle }, () => true),
+  ];
+  const move = (machineName: string) => recordOpenMove({ role: "gateways", machine: machineName, previousMachine: "old", by: "operator", how: "button" }, environment);
+  return { environment, clock, pause, newPause, sent, accounts, keys, endpoints, writes, move };
+}
+
+void test("while the gateways move every write is refused and reads go on, and all works after done or went-back", async (context) => {
+  for (const end of ["done", "went-back"] as const) {
+    const { environment, sent, accounts, keys, endpoints, writes, move } = await movingHost(context);
+    const entry = await move("new");
+    for (const result of await Promise.all(writes())) assert.deepEqual(result, { status: "unavailable", reason: "moving" });
+    assert.deepEqual(sent, []);
+    await Promise.all([accounts({ balancer: "codex", op: "list" }, () => true), keys({ balancer: "gemini", op: "list" }, () => true),
+      endpoints({ balancer: "endpoints", op: "list" }, () => true)]);
+    assert.equal(sent.length, 3);
+    if (end === "done") await recordMoveOutcome(entry, "started", environment);
+    await recordMoveOutcome(entry, end, environment);
+    await Promise.all(writes());
+    assert.equal(sent.length, 9, end);
+  }
+});
+
+void test("the pause is reached only once a lost write's deadline has passed, and after a restart once any write's could have", async (context) => {
+  let settlement: object = { outcome: "unknown" };
+  const { environment, clock, pause, newPause, keys, move } = await movingHost(context, () => settlement);
+  assert.deepEqual(await pause.state(), { state: "none", waitingOn: [] });
+  clock.now = 100_000;
+  await keys({ balancer: "codex", op: "remove", name: "work" }, () => true);
+  settlement = { outcome: "ok", result: { status: "unconfirmed" } };
+  await createProviderEndpointsDispatch({ pause, relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.gatewayEndpoints"] as never }),
+  })({ balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }, () => true);
+  const entry = await move("this");
+  await recordMoveOutcome(entry, "started", environment);
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["keys", "endpoints"] });
+  clock.now += 55_000;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+  const restarted = newPause();
+  assert.deepEqual(await restarted.state(), { state: "waiting", waitingOn: ["restart"] });
+  clock.now += 60_000;
+  assert.deepEqual(await restarted.state(), { state: "reached", waitingOn: [] });
+});
+
+void test("a write that began before the move is waited for until it ends", async (context) => {
+  const answer = Promise.withResolvers<object>();
+  const sentOn = Promise.withResolvers<void>();
+  const { clock, pause, move } = await movingHost(context);
+  clock.now = 100_000;
+  const write = createProviderAccountsDispatch({ pause, usage: undefined, onAccountsAdded: () => undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["claude"] } as never,
+    authority: () => ({ dispatch: () => { sentOn.resolve(); return { kind: "sent", settled: answer.promise }; } }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+  })({ balancer: "claude", op: "remove", handle: "a".repeat(43) }, () => true);
+  await sentOn.promise;
+  await move("new");
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["accounts"] });
+  answer.resolve({ settlement: { outcome: "ok", result: { status: "done" } } });
+  await write;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
 });

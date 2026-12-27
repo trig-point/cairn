@@ -7,6 +7,7 @@ import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
 import { createOperatorPostHandler } from "./provider-accounts.ts";
 
 export type ProviderEndpointsDispatch = (request: ProviderEndpointsRequest, live: () => boolean) => Promise<ProviderEndpointsResult | undefined>;
@@ -14,12 +15,13 @@ export type ProviderEndpointsDispatch = (request: ProviderEndpointsRequest, live
 const unavailable = (reason: ProviderEndpointsUnavailable): ProviderEndpointsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderEndpointsDispatch({ relay, authority, uplink }: Readonly<{
+export function createProviderEndpointsDispatch({ relay, authority, uplink, pause }: Readonly<{
   relay: CairnConfig["modelRelay"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[] }> | undefined;
+  pause?: GatewayPause;
 }>): ProviderEndpointsDispatch {
-  return async (request, live) => {
+  const send = async (request: ProviderEndpointsRequest, live: () => boolean, held: GatewayWrite | undefined): Promise<ProviderEndpointsResult | undefined> => {
     if (relay === undefined || !relay.balancers.includes("gemini")) return unavailable("not-configured");
     const { gatewayNodeId } = relay;
     const capabilities = uplink()?.actionCapabilitiesFor(gatewayNodeId) ?? [];
@@ -35,9 +37,17 @@ export function createProviderEndpointsDispatch({ relay, authority, uplink }: Re
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
     const { settlement } = await outcome.settled;
+    if (settlement.outcome === "unknown" || settlement.outcome === "ok" && settlement.result.status === "unconfirmed") held?.lost();
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
+  };
+  return async (request, live) => {
+    if (pause === undefined || request.op === "list") return await send(request, live, undefined);
+    const held = await pause.begin("endpoints", PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS);
+    if (held === undefined) return unavailable("moving");
+    try { return await send(request, live, held); }
+    finally { held.end(); }
   };
 }
 

@@ -10,6 +10,7 @@ import {
   type GatewayKeyTimer,
 } from "../src/gateway-keys/coordinator.ts";
 import { dispatchGatewayKeyAction } from "../src/gateway-keys/dispatch.ts";
+import { GatewayPause } from "../src/gateway-pause.ts";
 
 const options = { timeout: 30_000 };
 const fingerprintOf = (key: string): string => createHash("sha256").update(key).digest("hex");
@@ -590,5 +591,34 @@ void test("a legacy delivery blocks Gemini enrollment and a mixed member keeps i
   await turns();
   assert.equal(fleet.actions("gateway.key.issue").length, 2);
   assert.deepEqual(fleet.actions("gateway.key.store").map(action => action.payload), [{ key: KEY }]);
+  keys.stop();
+});
+
+void test("no pass and no key while the gateways move, and a lost key issue holds the pause until its deadline", options, async () => {
+  const fleet = new ScriptedFleet();
+  const timer = new SteppedTimer();
+  let moving = false;
+  const clock = { now: 0 };
+  const pause = new GatewayPause({ paused: () => Promise.resolve(moving), now: () => clock.now });
+  clock.now = 100_000;
+  const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", dispatch: fleet.dispatch, admittedNodeIds: () => ["gateway", "alpha"],
+    isReady: () => true, timer, onDiagnostic: () => undefined, pause, actionMilliseconds: 50_000 });
+  fleet.issueReply = { kind: "failed", reason: "unknown after deadline", lost: true };
+  keys.helloReceived("alpha", missing);
+  await turns();
+  assert.equal(fleet.actions("gateway.key.issue").length, 1);
+  moving = true;
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["key-issue"] });
+  const before = fleet.sent.length;
+  timer.fireNext();
+  await turns();
+  assert.equal(fleet.sent.length, before);
+  clock.now += 50_000;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+  moving = false;
+  fleet.issueReply = { kind: "ok", result: { key: KEY } };
+  timer.fireNext();
+  await turns();
+  assert.equal(fleet.actions("gateway.key.store").length, 1);
   keys.stop();
 });
