@@ -248,6 +248,8 @@ function ComposerDraftsPage(): React.JSX.Element {
               <button onClick={() => answerCancel.current({ failed: "Not sent" })} type="button">Answer the Cancel not sent</button>
               <output data-story-cancel-requests>{cancelRequests}</output>
               <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { rows: ["half a draft"] } })} type="button">Refuse the Cancel over line text</button>
+              <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { unread: true } })} type="button">Refuse the Cancel over an unread line</button>
+              <button onClick={() => answerCancel.current({ cancel: "unknown", inputLine: { unread: true } })} type="button">Lose the record, line unread</button>
               <button onClick={() => answerCancel.current({ cancel: "partly", inputLine: { rows: ["more than asked"] } })} type="button">Answer the Cancel partly</button>
               <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
             </>

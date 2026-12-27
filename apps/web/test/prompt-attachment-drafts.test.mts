@@ -780,6 +780,8 @@ void test("a Cancel answered after another agent is opened puts the text in the 
 for (const [title, answer, notice] of [
   ["a Cancel refused over text in the input line says so", "Refuse the Cancel over line text", "Input line has text"],
   ["a Cancel that took back more than asked says where it went", "Answer the Cancel partly", "Taken back into the input line"],
+  ["a Cancel refused over a line that could not be read says that", "Refuse the Cancel over an unread line", "Input line not read"],
+  ["an unconfirmed Cancel with an unread line says both", "Lose the record, line unread", "Cancel unconfirmed. Input line not read"],
 ] as const) {
   void test(title, async () => {
     await withComposer(async (page, box) => {

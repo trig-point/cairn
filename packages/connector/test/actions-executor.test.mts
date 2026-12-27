@@ -6759,6 +6759,7 @@ class ListReader implements TranscriptReader {
   public read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "", reachedEnd: true }); }
 }
 const SEND = "a".repeat(32);
+const SECOND = "b".repeat(32);
 const mine = { content: "", sendId: SEND };
 const foreign = { content: "", sendId: undefined };
 const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
@@ -6768,7 +6769,7 @@ const LONG = Array.from({ length: 201 }, (_, index) => `row ${String(index)}`);
 const cancelCases: readonly Readonly<{
   title: string; queues: readonly ClaudeQueue[];
   /** What the read just before the key finds, when it differs from the first. */
-  beforeKey?: ClaudeQueue; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  beforeKey?: ClaudeQueue; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
@@ -6812,6 +6813,13 @@ const cancelCases: readonly Readonly<{
     screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
   { title: "Cancel presses nothing when something foreign joins between the reading and the key", keys: [], queues: [stillWaiting],
     beforeKey: { waiting: [mine, foreign], popped: [], taken: [] }, screens: [[""]], result: { accepted: true, cancel: "refused" } },
+  { title: "Cancel stops waiting once each send is popped or taken", keys: ["up"], sends: [SEND, SECOND], maxMs: 500,
+    queues: [{ waiting: [mine, { content: "", sendId: SECOND }], popped: [], taken: [] }, { waiting: [], popped: [taken(SEND)], taken: [SECOND] }],
+    screens: [[""], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel gives a silent record only a short wait", keys: ["up"], maxMs: 3_000,
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [] }], screens: [[""], [""]], result: { accepted: true, cancel: "unknown" } },
+  { title: "Cancel says an unreadable line was not read, with no key", keys: [], queues: [stillWaiting], screens: ["no box"],
+    result: { accepted: true, cancel: "refused", inputLine: { unread: true } } },
 ];
 
 for (const scenario of cancelCases) {
@@ -6833,9 +6841,10 @@ for (const scenario of cancelCases) {
         return cancel;
       } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
-      cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
     await flushActionWork(4_000);
     assert.deepEqual(successfulResult(world.link), scenario.result);
+    if (scenario.maxMs !== undefined) assert.ok(clock.nowMs <= scenario.maxMs, `waited ${String(clock.nowMs)} ms`);
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
   });

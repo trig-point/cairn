@@ -53,16 +53,22 @@ function putBackWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[
 
 /** A refusal that shows rows is about the input line; one without is about what else waits. */
 function noticeFor(reply: Exclude<CancelReply, Readonly<{ failed: string }>>): string {
-  if (reply.cancel === "refused" && reply.inputLine?.unread !== true && reply.inputLine !== undefined) return "Input line has text";
+  if (reply.cancel === "refused" && reply.inputLine !== undefined) return "Input line has text";
   return CANCEL_NOTICES[reply.cancel as keyof typeof CANCEL_NOTICES];
 }
 
-/** What the answer says about the input line: rows go to the line's notice, an unread line is said. */
+/** An unread line is said together with the outcome, so neither notice replaces the other. */
+function sayOutcome(draft: ComposerDraft, reply: Exclude<CancelReply, Readonly<{ failed: string }>>): void {
+  const unread = reply.inputLine?.unread === true;
+  // A refusal over an unread line has no other reason to give.
+  const outcome = reply.cancel === "canceled" || (reply.cancel === "refused" && unread) ? undefined : noticeFor(reply);
+  const notices = [outcome, unread ? "Input line not read" : undefined].filter((notice) => notice !== undefined);
+  if (notices.length > 0) say(draft, notices.join(". "));
+  if (reply.inputLine !== undefined && !unread) showLine(draft, reply.inputLine);
+}
+
+/** Rows that stand in the input line go to the line's own notice. */
 function showLine(draft: ComposerDraft, line: InputLineRows): void {
-  if (line.unread === true) {
-    say(draft, "Input line not read");
-    return;
-  }
   draft.inputLine = line;
   draft.box?.inputLine(line);
 }
@@ -87,8 +93,7 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
       return;
     }
     if (reply.cancel === "canceled") putBack(draft, sends, route);
-    else say(draft, noticeFor(reply));
-    if (reply.inputLine !== undefined) showLine(draft, reply.inputLine);
+    sayOutcome(draft, reply);
     if (reply.cancel === "unknown" && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
   });
 }

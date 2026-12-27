@@ -723,6 +723,8 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+/** A record still silent after this is not going to answer, and the agent's whole order waits meanwhile. */
+const CANCEL_RECORD_WAIT_MS = 2_000;
 /** Maximum time the input-line check may delay an operator's message. */
 const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
@@ -737,12 +739,13 @@ type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 // Running holds the start number of each resize still in flight; each settle calls every listener.
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
 
-/** Ends a clear before its next key: what stands in the line is not what the key was for. */
 class CancelHeld extends Error {
   public readonly outcome: CancelOutcome;
-  public constructor(outcome: CancelOutcome) {
+  public readonly line: InputLineRows | undefined;
+  public constructor(outcome: CancelOutcome, line?: InputLineRows) {
     super("Cancel held");
     this.outcome = outcome;
+    this.line = line;
   }
 }
 
@@ -754,6 +757,7 @@ class NothingToLeave extends Error {
   }
 }
 
+/** Ends a clear before its next key: what stands in the line is not what the key was for. */
 class InputLineStands extends Error {
   public readonly rows: readonly string[];
   public constructor(rows: readonly string[]) {
@@ -2431,6 +2435,7 @@ export class ActionExecutor {
         beforeWrite: async () => {
           await this.requireClearTarget(entry, target);
           const line = await this.inputLineOf(entry, paneId);
+          if (line.state === "unclear") throw new CancelHeld("refused", { unread: true });
           if (line.state !== "empty") throw new InputLineStands(line.state === "text" ? line.rows : []);
           // The first reading is old by now; something else may have joined the queue since.
           const since = heldFromCancel(await reader.readQueue!(sessionId), sendIds);
@@ -2440,7 +2445,7 @@ export class ActionExecutor {
       });
     } catch (error: unknown) {
       if (error instanceof InputLineStands) return cancelAnswer("refused", inputLineRows(error.rows));
-      if (error instanceof CancelHeld) return cancelAnswer(error.outcome);
+      if (error instanceof CancelHeld) return cancelAnswer(error.outcome, error.line);
       throw error;
     }
     return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
@@ -2453,14 +2458,17 @@ export class ActionExecutor {
     readQueue: () => Promise<ClaudeQueue | undefined>,
   ): Promise<AcceptedActionResult> {
     let popped: ClaudeQueue["popped"] = [];
+    let settled = false;
     let taken = false;
+    const askedAtMs = this.clock();
     do {
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       const queue = await readQueue();
       popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
       taken = queue !== undefined && sendIds.some((id) => queue.taken.includes(id));
       // Claude writes one popAll line per message, so the first one is not the whole answer.
-    } while (popped.length < sendIds.length && !(taken && popped.length === 0) && this.hasTimeToClear(entry));
+      settled = sendIds.every((id) => popped.some(({ sendId }) => sendId === id) || queue?.taken.includes(id) === true);
+    } while (!settled && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
     if (popped.length === 0) {
       if (!taken) return cancelAnswer("unknown", lineOf(await this.inputLineOf(entry, paneId)));
       // Up with nothing waiting opens the typed history, which Down leaves again.
