@@ -189,7 +189,7 @@ export interface AgentRow {
   /** The Cairn agent ID the feed bound to this agent's session; absent until bound (CAI-2034). */
   cairnAgentId?: string;
   cairnAgentIdStatus?: AgentStateMessage["cairnAgentIdStatus"];
-  /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
+  /** Launch mode: the rail label and the restart direction fall back to it while there is no livePermissionMode. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
   /** A permission switch saved on the agent's machine: open, or closed with its reason. */
