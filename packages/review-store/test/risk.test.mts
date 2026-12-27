@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { test, type TestContext } from "node:test";
 import { openReviewHistory, openReviewRoundWriter } from "../src/index.ts";
 import { parseRiskModel, readRisk, riskScore } from "../src/risk/index.ts";
@@ -50,7 +51,7 @@ const at = "2026-12-01T00:00:00.000Z";
 const headSha = "a".repeat(40);
 
 const request = (files: Record<string, unknown>[]) => (endpoint: string) => Promise.resolve(endpoint.includes("/files?")
-  ? files.map((file) => ({ status: "modified", additions: 1, deletions: 0, contents_url: `https://api.github.com/x?ref=${headSha}`, ...file }))
+  ? files.map((file) => ({ status: "modified", additions: 1, deletions: 0, contents_url: `${GITHUB_API_ORIGIN}/x?ref=${headSha}`, ...file }))
   : { head: { sha: headSha }, base: { sha: "b".repeat(40) }, changed_files: files.length });
 
 function store(context: TestContext) {

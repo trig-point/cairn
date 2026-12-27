@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { test } from "node:test";
 import { diffFacts } from "../src/risk/diff-facts.ts";
 import { readPullFiles } from "../src/risk/index.ts";
@@ -10,7 +11,7 @@ const pull = "repos/owner/name/pulls/7";
 const page = (number: number) => `${pull}/files?per_page=100&page=${number}`;
 const metadata = (changed_files: number, head = headSha) => ({ head: { sha: head }, base: { sha: tip }, changed_files });
 const file = (filename: string, additions = 1, deletions = 0, status = "modified") =>
-  ({ filename, additions, deletions, status, contents_url: `https://api.github.com/repos/owner/name/contents/x?ref=${headSha}` });
+  ({ filename, additions, deletions, status, contents_url: `${GITHUB_API_ORIGIN}/repos/owner/name/contents/x?ref=${headSha}` });
 const request = (routes: Record<string, unknown>) => (route: string): Promise<unknown> =>
   Object.hasOwn(routes, route) ? Promise.resolve(routes[route]) : Promise.reject(new Error(`Unexpected request ${route}`));
 const full = Array.from({ length: 100 }, (_, index) => file(`src/file-${index}.ts`));
