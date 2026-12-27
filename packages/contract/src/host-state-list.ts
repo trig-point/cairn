@@ -74,6 +74,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-parent-links", root: "besideRoster", path: "agent-parent-links.json", kind: "file", after: "stays" },
   { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", after: "stays" },
   { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", after: "stays" },
+  // These three are known from the code only: no machine has shown them yet.
   { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", after: "stays", keys: true },
   { name: "gateway-routes", root: "connector", path: "gateway-routes", kind: "folder", after: "stays" },
   { name: "paid-sessions", root: "connector", path: "paid-sessions", kind: "folder", after: "stays" },
@@ -131,10 +132,15 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
-  ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "agy-settings*.json", "lane-bin"] }),
-  ...leftAlone("Running agents read it.", { connector: ["claude-settings", "claude-agent-profiles", "*-profile-*", "gemini-windows", "launchers-*", "attachments"] }),
-  ...leftAlone("Measurements made on demand.", { connector: ["lane-calibration"] }),
+  ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
+  ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
+  ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),
   ...leftAlone("The corpus publisher makes it again.", { connector: ["corpus-publication.json"] }),
+  // The rest is known from the code only: no machine has shown it yet.
+  ...leftAlone("Running agents read it.", { connector: ["claude-agent-profiles", "*-profile-*", "launchers-*", "attachments"] }),
+  ...leftAlone("Measurements made on demand.", { connector: ["lane-calibration"] }),
+  ...leftAlone("Only a member's move to another host writes it.", { state: ["member-handoff.json", "retained-member-ownership.json"] }),
+  ...leftAlone("The operator puts it there; Cairn only reads it.", { config: ["grafana-cloud.env"] }),
 ];
 
 /** Cairn's own folders. The others are Herdr's or a person's, so an unknown name there says nothing. */
