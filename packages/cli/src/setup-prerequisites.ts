@@ -1,9 +1,17 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
 import { installProgressClock, installStep, installWait } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { setupSelectionPath } from "./setup-selection.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
+const CLAUDE_SETUP_GUIDE = "https://code.claude.com/docs/en/setup";
+const AGENTS = {
+  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, guide: CLAUDE_SETUP_GUIDE },
+  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u, guide: "https://developers.openai.com/codex/cli/" },
+};
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -14,8 +22,17 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
+  /** Says why a Claude Code version is too old. The bootstrap runs without packages, so each caller passes the contract's rule. */
+  claudeRefusal: (version: string) => string | undefined;
+  /** Set on a machine that already runs Cairn, where an old Claude Code is only named. */
+  updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;
+
+/** A rerun on a machine with a Cairn config is an update. */
+export function hasCairnConfig(environment: NodeJS.ProcessEnv): boolean {
+  return existsSync(join(dirname(setupSelectionPath(environment)), "config.json"));
+}
 
 export function wslDockerPermissionHint(output: string): string | undefined {
   if (/permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
@@ -51,6 +68,14 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
   // The version answers without the docker group. A query that fails to run proves nothing about the group.
   const info = await runtime.run("wsl.exe", ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]).catch((error: unknown) => ({ output: String(error) }));
   return wslDockerPermissionHint(info.output);
+}
+
+function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
+  const old = claudeRefusal(version.split(" ")[0]!);
+  if (old === undefined) return [];
+  if (updating === undefined) return [`${old}. ${CLAUDE_SETUP_GUIDE}`];
+  updating.warn(old);
+  return [];
 }
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
@@ -106,9 +131,10 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(agent === "claude" ? "Claude Code" : "Codex", agent, ["--version"], output => agent === "claude"
-      ? /^\d+\.\d+\.\d+ \(Claude Code\)$/u.test(output) : /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(output),
-    agent === "claude" ? "https://code.claude.com/docs/en/setup" : "https://developers.openai.com/codex/cli/");
+    let version = "";
+    const { name, reply, guide } = AGENTS[agent];
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, guide);
+    if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {

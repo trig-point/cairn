@@ -260,6 +260,23 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
   assert.equal(version, "codex-cli 0.171.0");
 });
 
+void test("the bootstrap refuses an older Claude Code on a new machine and only names it on an update", { skip: process.platform === "win32" }, async context => {
+  const { root, runtime } = fixture(context);
+  const { environment } = await loginShellAgent(root, "claude", 'console.log("2.1.329 (Claude Code)");');
+  const runFixture = nativeRun(context.signal);
+  const said: string[] = [];
+  const provision = () => provisionTools({ ...runtime, selection: { ...runtime.selection, agents: ["claude"] }, environment, say: line => said.push(line),
+    run: (command, args, interactive, timeout, cwd, env, outputMode) => command === "git" || command === "xcode-select"
+      ? runtime.run(command, args, interactive, timeout) : runFixture(command, args, interactive, timeout, cwd, env, outputMode) });
+  const old = "Update Claude Code to 2.1.330 or newer";
+  await assert.rejects(provision(), error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
+  mkdirSync(join(root, ".config", "cairn"), { recursive: true });
+  writeFileSync(join(root, ".config", "cairn", "config.json"), "{}");
+  await provision();
+  assert.ok(said.includes(old), said.join("\n"));
+  assert.equal(said.at(-1), "Tools ready.");
+});
+
 void test("an interrupt stops the bootstrap's login shell and the lookup is timed", { skip: process.platform === "win32" }, async context => {
   const { root, runtime } = fixture(context);
   const SHELL = join(root, "login-shell"), ready = join(root, "ready");
