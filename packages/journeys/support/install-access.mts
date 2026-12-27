@@ -601,7 +601,7 @@ export async function requireAuthenticatedHealth(origin: string, secret: Service
     fail("ACCESS_APP_RESPONSE");
   }
   const html = await app.text().catch(() => fail("ACCESS_APP_RESPONSE"));
-  if (!html.includes("<title>Cairn</title>") || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
+  if (!html.includes("<title>Tidewaiter</title>") || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
 }
 
 export async function probeInstalledAccessHealth(directory: string, replica: Replica, run: string, apiFile: string, configFile: string, confirmed: () => Promise<void>): Promise<void> {

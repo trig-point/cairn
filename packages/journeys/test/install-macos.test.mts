@@ -102,7 +102,7 @@ void test("installed health checks the authenticated tunnel response without a b
     assert.deepEqual(options?.headers, { "CF-Access-Client-Id": secret.clientId, "CF-Access-Client-Secret": secret.clientSecret });
     return Promise.resolve(url.pathname === "/healthz"
       ? Response.json({ status: "ok", accessVerification: "on" })
-      : new Response('<title>Cairn</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
+      : new Response('<title>Tidewaiter</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
   };
   await requireAuthenticatedHealth(origin, secret, healthy);
   assert.deepEqual(paths, ["/healthz", "/"]);
