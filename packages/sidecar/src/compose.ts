@@ -1346,7 +1346,8 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
-    buildFor: nodeId => reportedBuilds.get(nodeId),
+    // A hello that named no commit is kept as a placeholder word, which is not a build to show.
+    buildFor: nodeId => [reportedBuilds.get(nodeId)].find(build => /^[a-f0-9]{40}$/u.test(build ?? "")),
     corpusToolsFor: nodeId => reportedCorpusTools.get(nodeId),
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
