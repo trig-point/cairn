@@ -8,7 +8,8 @@ import { isAbsolute, join } from "node:path";
 import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
-import { qualifyProtectedDirectory } from "./admission-files.ts";
+import { ProtectedFileError, qualifyProtectedDirectory } from "./admission-files.ts";
+import { withoutLinks } from "./uninstall-files.ts";
 import { SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import { installHome, markInstallReceipt, receiptSite, recordNewFolders } from "./install-receipt-writes.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -36,6 +37,10 @@ async function configuredSpawnRoot(environment: SetupContext["environment"]): Pr
   }
 }
 
+/** Names the folder, so the person knows which one setup stopped at. */
+const cannotUse = (folder: string, error: unknown): SetupStepFailed => error instanceof SetupStepFailed ? error
+  : new SetupStepFailed(`Cannot use ${folder}${error instanceof ProtectedFileError ? `: ${error.message}` : ""}`, { cause: error });
+
 export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFolderAccess = {}): SetupStep<Answers> {
   const inspect = access.inspect ?? inspectNativeFile;
   // The check sends a relative path, which the connector resolves under its spawn root, and under the home folder without one.
@@ -47,7 +52,7 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
     // The configured folder is the person's, so it is never made here.
     const present = await stat(root).then(found => found.isDirectory(), (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
     if (!present) throw new SetupStepFailed(`connector.paths.spawnRoot is not a folder: ${root}`);
-    return join(root, SETUP_PROBE_DIRECTORY);
+    return join(await withoutLinks(root), SETUP_PROBE_DIRECTORY);
   };
   const protect = access.protect ?? protectPrivateDirectory;
   const qualify = async (context: SetupContext<Answers>, create: boolean): Promise<void> => {
@@ -70,11 +75,12 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
   };
   return { id: "setup-probe-directory", applies: () => true,
     check: async context => {
-      try { await lstat(await path(context)); await qualify(context, false); return { state: "done-and-ours" }; }
+      let folder: string | undefined;
+      try { folder = await path(context); await lstat(folder); await qualify(context, false); return { state: "done-and-ours" }; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "absent" };
         if (!(error instanceof SetupStepFailed) && await needsNarrowing(context)) return { state: "absent" };
-        return { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify setup probe directory.") };
+        return { state: "unknown", reason: publicSetupFailureReason(folder === undefined ? error : cannotUse(folder, error), "Cannot verify setup probe directory.") };
       }
     },
     action: async (context) => {
@@ -82,7 +88,7 @@ export function setupProbeDirectoryStep<Answers = SetupAnswers>(access: ProbeFol
       await recordNewFolders(receiptSite(context.environment, context.platform, "setup"), folder, installHome(context.environment, context.platform));
       try { await qualify(context, true); }
       catch (error) {
-        if (!await needsNarrowing(context)) throw error;
+        if (!await needsNarrowing(context)) throw cannotUse(folder, error);
         await protect(folder, { platform: context.platform });
         await qualify(context, false);
       }

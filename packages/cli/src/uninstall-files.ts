@@ -1,6 +1,7 @@
-import { constants } from "node:fs";
+import { constants, realpath } from "node:fs";
 import { open, chmod, lstat, readdir, readlink, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 
 export function contains(parent: string, child: string): boolean {
   const tail = relative(parent, child);
@@ -18,6 +19,12 @@ export async function entryAt(path: string) {
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
     throw error;
   }
+}
+
+/** `path` with the links above and at it resolved as far as it exists. The native call would also turn a mapped Windows drive into its server path. */
+export async function withoutLinks(path: string): Promise<string> {
+  const parent = dirname(path);
+  return promisify(realpath)(path).catch(async () => parent === path ? path : join(await withoutLinks(parent), basename(path)));
 }
 
 export async function qualifyPath(path: string, protectedRoots: readonly string[], pointerRoot?: string): Promise<void> {

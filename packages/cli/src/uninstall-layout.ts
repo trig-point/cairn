@@ -16,7 +16,7 @@ import { customCorpusScratch, legacyProducerEntries, legacyProducerProofs, legac
 import { MCP_NAMESPACE, MCP_REGISTRATION_FILE } from "./uninstall-mcp.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, INSTALLS_RECORD } from "./uninstall-bootstrap.ts";
-import { contains, directoryNames, entryAt, isGitCheckout, qualifyPath } from "./uninstall-files.ts";
+import { contains, directoryNames, entryAt, isGitCheckout, qualifyPath, withoutLinks } from "./uninstall-files.ts";
 import { keptLine, type KeptPath, type StateEntry, type StateLayout, type RetainedOwnership } from "./uninstall-state.ts";
 
 export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?: string; APPDATA?: string; ZDOTDIR?: string; CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string;
@@ -183,9 +183,8 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
-/** Cairn's settings folder inside agy's home, which a person may have linked elsewhere or keep in Git: then it stays, and only it. */
-async function agyFolderEntry(home: string, kept: KeptPath[]): Promise<StateEntry[]> {
-  const path = agyAcpFolder(home);
+/** A folder of Cairn's inside one of the person's, which may be linked elsewhere or kept in Git: then it stays, and only it. */
+async function folderInsideTheirs(path: string, kept: KeptPath[]): Promise<StateEntry[]> {
   try {
     if (await entryAt(path) === undefined) return [];
     await qualifyPath(dirname(path), []);
@@ -225,7 +224,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
-    ...await agyFolderEntry(home, kept),
+    ...await folderInsideTheirs(agyAcpFolder(home), kept),
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),
@@ -233,8 +232,8 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   entries.push(...await configuredEntries(configured, kept));
   // Only the check's own folder: the spawn root and everything else in it are the person's.
   if (configured.spawnRoot !== undefined && isAbsolute(configured.spawnRoot)) {
-    const probe = join(configured.spawnRoot, SETUP_PROBE_DIRECTORY);
-    if (!entries.some((entry) => entry.path === probe)) entries.push({ path: probe, kind: "tree" });
+    const probe = join(await withoutLinks(configured.spawnRoot), SETUP_PROBE_DIRECTORY);
+    if (!entries.some((entry) => entry.path === probe)) entries.push(...await folderInsideTheirs(probe, kept));
   }
   let afterExit: AfterExitRemoval | undefined;
   // Windows cannot delete the Node this uninstall runs from, nor the launcher script still running it; both go after it exits.

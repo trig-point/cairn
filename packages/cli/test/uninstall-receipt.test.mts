@@ -255,6 +255,49 @@ void test("CAI-3269: the replay removes what the receipt created, takes out only
   assert.ok(run.includes(`Kept the claude CLI that setup installed: ${join(home, ".local", "bin", "claude")}.`), run);
 }));
 
+void test("a receipt that names check folders in a checkout and behind a link lets everything else go", { skip: process.platform === "win32" ? "Simulates macOS paths" : false }, async () => hostInstalled(async (fixture) => {
+  const { home } = fixture;
+  const [repo, plain, link] = [join(home, "work", "repo"), join(home, "work", "plain"), join(home, "work", "link")];
+  const persons = [join(repo, ".git", "HEAD"), join(repo, "notes.txt"), join(plain, "notes.txt")];
+  const inRepo = join(repo, ".cairn", "setup-check");
+  for (const path of [...persons, join(inRepo, "probe.txt")]) await put(path, "mine\n");
+  await linkDirectory(plain, link);
+  // As an install before this change left it: the link's folder was recorded, then refused and never made.
+  for (const root of [repo, link]) {
+    await record(fixture, { kind: "folder", path: join(root, ".cairn") }, "shared");
+    await record(fixture, { kind: "folder", path: join(root, ".cairn", "setup-check") }, "created");
+  }
+  assert.equal(await runUninstallCommand(["--yes"], uninstallContext(fixture)), 0, fixture.output.join("\n"));
+  const lines = fixture.output.join("\n").split("\n").filter((line) => line.includes(join(home, "work")));
+  assert.ok(lines.length === 1 && lines[0]!.startsWith(`Kept ${inRepo}: Git checkout or worktree retained: ${repo}.`), lines.join("\n"));
+  assert.deepEqual([...await inventory(fixture)].sort(), [...fixture.baseline].sort());
+  assert.equal(await exists(join(inRepo, "probe.txt")), true);
+  assert.equal(await exists(link), true);
+  for (const path of persons) assert.equal(await readFile(path, "utf8"), "mine\n");
+}));
+
+void test("uninstall says one thing about a check folder outside the home folder", { skip: process.platform === "win32" ? "Simulates macOS paths" : false }, async () => hostInstalled(async (fixture) => {
+  const start = join(fixture.root, "drive");
+  const probe = join(start, ".cairn", "setup-check");
+  await put(join(start, "notes.txt"), "mine\n");
+  await put(join(probe, "probe.txt"), "ours\n");
+  const link = join(fixture.root, "drive-link");
+  await linkDirectory(start, link);
+  // The link's own entry comes from a setup before this change, which recorded it and then refused.
+  for (const path of [probe, join(link, ".cairn", "setup-check")]) await record(fixture, { kind: "folder", path }, "created");
+  const { configPath } = resolveHostInstallPaths(fixture.context.environment, "");
+  const config = JSON.parse(await readFile(configPath, "utf8")) as { connector: { paths: { spawnRoot?: string } } };
+  config.connector.paths.spawnRoot = link;
+  await writeFile(configPath, JSON.stringify(config));
+  const about = () => fixture.output.join("\n").split("\n").filter((line) => line.includes(start));
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1);
+  assert.deepEqual(about(), [`Would remove ${probe}.`]);
+  fixture.output.length = 0;
+  assert.equal(await runUninstallCommand(["--yes"], uninstallContext(fixture)), 0, fixture.output.join("\n"));
+  assert.deepEqual(about(), [`Removed ${probe}.`]);
+  assert.equal(await readFile(join(start, "notes.txt"), "utf8"), "mine\n");
+}));
+
 void test("CAI-3286: an agent CLI path the receipt names outside the folders CLI installers use is named and kept, and uninstall exits 1", { skip: process.platform === "win32" ? "Simulates macOS paths, which a Windows host cannot provide" : false }, async () => bareHome(async (root, home) => {
   await mkdir(join(root, "agents"));
   const outside = join(home, "Projects", "claude");
