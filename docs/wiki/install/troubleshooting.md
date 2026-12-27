@@ -330,6 +330,9 @@ restored from an old copy. The host refuses to move the gateways until you tell 
      "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
    ```
 
+   If an earlier `gateways` entry still has the outcome `open`, change it to `went-back`; change `started` to `done`.
+   With an `open` entry before the new one, the host can't read the file and doesn't start.
+
 3. Restart Cairn on the host, for example by restarting the computer.
 
 If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
