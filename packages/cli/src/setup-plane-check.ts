@@ -122,7 +122,6 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
   const { only } = runtime;
   let machine = only ?? expected[0] ?? "unknown";
   let kind: SetupFinalAgent | "unknown" = "unknown";
-  let geminiNotSetUp = false;
   try {
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
@@ -133,10 +132,9 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
       if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
       const inventory = installedKinds(status, endpoint.gatewayServesGemini);
       if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
-      if (inventory.geminiNotSetUp) geminiNotSetUp = true;
+      if (inventory.geminiNotSetUp) report.notices = [GEMINI_NOT_SET_UP];
       report.machines.push({ nodeId, kinds: inventory.kinds });
     }
-    if (geminiNotSetUp) report.notices = [GEMINI_NOT_SET_UP];
     for (const target of report.machines) {
       for (const agentKind of target.kinds) {
         machine = target.nodeId; kind = agentKind;

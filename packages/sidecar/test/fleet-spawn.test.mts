@@ -14,7 +14,7 @@ import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { GEMINI_REFUSED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
+import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
 import {
   SpawnAdapterFailure,
   SpawnHandler,
@@ -629,8 +629,10 @@ void test("pre-start refusals close the empty pane and return their own error", 
     else assert.match(actualMessage, message, code);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", code);
     assert.equal(harness.dispatcher.actions.includes("pane.occupancy"), false, code);
-    const named = !["invalid-payload", "bypass-not-allowed", "bypass-unrecorded", "gateway-unreachable"].includes(code);
-    assert.equal(response.type === "error" ? response.daemonCode : undefined, named ? code : undefined, code);
+    const expectedDaemonCode = code === "gateway-unreachable"
+      ? GATEWAY_UNREACHABLE_FAILURE
+      : ["invalid-payload", "bypass-not-allowed", "bypass-unrecorded"].includes(code) ? undefined : code;
+    assert.equal(response.type === "error" ? response.daemonCode : undefined, expectedDaemonCode, code);
   }
 });
 
@@ -1211,6 +1213,7 @@ void test("gateway refusal and failed close each name their action request", asy
     harness.dispatcher.resume("pane.close");
 
     assert.equal(response.type, "error", closeFailure);
+    assert.equal(response.daemonCode, undefined, closeFailure);
     assert.match(response.message, /Model gateway unreachable \(agent\.start request=spawn-request-3\)/u, closeFailure);
     const closeDiagnostic = closeFailure === "refused"
       ? /pane\.close refused: .*\(request=spawn-request-4\)/u
@@ -1436,6 +1439,27 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
     assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, name);
     const readAt = harness.dispatcher.actions.indexOf("agent.start.attempt");
     assert.deepEqual(harness.dispatcher.payloads[readAt], start === "unread" ? undefined : { attemptId: "attempt-agy", revoke: true }, name);
+  }
+});
+
+void test("a lost Gemini start wrapped by SpawnHandler carries the unconfirmed code", async () => {
+  const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+    managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
+    geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }) });
+  for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+  const pane = { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" };
+  harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
+  harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", pane, start: "consumed" } });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
+    { ...SPAWN_REQUESTER, profile: null, profileException: "gemini",
+      expectedRoute: { kind: "gemini", route: { label: "Gemini gateway", revision: "fixture" } } });
+  assert.equal(response.type, "error");
+  if (response.type === "error") {
+    assert.equal(response.code, "spawn-failed");
+    assert.equal(response.daemonCode, GEMINI_UNCONFIRMED_FAILURE, response.message);
+    assert.match(response.message, /^Could not start agent .* in pane pane-1: Gemini start is unconfirmed/u);
   }
 });
 

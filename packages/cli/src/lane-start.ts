@@ -18,7 +18,7 @@ import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import type { SetupFinalAgent } from "./setup-final-types.ts";
-import { startupClassifiers } from "@cairn/sidecar";
+import { GEMINI_UNCONFIRMED_FAILURE, startupClassifiers } from "@cairn/sidecar";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
@@ -75,8 +75,8 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
   const spawned = await plane.waitFor(message => {
     if (!("requestId" in message) || message.requestId !== spawnId || message.type === "agent.spawn.delivered") return undefined;
     if (message.type === "agent.spawned") return message;
-    if (message.type === "agent.spawn.pending") throw new Error(`spawn not started on ${input.machine}: ${input.name} in ${message.paneId} was not ready after ${String(message.waitedMs)} ms`);
-    if (message.type === "error" && message.message.startsWith("Gemini start is unconfirmed")) {
+    if (message.type === "agent.spawn.pending") throw new Error(`${input.name} in ${message.paneId} on ${input.machine} was not ready after ${String(message.waitedMs)} ms and may still be running`);
+    if (message.type === "error" && message.daemonCode === GEMINI_UNCONFIRMED_FAILURE) {
       throw new Error(`Agent ${input.name} on ${input.machine} may still be running: ${describeSetupReply(message)}`);
     }
     throw new Error(`spawn not started on ${input.machine}: ${describeSetupReply(message)}`);

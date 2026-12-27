@@ -408,3 +408,23 @@ void test("a machine with only Gemini installed fails at start when the fleet ga
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
+
+void test("Gemini notice stays in the failure report when a later machine fails inventory", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [
+    status(REMOTE_NODE, { agentCliPresence: { claude: "present", codex: "present", gemini: "present" } }),
+    status("member", { status: "feed-unavailable" }),
+  ] });
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config,
+      modelRelay: { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex"] },
+      sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+    }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), { checkAgent: () => assert.fail("must not spawn") });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.notices, ["Gemini is not set up on the gateway."]);
+    assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable." });
+    assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
+  } finally { await plane.close(); }
+});

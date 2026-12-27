@@ -4,7 +4,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
-import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, trackTransferredLease, type TrackedLease } from "./lane-start.ts";
@@ -12,9 +12,11 @@ import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, track
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
+class KillRefusedError extends Error {}
+
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
-type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean };
+type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean; retried?: boolean };
 type BriefSubmission = { fromIndex: number; sessionId: string | null };
 export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string }>;
 export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
@@ -68,7 +70,9 @@ function refusedStart(plane: PlaneConnection | undefined, requestId: string | un
       message.code === "validation-failed"
       || message.code === "machine-not-connected"
       || (message.code === "spawn-failed" && message.daemonCode !== undefined
-        && (AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode) || message.daemonCode === GEMINI_REFUSED_FAILURE))
+        && (AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode)
+          || message.daemonCode === GEMINI_REFUSED_FAILURE
+          || message.daemonCode === GATEWAY_UNREACHABLE_FAILURE))
     ));
   if (reply !== undefined) evidence.push(reply);
   return reply?.message;
@@ -100,7 +104,7 @@ async function observeKill(plane: PlaneConnection, target: Target, progress: Kil
     const liveSession = currentTarget(plane, target).sessionId;
     if (ack.type !== "agent.kill.ack" || !sameTarget(ack, target)
       || (ack.sessionId !== request.sessionId && ack.sessionId !== liveSession) || ack.daemonResult !== "accepted") {
-      throw new Error("Kill was refused or unconfirmed.");
+      throw new KillRefusedError("Kill was refused or unconfirmed.");
     }
     progress.accepted = true;
   }
@@ -132,7 +136,33 @@ async function releaseKillLease(plane: PlaneConnection, target: Target, lease: T
 
 async function killAndObserve(plane: PlaneConnection, target: Target, progress: KillProgress, signal: AbortSignal,
   stage: (value: Stage) => void, evidence: ServerMessage[], note: (message: string) => void): Promise<void> {
-  if (progress.request !== undefined) return observeKill(plane, target, progress, signal, stage, evidence);
+  const retryWithSession = async (error: unknown, initial: TrackedLease | undefined, fromIndex: number): Promise<boolean> => {
+    const attempted = progress.request;
+    const after = currentTarget(plane, target);
+    if (!(error instanceof KillRefusedError) || progress.accepted || progress.retried === true || signal.aborted
+      || plane.closedError() !== undefined || attempted === undefined || after.sessionId === null || after.sessionId === attempted.sessionId) {
+      return false;
+    }
+    progress.retried = true;
+    delete progress.request;
+    const staleNotes: string[] = [];
+    if (initial !== undefined) {
+      const stale = trackTransferredLease(plane, after.nodeId, fromIndex, initial);
+      await releaseKillLease(plane, after, stale, signal, evidence, (message) => { staleNotes.push(message); });
+    }
+    try {
+      await killAndObserve(plane, after, progress, signal, stage, evidence, note);
+      return true;
+    } catch (retryError) {
+      for (const staleNote of staleNotes) note(staleNote);
+      throw retryError;
+    }
+  };
+  if (progress.request !== undefined) {
+    try { await observeKill(plane, target, progress, signal, stage, evidence); }
+    catch (error) { if (!await retryWithSession(error, undefined, 0)) throw error; }
+    return;
+  }
   stage("kill");
   signal.throwIfAborted();
   const live = currentTarget(plane, target);
@@ -164,6 +194,7 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
     plane.send({ type: "agent.kill", requestId: progress.request.id, ...current, sessionId: killSessionId, epoch: active.epoch });
     await observeKill(plane, live, progress, signal, stage, evidence);
   } catch (error) {
+    if (await retryWithSession(error, initialLease, claimFrom)) return;
     // Only without agent.gone: departure ends the lease, and closing the plane drops any it leaves held.
     await releaseKillLease(plane, live, lease(), signal, evidence, note);
     throw error;
