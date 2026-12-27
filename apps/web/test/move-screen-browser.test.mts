@@ -22,8 +22,8 @@ const plan: MovePlan = {
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
 
-const moving = (switchBegun: boolean, end: "moved" | null = null): MoveView => ({ ...given, progress: { switchBegun, end,
-  steps: [{ label: "Last copy", state: "done", detail: "38 MB" }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Check", state: end === null ? "waiting" : "done" }] } });
+const moving = (switchBegun: boolean, end: "moved" | null = null, detail = "38 MB"): MoveView => ({ ...given, progress: { switchBegun, end,
+  steps: [{ label: "Last copy", state: "done", detail }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Check", state: end === null ? "waiting" : "done" }] } });
 
 type Outage = "no-answer" | "bad-gateway" | "unreadable" | "sign-in" | "redirect";
 
@@ -64,11 +64,21 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
   return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
 }
 
-/** The next read has ended, and two frames later whatever it changed has been drawn. */
-async function readDrawn(page: Page): Promise<void> {
+function readEnded(page: Page): Promise<unknown> {
   const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
-  await Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
-  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  return Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
+}
+
+/** Notes every status line and every lever that the page shows from now on, however briefly. */
+async function recordShown(page: Page): Promise<() => Promise<string>> {
+  await page.evaluate(() => {
+    const note = () => {
+      const line = document.querySelector("[role=status]")?.textContent ?? "";
+      document.body.dataset.shown = `${document.body.dataset.shown ?? ""}${line}${document.querySelector("input[type=range]") === null ? "" : "lever"}`;
+    };
+    new MutationObserver(note).observe(document.body, { childList: true, characterData: true, subtree: true });
+  });
+  return () => page.evaluate(() => document.body.dataset.shown ?? "");
 }
 
 const HANDLE = "[data-lever-handle]";
@@ -79,12 +89,12 @@ async function handleBox(page: Page) {
   assert.ok(box);
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
-async function drag(page: Page, distance: number): Promise<void> {
+async function drag(page: Page, distance: number, drift = 0): Promise<void> {
   const { x, y } = await handleBox(page);
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + distance / 2, y);
-  await page.mouse.move(x + distance, y);
+  await page.mouse.move(x + distance, y + drift);
   await page.mouse.up();
 }
 
@@ -97,10 +107,18 @@ void test("the lever gives one yes when it is pulled all the way, and none when 
   const { x, y } = await handleBox(page);
   await page.mouse.click(x + 240, y);
   assert.equal(await lever.inputValue(), "0", "a tap at the far end moves nothing");
+  // The lever is 80 px high, so 130 px from its middle is more than its own height away.
+  for (const drift of [-130, 130]) await drag(page, 400, drift);
+  assert.equal(await lever.inputValue(), "0", "let go far above or below, it springs back");
   assert.deepEqual(host.digests, []);
-  await drag(page, 400);
+  const saved = Promise.withResolvers<void>();
+  await page.route(`**${MOVE_YES_API_PATH}`, async (route) => { await saved.promise; await route.fallback(); });
+  await drag(page, 400, 100);
+  await page.locator("input[type=range]:disabled").waitFor({ state: "attached" });
+  assert.equal(await page.getByRole("button", { name: "Confirm" }).count(), 0, "a full pull needs no button");
+  saved.resolve();
   await yes.waitFor();
-  assert.deepEqual(host.digests, ["first"]);
+  assert.deepEqual(host.digests, ["first"], "a finger that drifts a little counts");
 });
 
 void test("one finger pulls the lever all the way, and a second finger or a lost touch gives nothing", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -116,8 +134,8 @@ void test("one finger pulls the lever all the way, and a second finger or a lost
     await page.locator(`body[data-released="${String(released)}"]`).waitFor();
     await page.locator('input[aria-valuetext="Not pulled"]').waitFor({ state: "attached" });
   };
-  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", fingers: Record<number, number> = {}) =>
-    touch.send("Input.dispatchTouchEvent", { type, touchPoints: Object.entries(fingers).map(([id, distance]) => ({ x: handle.x + distance, y: handle.y, id: Number(id) })) });
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", fingers: Record<number, number> = {}, firstAway = 0) =>
+    touch.send("Input.dispatchTouchEvent", { type, touchPoints: Object.entries(fingers).map(([id, distance]) => ({ x: handle.x + distance, y: handle.y + (id === "0" ? firstAway : 0), id: Number(id) })) });
   // Fingers lift in the order of their numbers, so the second one, at the far end, lifts first.
   await send("touchStart", { 1: 0 });
   await send("touchStart", { 0: 10, 1: 0 });
@@ -130,7 +148,14 @@ void test("one finger pulls the lever all the way, and a second finger or a lost
   for (const distance of [40, 150, 300]) await send("touchMove", { 0: distance });
   await send("touchCancel");
   await atRest(3);
-  assert.deepEqual(host.digests, []);
+  handle = await handleBox(page);
+  // The first finger rests on the plan, the second one pulls.
+  await send("touchStart", { 0: 0 }, -400);
+  await send("touchStart", { 0: 0, 1: 0 }, -400);
+  for (const distance of [150, 300]) await send("touchMove", { 0: 0, 1: distance }, -400);
+  await send("touchEnd");
+  await atRest(5);
+  assert.deepEqual(host.digests, [], "only the first finger on the page can pull");
   handle = await handleBox(page);
   await send("touchStart", { 0: 0 });
   for (const distance of [40, 150, 300]) await send("touchMove", { 0: distance });
@@ -188,7 +213,23 @@ void test("a slider that a screen reader set to the end is confirmed with a butt
   await lever.fill("100");
   assert.deepEqual(host.digests, []);
   assert.notEqual(await confirm.evaluate((button) => getComputedStyle(button).backgroundColor), "rgba(0, 0, 0, 0)", "it is filled, unlike the link below it");
+  await lever.press("Escape");
+  await page.keyboard.down("Enter");
+  await lever.fill("100");
+  await confirm.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual(host.digests, [], "a held Enter doesn't press the button");
+  const saved = Promise.withResolvers<void>();
+  await page.route(`**${MOVE_YES_API_PATH}`, async (route) => { await saved.promise; await route.fallback(); });
+  const box = await confirm.boundingBox();
+  assert.ok(box);
   await confirm.tap();
+  await page.locator("input[type=range]:disabled").waitFor({ state: "attached" });
+  const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("a")?.textContent, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  assert.equal(under, undefined, "a second tap doesn't land on the link below");
+  assert.equal(await confirm.isDisabled(), true);
+  saved.resolve();
   await yes.waitFor();
   assert.deepEqual(host.digests, ["first"]);
 });
@@ -225,7 +266,7 @@ void test("a changed plan is said and asked again, and only the plan on the scre
 });
 
 void test("an answer from before the yes doesn't bring the lever back", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, lever, given: yes } = await open(context, ready);
+  const { page, host, lever, given: yes } = await open(context, ready);
   await lever.waitFor();
   const [asked, saved, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   await page.route(`**${MOVE_YES_API_PATH}`, async (route) => { await saved.promise; await route.fulfill({ json: given }); });
@@ -233,12 +274,15 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
   await drag(page, 400);
   await page.clock.runFor(5_000);
   await asked.promise;
-  const read = readDrawn(page);
+  const read = readEnded(page);
   saved.resolve();
   await yes.waitFor();
+  const shown = await recordShown(page);
+  host.view = moving(false);
   answered.resolve();
   await read;
-  assert.equal(await lever.count(), 0);
+  while (!await page.getByText("38 MB").isVisible()) await page.clock.runFor(5_000);
+  assert.doesNotMatch(await shown(), /lever/u);
 });
 
 void test("the page stays through the switch and finds the new machine by itself", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -254,12 +298,17 @@ void test("the page stays through the switch and finds the new machine by itself
   }
   await next(moving(true, "moved"));
   await page.getByText("Machine two is the host now").waitFor();
+  const shown = await recordShown(page);
+  const look = () => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
   for (const later of [{ kind: "none" }, "no-answer"] as const) {
+    const name = JSON.stringify(later);
     host.view = later;
-    const read = readDrawn(page);
-    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+    const read = readEnded(page);
+    await look();
     await read;
-    assert.equal(await page.getByRole("status").innerText(), "", `${JSON.stringify(later)}: nothing is awaited after the end`);
+    host.view = moving(true, "moved", name);
+    while (!await page.getByText(name).isVisible()) await look();
+    assert.equal(await shown(), "", `${name}: nothing is awaited after the end`);
     assert.equal(await page.getByText("Machine two is the host now").count(), 1);
   }
 });

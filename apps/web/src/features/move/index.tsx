@@ -177,9 +177,11 @@ export function MoveScreen(): React.JSX.Element {
     queryKey: moveKeys.view(),
     queryFn: async ({ signal }) => {
       const next = await readMove(signal);
-      // The new machine doesn't know the move at first; the screen keeps what it saw.
-      if (next.kind === "none" && queryClient.getQueryData<MoveView>(moveKeys.view())?.kind === "given") throw new MoveProblem(refusals["program-silent"]);
-      return next;
+      const seen = queryClient.getQueryData<MoveView>(moveKeys.view());
+      if (next.kind !== "none" || seen?.kind !== "given") return next;
+      // The new machine doesn't know the move at first, and later it may have forgotten it; the screen keeps what it saw.
+      if (seen.progress?.end != null) return seen;
+      throw new MoveProblem(refusals["program-silent"]);
     },
     // Asked again also while the connection is down: during the move the page finds the new machine this way.
     networkMode: "always", retry: false, staleTime: 0, refetchOnWindowFocus: "always",
