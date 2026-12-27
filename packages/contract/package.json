@@ -72,6 +72,10 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./program-run": {
+      "types": "./dist/program-run.d.ts",
+      "import": "./dist/program-run.js"
+    },
     "./host-record": {
       "types": "./dist/host-record.d.ts",
       "import": "./dist/host-record.js"

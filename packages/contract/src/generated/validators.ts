@@ -977,6 +977,7 @@ export const trackedWorkRemovedSchema = zod.object({
   "type": zod.literal("tracked-work.removed"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "removed": zod.boolean(),
+  "itemIds": zod.array(zod.string().min(1)),
 }).strip();
 export const trackedWorkOrchestratorSetSchema = zod.object({
   "type": zod.literal("tracked-work.orchestrator.set"),
@@ -1080,6 +1081,12 @@ export const trackedWorkDirectorResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("already-tracked"),
     "itemId": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("initiative-added"),
+    "initiativeId": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("initiative-already-tracked"),
+    "initiativeId": zod.string().min(1),
   }).strict(), zod.object({
     "kind": zod.literal("orchestrator-set"),
     "itemId": zod.string().min(1),

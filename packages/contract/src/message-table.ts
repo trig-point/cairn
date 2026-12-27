@@ -1683,6 +1683,8 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** False when the item was already gone. */
       removed: { kind: "boolean" },
+      /** The items deleted; an initiative's projects that stay on the board are not among them. */
+      itemIds: { kind: "array", items: nonEmptyStringField },
     },
   },
   "tracked-work.orchestrator.set": {
@@ -1806,6 +1808,8 @@ export const wireMessageTable = {
         variants: {
           added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
           "already-tracked": { itemId: nonEmptyStringField },
+          "initiative-added": { initiativeId: nonEmptyStringField },
+          "initiative-already-tracked": { initiativeId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
