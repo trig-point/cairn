@@ -3,6 +3,8 @@ import { lstat, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 
+import { WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder } from "@cairn/contract/config";
+
 const execute = promisify(execFile);
 
 type LaneEnvironment =
@@ -59,7 +61,7 @@ const nativeRuntime: WindowsLaneRuntime = {
   readPin: readRepositoryPinFile,
   ensurePnpm: async (program, signal) => {
     const directory = win32.dirname(program);
-    const published = win32.join(directory, ".cairn-corepack-pnpm");
+    const published = win32.join(directory, WINDOWS_PNPM_SHIM_FOLDER_NAME);
     let staging: string | undefined;
     try {
       if (await hasPnpmShim(directory)) return directory;
@@ -142,7 +144,7 @@ export async function prepareWindowsLaneEnvironment(
   const profile = variable(runtime.environment, "USERPROFILE");
   const candidates = [
     ...(local !== undefined && win32.isAbsolute(local)
-      ? [win32.join(local, "Cairn", "tools", `node-v${pin}`, "node.exe")] : []),
+      ? [win32.join(windowsDataFolder(local, win32), "tools", `node-v${pin}`, "node.exe")] : []),
     ...(profile !== undefined && win32.isAbsolute(profile)
       ? [win32.join(profile, ".local", `node-v${pin}-win-x64`, "node.exe")] : []),
   ];
