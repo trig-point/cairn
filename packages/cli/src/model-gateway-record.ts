@@ -15,6 +15,9 @@ export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
 
 /** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
 export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
+export const ADD_GEMINI_KEY_WITH = "Add a Gemini key with: ";
+/** The pause between two asks while the host is still reading the gateway's accounts. */
+export const GEMINI_ACCOUNT_POLL_MILLISECONDS = 1_000;
 
 const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NOT_CHECKED = ". Not checked: ";
