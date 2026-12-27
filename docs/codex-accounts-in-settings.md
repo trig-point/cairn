@@ -73,11 +73,13 @@ The Codex row lists each account with its state and usage. When the live list ca
 With no account to show, a row can also read:
 
 - "No accounts": press Add account. The button is missing without a codex-lb login for Cairn, or unless you are signed in as the operator, and while the row says "Live list unavailable".
-- "Codex gateway not installed": see [below](#codex-gateway-not-installed).
+- "Agents use their machine's own sign-in": nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
 - "No codex-lb login for Cairn": do [Set it up](#set-it-up).
 - "Waiting for usage": usage has not been read yet.
 
-## "Codex gateway not installed"
+<a id="codex-gateway-not-installed"></a>
+
+## Set up shared accounts
 
 Run these on the host unless the step names another machine. If you installed with `cairn setup`, use the `cairn setup` steps: the `cairn install` gateway flags can stop your next upgrade.
 

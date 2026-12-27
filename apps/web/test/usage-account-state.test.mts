@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -49,6 +50,12 @@ function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResul
     createElement(Section, { accessSession, usage, fleetLive: true })));
 }
 const providerRows = (markup: string): string[] => markup.split("<li class=\"grid gap-2 border-t").slice(1);
+const links = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/gu)].map((match) => [match[2], match[1]]);
+const docs = "https://github.com/trig-point/cairn/blob/main/docs/";
+const claudeSetup = ["Set up shared accounts", `${docs}claude-accounts-in-settings.md#set-up-shared-accounts`];
+const codexSetup = ["Set up shared accounts", `${docs}codex-accounts-in-settings.md#set-up-shared-accounts`];
+const loginSetup = ["Set up the login", `${docs}codex-accounts-in-settings.md#set-it-up`];
+const paidSetup = ["Set up the gateway", `${docs}gemini-keys-in-settings.md#paid-openai-key`];
 
 void test("the Claude row in Settings lists its accounts with their states", () => {
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: {
@@ -129,8 +136,8 @@ void test("a Settings row with no account to show says which case applies", () =
   for (const [usage, list, codexLines, claudeLines] of [
     [waiting, empty, ["No accounts"], ["No accounts"]],
     [unconfigured, { status: "unavailable", reason: "not-configured" },
-      ["Codex gateway not installed", "Setup: docs/codex-accounts-in-settings.md"],
-      ["Claude gateway not installed", "Setup: docs/claude-accounts-in-settings.md"]],
+      ["Agents use their machine&#x27;s own sign-in"],
+      ["Agents use their machine&#x27;s own sign-in"]],
     [waiting, undefined, ["Waiting for usage"], ["Waiting for usage"]],
     [stale, undefined, ["Usage stale"], ["Usage stale"]],
     [unconfigured, { status: "unavailable", reason: "unreachable" },
@@ -146,12 +153,48 @@ void test("a Settings row with no account to show says which case applies", () =
   client.setQueryData(["settings", "provider-accounts", "claude"], { status: "unavailable", reason: "not-configured" });
   const listed = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] }, codex: unconfigured } }, undefined, client))[0] ?? "";
-  assert.doesNotMatch(listed, /gateway not installed/u);
+  assert.doesNotMatch(listed, /own sign-in/u);
+  assert.deepEqual(links(listed), []);
+  const [bareClaude = "", bareCodex = ""] = rowsFor(unconfigured, { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual([links(bareClaude), links(bareCodex)], [[claudeSetup], [codexSetup]]);
+  for (const row of rowsFor(waiting, empty)) assert.deepEqual(links(row), []);
   const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
-  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]);
+  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn"]);
+  assert.deepEqual(links(noLogin), [loginSetup]);
   for (const row of rowsFor(waiting, undefined, false)) {
     assert.deepEqual(lines(row), ["Waiting for usage"]);
     assert.doesNotMatch(row, /<button/u);
+  }
+});
+
+void test("Codex's paid key says what it needs without a gateway that has Gemini, and links there", () => {
+  const codexRow = (keys: object) => {
+    const client = new QueryClient();
+    client.setQueryData(["settings", "provider-keys", "codex"], keys);
+    return providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } }, undefined, client))[1] ?? "";
+  };
+  const bare = codexRow({ status: "unavailable", reason: "not-configured" });
+  assert.match(bare, />Needs a gateway that includes Gemini</u);
+  assert.deepEqual(links(bare), [paidSetup]);
+  const held = codexRow({ status: "paid", names: [] });
+  assert.doesNotMatch(held, /Needs a gateway/u);
+  assert.deepEqual(links(held), []);
+});
+
+void test("each Settings setup link points at a heading of its page", () => {
+  const slug = (heading: string) => heading.toLowerCase().replace(/[^a-z0-9 -]/gu, "").replace(/ /gu, "-");
+  const client = new QueryClient();
+  for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-configured" });
+  client.setQueryData(["settings", "provider-keys", "codex"], { status: "unavailable", reason: "not-configured" });
+  const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
+  const rendered = links(settingsMarkup(reading, undefined, client));
+  const login = links(settingsMarkup(reading, { status: "unavailable", reason: "no-login" }));
+  const targets = new Set([...rendered, ...login].map(([, href = ""]) => href));
+  assert.equal(targets.size, 4);
+  for (const href of targets) {
+    const [page = "", anchor] = href.slice(docs.length).split("#");
+    const headings = readFileSync(new URL(`../../../docs/${page}`, import.meta.url), "utf8").match(/^#{1,6} .+$/gmu) ?? [];
+    assert.ok(headings.map((line) => slug(line.replace(/^#+ /u, ""))).includes(anchor ?? ""), href);
   }
 });
 
@@ -785,7 +828,7 @@ void test("Codex's paid key is added by name, listed, and removed after asking",
     harness.mountCodexPaidKeys(container);
   }, sharedWebTestServerUrl());
   await mount();
-  await page.getByText("Needs the Gemini balancer", { exact: true }).waitFor();
+  await page.getByText("Needs a gateway that includes Gemini", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("OpenAI API key").count(), 0);
   gemini = true;
   await mount();

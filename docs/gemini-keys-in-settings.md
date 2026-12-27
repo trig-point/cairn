@@ -32,7 +32,14 @@ With a Google account listed, the field is simply not there and no reason is sho
 
 ## Paid OpenAI key
 
-The Codex row adds an OpenAI API key, billed per use. It needs a gateway set up with Gemini, which keeps the key; without one the row reads "Needs the Gemini balancer". Set the spending limit at OpenAI: Cairn sets none.
+The Codex row adds an OpenAI API key, billed per use. It needs a gateway set up with Gemini, which keeps the key; without one the row reads "Needs a gateway that includes Gemini". Set the spending limit at OpenAI: Cairn sets none.
+
+To set up the gateway, work on the host:
+
+- **You have no gateway.** Follow [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway). At `Which model gateways (claude, codex, gemini or none)?`, answer `gemini`. Your Claude and Codex agents keep their own sign-in. New Gemini agents use the gateway, so [add a Google account or key](wiki/install/reference.md#gateway-sign-in) for them.
+- **Your gateway lacks Gemini.** Run `cairn setup`. Answer `n` at `Continue with host <node ID>?` and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`, add `gemini` to the ones listed and keep your other answers. When setup ends, run `cairn setup` on each other member.
+
+Then open Settings, Providers, and add the key under Codex.
 
 - Type a name (a-z, 0-9 and hyphens, up to 32), paste the key and press Add paid key.
 - A request reaches the key only as `paid-<name>/<model>`: `work` on the page is `paid-work` in a request. A model name without that prefix, and `auto`, never reach it.
