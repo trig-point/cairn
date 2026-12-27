@@ -15,7 +15,7 @@ import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentLaneHistory } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
-import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
@@ -203,6 +203,7 @@ import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
+import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
   MemoryRevocationStore,
@@ -821,6 +822,7 @@ export function composeHarnessStatus(options: Readonly<{
   hostNodeId: string;
   uplink: () => Pick<ConnectorUplinkServer, "harnessFor" | "hasControlLeg"> | undefined;
   feed: () => Pick<FeedConsumer, "availability" | "restateStatuses"> | undefined;
+  agentConfigHead: () => AgentConfigHead | undefined;
 }>): HarnessStatusComposition {
   // What each machine's last status said, so a recompute restates only the machines that moved.
   const stated = new Map<string, HarnessStatusField>();
@@ -832,6 +834,8 @@ export function composeHarnessStatus(options: Readonly<{
       hostNodeId: options.hostNodeId,
       hostLegConnected: uplink?.hasControlLeg(options.hostNodeId) === true,
       machines,
+      agentConfigHead: options.agentConfigHead(),
+      now: Date.now(),
     });
   };
   return {
@@ -871,6 +875,8 @@ function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader 
 }
 
 const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
+// Without an uplink no machine reports a sync, so there is no master to read.
+const agentConfigHeadSource = (uplink: unknown, github: GitHubMergeReader | undefined) => (uplink === undefined ? undefined : mapSourceFor(github));
 
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
@@ -1037,7 +1043,9 @@ async function composeStartedSidecar(
         undefined,
         diagnostics,
       );
+  const agentConfigPoll: { head?: () => AgentConfigHead | undefined } = {};
   const harnessStatus = composeHarnessStatus({
+    agentConfigHead: () => agentConfigPoll.head?.(),
     hostNodeId: config.daemon.nodeId,
     uplink: () => uplink,
     feed: () => composedConsumer.current,
@@ -2153,6 +2161,8 @@ async function composeStartedSidecar(
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
+  agentConfigPoll.head = startAgentConfigHeadPoll({ source: agentConfigHeadSource(uplink, github), stopping: lookupsStopping.signal,
+    onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
     statePath: `${statePath}.review-line.json`,
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),

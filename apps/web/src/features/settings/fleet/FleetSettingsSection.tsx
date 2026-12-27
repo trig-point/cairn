@@ -340,7 +340,6 @@ function HarnessVersions({ harness }: { readonly harness: HarnessView }): React.
                 )}
               </div>
             )}
-            {row.note === undefined ? null : <span className="text-step--1 text-ink-3">{row.note}</span>}
           </li>
         ))}
       </ul>
@@ -360,7 +359,7 @@ function MachineScope({ view, machine }: MachineScopeProps): React.JSX.Element {
             ? null
             : <span className="text-step--1 text-ink-2">{pinnedCountLabel(machine.pins.length)}</span>}
           {labels.map((label) => <StateLabel key={label} text={label} />)}
-          {machine.harness.drifted ? <DriftMarker summary={machine.harness.summary} /> : null}
+          {machine.harness.drifted ? <DriftMarker headline={machine.harness.headline} summary={machine.harness.summary} /> : null}
           <UpdateCairn machine={machine.update} />
         </div>
         <ResetMachine machine={machine} view={view} />
