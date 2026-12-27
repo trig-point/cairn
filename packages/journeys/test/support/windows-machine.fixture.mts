@@ -57,6 +57,11 @@ export async function fakeWindowsMachine(context: TestContext) {
       if (program === "cmd.exe" && args.slice(2, 4).join(" ") === "npm uninstall") {
         console.log("Fixture: " + args.slice(2).join(" "));
         rmSync(installedCodex);
+      } else if (program === "cmd.exe" && args[2] === "gh") {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+        const signedIn = process.env.FIXTURE_GITHUB_KEYRING || existsSync(join(home, ".config/gh/hosts.yml"));
+        queueMicrotask(() => { child.stdout.end("fixture-token"); child.stderr.end(); child.emit("close", args[3] === "--version" || signedIn ? 0 : Number(process.env.FIXTURE_GITHUB_EXIT || 1), null); });
+        return child;
       } else if (program !== "powershell.exe") throw new Error("Unexpected fixture command");
       const source = program === "cmd.exe" ? "codex login" : args.at(-1);
       if (program !== "cmd.exe" && source.includes("codex login")) console.log("Fixture: codex login");

@@ -13,13 +13,13 @@ import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
+import { dayFile, oneComputerAccount, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
 import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
 import { publishedBuild } from "./install-download.mts";
-import { installStages, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
+import { installStages, parseReceiptJson, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
 import { browserAgents, bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
@@ -31,7 +31,7 @@ export type GuestConfig = { root: string; image: string; namePrefix: string; hom
   agent: "claude" | "codex" | "both"; node: string; gh: string; codex: string; claude: string; store: string; vncModule: string; uvx: string; path: string; provision: Command[] };
 type LocalCaptureConfig = GuestConfig & { localCapture?: true };
 type Identity = { run: string; attempt: string; sha: string };
-const evidenceSuffix = () => previousReleaseMode() ? "-macos-previous-release" : process.env.CAIRN_INSTALL_REINSTALL === "true" ? "-macos-reinstall"
+const evidenceSuffix = () => oneComputerAccount() ? "-one-computer-macos" : previousReleaseMode() ? "-macos-previous-release" : process.env.CAIRN_INSTALL_REINSTALL === "true" ? "-macos-reinstall"
   : process.env.CAIRN_PRODUCT_BROWSER_FAILURE ? process.env.CAIRN_PAIR_STARTED ? "-mac-pair" : "-macos" : "";
 const guestEvidenceDirectory = (temp: string, name: string, id: Identity) => join(temp, `${name}-${id.run}-${id.attempt}${evidenceSuffix()}`);
 const macGuestReceiptDirectory = (work: string) => join(work, "install-stage-receipts");
@@ -238,14 +238,15 @@ export async function stageLaunchReceipt(folder: string, staging: string): Promi
 }
 
 export const guestAgents = (config: GuestConfig): ("claude" | "codex")[] => config.agent === "both" ? ["claude", "codex"] : [config.agent];
-/** The run's own choice beats the machine's configuration. */
+/** The run's own account overrides the machine's configuration. */
 export function chooseGuestAgent(config: Pick<GuestConfig, "agent">, environment = process.env): void {
   if (environment.CAIRN_PRODUCT_BROWSER_FAILURE) config.agent = "both";
-  if (withoutCodex(environment)) config.agent = "claude";
+  if (requireAccountSteps("macos", environment) === "claude") config.agent = "claude";
 }
-/** Which agents the guest has, and separately whether this run chose to remove Codex. */
-export const guestAgentEnvironment = (config: Pick<GuestConfig, "agent">) => ({ ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }),
-  CAIRN_RUN_WITHOUT_CODEX: String(withoutCodex()) });
+/** Which agents the guest has, plus the run's one account and its test repository. */
+export const guestAgentEnvironment = (config: Pick<GuestConfig, "agent">, environment = process.env): Record<string, string> => ({
+  ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }), CAIRN_ONE_COMPUTER_ACCOUNT: oneComputerAccount(environment) ?? "",
+  ...Object.fromEntries(["CAIRN_ONE_COMPUTER_REPOSITORY", "CAIRN_ONE_COMPUTER_REPOSITORY_ID"].flatMap(name => environment[name] ? [[name, environment[name]]] : [])) });
 export const names = (config: GuestConfig) => ({ base: `${config.namePrefix}base`, guest: `${config.namePrefix}run` });
 const tartEnv = (config: GuestConfig) => ({ ...process.env, CAIRN_TART_ROOT: config.root, TART_HOME: join(config.root, "tart-home"), TMPDIR: join(config.root, "runtime-tmp"),
   TART_NO_AUTO_PRUNE: "1", CAIRN_MAC_GUEST_WORKDIR: config.workDirectory });
@@ -378,7 +379,7 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
 const CLAUDE_INSTALL = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash";
 
 /** Gives a guest its agents. Its image and configuration may hold older ones than a new person gets, or than Cairn starts agents with. */
-export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "agent" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute,
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "agent" | "codex" | "gh" | "provision">, output: number, left: () => number, run: typeof execute = execute,
   search?: Parameters<typeof removeCodex>[2], platform = process.platform): Promise<void> {
   const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
     const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
@@ -392,8 +393,9 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "age
     await step("Claude Code install", "/bin/bash", ["-c", CLAUDE_INSTALL]);
     await step("Login shell check", "/bin/zsh", ["-lc", 'printf "Claude Code in the login shell: %s, %s\\n" "$(command -v claude)" "$(claude --version)"']);
   }
-  if (withoutCodex()) {
+  if (oneComputerAccount() === "claude") {
     await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search, platform);
+    await removeGitHubSignIn(join(config.home, ".config/gh/hosts.yml"), args => run(config.gh, args, { timeoutMs: left() }).then(({ code }) => code), platform);
     await pointAgentsAtStandIn(config.home, "no-codex");
     return;
   }
@@ -478,7 +480,7 @@ async function waitFor(config: GuestConfig, path: string, deadline: number, prog
   return false;
 }
 
-const RUN_CHOICE = "without-codex";
+const RUN_ACCOUNT = "one-computer-account";
 async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   const memberMachine = previousReleaseMode() ? undefined : process.env.CAIRN_MEMBER_MACHINE;
   const handoffKey = memberMachine ? process.send
@@ -489,7 +491,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(config.stateDirectory, { recursive: true, mode: 0o700 });
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
-  await writeFile(join(folder, RUN_CHOICE), String(withoutCodex()), { mode: 0o600 });
+  await writeFile(join(folder, RUN_ACCOUNT), oneComputerAccount() ?? "", { mode: 0o600 });
   await launchPhase(folder, "start");
   const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild()) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
@@ -555,7 +557,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
   await launchPhase(folder, "boot");
   await inGuest(config, '/bin/mkdir -p -m 700 "$1" && /bin/chmod 700 "$1"', [config.workDirectory]);
   // Only gh is carried: the install-guests carry-in also copies a Codex sign-in, which the stand-in model replaces.
-  await privateIn(config, join(config.home, ".config/gh/hosts.yml"), await privateFile(join(config.store, guest, "gh-hosts.yml")));
+  if (!oneComputerAccount()) await privateIn(config, join(config.home, ".config/gh/hosts.yml"), await privateFile(join(config.store, guest, "gh-hosts.yml")));
   await writeFile(join(folder, "carried"), "", { mode: 0o600 });
   const inputs = JSON.parse((await privateFile(required("CAIRN_REPLICA_INPUT"))).toString()) as { answersFile: string; cloudflareTokenFile?: string };
   const answers = JSON.parse((await privateFile(inputs.answersFile)).toString()) as { answers: { nodeId: string; agents: string[]; gatewayKinds: string[]; destination: { hostNodeId: string; modelGatewayMachine: unknown }; cloudflare?: { relayHostname?: string } } };
@@ -676,7 +678,7 @@ async function removeCaptureDesktop(folder: string) {
 
 async function captureHost(): Promise<void> {
   if (process.platform !== "darwin") throw new Error("The Mac guest controller requires macOS");
-  if (withoutCodex()) throw new Error("A Mac capture can't run with CAIRN_RUN_WITHOUT_CODEX=true");
+  if (oneComputerAccount()) throw new Error("A Mac capture can't run with CAIRN_ONE_COMPUTER_ACCOUNT");
   const config: LocalCaptureConfig = { ...await loadConfig("CAIRN_MACOS_GUEST_CONFIG"), localCapture: true };
   const id = identity();
   const { build, downloads } = publishedBuild();
@@ -777,6 +779,8 @@ export async function finishGuest(config: GuestConfig, id: Identity, deadline = 
   const report = guestReport((await readGuest(config, work(config, "report.json")))?.toString() ?? "{}", id);
   const passed = (await import("./install-macos.mts")).macHostStagesPassed(report);
   await recordMacHostPairOutcome(report, passed);
+  if (oneComputerAccount()) await recordSystem("macos", stage => report.stages[stage] === undefined ? undefined : report.stages[stage] === 0 ? "passed" : "failed",
+    parseParts(parseReceiptJson((await readGuest(config, work(config, dayFile)))?.toString() ?? "")));
   requireHostCleanup(report);
   const result = (stage: string) => report.stages[stage] === undefined ? "not run" : report.stages[stage] === 0 ? "passed" : "failed";
   const rows = ["browser", "member-join", "member-approval", "member-finished", "uninstall", "verify"].map(stage => `| ${stage} | ${result(stage)} |`).join("\n");
@@ -1121,11 +1125,11 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
   const base = browserStageFailed(exported.report) ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), "panes-browser.log") : undefined;
-  const chosen = (await readFile(join(jobFolder(config, id), RUN_CHOICE), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return String(withoutCodex()); throw error; })) === "true";
-  const problem = otherChoice(chosen, "Mac teardown");
+  const chosen = (await readFile(join(jobFolder(config, id), RUN_ACCOUNT), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return oneComputerAccount(); throw error; })) || undefined;
+  const problem = otherAccount(chosen as Account | undefined, "Mac teardown");
   if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, chosen ? ["claude"] : browserAgents,
+  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, chosen === "claude" ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });
@@ -1340,7 +1344,7 @@ const hostStagePrerequisites = new Map<string, readonly string[]>([
   ["signins", ["install"]], ["access", ["install"]], ["health", ["install"]],
   ["machine-check", ["signins"]], ["journey", ["signins"]], ["reinstall", ["signins"]],
   ["browser", ["signins", "access"]], ["machine-check-reinstall", ["reinstall"]],
-  ["member-approval", ["member-join"]],
+  ["one-computer", ["signins"]], ["member-approval", ["member-join"]],
 ]);
 
 export function hostPhaseAllowed(stages: Record<string, number>, phase: string): boolean {
@@ -1455,7 +1459,7 @@ async function runStages(task: Task, folder: string, report: GuestReport, log: n
   let standIn: StandIn | undefined;
   const { CAIRN_MAC_CAPTURE_ID: capture, CAIRN_INSTALL_RECEIPT_DIR: receiptDirectory, CAIRN_PRODUCT_BROWSER_FAILURE: product, CAIRN_INSTALL_REINSTALL: reinstall } = task.environment;
   const install = async () => { try { await installStagesThenJoin(report.stages,
-    (await import("./install-macos.mts")).macHostInstallStages({ capture: Boolean(capture), previousRelease: !capture && previousReleaseMode(), recorded: Boolean(receiptDirectory), product: Boolean(product), pair: Boolean(product && task.memberMachine), reinstall: reinstall === "true" }), async name => {
+    (await import("./install-macos.mts")).macHostInstallStages({ capture: Boolean(capture), previousRelease: !capture && previousReleaseMode(), recorded: Boolean(receiptDirectory), product: Boolean(product), pair: Boolean(product && task.memberMachine), oneComputer: Boolean(oneComputerAccount()), reinstall: reinstall === "true" }), async name => {
     if (!hostPhaseAllowed(report.stages, name)) return undefined;
     if (name === "inventory") await keep(profile, "zprofile-before");
     if (name === "install") standIn = await startStandIn(process.execPath, join(folder, "stand-in.log"), join(folder, "stand-in-counts.json"));

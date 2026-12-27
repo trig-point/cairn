@@ -33,7 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
-import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
+import { dayOutcome, dayParts, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -41,7 +41,7 @@ import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachi
 import type { WindowsIdentity } from "./install-inputs.mts";
 import type { WindowsInputs as Inputs } from "./install-inputs.mts";
 type SavedFile = { path: string; copy: string; sha256: string; modifiedMs?: number };
-type State = { run: string; withoutCodex: boolean; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
+type State = { run: string; oneComputer: { account?: Account | undefined; day?: Part[] }; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
   archives: Awaited<ReturnType<typeof saveBalancerSignIns>>; saved: boolean; started: boolean; inputs: Inputs;
   outcomes: Record<string, string>; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
   uninstallLog?: string; uninstallCode?: number; uninstallStoppedMs?: number; bootstrapSource?: string; previous?: PreviousInstall;
@@ -79,7 +79,7 @@ async function commandWithOutput(program: string, args: string[], env = process.
     const captured = captureCommandOutput(child.stdout, child.stderr);
     child.once("error", error => reject(Object.assign(error, { privateOutput: captured().output })));
     child.once("close", (code, signal) => {
-      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output }));
+      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output, exitCode: code }));
       else resolveResult({ code, ...captured() });
     });
   });
@@ -164,16 +164,19 @@ async function inventory(): Promise<State> {
   const inputs = parseWindowsReplicaInputs(JSON.parse(await readFile(required("CAIRN_WINDOWS_REPLICA_INPUT"), "utf8")));
   await session(inputs);
   await cleanInventory();
-  const run = attempt(), owned = ownedRun({ run });
+  const run = attempt(), owned = ownedRun({ run }), oneComputer = requireAccountSteps("windows");
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
-  if (withoutCodex()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
-  await pointAgentsAtStandIn(home, withoutCodex() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  if (oneComputer === "claude") await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
+  if (oneComputer) {
+    await removeGitHubSignIn(windowsSignInPaths(home)[0]!, args => command("cmd.exe", ["/d", "/c", "gh", ...args]).then(() => 0, (error: { exitCode?: number | null }) => { if (error.exitCode) return error.exitCode; throw error; }));
+  }
+  await pointAgentsAtStandIn(home, oneComputer === "claude" ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
   await privateDirectory(runDirectory());
-  const state: State = { run: attempt(), withoutCodex: withoutCodex(), runner: required("RUNNER_NAME"), account: inputs.account,
+  const state: State = { run: attempt(), oneComputer: { account: oneComputer }, runner: required("RUNNER_NAME"), account: inputs.account,
     planted, keysBefore, inputs, archives: [], signIns: [], saved: false, started: false, outcomes: {} };
   await persist(state);
   await appendFile(required("GITHUB_OUTPUT"), `ready=true\ninstall-attempt=${required("GITHUB_RUN_ATTEMPT")}\n`);
@@ -736,7 +739,7 @@ async function withStandIn(stage: string, state: State, operation: () => Promise
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-async function run(stage: string, state: State): Promise<void> {
+async function run(stage: string, state: State): Promise<string | undefined> {
   if (stage === "save") await save(state);
   else if (stage === "clear-access") await clearReplicaAccessPolicies("windows", state.inputs.answersFile, state.inputs.cloudflareTokenFile);
   else if (stage === "install") await withStandIn(stage, state, () => install(state, windowsStageWriter()), true);
@@ -771,14 +774,16 @@ async function run(stage: string, state: State): Promise<void> {
     await appendFile(required("GITHUB_STEP_SUMMARY"), "Sidecar swap: forced kill recovered; service, config and ingress restored.\n");
     await withStandIn(stage, state, () => runInstalledBrowserJourney(ownedRun(state), "windows", join(home, ".config/cairn/config.json"), state.inputs.answersFile, join(runDirectory(), `lanes-${state.run}`), harnessRoot, swapOptions(), pid => windowWatch?.register(pid, "browser")));
   }
+  else if (stage === "one-computer" && state.oneComputer.account) return dayOutcome(state.oneComputer.day = dayParts());
   else if (stage === "uninstall") await uninstall(state);
   else if (stage === "verify") await verify(state);
   else throw new Error(`Unknown Windows install stage: ${stage}`);
+  return undefined;
 }
 
-const windowsSteps = ["inventory", "save", "clear-access", "install", "member-join", "signins", "machine-check", "journey", "access", "browser", "reinstall", "machine-check-reinstall", "approve-member", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"];
+const windowsSteps = ["inventory", "save", "clear-access", "install", "member-join", "signins", "machine-check", "journey", "access", "browser", "one-computer", "reinstall", "machine-check-reinstall", "approve-member", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"];
 const healthStage = "health";
-export const windowsStepRows = (outcomes: Record<string, string>): string => windowsSteps.map(name => `| ${name} | ${outcomes[name] ?? "not run"} |`).join("\n");
+export const windowsStepRows = (outcomes: Record<string, string>): string => windowsSteps.filter(name => name !== "one-computer" || outcomes[name]).map(name => `| ${name} | ${outcomes[name] ?? "not run"} |`).join("\n");
 
 export function skipPreviousWindowsStep(stage: string, outcomes: Record<string, string>, env = process.env): boolean {
   if (!previousReleaseMode(env) || !["signins", "machine-check", "journey", "access", "browser", "reinstall", "machine-check-reinstall"].includes(stage)) return false;
@@ -791,6 +796,7 @@ async function summarize(state: State): Promise<void> {
   const windowSummary = observed.length === 0 ? "Visible child windows: not observed" : `Visible child windows: ${observed.reduce((sum, value) => sum + value.count, 0)}; unattributed: ${observed.reduce((sum, value) => sum + value.unattributed, 0)}; observed stages: ${observed.length}/3`;
   const report = `\n| Windows install step | Result |\n| --- | --- |\n${windowsStepRows(state.outcomes)}\n${windowSummary}\n`;
   await appendFile(required("GITHUB_STEP_SUMMARY"), deployedSignInEnabled() ? inspectJourneyOutput([Buffer.from(report)], await evidenceSecrets()) : report);
+  if (state.oneComputer.account) await recordSystem("windows", stage => ({ success: "passed", failure: "failed" } as const)[state.outcomes[stage] ?? ""], state.oneComputer.day);
   if (state.previous) {
     const staging = evidenceDirectory("cairn-uninstall-evidence-staging");
     await mkdir(staging, { recursive: true });
@@ -1230,20 +1236,20 @@ async function reportWindowsReadiness(stage: "preflight" | "resume-preflight", a
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
-/** Windows has both agents unless this run removed Codex, whatever the runner's own environment says. */
+/** Windows has both agents unless this run has one account, whatever the runner's own environment says. */
 function chooseWindowsAgents(): void {
-  if (withoutCodex()) process.env.CAIRN_INSTALLED_AGENT = "claude";
+  if (oneComputerAccount() === "claude") process.env.CAIRN_INSTALLED_AGENT = "claude";
   else delete process.env.CAIRN_INSTALLED_AGENT;
 }
 
 const CLEANUP_STAGES = ["install-started", "evidence", "revoke-evidence", "uninstall", "verify", "restore", "summary", "check-signins", "uninstall-evidence"];
-/** Each stage reads its own environment, so it is held to the choice that inventory saved. Cleanup and evidence still run, by the saved choice, and end red. */
-async function keepRunChoice(stage: string): Promise<void> {
+/** Each stage reads its own environment, so it is held to the account that inventory saved. Cleanup and evidence still run under the saved account, and end red. */
+async function keepRunAccount(stage: string): Promise<void> {
   const state = await currentRunState();
-  const problem = state && otherChoice(state.withoutCodex, `Windows ${stage}`);
+  const problem = state && otherAccount(state.oneComputer.account, `Windows ${stage}`);
   if (problem === undefined) return;
   if (!CLEANUP_STAGES.includes(stage)) throw new Error(problem);
-  process.env.CAIRN_RUN_WITHOUT_CODEX = String(state!.withoutCodex);
+  process.env.CAIRN_ONE_COMPUTER_ACCOUNT = state!.oneComputer.account ?? "";
   chooseWindowsAgents();
   console.error(problem);
   process.exitCode = 1;
@@ -1265,7 +1271,7 @@ async function main(): Promise<void> {
   if (stage === "receipt-selection") return initializeWindowsReceipts();
   requireWindowsPaths();
   requireInstallingAttempt();
-  if (stage !== "inventory") await keepRunChoice(stage);
+  if (stage !== "inventory") await keepRunAccount(stage);
   if (stage === "evidence") { await evidence(); return; }
   if (stage === "uninstall-evidence") { await uninstallEvidence(); return; }
   if (stage === "revoke-evidence") { await captureRevokeEvidence(await currentRunState(), home, process.env.CAIRN_MEMBER_MACHINE, revokeCapturePath()); return; }
@@ -1284,7 +1290,7 @@ async function main(): Promise<void> {
     await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage}: not run in previous-release mode.\n`);
     return;
   }
-  let failure: { error: unknown } | undefined;
+  let failure: { error: unknown } | undefined, outcome: string | undefined;
   try {
     if (stage === "browser") {
       state.outcomes[stage] = "failure";
@@ -1295,7 +1301,7 @@ async function main(): Promise<void> {
       () => withStageRecovery(stage, () => recoverSwapAtStageEntry(stage, swapOptions().stateDirectory, swapOptions), async () => {
         if (stage === "member-join") await publishMemberJoin(currentState);
         else if (stage === healthStage) await windowsHealth(currentState);
-        else if (stage !== "inventory") await run(stage, currentState);
+        else if (stage !== "inventory") outcome = await run(stage, currentState);
       }),
       async () => { if (["reinstall", "journey", "access", "browser"].includes(stage)) await timed(`${stage} sign-in refresh`, () => refreshWindowsSavedSignIns(currentState.signIns)); },
       async () => {
@@ -1312,7 +1318,7 @@ async function main(): Promise<void> {
       },
     ]);
     if (errors.length > 0) throw new AggregateError(errors, errors.map(error => error instanceof AccessFailure ? safeAccessError(error) : error instanceof Error ? error.message : String(error)).join("; "));
-    state.outcomes[stage] = "success";
+    state.outcomes[stage] = outcome ?? "success";
   } catch (error) {
     state.outcomes[stage] = "failure";
     failure = { error };

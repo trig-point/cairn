@@ -18,6 +18,7 @@ import { LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, CAPTURE_STAGES, recoverC
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainInventory, keychainLabels, launchdInventory, macInventoryProbes, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
+import { dayFile, dayOutcome, dayParts } from "./one-computer.mts";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
@@ -537,12 +538,12 @@ export async function requireMacPairRevoke(run: string, member: string | undefin
   if (!pairRevokeConfirmed(evidence)) throw new Error("Member revoke unconfirmed");
 }
 
-export function macHostInstallStages({ capture, previousRelease, recorded, product, pair, reinstall }: {
-  capture: boolean; previousRelease: boolean; recorded: boolean; product?: boolean; pair?: boolean; reinstall?: boolean;
+export function macHostInstallStages({ capture, previousRelease, recorded, product, pair, reinstall, oneComputer }: {
+  capture: boolean; previousRelease: boolean; recorded: boolean; product?: boolean; pair?: boolean; reinstall?: boolean; oneComputer?: boolean;
 }): readonly string[] {
   if (capture) return CAPTURE_STAGES;
   if (previousRelease || pair) return INSTALL_START_STAGES;
-  if (product) return [...INSTALL_START_STAGES, ...PRODUCT_CHECK_STAGES];
+  if (product) return [...INSTALL_START_STAGES, ...PRODUCT_CHECK_STAGES, ...(oneComputer ? ["one-computer"] : [])];
   return [...INSTALL_START_STAGES, ...(recorded ? ["health"] : []), ...(reinstall ? REINSTALL_STAGES : [])];
 }
 
@@ -871,6 +872,11 @@ async function run(stage: string, state: State): Promise<string | undefined> {
     await appendFile(required("GITHUB_STEP_SUMMARY"), "Sidecar swap: forced kill recovered; service, config and ingress restored.\n");
     await runInstalledBrowserJourney(stateDirectory, "macos", join(required("XDG_CONFIG_HOME"), "cairn/config.json"), state.inputs.answersFile, state.inputs.spawnDirectory, harnessRoot, swapOptions());
   }
+  else if (stage === "one-computer") {
+    const parts = dayParts();
+    await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), parts);
+    return dayOutcome(parts);
+  }
   else if (stage === "member-join") await publishMemberJoin(state);
   else if (stage === "member-approve") await approveMacMember(state.run, home);
   else if (stage === "reinstall") await reinstallAndRestoreSignIns(state);
@@ -919,7 +925,7 @@ async function main(): Promise<void> {
   const state = await loadState();
   if (stage !== "inventory") Object.assign(process.env, { XDG_STATE_HOME: join(runDirectory(state), "state"), XDG_CONFIG_HOME: join(runDirectory(state), "config"), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR ?? join(home, ".config", "gh") });
   if (stage === "summary") {
-    await appendFile(required("GITHUB_STEP_SUMMARY"), `\n| macOS install step | Result |\n| --- | --- |\n${["inventory", "save", "install", "signins", "machine-check", "journey", "access", "browser", "reinstall", "machine-check-reinstall", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"].map(name => `| ${name} | ${state.outcomes[name] ?? "not run"} |`).join("\n")}\n`);
+    await appendFile(required("GITHUB_STEP_SUMMARY"), `\n| macOS install step | Result |\n| --- | --- |\n${["inventory", "save", "install", "signins", "machine-check", "journey", "access", "browser", ...(state.outcomes["one-computer"] ? ["one-computer"] : []), "reinstall", "machine-check-reinstall", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"].map(name => `| ${name} | ${state.outcomes[name] ?? "not run"} |`).join("\n")}\n`);
     if (state.bootstrapLog) await appendFile(required("GITHUB_STEP_SUMMARY"), "Private bootstrap output retained on the runner.\n");
     if (["uninstall", "verify", "restore"].every(name => state.outcomes[name] === "success")) await clearReplicaState(stateDirectory, state.archives);
     return;
@@ -943,7 +949,7 @@ async function main(): Promise<void> {
   }
   if (errors.length > 0) throw errors[0];
   if (process.env.CAIRN_MAC_CAPTURE === "1") await writeCaptureStage(stage, state.outcomes[stage]);
-  console.log(`macOS install step ${stage}: success`);
+  console.log(`macOS install step ${stage}: ${stage === "one-computer" ? state.outcomes[stage] : "success"}`);
 }
 
 export function redactStageError(message: string, token?: string): string {
