@@ -44,7 +44,7 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
   return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
 }
 
-export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
+function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
   const bypass = argv.includes("--permission-mode=bypassPermissions")
     || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
   return bypass ? "bypass" : "default";
