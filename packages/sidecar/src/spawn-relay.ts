@@ -222,6 +222,12 @@ function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCod
     ...(reply.message === undefined ? {} : { message: reply.message }) };
 }
 
+/** What the start named and this host could not find. */
+function missingRefusal(team: string | undefined, parent: string | undefined): SpawnRelayReply | undefined {
+  if (team !== undefined) return relayRefusal("lane-team-not-connected", team, NOT_DISPATCHED);
+  return parent === undefined ? undefined : relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
+}
+
 function relayErrorText(message: string, dispatch: string): string {
   // A gateway refusal is one sentence a person reads, with nothing added to it.
   if (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(message)) return message;
@@ -287,11 +293,15 @@ export class SpawnRelay {
     const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
     return orchestratorRole === undefined ? {} : { orchestratorRole };
   }
-  /** The refusal's words when no connected workspace has the team of a new start's ticket. */
-  private async missingTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined): Promise<string | undefined> {
-    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return undefined;
+  /** Refuses a new start when no connected workspace has its ticket's team. */
+  private async checkTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined,
+    refused: (words: string) => void): Promise<void> {
+    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return;
     const team = ticket.slice(0, ticket.lastIndexOf("-"));
-    return await this.#options.lacksTeam(team) ? `No connected Linear workspace has the team ${team}` : undefined;
+    if (!await this.#options.lacksTeam(team)) return;
+    const words = `No connected Linear workspace has the team ${team}`;
+    refused(words);
+    throw new ReservationRefused(words);
   }
   private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
@@ -485,8 +495,7 @@ export class SpawnRelay {
       }),
     }, undefined, async request => {
       // Only a start the host does not know gets here: a repeat is answered from its saved record, whatever Linear says.
-      teamNotFound = await this.missingTeam(ticket, resumeSessionId, host);
-      if (teamNotFound !== undefined) throw new ReservationRefused(teamNotFound);
+      await this.checkTeam(ticket, resumeSessionId, host, words => { teamNotFound = words; });
       if (parentName === undefined) return request;
       const parent = this.findNamedParent(source, target, parentName, parentNode);
       if (typeof parent === "string") {
@@ -495,8 +504,8 @@ export class SpawnRelay {
       }
       return { ...request, parentAgentId: parent.message.agentId, parentNodeId: parent.nodeId };
     });
-    if (teamNotFound !== undefined) return relayRefusal("lane-team-not-connected", teamNotFound, NOT_DISPATCHED);
-    if (parentNotFound !== undefined) return relayRefusal("parent-not-found", parentNotFound, NOT_DISPATCHED);
+    const missing = missingRefusal(teamNotFound, parentNotFound);
+    if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
       const { type: resultType, requestId: correlation, ...facts } = result;

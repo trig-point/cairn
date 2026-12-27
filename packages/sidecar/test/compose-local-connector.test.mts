@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -1941,11 +1940,18 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
   await assertRelayedParent("untrusted");
 });
 
+let linearTeamReads = 0;
+
 void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
-  const reply = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } }));
-  context.mock.method(globalThis, "fetch", (_url: unknown, init?: RequestInit) => reply(String(init?.body).includes("query WorkspaceTeams")
-    ? { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } }
-    : { data: null, errors: [{ message: "not served here" }] }));
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
+  globalThis.fetch = (_url, init) => {
+    const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
+    if (asksTeams) linearTeamReads += 1;
+    return Promise.resolve(new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
+      { headers: { "content-type": "application/json" } }));
+  };
   await assertRelayedParent("no-team");
 });
 
@@ -2058,15 +2064,11 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         if (mode === "no-team") {
           const { resumeSessionId, model, ...fresh } = launch;
           void resumeSessionId; void model;
-          // Until the first team read lands the start goes on to an offer, which creates nothing.
-          const refused = async () => {
-            for (;;) {
-              const answer = await send({ ...fresh, ticket: "ABC-1", placement: { mode: "explicit", version: "1", startId: randomUUID(), nodeId: LOCAL_NODE_ID } });
-              if (answer.outcome === "refused" && answer.code === "lane-team-not-connected") return answer;
-              await new Promise(resolve => setImmediate(resolve));
-            }
-          };
-          assert.partialDeepStrictEqual(await withTestDeadline(refused(), "the team refusal"), { message: "No connected Linear workspace has the team ABC (not dispatched)" });
+          // A list never read rules nothing out, so the first read has to land before the one start.
+          await waitForCondition(() => linearTeamReads > 0, "the first team read");
+          assert.partialDeepStrictEqual(await send({ ...fresh, ticket: "ABC-1",
+            placement: { mode: "explicit", version: "1", startId: "4d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: LOCAL_NODE_ID } }),
+          { outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
           assert.equal(daemon.requestsFor("workspace.create").length, 0);
           return;
         }

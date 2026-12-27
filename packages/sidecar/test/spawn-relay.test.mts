@@ -842,10 +842,10 @@ void test("a new managed start for a team no workspace has is refused by name be
   const { options, state } = harness();
   const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
   context.after(() => reservations.close());
-  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION, managedRouteFor: () => route, readSpawnProfile: published });
   world.capabilities.add("agent.start.attempt");
   world.offered.add("agent.start.attempt");
-  const route = { label: "Own login", revision: "a".repeat(64) };
   const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
@@ -864,12 +864,22 @@ void test("a new managed start for a team no workspace has is refused by name be
     { relay: 1, outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
   assert.deepEqual(world.dispatcher.actions, []);
 
+  // A team that goes between the offer and its confirmation is refused with nothing created.
+  gone = false;
+  const late = { ...managed, requestId: "late", placement: { ...placement, startId: "3d64dda8-17ab-4b62-85d7-726fb7ad7261" } };
+  const early = await relay.relay("source", late, signal);
+  assert.ok(early.outcome === "placement" && early.offer, JSON.stringify(early));
+  gone = true;
+  assert.partialDeepStrictEqual(await relay.relay("source", { ...late, placement: { ...late.placement, confirmation: early.offer } }, signal),
+    { outcome: "refused", code: "lane-team-not-connected" });
+  assert.deepEqual(world.dispatcher.actions, []);
   gone = false;
   const offered = await relay.relay("source", managed, signal);
   assert.ok(offered.outcome === "placement" && offered.offer, JSON.stringify(offered));
-  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
-  await relay.relay("source", { ...managed, placement: { ...placement, confirmation: offered.offer } }, signal);
-  assert.ok(world.dispatcher.actions.includes("agent.start"), JSON.stringify(world.dispatcher.actions));
+  const confirmed = await relay.relay("source", { ...managed, placement: { ...placement, confirmation: offered.offer } }, signal);
+  // The host now knows this start: it used the start ID and created the workspace.
+  assert.partialDeepStrictEqual(confirmed, { outcome: "placement", status: "consumed" });
+  assert.ok(world.dispatcher.actions.includes("workspace.create"));
   gone = true;
   asked.length = 0;
   assert.partialDeepStrictEqual(await relay.relay("source", managed, signal), { outcome: "placement", status: "replay" });
@@ -1212,12 +1222,12 @@ void test("the automatic relay briefs the selected node once and skips replay in
       placement: { ...request.placement, mode: "explicit", nodeId } } as const;
     const offer = { nodeId, startId: resume.placement.startId, kind, route: { label: "Own login", revision: "a".repeat(64) } };
     options.feed.getRoster = () => [{ nodeId: resume.parentNode, message: { ...state("named-parent", "waiting"), agentName: resume.parentName, agentId: "named-parent" } }];
-    options.spawn.handleManagedMessage = (message, requester, _progress, prepare) => {
+    options.spawn.handleManagedMessage = async (message, requester, _progress, prepare) => {
       assert.deepEqual([message.resumeSessionId, requester.readApprovedProfile, requester.profile, requester.profileException],
         [resume.resumeSessionId, undefined, null, kind === "claude" ? "relay-resume" : "resume"]);
-      assert.partialDeepStrictEqual(prepare?.(message), { parentNodeId: resume.parentNode, parentAgentId: "named-parent" });
+      assert.partialDeepStrictEqual(await prepare?.(message), { parentNodeId: resume.parentNode, parentAgentId: "named-parent" });
       assert.equal("parentNode" in message, false);
-      return Promise.resolve({ type: "agent.spawn.placement", requestId: message.requestId, status: "confirm", offer });
+      return { type: "agent.spawn.placement", requestId: message.requestId, status: "confirm", offer };
     };
     const proposed = await relay.relay("source", resume, signal);
     assert.ok(proposed.outcome === "placement" && proposed.resumeOfferProof !== undefined);

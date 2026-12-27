@@ -923,7 +923,7 @@ export class SpawnHandler {
       if (claim !== undefined && "replay" in claim) return await replay(claim);
       hold = claim;
       pool.requirePlacementPolicy(placement.mode);
-      const selected = prepare === undefined ? request : await prepare(request);
+      const selected = await (prepare?.(request) ?? request);
       const workspace = placementWorkspace(selected);
       if (workspace === undefined) return response("reusable", { message: "Choose an explicit machine" });
       const eligible = await this.preparePlacement({ ...selected, workingDirectory: workspace }, requester, placementPort);
