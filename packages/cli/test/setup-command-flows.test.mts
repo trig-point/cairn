@@ -295,6 +295,7 @@ const closingRows: { args: string[]; kinds: SetupAnswers["gatewayKinds"]; last: 
   { args: ["install"], kinds: ["claude"], last: "Gateways installed. Next: cairn setup connect" },
   { args: [], kinds: ["claude", "gemini"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings", key: "Add a Gemini key on {machine}: cairn model-gateway login gemini" },
   { args: [], kinds: ["gemini"], last: "Gateways ready.", key: "Add a Gemini key on {machine}: cairn model-gateway login gemini" },
+  { args: [], kinds: ["claude", "codex", "gemini"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings", key: "Add a Gemini key on {machine}: cairn model-gateway login gemini" },
 ];
 for (const { args, kinds, last, key } of closingRows) for (const machine of ["host", "gateway-member"]) await test(`CAI-6940 setup ${args[0] ?? "(every part)"} with ${kinds.join(" and ")} on ${machine} ${machine === "host" || args[0] !== "install" ? "ends with the next step for accounts" : "says nothing about accounts"}`, async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-gateway-last-line-"));

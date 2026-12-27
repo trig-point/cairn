@@ -76,18 +76,45 @@ void test("a file that could not be read is never written over, and its rows joi
   });
 });
 
-void test("a file without valid content is reported, and the next hello saves the machine again", async (context) => {
-  for (const text of ["", "{", "[]", JSON.stringify({ machines: [{ nodeId: NODE }] })]) {
+void test("a file without valid content is reported and never written over, and once it is gone the next report is saved", async (context) => {
+  for (const text of ["", "{", "[]", JSON.stringify({ machines: [{ nodeId: NODE }] }), JSON.stringify({ machines: [{ nodeId: NODE, credentialGeneration: 1, build: "build-1", roles: [{}] }] })]) {
     const { open, path, diagnostics } = world(context);
     writeFileSync(path, text);
     const reports = open();
     assert.equal(reports.read(NODE), undefined, text);
     assert.equal(diagnostics.length, 1, text);
-    assert.match(diagnostics[0]!, /are not valid/u);
-    reports.record(NODE, 1, { os: "win32", build: "build-1" });
+    assert.match(diagnostics[0]!, /could not be read/u);
+    for (const build of ["build-1", "build-2"]) reports.record(NODE, 1, { os: "win32", build });
     await reports.written();
-    assert.deepEqual(open().read(NODE), { os: "win32", build: "build-1" }, text);
+    assert.equal(readFileSync(path, "utf8"), text);
+    assert.deepEqual(reports.read(NODE), { os: "win32", build: "build-2" }, text);
+    assert.equal(diagnostics.filter((line) => line.includes("could not be saved")).length, 1, "the same failure was said twice");
+    rmSync(path);
+    reports.record(NODE, 1, { build: "build-2" });
+    await reports.written();
+    assert.deepEqual(open().read(NODE), { os: "win32", build: "build-2" }, text);
   }
+});
+
+void test("a file that is read late keeps the higher number for each role", async (context) => {
+  const { open, path, admitted } = world(context);
+  const roles = (number: number, machine: string) => [{ role: "gateways" as const, number, machine }];
+  admitted.set("ahead", 1);
+  const row = (nodeId: string) => ({ nodeId, credentialGeneration: 1, build: "build-1", roles: roles(5, "gw-b") });
+  mkdirSync(path);
+  const reports = open();
+  for (const [nodeId, number, machine] of [[NODE, 3, "gw-a"], ["ahead", 6, "gw-c"]] as const) {
+    reports.record(nodeId, 1, { build: "build-2" });
+    reports.recordRoles(nodeId, roles(number, machine));
+  }
+  await reports.written();
+  rmSync(path, { recursive: true });
+  writeFileSync(path, JSON.stringify({ machines: [row(NODE), row("ahead")] }));
+  reports.keepAdmitted();
+  reports.recordRoles(NODE, roles(3, "gw-a"));
+  await reports.written();
+  const { machines } = JSON.parse(readFileSync(path, "utf8")) as { machines: unknown };
+  assert.deepEqual(machines, [{ ...row(NODE), build: "build-2" }, { ...row("ahead"), build: "build-2", roles: roles(6, "gw-c") }]);
 });
 
 void test("a failed save is reported, keeps the value and is repeated by the same hello", async (context) => {
@@ -105,6 +132,46 @@ void test("a failed save is reported, keeps the value and is repeated by the sam
   reports.record(NODE, 1, { os: "linux", build: "build-1" });
   await reports.written();
   assert.deepEqual(open().read(NODE), { os: "linux", build: "build-1" });
+});
+
+void test("a machine's highest number for each role outlives lower reports, a new hello, a failed save and a restart, but not its removal", async (context) => {
+  const { root, open, admitted, path } = world(context, join("state", "reports.json"));
+  const roles = (number: number | undefined, machine: string) => [{ role: "gateways" as const, machine, ...(number === undefined ? {} : { number }) }];
+  const stored = async (reports: MachineReports): Promise<unknown> => {
+    await reports.written();
+    return (JSON.parse(readFileSync(path, "utf8")) as { machines: { roles?: unknown }[] }).machines.map((row) => row.roles);
+  };
+  const reports = open();
+  assert.equal(reports.recordRoles(NODE, roles(2, "gw-a")), false, "a machine without a hello has no row yet");
+  reports.record(NODE, 1, { build: "build-1" });
+  assert.equal(reports.recordRoles(NODE, roles(undefined, "gw-a")), false);
+  assert.deepEqual(await stored(reports), [undefined]);
+  assert.equal(reports.recordRoles(NODE, roles(2, "gw-a")), true);
+  assert.equal(reports.recordRoles(NODE, roles(5, "gw-b")), true);
+  for (const report of [roles(5, "gw-b"), roles(3, "gw-a")]) assert.equal(reports.recordRoles(NODE, report), false);
+  reports.record(NODE, 1, { build: "build-2" });
+  assert.deepEqual(await stored(reports), [roles(5, "gw-b")]);
+  for (const holder of ["gw-a", "gw-b"]) {
+    assert.equal(reports.recordRoles(NODE, roles(5, holder)), true, "another machine under the same number is news");
+    assert.deepEqual(await stored(reports), [roles(5, holder)]);
+  }
+
+  const restarted = open();
+  assert.equal(restarted.recordRoles(NODE, roles(4, "gw-a")), false, "the number did not survive the restart");
+  renameSync(join(root, "state"), join(root, "aside"));
+  writeFileSync(join(root, "state"), "");
+  assert.equal(restarted.recordRoles(NODE, roles(6, "gw-c")), true);
+  await restarted.written();
+  rmSync(join(root, "state"));
+  renameSync(join(root, "aside"), join(root, "state"));
+  assert.deepEqual(await stored(restarted), [roles(5, "gw-b")], "the save did not fail");
+  assert.equal(restarted.recordRoles(NODE, roles(6, "gw-c")), false, "the same report repeats the failed save, but is not news");
+  assert.deepEqual(await stored(restarted), [roles(6, "gw-c")]);
+
+  admitted.set(NODE, 2);
+  assert.equal(restarted.recordRoles(NODE, roles(7, "gw-a")), false);
+  restarted.keepAdmitted();
+  assert.deepEqual(await stored(restarted), []);
 });
 
 void test("the connector protocol a machine reported stays through a restart and a report without it", async (context) => {

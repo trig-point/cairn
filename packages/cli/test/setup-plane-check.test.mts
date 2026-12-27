@@ -15,6 +15,7 @@ import { machineSubprotocols } from "@cairn/contract/fleet";
 import { seedCodexTrust, seedClaudeTrust } from "@cairn/connector";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { AgentFeedStatusMessage, TranscriptPageMessage } from "@cairn/contract";
+import type { GeminiUsage } from "@cairn/contract/fleet";
 import { isValidAgentName } from "@cairn/contract";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
@@ -34,6 +35,12 @@ const signal = () => AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS);
 const success: typeof checkPlaneAgent = input => Promise.resolve({ ...input, name: "test", ok: true, stage: "gone", cleanup: "gone", evidence: [{
   type: "agent.gone", nodeId: input.machine, agentId: "test", paneId: "w1:p1", sessionId: "session", occurrenceId: "occurrence", reason: "pane-closed",
 }] });
+function geminiReading(accounts: number): GeminiUsage {
+  const readAt = "2026-01-01T00:00:00.000Z";
+  return { status: "available", keys: { status: "read", rows: [], readAt, stale: false },
+    accounts: { status: "read", rows: Array.from({ length: accounts }, () => ({ state: "active" as const, pausedUntil: null, counts: null })), readAt, stale: false } };
+}
+const readGeminiUsage = () => Promise.resolve(geminiReading(1));
 async function hostFixture() {
   const root = await realpath(await privateTempDirectory(join(tmpdir(), "setup-plane-host-")));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
@@ -341,6 +348,7 @@ void test("Gemini is checked when reported and the fleet gateway serves Gemini",
       sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
     }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+      readGeminiUsage,
       checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); },
     });
     assert.equal(result.ok, true, JSON.stringify(result));
@@ -384,6 +392,7 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
       sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
     }), { mode: 0o600 });
     const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+      readGeminiUsage,
       checkAgent: input => Promise.resolve({ ...input, name: "test", ok: false, stage: "reply", cleanup: "gone",
         reason: `${input.machine} gemini reply: Agent exited before replying.`, evidence: [] }),
     });
@@ -427,4 +436,40 @@ void test("Gemini notice stays in the failure report when a later machine fails 
     assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine feed is unavailable." });
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
+});
+
+void test("the check starts a served Gemini agent only when the gateway is not known to lack an account", SOCKET, async () => {
+  const noAccount = "Gemini skipped: no account or key. On the gateway machine, run: cairn model-gateway login gemini";
+  const unread = "Gemini account unknown; checking it anyway.";
+  const readAt = "2026-01-01T00:00:00.000Z";
+  const empty = { status: "read" as const, rows: [], readAt, stale: false };
+  const onlyKey: GeminiUsage = { status: "available", accounts: empty,
+    keys: { ...empty, rows: [{ fingerprint: "a".repeat(64), state: "active", counts: null }] } };
+  const emptyAndStale: GeminiUsage = { status: "available", accounts: { ...empty, stale: true }, keys: { ...empty, stale: true } };
+  const halfUnread: GeminiUsage = { status: "available", accounts: empty, keys: { status: "not-read", reason: "unreachable" } };
+  const everyAgent = ["host/claude", "host/gemini", "member/claude", "member/gemini"];
+  const reading: GeminiUsage = { status: "unavailable", reason: "reading" };
+  const both = { claude: "present", gemini: "present" } as const;
+  for (const [name, presence, replies, expected] of [
+    ["no account", both, [geminiReading(0)], { checked: ["host/claude", "member/claude"], notices: [noAccount], failure: undefined }],
+    ["an account, after the host was still reading", both, [reading, geminiReading(1)], { checked: ["host/claude", "host/gemini", "member/claude", "member/gemini"], notices: undefined, failure: undefined }],
+    ["unreadable", both, [{ status: "unavailable", reason: "unreachable" } as const], { checked: ["host/claude", "host/gemini", "member/claude", "member/gemini"], notices: [unread], failure: undefined }],
+    ["the read throws", both, [], { checked: ["host/claude", "host/gemini", "member/claude", "member/gemini"], notices: [unread], failure: undefined }],
+    ["only a key and no account", both, [onlyKey], { checked: everyAgent, notices: undefined, failure: undefined }],
+    ["empty and stale", both, [emptyAndStale], { checked: everyAgent, notices: [unread], failure: undefined }],
+    ["one half empty, the other unreadable", both, [halfUnread], { checked: everyAgent, notices: [unread], failure: undefined }],
+    ["no account and only Gemini", { gemini: "present" }, [geminiReading(0)], { checked: [], notices: undefined,
+      failure: "The Gemini gateway has no account or key, and no other agent is installed. On the gateway machine, run: cairn model-gateway login gemini" }],
+  ] as const) {
+    const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: presence }), status("member", { agentCliPresence: presence })] });
+    const checked: string[] = [];
+    const left: GeminiUsage[] = [...replies];
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { pause: () => Promise.resolve(),
+        loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: true }),
+        readGeminiUsage: () => { const next = left.length > 1 ? left.shift() : left[0]; return next === undefined ? Promise.reject(new Error("no plane")) : Promise.resolve(next); },
+        checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
+      assert.deepEqual({ checked, notices: result.notices, failure: result.failure?.reason }, expected, name);
+    } finally { await plane.close(); }
+  }
 });
