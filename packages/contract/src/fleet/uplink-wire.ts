@@ -1985,6 +1985,7 @@ export type ConnectorHelloFrame = Readonly<{
   reviewRoundReceiptLookup?: typeof REVIEW_ROUND_RECEIPT_LOOKUP_VERSION;
   directWriteReceipts?: true;
   bulkMoveHold?: string | null;
+  updateNeedsPassword?: true;
   type: "connector.hello";
   machineName?: string;
   machineNameIsDefault?: true;
@@ -5866,6 +5867,7 @@ function parseHelloFrame(
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
     ...reportedOs(record.os),
+    ...updateNeedsPasswordField(record.updateNeedsPassword),
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
@@ -5906,7 +5908,13 @@ function parentSetHelloFlag(value: unknown): true {
   return true;
 }
 
+/** A Mac where an update needs the Mac password. */
+function updateNeedsPasswordField(value: unknown): Readonly<{ updateNeedsPassword?: true }> {
+  return value === true ? { updateNeedsPassword: true } : {};
+}
+
 export type ConnectorHelloVersion = Readonly<{
+  updateNeedsPassword?: true;
   protocolVersion: number;
   build: string;
   os?: MachineOs;
@@ -5940,7 +5948,7 @@ export function readConnectorHelloVersion(text: string): ConnectorHelloVersion |
   const build = record.build === undefined
     ? RELEASE_BUILD_NOT_REPORTED
     : (isReleaseBuild(record.build) ? record.build : RELEASE_BUILD_UNREADABLE);
-  return { protocolVersion, build, ...reportedOs(record.os) };
+  return { protocolVersion, build, ...reportedOs(record.os), ...updateNeedsPasswordField(record.updateNeedsPassword) };
 }
 
 function heartbeatReviewFields(

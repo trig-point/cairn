@@ -9,7 +9,7 @@ import {
   checkEncodedPromptAttachments, normalizeRepositoryKey, operatorAskResultSchema, promptAttachmentProblemText, type EncodedPromptAttachment,
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
 } from "@cairn/contract";
-import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
+import { machineRoleSchema, TERMINAL_RUN_COMMAND_CHARACTERS, type RoleReport } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
@@ -30,6 +30,14 @@ const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewOwner: askSchema.shape.machine.optional(),
+  /** The credential a stopped machine reported its fault with; only such an ask has one. */
+  roleFaultOwner: askSchema.shape.machine.optional(),
+  /** The role that ask is about; absent means host. */
+  roleFaultRole: machineRoleSchema.optional(),
+  /** Set once the fault ends, so it can ask again even if the operator closed this ask. */
+  roleFaultOver: askSchema.shape.retryableDelivery,
+  /** The number in the host record of the host that took that report. */
+  roleFaultHostNumber: askSchema.shape.reviewRound.unwrap().shape.pr.optional(),
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -40,6 +48,9 @@ export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<Operato
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
+/** `hostNumber` belongs to a host stop only. */
+export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined }>;
+export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string }>;
 export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
@@ -326,6 +337,13 @@ type AskDisposition = AskHandler & {
   postStartupAsk(post: StartupAskPost): string | undefined;
   /** An ask the host itself raises, with a command the operator can run. A refusal comes back as words. */
   postCommandAsk(post: CommandAskPost): string | undefined;
+  /** One ask for a case, whatever became of it: an ID already used changes nothing. A refusal comes back as words. */
+  postRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
+  openRoleFaultAsks(): RoleFaultAsk[];
+  /** Ends every other fault of that machine in that role, then posts this ask. */
+  replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
+  endRoleFaults(role: RoleReport["role"], machine: string): void;
+  isRoleFaultOver(id: string): boolean;
   openAskIds(): string[];
   withdrawCommandAsk(id: string): void;
   withdrawStartupAsk(id: string): void;
@@ -644,7 +662,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   }
 
   function readStartupAskWords(): StartupAskWords[] | undefined {
-    return closed ? undefined : readOpenStartupRecords(store())
+    return closed ? undefined : readOpenRecords(store(), "$.startup", "$.roleFaultOwner")
       .map(({ id, title, machine, body, createdAt }) => ({ id, title, machine, body, createdAt }));
   }
 
@@ -655,6 +673,36 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   function postCommandAsk(post: CommandAskPost): string | undefined {
     if (closed) return "Operator asks unavailable";
     return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, post.command === undefined ? {} : { command: post.command });
+  }
+
+  function postRoleFaultAsk({ owner, role, hostNumber, ...post }: RoleFaultAskPost): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined },
+      { roleFaultOwner: owner, roleFaultRole: role, roleFaultHostNumber: hostNumber });
+  }
+
+  function replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return askTransaction(store(), () => {
+      endFaults(store(), post.role, post.machine, post.id);
+      return postRoleFaultAsk(post);
+    });
+  }
+
+  function openRoleFaultAsks(): RoleFaultAsk[] {
+    return closed ? [] : readOpenRecords(store(), "$.roleFaultOwner").map(({ id, machine, roleFaultOwner, roleFaultRole = "host", roleFaultHostNumber }) =>
+      ({ id, role: roleFaultRole, machine, owner: roleFaultOwner!, hostNumber: roleFaultHostNumber }));
+  }
+
+  function endRoleFaults(role: RoleReport["role"], machine: string): void {
+    if (!closed) askTransaction(store(), () => { endFaults(store(), role, machine); });
+  }
+
+  function isRoleFaultOver(id: string): boolean {
+    const row = closed ? undefined : store().prepare("SELECT record FROM asks WHERE id = ?").get(id);
+    if (row === undefined) return false;
+    const { status, roleFaultOver } = readAsk(row.record);
+    return status === "withdrawn" || roleFaultOver === true;
   }
 
   function openAskIds(): string[] {
@@ -686,7 +734,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -728,15 +776,16 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
   return "error" in result ? { code: "validation-failed", message: result.error } : result;
 }
 
-// Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
-// Oldest first, so the watcher keeps the newer of two asks for one terminal.
-function readOpenStartupRecords(db: DatabaseSync): StoredAsk[] {
-  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL ORDER BY position DESC").all()
+/** The open asks, oldest first, whose record has one of the two fields. */
+function readOpenRecords(db: DatabaseSync, field: string, otherField = field): StoredAsk[] {
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND coalesce(json_extract(record, ?), json_extract(record, ?)) IS NOT NULL ORDER BY position DESC").all(field, otherField)
     .map(row => readAsk(row.record));
 }
 
+// Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
+// Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return readOpenStartupRecords(db).map(ask => ({ id: ask.id, ...ask.startup! }));
+  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup! }));
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
@@ -753,8 +802,17 @@ function changeCommandAsk(db: DatabaseSync, id: string): void {
   });
 }
 
+function endFaults(db: DatabaseSync, role: RoleReport["role"], machine: string, except = ""): void {
+  for (const { record, position } of db.prepare("SELECT record, position FROM asks WHERE json_extract(record, '$.roleFaultRole') = ? " +
+    "AND json_extract(record, '$.machine') = ? AND json_extract(record, '$.roleFaultOver') IS NULL AND id != ?").all(role, machine, except)) {
+    const ask = readAsk(record);
+    const change = ask.status === "open" ? { status: "withdrawn" as const, updatedAt: nextAskUpdate(ask.updatedAt) } : {};
+    saveAsk(db, { ...ask, ...change, roleFaultOver: true }, position, ask.status);
+  }
+}
+
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();

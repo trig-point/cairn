@@ -73,7 +73,7 @@ interface Store {
   prior(pr: PullRequestEvidence): Promise<Set<string>>;
   record(round: Round): Promise<{status: string}>;
 }
-export interface SweepResult {prs: number; candidates: number; written: number; rounds: Round[]; unreachable: {repo: string; error: string}[]}
+export interface SweepResult {prs: number; candidates: number; written: number; rounds: Round[]; unreachable: {repo: string; error: string}[]; checksUnread: number}
 async function readInventory(repo: string, options: Options, source: Source, result: SweepResult, log: (value: unknown) => void): Promise<Entry[] | undefined> {
   try {return await source.inventory(repo, options.since, options.until);}
   catch (error) {
@@ -97,6 +97,7 @@ async function sweepPull(entry: Entry, read: PullRequestEvidence | Error | null,
   try {
     if (read instanceof Error) throw read;
     const pr = read ?? await source.detail(entry);
+    if (pr.checksRefused) result.checksUnread++;
     step = 'prior';
     const existing = await store.prior(pr);
     step = 'assessment';
@@ -104,7 +105,7 @@ async function sweepPull(entry: Entry, read: PullRequestEvidence | Error | null,
     result.prs++;
     result.candidates += rounds.length;
     result.rounds.push(...rounds);
-    log({event: 'prepared', repo, pr: entry.number, existingSeats: [...existing].sort(), rounds});
+    log({event: 'prepared', repo, pr: entry.number, ...(pr.checksRefused ? {checkResults: 'unread'} : {}), existingSeats: [...existing].sort(), rounds});
     if (options.dryRun) return undefined;
     for (const round of rounds) {
       step = 'record/readback';
@@ -143,7 +144,7 @@ async function sweepQueue(queue: Entry[], options: Options, source: Source, stor
 }
 /** A repo whose inventory cannot be read is named in `unreachable` and the other repos still record; a PR failure still fails the run. */
 export async function runSweep(options: Options, source: Source, store: Store, log: (value: unknown) => void = () => {}, unreached: Record<string, number> = {}): Promise<SweepResult> {
-  const result: SweepResult = {prs: 0, candidates: 0, written: 0, rounds: [], unreachable: []};
+  const result: SweepResult = {prs: 0, candidates: 0, written: 0, rounds: [], unreachable: [], checksUnread: 0};
   const queue: Entry[] = [];
   for (const repo of options.repos) {
     const inventory = await readInventory(repo, options, source, result, log);
@@ -154,8 +155,10 @@ export async function runSweep(options: Options, source: Source, store: Store, l
   }
   if (result.unreachable.length === options.repos.length) throw new Error(`No repo could be read: ${result.unreachable.map(entry => `${entry.repo} (${entry.error})`).join('; ')}`);
   const failures = await sweepQueue(queue, options, source, store, result, log, unreached);
+  // Said before a failure throws, so a red run reports it too.
+  if (result.checksUnread) log({event: 'checks-unread', prs: result.checksUnread});
   if (failures.length) throw new Error(failures.join('\n'));
-  log({event: 'complete', prs: result.prs, candidates: result.candidates, written: result.written, unreachable: result.unreachable.map(entry => entry.repo), dryRun: options.dryRun});
+  log({event: 'complete', prs: result.prs, candidates: result.candidates, written: result.written, checksUnread: result.checksUnread, unreachable: result.unreachable.map(entry => entry.repo), dryRun: options.dryRun});
   return result;
 }
 export function runDeadline(expire: () => void): () => void {

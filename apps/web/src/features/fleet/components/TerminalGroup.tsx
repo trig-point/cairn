@@ -1,3 +1,4 @@
+import { UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
@@ -15,7 +16,7 @@ function TerminalLink({ id, children }: Readonly<{ id: string; children: React.R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId: id }}>{children}</Link>;
 }
 
-function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onCancel }: Readonly<{
+function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, onAsk, onClose, onStop, onCancel }: Readonly<{
   terminal: Terminal;
   machineName: string;
   confirming: boolean;
@@ -23,6 +24,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
   takeFocus?: boolean;
   onAsk: () => void;
   onClose: () => void;
+  onStop: () => void;
   onCancel: () => void;
 }>): React.JSX.Element {
   const name = terminalName(terminal);
@@ -47,6 +49,7 @@ function TerminalRow({ terminal, machineName, confirming, problem, takeFocus, on
         </div>
       )}
       {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+      {problem === UPDATE_RUNNING_CLOSE ? <button type="button" className={`${buttonClass} justify-self-start`} onClick={onStop}>Stop update</button> : null}
     </li>
   );
 }
@@ -71,10 +74,10 @@ function TerminalList({ client, view, feeds }: Readonly<{
   const [confirming, setConfirming] = useState<string | null>(null);
   const [problems, setProblems] = useState<Readonly<Record<string, string>>>({});
   const [cancelled, setCancelled] = useState<string | null>(null);
-  const close = async (id: string): Promise<void> => {
+  const close = async (id: string, stopUpdate?: true): Promise<void> => {
     setConfirming(null);
     setProblems((current) => Object.fromEntries(Object.entries(current).filter(([other]) => other !== id)));
-    const problem = await client.close(id);
+    const problem = await client.close(id, stopUpdate);
     if (problem !== null) setProblems((current) => ({ ...current, [id]: problem }));
   };
   /** The closed row is about to go, so focus moves to what holds the group and stays. */
@@ -95,6 +98,7 @@ function TerminalList({ client, view, feeds }: Readonly<{
             takeFocus={cancelled === terminal.id}
             onAsk={() => { setCancelled(null); setConfirming(terminal.id); }}
             onClose={() => { leaveGroup(); void close(terminal.id); }}
+            onStop={() => { leaveGroup(); void close(terminal.id, true); }}
             onCancel={() => { setCancelled(terminal.id); setConfirming(null); }} />
         ))}
       </ul>

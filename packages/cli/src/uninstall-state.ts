@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { chmod, readdir, realpath, rm, rmdir, stat, unlink } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathIdentity, pathRulesFor } from "./path-identity.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
-import { contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, qualifyPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
+import { CheckoutRetained, contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
 
 /** A path setup or install writes; a tree is removed whole except for any Git checkout inside it. */
 export type StateEntry = Readonly<{ path: string; kind: "file" | "tree" }>;
@@ -24,6 +24,11 @@ function removalCommand(path: string, platform: NodeJS.Platform): string {
   return platform === "win32"
     ? `Remove-Item -LiteralPath '${path.replaceAll("'", "''")}' -Recurse -Force`
     : `rm -rf '${path.replaceAll("'", "'\\''")}'`;
+}
+
+/** A path uninstall may not or cannot reach. Behind a link it may not be Cairn's, so only one in a checkout gets a removal command. */
+export async function refusedPath(path: string, error: unknown): Promise<KeptPath> {
+  return { path, reason: pathErrorReason(error), removable: error instanceof CheckoutRetained && await resolvedPath(path, plainRealpath) === path };
 }
 
 export function keptLine(kept: KeptPath, platform: NodeJS.Platform): string {
@@ -63,7 +68,7 @@ async function protectionGuard(protectedRoots: readonly string[], retainMissing 
     const rootIdentity = await identity(root);
     if (rootIdentity === undefined && !retainMissing) continue;
     if (rootIdentity !== undefined) roots.add(rootIdentity);
-    const canonical = await resolvedPath(root);
+    const canonical = await resolvedPath(root, realpath);
     resolved.push(canonical);
     for (let current = dirname(canonical); ; current = dirname(current)) {
       const folder = await identity(current);
@@ -120,23 +125,8 @@ async function insideProtected(path: string, guard: Guard, lexical = true): Prom
 }
 
 async function insideResolved(path: string, roots: readonly string[]): Promise<boolean> {
-  const canonical = await resolvedPath(path);
+  const canonical = await resolvedPath(path, realpath);
   return roots.some(root => contains(root, canonical));
-}
-
-async function resolvedPath(path: string): Promise<string> {
-  const canonical = await canonicalPath(path);
-  if (canonical !== undefined) return canonical;
-  const parent = dirname(path);
-  return parent === path ? path : join(await resolvedPath(parent), basename(path));
-}
-
-async function canonicalPath(path: string): Promise<string | undefined> {
-  try { return await realpath(path); }
-  catch (error) {
-    if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-    throw error;
-  }
 }
 
 async function holdsProtected(path: string, guard: Guard, lexical = true): Promise<boolean> {

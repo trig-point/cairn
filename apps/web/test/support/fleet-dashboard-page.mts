@@ -381,22 +381,22 @@ export async function openDashboardPage(
       const { trackedWorkSamplePage } = await import(`${harnessOrigin}/source-indicators-harness.js`) as { trackedWorkSamplePage: (project: string | null) => TrackedWorkPage };
       const tracked = new Set(["tracker", "review-service", "antigravity", "muse"]);
       // A tracked initiative lists three projects, all at the tier it was added at.
-      const tareProjects = ["tare-core", "tare-web", "tare-keel"];
-      let tareTracked = false;
+      const launchProjects = ["launch-core", "launch-web", "launch-keel"];
+      let initiativeTracked = false;
       // Stays on the board when the initiative is removed, as a project tracked on its own does.
-      const tareOwn = "tare-web";
-      let tareOwnLeft = false;
+      const launchOwn = "launch-web";
+      let launchOwnLeft = false;
       const removeInitiative = () => {
-        if (!tareTracked) return [];
-        [tareTracked, tareOwnLeft] = [false, true];
-        return tareProjects.filter((project) => project !== tareOwn);
+        if (!initiativeTracked) return [];
+        [initiativeTracked, launchOwnLeft] = [false, true];
+        return launchProjects.filter((project) => project !== launchOwn);
       };
       const remove = (requestId: string, itemId: string) => {
-        const wasThere = itemId === "tare" ? tareTracked : tracked.delete(itemId);
-        const itemIds = itemId === "tare" ? removeInitiative() : wasThere ? [itemId] : [];
+        const wasThere = itemId === "launch" ? initiativeTracked : tracked.delete(itemId);
+        const itemIds = itemId === "launch" ? removeInitiative() : wasThere ? [itemId] : [];
         return { type: "tracked-work.removed", requestId, removed: wasThere, itemIds };
       };
-      const listedInTare = () => (tareTracked ? tareProjects : tareOwnLeft ? [tareOwn] : []);
+      const listedInLaunch = () => (initiativeTracked ? launchProjects : launchOwnLeft ? [launchOwn] : []);
       const orchestrators = new Map<string, string>();
       const setOrchestrator = ({ requestId, itemId, name }: { requestId: string; itemId: string; name: string | null }) => {
         if (name === null) orchestrators.delete(itemId);
@@ -409,9 +409,9 @@ export async function openDashboardPage(
       };
       const registerInitiative = (requestId: string, externalId: string) => {
         if (externalId !== "a1b2c3d4e5f6") return { type: "error", requestId, code: "invalid-request", message: `unexpected initiative ${externalId}` };
-        const created = !tareTracked;
-        tareTracked = true;
-        return { type: "tracked-work.registered", requestId, itemId: "tare", created };
+        const created = !initiativeTracked;
+        initiativeTracked = true;
+        return { type: "tracked-work.registered", requestId, itemId: "launch", created };
       };
       const answer = (message: { type: string; requestId: string; request?: string }) => {
         if (message.type === "tracked-work.register") {
@@ -430,7 +430,7 @@ export async function openDashboardPage(
         const request = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
         const sample = trackedWorkSamplePage(request.project);
         const single = sample.rail.filter((entry) => tracked.has(entry.itemId));
-        const grouped = listedInTare().map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Tare ${itemId.slice(5)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", ...(tareTracked ? { initiative: { id: "tare", name: "Tare 1.0" } } : {}) }));
+        const grouped = listedInLaunch().map((itemId) => ({ ...sample.rail[0]!, itemId, words: itemId, project: { name: `Launch ${itemId.slice(7)}`, url: sample.rail[0]!.project!.url.replace("tracker", itemId) }, tier: "now", ...(initiativeTracked ? { initiative: { id: "launch", name: "Launch 1.0" } } : {}) }));
         const afterNow = single.findLastIndex((entry) => entry.tier === "now") + 1;
         const rail = [...single.slice(0, afterNow), ...grouped, ...single.slice(afterNow)].map(withOrchestrator);
         const tooLarge = (request.project ?? rail[0]?.itemId) === "tracker";
