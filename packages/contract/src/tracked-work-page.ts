@@ -623,6 +623,7 @@ export const BOARD_STOP_WORDS = {
   "open-after-finish": "Pull request open on a finished ticket",
   "finished-without-merge": "Finished without a merge",
   "not-covered": "No rule covers this ticket",
+  "waits-for-description": "Ticket description says it waits",
 } as const;
 export const BOARD_ACTION_WORDS = {
   "read-linear": "Get Linear read again",
@@ -663,6 +664,7 @@ export const BOARD_ACTION_WORDS = {
   "run-new-check": "Run a new approach check",
   "merge-or-close": "Merge or close the pull request",
   "judge-ticket": "Judge the ticket yourself",
+  "take-wait-out-of-ticket": "Take the wait out of the ticket",
 } as const;
 
 /** Asks for the board's next steps and stops, for every project the board setting names or for one. */

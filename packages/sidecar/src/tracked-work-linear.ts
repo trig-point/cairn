@@ -11,7 +11,8 @@ import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-lookup.ts";
-import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
+import type { OutsideBlocker, OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
+import { parseDescriptionWait } from "./tracked-work-readiness.ts";
 import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -55,7 +56,7 @@ const MISSING = Symbol("missing");
 const PAGE_INFO = "pageInfo { hasNextPage endCursor }";
 const HISTORY_PAGE = `nodes { id createdAt fromStateId toStateId fromState { type name } toState { type name } addedLabelIds removedLabelIds } ${PAGE_INFO}`;
 const RELATION_PAGE = `nodes { type issue { id identifier state { type name } } } ${PAGE_INFO}`;
-const DETAIL_FIELDS = `history(first: 50) { ${HISTORY_PAGE} } inverseRelations(first: 50) { ${RELATION_PAGE} }`;
+const DETAIL_FIELDS = `description history(first: 50) { ${HISTORY_PAGE} } inverseRelations(first: 50) { ${RELATION_PAGE} }`;
 const LINK_FIELDS = `attachments(first: $first) { nodes { url } ${PAGE_INFO} }`;
 const MAX_PAGE_SIZE = 250;
 const KEEL_LINK_PATH = new RegExp(`^/([^/]+)/([^/]+)/tree/(.+)/${KEEL_CHANGES_PATH}/([^/]+)/?$`, "u");
@@ -92,10 +93,10 @@ const ATTACHMENTS_QUERY = `query IssueAttachments($id: String!, $first: Int!, $a
 
 type BatchShape = Readonly<{ name: string; fields: string; variables: string; size: number; entity?: "Project" }>;
 const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FIELDS, variables: "", size: DETAIL_BATCH };
-const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
+const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `description inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "", size: LIGHT_BATCH };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
-const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: "id identifier url trashed state { name type }", variables: "", size: LIGHT_BATCH };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url trashed description state { name type } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
@@ -183,12 +184,22 @@ const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "
 type BatchReply = Fields | typeof MISSING | ReadFailure;
 type BatchReplies = Map<string, BatchReply>;
 
-/** The ticket in a batch reply; null when Linear has none or only a trashed one. A failed reply throws. */
-function outsideTicket(reply: BatchReply): OutsideTicket | null {
-  if (reply instanceof ReadFailure) throw reply;
-  if (reply === MISSING || reply.trashed === true) return null;
+/** The ticket in a batch reply, with its blockers and description wait. */
+function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly OutsideBlocker[]): OutsideTicket {
   const state = fields(reply.state);
-  return { issueId: text(reply.id), key: text(reply.identifier), url: text(reply.url), statusName: text(state.name), category: categoryOf(state.type) };
+  return {
+    issueId,
+    key: text(reply.identifier),
+    url: text(reply.url),
+    statusName: text(state.name),
+    category: categoryOf(state.type),
+    blockedBy,
+    descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
+  };
+}
+
+function descriptionText(value: unknown): string | null {
+  return value === null ? null : typeof value === "string" ? value : malformed();
 }
 
 /** The work's result, or the signal's abort when that comes first. The work itself keeps running. */
@@ -296,13 +307,15 @@ function unchanged(issue: Fields, prior: StoredMember, states: ReadonlySet<strin
       && states.has(move.toStateId) && (move.fromCategory === null || states.has(move.fromStateId ?? "")));
 }
 
-/** The stored member back in the source shape, so the store stamps its completion and retained history again; its blockers are this read's. */
-function reuse(prior: StoredMember, blockers: readonly Blocker[] | typeof MISSING | undefined): Member {
-  if (blockers === MISSING) return { issueRef: prior.issueRef, presence: "absent" };
+type BlockerRead = Readonly<{ blockedBy: readonly Blocker[]; descriptionWait: string | null }>;
+
+/** The stored member back in the source shape, so the store stamps its completion and retained history again; its blockers and description wait are this read's. */
+function reuse(prior: StoredMember, read: BlockerRead | typeof MISSING | undefined): Member {
+  if (read === MISSING) return { issueRef: prior.issueRef, presence: "absent" };
   const { completion, retainedHistory, ...member } = prior;
   void completion;
   void retainedHistory;
-  return blockers === undefined ? member : { ...member, blockedBy: [...blockers] };
+  return read === undefined ? member : { ...member, blockedBy: [...read.blockedBy], descriptionWait: read.descriptionWait };
 }
 
 /** The class names of label IDs, sorted and deduplicated; other labels, `clerical` among them, are not classes. */
@@ -550,7 +563,14 @@ export class LinearDriver implements TrackerDriver {
    * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
    */
   readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
-    return this.#readNow(TICKET_BATCH_SHAPE, keys, (reply) => ({ kind: "answered", ticket: outsideTicket(reply) } as const), signal);
+    return this.#readNow(TICKET_BATCH_SHAPE, keys, async (reply, session) => {
+      if (reply instanceof ReadFailure) throw reply;
+      if (reply === MISSING || reply.trashed === true) return { kind: "answered", ticket: null } as const;
+      const issueId = text(reply.id);
+      const relations = await this.#morePages(session, issueId, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations);
+      const blockedBy = this.#blockedBy(relations).map(({ issueRef, identifier, category }): OutsideBlocker => ({ issueId: issueRef.externalId, identifier, category }));
+      return { kind: "answered", ticket: outsideTicket(reply, issueId, blockedBy) } as const;
+    }, signal);
   }
 
   /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
@@ -570,7 +590,7 @@ export class LinearDriver implements TrackerDriver {
     }, signal)).reads;
   }
 
-  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply) => Answer, signal: AbortSignal) {
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal) {
     const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
@@ -591,7 +611,7 @@ export class LinearDriver implements TrackerDriver {
       }
       for (const [key, reply] of replies) {
         try {
-          reads.set(key, answerOf(reply));
+          reads.set(key, await answerOf(reply, session));
         } catch (error) {
           reads.set(key, failed(error));
         }
@@ -928,12 +948,15 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  async #blockers(session: Session, ids: readonly string[]): Promise<Map<string, Blocker[] | typeof MISSING>> {
-    const blockers = new Map<string, Blocker[] | typeof MISSING>();
+  async #blockers(session: Session, ids: readonly string[]): Promise<Map<string, BlockerRead | typeof MISSING>> {
+    const reads = new Map<string, BlockerRead | typeof MISSING>();
     for (const [id, reply] of await this.#readAll(session, BLOCKER_BATCH_SHAPE, ids)) {
-      blockers.set(id, reply === MISSING ? MISSING : this.#blockedBy(await this.#morePages(session, id, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations)));
+      reads.set(id, reply === MISSING ? MISSING : {
+        blockedBy: this.#blockedBy(await this.#morePages(session, id, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations)),
+        descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
+      });
     }
-    return blockers;
+    return reads;
   }
 
   /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. `results` keeps the replies that came before a throw. */
@@ -1061,6 +1084,7 @@ export class LinearDriver implements TrackerDriver {
       completedAt: completed.completedAt,
       classLabels: classesOf(issue.labelIds, classes),
       ...classChanges.length > 0 ? { classChanges } : {},
+      descriptionWait: parseDescriptionWait(descriptionText(detail.description)),
     };
   }
 

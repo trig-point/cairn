@@ -6,7 +6,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
-type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
+export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
 type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings"; livePath: string }>;
 type Seen = Readonly<{ version: number; sha256: string }>;
 type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
@@ -94,7 +94,7 @@ async function takeTrackedWorkHold(fleetStatePath: string): Promise<Hold> {
 }
 
 /** The fleet state lock protects asks and rulings, and the run lock protects tracked work. */
-async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
+export async function whileSidecarStopped(fleetStatePath: string, output: Output, action: () => Promise<number>): Promise<number> {
   const held: Extract<Hold, { kind: "held" }>[] = [];
   try {
     for (const take of [() => takeFleetStateLock(fleetStatePath), () => takeTrackedWorkHold(fleetStatePath)]) {
