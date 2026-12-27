@@ -10,7 +10,7 @@ import { fetchPublishedFile } from "../packages/journeys/support/install-downloa
 import { writeInstallJson, type InstallPlatform, type InstallStage } from "../packages/journeys/support/install-stage-receipts.mts";
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
-import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlaces, publicKeys } from "../scripts/archive-names.mts";
+import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../scripts/archive-names.mts";
 import { downloadInstallJson, findInstallRun, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
@@ -424,27 +424,22 @@ export function buildPublication(missing: string, publisher: Awaited<ReturnType<
 }
 
 /**
- * The first build file `downloads` does not serve yet, or "" when one place serves all four. Only a release download may redirect,
+ * The first build file `downloads` does not serve yet, or "" when all four are served. Only a release download may redirect,
  * once, to a GitHub asset host; any other status or redirect throws. The downloads host gets a nonce past cached 404s.
  */
 export async function unpublishedBuildFile(downloads: string, build: string, signal: AbortSignal, nonce: string, request: typeof fetch = fetch): Promise<string> {
   const bounded: typeof fetch = (input, init) => request(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-  const missingFrom = async (place: string): Promise<string> => {
-    for (const key of [...Object.values(publicKeys(build, place)), ...Object.values(bootstrapKeys(build, place))]) {
-      const url = `${downloads.replace(/\/$/u, "")}/${key}`;
-      const response = await fetchPublishedFile(url.startsWith(`${RELEASE_DOWNLOADS}/`) ? url : `${url}?verify=${nonce}`, bounded);
-      await response.body?.cancel();
-      if (response.status === 200) continue;
-      const missing = `Install build is not published: ${url} (HTTP ${response.status})`;
-      if (response.status === 404) return missing;
-      throw new Error(missing);
-    }
-    return "";
-  };
-  const [place, ...older] = buildPlaces(downloads, build);
-  const missing = await missingFrom(place);
-  for (const next of missing ? older : []) if (!await missingFrom(next)) return "";
-  return missing;
+  const place = buildPlace(downloads, build);
+  for (const key of [...Object.values(publicKeys(build, place)), ...Object.values(bootstrapKeys(build, place))]) {
+    const url = `${downloads.replace(/\/$/u, "")}/${key}`;
+    const response = await fetchPublishedFile(url.startsWith(`${RELEASE_DOWNLOADS}/`) ? url : `${url}?verify=${nonce}`, bounded);
+    await response.body?.cancel();
+    if (response.status === 200) continue;
+    const missing = `Install build is not published: ${url} (HTTP ${response.status})`;
+    if (response.status === 404) return missing;
+    throw new Error(missing);
+  }
+  return "";
 }
 
 const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;

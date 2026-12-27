@@ -18,7 +18,7 @@ import { SetupStepFailed } from "./setup-types.ts";
 import { planWebhookRoute } from "./webhook-route-plan.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import type { InstalledGateways } from "./setup-selection.ts";
+import { replaceableAnswers, type InstalledGateways } from "./setup-selection.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 
 const MAX_ANSWERS_BYTES = 16_384;
@@ -42,9 +42,14 @@ export async function readSetupDocument(path: string, platform: NodeJS.Platform)
     catch { throw new SetupInputError("Invalid answers JSON."); }
   } finally { await handle.close(); }
 }
-export async function readSavedSetupAnswers(environment: ConfigEnvironment, platform: NodeJS.Platform, print?: (line: string) => void): Promise<SetupAnswers | undefined> {
+export async function readSavedSetupAnswers(environment: ConfigEnvironment, platform: NodeJS.Platform, print?: (line: string) => void, onInvalid?: (error: unknown) => void): Promise<SetupAnswers | undefined> {
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (onInvalid === undefined) throw error;
+    onInvalid(error);
+    return undefined;
+  }
 }
 /**
  * Unasked choices follow the installed gateways: all of them for the saved answers that Enter confirms,
@@ -148,31 +153,44 @@ function requirePublisherAnswers(publisher: unknown, answers: SetupAnswers): voi
   requireSetup(canonical !== null && typeof canonical === "object" && "authoringRoot" in canonical
     && canonical.authoringRoot === answers.corpus.authoringRoot, "Corpus paths disagree with the installed publisher.");
 }
-export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers | undefined, preflight?: (line: string) => void): SetupStep<SetupAnswers> {
+export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers | undefined, preflight?: (line: string) => void, repair = false): SetupStep<SetupAnswers> {
   return {
     id: "setup-answers",
     applies: () => true,
     async check(context, signal) {
       try {
-        const current = await readSavedSetupAnswers(context.environment, context.platform);
+        let invalid: unknown;
+        const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
+        if (invalid !== undefined && !await replaceableAnswersFile(context.environment, context.platform, invalid)) return { state: "conflicting", reason: cannotReplaceAnswers(context.environment) };
         if (!isDeepStrictEqual(current, expected) && !isDeepStrictEqual(current, answers)) return { state: "conflicting", reason: "Saved answers changed; rerun setup." };
         const config = await installedAnswers(answers, context.environment, current);
         if (preflight !== undefined) await preflightGatewayAnswers(context, config, signal, preflight);
         return isDeepStrictEqual(current, answers) ? { state: "done-and-ours" } : { state: "absent" };
       } catch (error) {
         if (error instanceof SetupStepFailed) return { state: "conflicting", reason: error.message };
-        return error instanceof SetupInputError ? { state: "conflicting", reason: `${error.message} Answers: ${resolveSetupAnswersPath(context.environment)}` } : { state: "unknown", reason: "Cannot read saved answers." }; }
+        return error instanceof SetupInputError ? { state: "conflicting", reason: `${error.message} Answers: ${resolveSetupAnswersPath(context.environment)}` } : { state: "unknown", reason: `Cannot read saved answers: ${resolveSetupAnswersPath(context.environment)}` }; }
     },
     async action(context, _handoffs, signal) {
-      const current = await readSavedSetupAnswers(context.environment, context.platform);
+      let invalid: unknown;
+      const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
       requireSetup(isDeepStrictEqual(current, expected), "Saved answers changed; rerun setup.");
+      requireSetup(invalid === undefined || await replaceableAnswersFile(context.environment, context.platform, invalid), cannotReplaceAnswers(context.environment));
       await installedAnswers(answers, context.environment, current);
       signal.throwIfAborted();
       const path = resolveSetupAnswersPath(context.environment);
       const windows = context.writeOperations === undefined && context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
       if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
       const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
-      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: current !== undefined }, operations);
+      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
     },
   };
+}
+
+export function cannotReplaceAnswers(environment: ConfigEnvironment): string {
+  return `Cannot replace saved answers: ${resolveSetupAnswersPath(environment)}`;
+}
+export async function replaceableAnswersFile(environment: ConfigEnvironment, platform: NodeJS.Platform, readError: unknown): Promise<boolean> {
+  // On Windows only a file that was read, and then found wrong, can be replaced.
+  if (platform === "win32" && !(readError instanceof SetupInputError)) return false;
+  return replaceableAnswers(await lstat(resolveSetupAnswersPath(environment)));
 }

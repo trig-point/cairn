@@ -567,6 +567,9 @@ export const operatorAskRequestSchema = zod.object({
     "answer": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
     "updatedAt": zod.string().min(1),
     "option": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")).optional(),
+    "attachments": zod.array(zod.object({
+      "data": zod.string().min(1),
+    }).strip()).min(1).optional(),
   }).strict(), zod.object({
     "action": zod.literal("retry"),
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -688,6 +691,7 @@ export const operatorAskResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("detail"),
     "link": zod.string().min(1).nullable(),
+    "folderUnchecked": zod.boolean().optional(),
     "ask": zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
       "crew": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")),
@@ -699,6 +703,12 @@ export const operatorAskResultSchema = zod.object({
       "options": zod.array(zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u"))).max(12),
       "updatedAt": zod.string().min(1),
       "answer": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")).nullable(),
+      "answerImages": zod.array(zod.object({
+        "id": zod.string().min(1),
+        "type": zod.enum(["png", "jpeg"]),
+        "sizeBytes": zod.number().int().min(1),
+        "state": zod.enum(["kept", "gone", "not-kept"]),
+      }).strip()).optional(),
       "ticket": zod.string().regex(new RegExp("^(?=.{1,64}$)[A-Z][A-Z0-9]*-\\d+$", "u")).optional(),
       "reviewRound": zod.object({
         "repository": zod.string().regex(new RegExp("^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/[a-z0-9_.-]{1,100}$", "u")),
@@ -732,6 +742,12 @@ export const operatorAskResultSchema = zod.object({
       "deliveryReason": zod.string().min(1).optional(),
       "deliveryCheckedAt": zod.string().min(1).optional(),
       "retryableDelivery": zod.boolean().optional(),
+      "deliveryInputLine": zod.object({
+        "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+        "tooLong": zod.literal(true).optional(),
+        "sessionId": zod.string().min(1).optional(),
+        "occurrenceId": zod.string().min(1).optional(),
+      }).strip().optional(),
       "directorDelivery": zod.object({
         "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
         "deliveryPane": zod.string().min(1).optional(),
@@ -739,6 +755,12 @@ export const operatorAskResultSchema = zod.object({
         "deliveryReason": zod.string().min(1).optional(),
         "deliveryCheckedAt": zod.string().min(1).optional(),
         "retryableDelivery": zod.boolean().optional(),
+        "deliveryInputLine": zod.object({
+          "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+          "tooLong": zod.literal(true).optional(),
+          "sessionId": zod.string().min(1).optional(),
+          "occurrenceId": zod.string().min(1).optional(),
+        }).strip().optional(),
         "machine": zod.string().min(1).optional(),
       }).strip().optional(),
     }).strip(),
@@ -1038,7 +1060,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "machine": zod.string().min(1),
       "agent": zod.string().min(1),
       "paidKey": zod.string().min(1).optional(),
-      "paidRecord": zod.enum(["unreadable"]).optional(),
+      "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("board-setting"),
@@ -1284,6 +1306,8 @@ export const agentRestartsRequestSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1).optional(),
   "dismiss": zod.string().min(1).optional(),
+  "switchId": zod.string().min(1).optional(),
+  "switchStep": zod.enum(["start", "cancel"]).optional(),
 }).strict();
 export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),
@@ -1384,6 +1408,10 @@ export const sessionKeysSchema = zod.object({
   "epoch": zod.number().int().min(1),
   "data": zod.string().min(1),
   "effort": zod.boolean().optional(),
+  "guardedStop": zod.boolean().optional(),
+  "clearLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes"),
+  }).strip().optional(),
   "takeover": zod.boolean().optional(),
 }).strip();
 export const occurrenceKeysSchema = zod.object({
@@ -1467,6 +1495,7 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
   }).strict(), zod.object({
     "mode": zod.literal("explicit"),
@@ -1481,9 +1510,11 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
     "nodeId": zod.string().min(1),
   }).strict()]),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),
@@ -1564,6 +1595,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
       "native": zod.enum(["muse", "gemini"]).optional(),
     }).strip(),
+    "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
@@ -1764,6 +1796,10 @@ export const agentQuestionAnswerSchema = zod.object({
 export const errorSchema = zod.object({
   "type": zod.literal("error"),
   "requestId": zod.string().min(1).optional(),
+  "inputLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+    "tooLong": zod.literal(true).optional(),
+  }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
   "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
   "message": zod.string().min(1),
@@ -1962,10 +1998,12 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.switch", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys", "terminal.run"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
+  "guardedStop": zod.boolean().optional(),
+  "clearLine": zod.boolean().optional(),
   "sessionCommands": zod.boolean().optional(),
   "bypass": zod.enum(["allowed", "not-allowed"]).optional(),
   "launchModels": zod.object({
@@ -2341,6 +2379,13 @@ export const agentFeedStatusSchema = zod.object({
 });
 export const agentStateSchema = zod.object({
   "type": zod.literal("agent.state"),
+  "agentSwitch": zod.object({
+    "id": zod.string().regex(new RegExp("^.+$", "u")),
+    "permissionMode": zod.enum(["default", "bypass"]),
+    "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+    "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+    "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+  }).strip().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
     "description": zod.string().regex(new RegExp("^[^\\r\\n]{0,240}$", "u")),
@@ -2386,7 +2431,7 @@ export const agentStateSchema = zod.object({
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
-  "paidRecord": zod.enum(["unreadable"]).optional(),
+  "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
@@ -2574,6 +2619,7 @@ const paneOutputValidator = zod.object({
   "epoch": zod.number().int().min(1),
   "sequence": zod.number().int().min(0),
   "full": zod.boolean(),
+  "redraw": zod.literal(true).optional(),
   "geometry": zod.object({
     "width": zod.number().int().min(1),
     "height": zod.number().int().min(1),
@@ -2681,6 +2727,7 @@ export const agentRestartsResultSchema = zod.object({
     "since": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "reason": zod.string().min(1).optional(),
     "refused": zod.string().min(1).optional(),
+    "unconfirmed": zod.boolean().optional(),
     "entries": zod.array(zod.object({
       "cairnAgentId": zod.string().min(1),
       "name": zod.string().min(1).optional(),
@@ -2689,6 +2736,13 @@ export const agentRestartsResultSchema = zod.object({
       "reason": zod.string().min(1),
       "working": zod.boolean(),
       "command": zod.string().min(1).optional(),
+      "switch": zod.object({
+        "id": zod.string().regex(new RegExp("^.+$", "u")),
+        "permissionMode": zod.enum(["default", "bypass"]),
+        "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+        "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+        "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+      }).strip().optional(),
     }).strip()).optional(),
   }).strip()),
 }).strip();
@@ -2991,6 +3045,10 @@ const keysAcceptedValidator = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "deliveryNote": zod.string().min(1).optional(),
+  "inputLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+    "tooLong": zod.literal(true).optional(),
+  }).strip().optional(),
   "sessionId": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1).optional(),
 }).strip().superRefine((message, context) => {

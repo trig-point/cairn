@@ -10,14 +10,15 @@ import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fetchDownload, parseBootstrapArguments, prepareCheckout as runPrepareCheckout, selectCheckout as runSelectCheckout, type BootstrapOptions } from "./bootstrap-checkout.mts";
-import { RELEASE_DOWNLOADS, archiveName, checksumLine } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
 import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
+import { loginShellAgent } from "../test-support/agent-cli.mts";
 
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
 const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 import { installRecordPath, pruneAfterUpgrade, releaseProcessQuery } from "../packages/cli/src/release-link.ts";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
-import { readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
+import { bootstrapRoot, readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
 import { runUninstallCommand } from "../packages/cli/test/support/isolated-install-commands.mts";
 import { ABSENT_DOCKER } from "../packages/cli/test/support/fake-docker.mts";
 import { refreshWindowsHostLauncher } from "../packages/cli/src/windows-host-launcher.ts";
@@ -234,14 +235,35 @@ void test("legacy Windows setup refuses hosts and member inputs that can select 
   }
 });
 
-void test("bootstrap forwards Herdr restart consent and the admit-line request to the staged CLI", async context => {
+void test("bootstrap forwards Herdr restart consent, the admit-line request and saved-answer confirmation to the staged CLI", async context => {
   const { runtime, calls } = artifactFixture(context, () => {});
   const ref = "8".repeat(40);
-  for (const flag of ["--restart-herdr", "--print-admit-line"]) {
+  for (const flag of ["--restart-herdr", "--print-admit-line", "--confirm-saved-answers"]) {
     const options = parseBootstrapArguments(["--ref", ref, flag], FIXTURE_DOWNLOADS);
     assert.equal(await prepareCheckout(runtime, options), 0);
     assert.ok(calls.some(call => call.at(-1) === flag && call.at(-2) === "setup" && call[2]?.includes(ref)));
   }
+});
+
+void test("a confirmed update hands setup neither a choice nor a join line", { skip: process.platform !== "darwin", timeout: SCRIPT_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { runtime, controller } = artifactFixture(context, () => {},
+    "console.log(JSON.stringify([process.argv.slice(2), process.env.CAIRN_SETUP_SELECTION ?? null])); process.exitCode = 19;");
+  const ref = "8".repeat(40);
+  const downloads = join(runtime.home, "downloads");
+  const release = dirname(join(downloads, publicKeys(ref).archive));
+  mkdirSync(release, { recursive: true });
+  await packArchive(runtime.checkout, ref, release);
+  const baseUrl = await serve(context, downloads);
+  const root = runtime.home, config = join(root, "config");
+  mkdirSync(join(bootstrapRoot({ HOME: root }, process.platform)!, "tools"), { recursive: true });
+  mkdirSync(join(config, "cairn"), { recursive: true });
+  writeFileSync(join(config, "cairn", "setup-answers.json"), JSON.stringify({ role: "member", nodeId: "member", agents: ["codex"],
+    destination: { modelGatewayMachine: null } }), { mode: 0o600 });
+  const agent = await loginShellAgent(root, "codex", "console.log('codex-cli 99.0.0')");
+  const result = await nativeRun(controller.signal)(runtime.node, [resolve("scripts/bootstrap-tools.mts"), "--ref", ref, "--downloads", baseUrl, "--confirm-saved-answers"],
+    false, SCRIPT_TEST_HANG_CEILING_MILLISECONDS, root, { ...agent.environment, PATH: `${root}:/usr/bin:/bin`, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, "state") });
+  assert.equal(result.code, 19, result.output);
+  assert.match(result.output, /\[\["setup","--confirm-saved-answers"\],null\]/u);
 });
 
 void test("Windows bootstrap finalizes the host release only after publishing the new launcher", { skip: process.platform !== "win32" }, async context => {
@@ -656,22 +678,25 @@ void test("public downloads follow HTTPS redirects and check the redirected arch
   assert.equal(calls.some(call => call[0] === "tar"), false);
 });
 
-void test("a build is read from the shared pre-release, and from its own release only when the shared one lacks it", async () => {
-  for (const place of ["builds", "own"]) {
-    const { runtime } = fixture(), ref = git(runtime.checkout, "rev-parse", "HEAD"), served = join(runtime.home, "served"), requests: string[] = [];
-    const own = `build-${ref}`, folder = place === "own" ? own : place, name = archiveName(ref);
-    mkdirSync(join(served, folder), { recursive: true });
-    await packArchive(runtime.checkout, ref, join(served, folder));
-    const read = (input: URL): Promise<Response> => {
-      const key = input.href.slice(RELEASE_DOWNLOADS.length + 1), path = join(served, key);
-      requests.push(key);
-      return Promise.resolve(existsSync(path) ? new Response(readFileSync(path)) : new Response(null, { status: 404 }));
-    };
-    await selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads: RELEASE_DOWNLOADS });
-    assert.deepEqual(requests, [...place === "own" ? [`builds/${name}.sha256`] : [], `${folder}/${name}.sha256`, `${folder}/${name}`], place);
+void test("a build is read from the shared pre-release, and one that is not there fails after one request", async () => {
+  const { runtime } = fixture(), ref = git(runtime.checkout, "rev-parse", "HEAD"), served = join(runtime.home, "served"), requests: string[] = [];
+  const name = archiveName(ref);
+  mkdirSync(join(served, "builds"), { recursive: true });
+  await packArchive(runtime.checkout, ref, join(served, "builds"));
+  const read = (input: URL): Promise<Response> => {
+    const key = input.href.slice(RELEASE_DOWNLOADS.length + 1), path = join(served, key);
+    requests.push(key);
+    return Promise.resolve(existsSync(path) ? new Response(readFileSync(path)) : new Response(null, { status: 404 }));
+  };
+  await selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads: RELEASE_DOWNLOADS });
+  assert.deepEqual(requests, [`builds/${name}.sha256`, `builds/${name}`]);
+  const gone = "c".repeat(40), url = `${RELEASE_DOWNLOADS}/${publicKeys(gone, "builds").checksum}`;
+  for (const [status, message] of [[404, `No Cairn archive for this commit: ${url}`], [500, `Cannot download ${url}: HTTP 500`]] as const) {
+    const asked: string[] = [];
+    const refuse = (input: URL): Promise<Response> => { asked.push(input.href); return Promise.resolve(new Response(null, { status })); };
+    await assert.rejects(selectCheckout({ ...fixture().runtime, fetch: refuse }, { ref: gone, setupArguments: [], downloads: RELEASE_DOWNLOADS }), { message });
+    assert.deepEqual(asked, [url]);
   }
-  const { runtime } = fixture(), statuses = [500, 404];
-  await assert.rejects(selectCheckout({ ...runtime, fetch: () => Promise.resolve(new Response(null, { status: statuses.shift()! })) }, { ref: "c".repeat(40), setupArguments: [], downloads: RELEASE_DOWNLOADS }), /builds\/.*: HTTP 500$/u);
 });
 
 void test("public downloads refuse redirects to non-loopback HTTP", async context => {

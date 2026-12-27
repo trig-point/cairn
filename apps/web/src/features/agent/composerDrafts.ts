@@ -10,14 +10,17 @@
  * listed in one pane at once is out of scope.
  */
 import { useEffect, useSyncExternalStore } from "react";
+import type { InputLineRows } from "@cairn/contract";
 
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
-import type { HeldImageSend } from "./surfaceState.ts";
 
-/** A sent draft's images, kept until the machine says whether the send was refused. */
-export type HeldDraft = HeldImageSend & Readonly<{ drafts: readonly DraftAttachment[] }>;
+/** A sent message, kept until the machine says whether it refused it. */
+export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
+  /** Set once the notice has shown its rows, so a cleared notice does not come back with them. */
+  rowsShown?: true;
+};
 
 /** The unsent composer state of one pane: its text, the route it was written for, and its images. */
 export interface ComposerDraft {
@@ -27,8 +30,10 @@ export interface ComposerDraft {
   /** The route the draft was last edited for; null while the draft is empty. */
   route: string | null;
   readonly images: DraftImageList;
-  /** A send still waiting on its outcome; it settles whenever this pane's composer is open. */
-  held: HeldDraft | null;
+  /** Sends not yet settled or returned, oldest first; they settle whenever this pane's composer is open. */
+  held: readonly HeldDraft[];
+  /** The text that held a send back, until it is cleared or the next send. */
+  inputLine?: InputLineRows | undefined;
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;
@@ -76,7 +81,7 @@ class ComposerDrafts {
     if (existing !== undefined) {
       return existing;
     }
-    const created: ComposerDraft = { id: this.#nextId, text: "", route: null, images: this.#createImages(), held: null };
+    const created: ComposerDraft = { id: this.#nextId, text: "", route: null, images: this.#createImages(), held: [] };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
     return created;
@@ -142,10 +147,10 @@ class ComposerDrafts {
     }
     this.#drafts.delete(paneKey);
     draft.images.dispose();
-    if (draft.held !== null) {
-      draft.images.discard(draft.held.drafts);
-      draft.held = null;
+    for (const held of draft.held) {
+      draft.images.discard(held.drafts);
     }
+    draft.held = [];
     return true;
   }
 }

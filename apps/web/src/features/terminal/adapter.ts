@@ -94,7 +94,7 @@ export interface TerminalFrameApplication {
 }
 
 // The observer rendered these bytes at its own column and row count, so the grid has to match
-// before anything lands on it: resize, then clear, then write.
+// before anything lands on it: resize, then clear and write as one.
 export function writeTerminalFrame(
   adapter: TerminalAdapter,
   application: TerminalFrameApplication,
@@ -102,10 +102,25 @@ export function writeTerminalFrame(
   if (application.geometry !== undefined) {
     adapter.resize(application.geometry.width, application.geometry.height);
   }
+  // The clear goes inside the write: xterm parses later, and an emptied screen could be painted first.
   if (application.reset) {
-    adapter.reset();
+    adapter.write(withPrefix(RESET_TERMINAL, application.bytes));
+    return;
   }
-  adapter.write(application.bytes);
+  // A frame with a size but no reset is a repaint. It skips cells xterm counts differently, so clear them.
+  adapter.write(application.geometry === undefined ? application.bytes : withPrefix(CLEAR_SCREEN, application.bytes));
+}
+
+/** `ESC c`, the terminal's own full reset. */
+const RESET_TERMINAL = [0x1b, 0x63];
+/** Default colours, then erase the screen; the rows above it, the modes and a selection stay. */
+const CLEAR_SCREEN = [0x1b, 0x5b, 0x6d, 0x1b, 0x5b, 0x32, 0x4a];
+
+function withPrefix(prefix: readonly number[], bytes: Uint8Array): Uint8Array {
+  const joined = new Uint8Array(prefix.length + bytes.byteLength);
+  joined.set(prefix);
+  joined.set(bytes, prefix.length);
+  return joined;
 }
 
 type ResizeSource = Pick<EventTarget, "addEventListener" | "removeEventListener">;

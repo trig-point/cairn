@@ -7,9 +7,12 @@
   "bin": { "cairn-model-relay": "./dist/bin.js" },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc --project tsconfig.build.json",
-    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
-    "typecheck": "tsc --project tsconfig.json --noEmit"
+    "build": "node ../../scripts/heavy.mts build",
+    "build:direct": "tsc --project tsconfig.build.json",
+    "test": "node ../../scripts/heavy.mts test",
+    "test:direct": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "typecheck": "node ../../scripts/heavy.mts typecheck",
+    "typecheck:direct": "tsc --project tsconfig.json --noEmit"
   },
   "dependencies": { "@cairn/contract": "workspace:*", "@cairn/host-service": "workspace:*", "ws": "8.21.3" },
   "devDependencies": { "@types/ws": "8.18.1", "fast-check": "4.8.0" }

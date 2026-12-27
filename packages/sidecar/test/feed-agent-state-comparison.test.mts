@@ -43,6 +43,7 @@ const baseMessage: AgentStateMessage = {
   cairnAgentIdStatus: "none",
   permissionMode: "default",
   livePermissionMode: "default",
+  agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" },
   geminiRoute: "gateway",
   paidKey: "work",
   paidRecord: "unreadable",
@@ -116,6 +117,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   // The Bypass mark follows the launch record; a change to it alone must reach the rail (CAI-2458).
   permissionMode: { compared: true, changed: "bypass" },
   livePermissionMode: { compared: true, changed: "bypass" },
+  // Test contract corrected because: CAI-7066 adds the saved switch, and its state changing alone must reach the rail.
+  agentSwitch: { compared: true, changed: { id: "switch-1", permissionMode: "bypass", state: "closed", reason: "not-stopped" } },
   geminiRoute: { compared: true, changed: undefined },
   paidKey: { compared: true, changed: undefined },
   paidRecord: { compared: true, changed: undefined },

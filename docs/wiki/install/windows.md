@@ -12,15 +12,15 @@ Use these steps on a PC without Docker Desktop.
 
 1. In your Windows desktop session, open PowerShell as administrator and run `wsl --install -d Ubuntu`.
 2. Restart Windows if you just installed WSL or Windows prompts you to restart.
-3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
-4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Then install Docker Engine and enable its service:
+3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If Ubuntu is not there after the restart, run the command from step 1 again. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
+4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). On that page, only set up the repository, then come back here. Then install Docker Engine and enable its service:
 
    ```bash
    sudo apt install docker-ce docker-ce-cli
    sudo systemctl enable --now docker.service
    ```
 
-5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --terminate Ubuntu` to pick up the group change.
+5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. If this machine already runs a gateway, run `cairn model-gateway stop` in PowerShell, and go on only when it says `You can stop WSL now.` Then run `wsl --terminate Ubuntu` in PowerShell to pick up the group change.
 6. In PowerShell, run `wsl.exe --exec docker run --rm hello-world`. Once it prints `Hello from Docker!`, you can run Cairn setup.
 
 ## Get the bootstrap

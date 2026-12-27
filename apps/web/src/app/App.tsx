@@ -12,6 +12,7 @@ import { OperatorAskProvider } from "./operator-asks.tsx";
 import { AgentRestartsProvider, StuckStartsProvider } from "../features/fleet/index.ts";
 import type { AgentRestartsClient } from "../shared/fleet/agent-restarts.ts";
 import { TerminalProvider, type TerminalClient } from "../shared/fleet/terminals.ts";
+import { MachineUpdateProvider, type MachineUpdateClient } from "../shared/fleet/machine-updates.ts";
 import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
 import {
   LeaseProvider,
@@ -96,6 +97,7 @@ import {
   storeAuthToken,
 } from "./auth.ts";
 import { router } from "./router.tsx";
+import { Toaster } from "../shared/ui/index.ts";
 import { resetAppSessionState } from "./session.js";
 import type { AuthContext } from "./auth.ts";
 
@@ -173,6 +175,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     agentRestarts,
     agentRoles,
     terminals,
+    machineUpdates,
     saveMachineName,
     fleetHealth,
     publishApproval,
@@ -208,6 +211,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     takeoverAvailable,
     effortKeysAvailable,
     sendPrompt,
+    clearInputLine,
     attachmentsNegotiated,
     sendAnswer,
     spawnAgent,
@@ -262,6 +266,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         agentRestarts={agentRestarts}
         agentRoles={agentRoles}
         terminals={terminals}
+        machineUpdates={machineUpdates}
         saveMachineName={saveMachineName}
         fleetHealth={fleetHealth}
         publishApproval={publishApproval}
@@ -285,6 +290,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         takeoverAvailable={takeoverAvailable}
         effortKeysAvailable={effortKeysAvailable}
         sendPrompt={sendPrompt}
+        clearInputLine={clearInputLine}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
         spawnAgent={spawnAgent}
@@ -331,6 +337,7 @@ function AppContent({
   agentRestarts,
   agentRoles,
   terminals,
+  machineUpdates,
   saveMachineName,
   fleetHealth,
   publishApproval,
@@ -353,6 +360,7 @@ function AppContent({
   takeoverAvailable,
   effortKeysAvailable,
   sendPrompt,
+  clearInputLine,
   attachmentsNegotiated,
   sendAnswer,
   spawnAgent,
@@ -392,6 +400,7 @@ function AppContent({
   agentRestarts?: AgentRestartsClient | undefined;
   agentRoles?: AgentRolesClient;
   terminals?: TerminalClient;
+  machineUpdates?: MachineUpdateClient;
   saveMachineName?: SaveMachineName | undefined;
   fleetHealth?: FleetHealthReader;
   publishApproval?: PublishApprovalControl;
@@ -418,6 +427,7 @@ function AppContent({
   takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
   effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
+  clearInputLine?: SendTransportContextValue["clearInputLine"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];
@@ -524,7 +534,9 @@ function AppContent({
     ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
+    ...(clearInputLine === undefined ? {} : { clearInputLine }),
   }), [
+    clearInputLine,
     activeKeyboardStore,
     activeSendStore,
     attachmentsNegotiated,
@@ -593,9 +605,12 @@ function AppContent({
                           <CorpusInboxProvider value={inboxTransport ?? fallbackInboxTransport}>
                             <FleetSourceProvider source={fleetSource}>
                               <ComposerDraftReleaser />
+                              {/* At the top, where a phone's toast leaves the message box and Send free. */}
+                              <Toaster position="top-center" />
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
                                 <TerminalProvider value={terminals}>
+                                <MachineUpdateProvider value={machineUpdates}>
                                 <AgentRolesContext.Provider value={agentRoles}>
                                 <StuckStartsProvider value={stuckStarts}>
                                 <AgentRestartsProvider value={agentRestarts}>
@@ -607,6 +622,7 @@ function AppContent({
                                 </AgentRestartsProvider>
                                 </StuckStartsProvider>
                                 </AgentRolesContext.Provider>
+                                </MachineUpdateProvider>
                                 </TerminalProvider>
                               </OperatorAskProvider>
                             </FleetSourceProvider>

@@ -102,6 +102,9 @@ export interface FleetTransport {
   reason: string | null;
 }
 
+/** A saved permission switch as the feed and the not-back list carry it. */
+export type RowSwitch = NonNullable<AgentStateMessage["agentSwitch"]>;
+
 export interface AgentRow {
   id: string;
   name: string;
@@ -189,11 +192,13 @@ export interface AgentRow {
   /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
+  /** A permission switch saved on the agent's machine: open, or closed with its reason. */
+  agentSwitch?: RowSwitch | undefined;
   /** A Gemini lane on the gateway, which offers no permission switch. */
   geminiRoute?: AgentStateMessage["geminiRoute"];
   /** The name of the paid key the agent bills; absent for a subscription. */
   paidKey?: string;
-  paidRecord?: "unreadable";
+  paidRecord?: "unreadable" | "unmatched";
   /** Present only on working: the turn ended and Claude Code reports a background shell (CAI-2472). */
   background?: true;
 }
@@ -262,8 +267,13 @@ export interface MachineFeed {
   actionCapabilities?: readonly string[];
   /** True when this machine's connector and this connection's sidecar both take prompt images. */
   promptAttachments?: boolean;
+  guardedStop?: boolean;
+  /** True when the machine's connector clears a Claude input line. */
+  clearLine?: boolean;
   /** True when this machine's connector takes plain terminals. */
   terminals?: boolean;
+  /** The host's command that brings this machine to the host's build; absent when it offers none. */
+  updateCommand?: string;
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */

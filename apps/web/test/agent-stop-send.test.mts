@@ -7,7 +7,7 @@ import type { LeaseState } from "../src/features/lease/state.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
 import type { SendTransportContextValue } from "../src/features/send/hooks/useSendState.ts";
 
-const agent = { machine: "machine-a", sessionId: "session-a", feed: "live" as const };
+const agent = { machine: "machine-a", sessionId: "session-a", feed: "live" as const, agentKind: "gemini" as const };
 const key = { nodeId: "machine-a", sessionId: "session-a" };
 const held: LeaseState = {
   kind: "yours",
@@ -19,16 +19,19 @@ const held: LeaseState = {
   asOf: null,
 };
 
-function transport(sendKeysResult: boolean): { sendTransport: SendTransportContextValue; sent: string[] } {
+function transport(sendKeysResult: boolean): { sendTransport: SendTransportContextValue; sent: string[]; purposes: unknown[] } {
   const sent: string[] = [];
+  const purposes: unknown[] = [];
   return {
     sent,
+    purposes,
     sendTransport: {
       store: new SendStateStore(),
       keyboardStore: new KeyboardStateStore(),
       sendInput: () => false,
-      sendKeys: (_key, _epoch, data) => {
+      sendKeys: (_key, _epoch, data, _listener, purpose) => {
         sent.push(data);
+        purposes.push(purpose);
         return sendKeysResult;
       },
       sendPrompt: () => false,
@@ -37,10 +40,39 @@ function transport(sendKeysResult: boolean): { sendTransport: SendTransportConte
 }
 
 void test("a Stop the page sends goes out as Ctrl+C and records nothing", () => {
-  const { sendTransport, sent } = transport(true);
-  assert.equal(stopAgent({ agent, leaseState: held }, sendTransport, key), true);
-  assert.deepEqual(sent, ["\u0003"]);
-  assert.equal(sendTransport.keyboardStore.get(key), null);
+  for (const agentKind of ["gemini", "muse"] as const) {
+    const { sendTransport, sent } = transport(true);
+    assert.equal(stopAgent({ agent: { ...agent, agentKind }, leaseState: held }, sendTransport, key), true);
+    assert.deepEqual(sent, ["\u0003"]);
+    assert.equal(sendTransport.keyboardStore.get(key), null);
+  }
+});
+
+void test("Claude and Codex Stop send one marked Escape per press", () => {
+  for (const agentKind of ["claude", "codex"] as const) {
+    const { sendTransport, sent, purposes } = transport(true);
+    assert.equal(stopAgent({ agent: { ...agent, agentKind }, leaseState: held, guardedStopAvailable: true }, sendTransport, key), true);
+    assert.deepEqual(sent, ["\x1b"]);
+    assert.deepEqual(purposes, ["stop"]);
+  }
+});
+
+void test("Stop can send while another tab holds the session", () => {
+  const { sendTransport, sent, purposes } = transport(true);
+  const leaseState: LeaseState = { ...held, kind: "held-by-someone-else", ownerId: "desktop" };
+  const target = { agent: { ...agent, agentKind: "claude" as const }, leaseState, guardedStopAvailable: true };
+  assert.equal(stopAgent(target, { ...sendTransport, takeoverAvailable: () => true }, key), true);
+  assert.deepEqual([sent, purposes], [["\x1b"], ["stop"]]);
+});
+
+void test("Claude and Codex Stop never use the ordinary key route", () => {
+  for (const agentKind of ["claude", "codex"] as const) {
+    const { sendTransport, sent } = transport(true);
+    const target = { agent: { ...agent, agentKind }, leaseState: held };
+    assert.equal(stopAgent(target, sendTransport, key), false, agentKind);
+    assert.deepEqual(sent, [], agentKind);
+    assert.equal(sendTransport.keyboardStore.get(key), "Not sent", agentKind);
+  }
 });
 
 void test("a Stop the page cannot send shows Not sent", () => {

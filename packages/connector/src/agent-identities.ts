@@ -1,8 +1,9 @@
+import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -29,6 +30,8 @@ export type SavedLaunchSettings = Readonly<{
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
+  /** The paid key that this launch was started on. Absent is a launch on no key, or one that nobody saved. */
+  paidKey?: string;
 }>;
 
 /** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
@@ -63,6 +66,35 @@ export type AgentIdentityRecord = Readonly<{
   githubRepoVerified?: true;
   /** The agent was running in this folder, and complete lists have not shown it gone since. */
   attached?: AttachedMark;
+  /** The one open permission switch, or a closed one until it is dismissed. */
+  switch?: SavedSwitch;
+}>;
+
+/** Where the agent is: it follows the list while the checked process lives there, and then stays. */
+type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
+
+/**
+ * What the row shows, and what this machine needs to end the agent and start it again.
+ * Cancel is refused only while something can still take effect: a start in `starting`, or a sent end
+ * of a `waiting` agent not yet proved gone. Whoever stops waiting for a start moves it to `stopped`.
+ */
+export type SavedSwitch = AgentSwitch & Readonly<{
+  sessionId: string;
+  home: SwitchHome;
+  process: ProcessIdentity;
+  /** Counts only until the checked process is proved gone. */
+  deadlineAtMs: number;
+  expectedRoute?: ManagedRoute;
+  paidKey?: string;
+  /** Reserved before sending End. Cancel waits while it can still take effect. */
+  endSentAtMs?: number;
+  /** A fresh reading after recovery found the original process alive. Keep the receipt for repeats. */
+  endSettled?: true;
+  goneAtMs?: number;
+  /** A start line may have reached the pane. */
+  written?: true;
+  /** A person tapped Start: the next start may type without proof of a prompt. */
+  byPerson?: true;
 }>;
 
 type AttachedMark = Readonly<{
@@ -102,6 +134,8 @@ export type SessionRotation = Readonly<{
   launchId: string | undefined;
   /** What the person had changed in the session being left. */
   changed?: SessionSettings;
+  /** The switch on the record this was judged on; the write does nothing where another stands. */
+  judgedSwitch: string | null;
   /** What the terminal's agy was last seen holding, asked as this is written, under the store's lock. */
   heldNow?: () => string | null | undefined;
 }>;
@@ -123,7 +157,17 @@ export type IdentityHintUpdate = Readonly<{
   lastName?: string;
 }>;
 
-export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+/** What a list says about an open switch: where its agent now is, or that its conversation was left. */
+export type SwitchUpdate = Readonly<{
+  cairnAgentId: string;
+  /** The switch on the record this was judged on; the write does nothing where another stands. */
+  judgedSwitch: string | null;
+}> & (Readonly<{ switchHome: SwitchHome }> | Readonly<{ switchClosed: "conversation-changed" }>);
+
+/** The paid key the record's conversation was last seen running on, read from its process; null is none. */
+export type PaidSeenUpdate = Readonly<{ cairnAgentId: string; paidSeen: Readonly<{ tuple: ProviderTuple; key: string | null }> }>;
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | PaidSeenUpdate | SwitchUpdate;
 
 /** What one complete list changes, worked out from the records read under the store's lock. */
 export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
@@ -241,8 +285,11 @@ export async function registerAgentIdentity(
       const launch = { ...launchFieldsOf(candidate) };
       delete launch.launchProcess;
       delete launch.githubRepoVerified;
+      // A paid key is the launch's own: another launch of this conversation does not take it over.
+      const { paidKey, ...earlier } = record.launchSettings ?? {};
       const refreshed = replaceLaunchFields(record, {
-        ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
+        ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
+          ...candidate.launchSettings },
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
           ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
@@ -381,22 +428,23 @@ export async function recordSessionRotations(
         || current.launchId !== update.launchId
         || current.launchTerminalId !== update.launchTerminalId
         || !sameProviderTuple(current.tuple, update.fromTuple)
+        || standingSwitch(current) !== update.judgedSwitch
         || current.launchProcess?.pid !== update.launchProcess.pid
         || current.launchProcess.startedAtMs !== update.launchProcess.startedAtMs
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
         continue;
       }
       records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed),
-        ...geminiMark(current, update) });
+        ...switchLeftBehind(current), ...geminiMark(current, update) });
       changed = true;
     }
     return changed;
-  }, () => undefined);
+  });
 }
 
 /**
  * Applies updates and decisions in order, in one write, each decision on the records as the entries before it left
- * them. A record that has gone or an unreadable store is skipped, and nothing is written when no entry changes a record.
+ * them. A record that has gone is skipped, an unreadable store throws, and nothing is written when no entry changes a record.
  */
 export async function rewriteIdentityHints(
   identitiesPath: string,
@@ -419,11 +467,182 @@ export async function rewriteIdentityHints(
       }
     }
     return changed;
-  }, () => undefined);
+  });
+}
+
+export type SaveSwitchOutcome =
+  | Readonly<{ kind: "saved"; switch: SavedSwitch }>
+  | Readonly<{ kind: "another-open" }>
+  | Readonly<{ kind: "session-held-twice" }>
+  | Readonly<{ kind: "conversation-changed" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>;
+
+export type CancelSwitchOutcome =
+  | Readonly<{ kind: "cancelled"; switch: SavedSwitch }>
+  | Readonly<{ kind: "in-effect" }>
+  | Readonly<{ kind: "not-found" }>
+  | Readonly<{ kind: "store-unreadable"; reason: string }>;
+
+export type SaveSwitchChecks = Readonly<{
+  /** The caller read a record of this conversation, so one that is gone now is not replaced by a second. */
+  hadRecord?: boolean;
+  /** Throws where the caller no longer waits for the answer; asked last before the write. */
+  assertWanted?: () => void;
+}>;
+
+/** `candidate` carries the switch, and becomes the record of a conversation that had none. */
+export async function saveAgentSwitch(path: string, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>,
+  { hadRecord = false, assertWanted = () => undefined }: SaveSwitchChecks = {}): Promise<SaveSwitchOutcome> {
+  let outcome: SaveSwitchOutcome = { kind: "saved", switch: candidate.switch };
+  await mutateAgentIdentities(path, (records) => {
+    const found = saveTarget(records, candidate, hadRecord);
+    if ("kind" in found) {
+      outcome = found;
+      return false;
+    }
+    const [id, owner] = found;
+    const { lastName, lastBoundTerminalId, lastBoundPaneId, launchSettings, permissionMode } = candidate;
+    assertWanted();
+    records.set(id, { ...owner, switch: candidate.switch,
+      ...(lastName === undefined ? {} : { lastName }),
+      ...(lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId }),
+      ...(lastBoundPaneId === undefined ? {} : { lastBoundPaneId }),
+      ...(owner.launchSettings !== undefined || launchSettings === undefined ? {}
+        : { launchSettings, ...(permissionMode === undefined ? {} : { permissionMode }) }) });
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  });
+  return outcome;
+}
+
+/** The record the switch goes on, or why it goes on none. */
+function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>,
+  hadRecord: boolean): SaveSwitchOutcome | readonly [string, StoredRecord] {
+  const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
+  if (same?.switch !== undefined) return { kind: "saved", switch: same.switch };
+  const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
+  if (owners.length > 1) return { kind: "session-held-twice" };
+  const [owner] = owners;
+  if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
+  return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
+}
+
+/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
+export function switchInEffect(saved: SavedSwitch): boolean {
+  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
+}
+
+/** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
+export async function cancelAgentSwitch(path: string, switchId: string,
+  assertWanted: () => void = () => undefined, unmark = false): Promise<CancelSwitchOutcome> {
+  let outcome: CancelSwitchOutcome = { kind: "not-found" };
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    const saved = found?.[1].switch;
+    if (found === undefined || saved === undefined) return false;
+    const [id, record] = found;
+    if (switchInEffect(saved)) {
+      outcome = { kind: "in-effect" };
+      return false;
+    }
+    const next = { ...(unmark ? unmarkedRecord(record) : record) };
+    if (saved.state === "closed") delete (next as { switch?: SavedSwitch }).switch;
+    else next.switch = closedSwitch(saved, "cancelled");
+    assertWanted();
+    outcome = { kind: "cancelled", switch: next.switch ?? saved };
+    records.set(id, next);
+    return true;
+  }, (reason) => {
+    outcome = { kind: "store-unreadable", reason };
+  });
+  return outcome;
+}
+
+function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitch {
+  return { ...saved, state: "closed", reason };
+}
+
+/** An open switch ends with the conversation it was asked for, until its process is proved gone. */
+function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
+  const saved = record.switch;
+  if (saved === undefined || saved.state === "closed") return {};
+  if (saved.goneAtMs === undefined) return { switch: closedSwitch(saved, "conversation-changed") };
+  // With its process gone it can still be started by hand from the row, so it only stops.
+  return saved.state === "waiting" ? { switch: { ...saved, state: "stopped", reason: "conversation-changed" } } : {};
+}
+
+/** What a row may show: nothing the machine needs for itself. */
+export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
+  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+}
+
+/** Changes one switch under the store's lock; an undefined result leaves it as it is. */
+export async function updateAgentSwitch(path: string, switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined): Promise<void> {
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    const next = found?.[1].switch === undefined ? undefined : change(found[1].switch);
+    if (found === undefined || next === undefined) return false;
+    records.set(found[0], { ...found[1], switch: next });
+    return true;
+  });
+}
+
+/** A copy without these fields. */
+export function without<T extends object, K extends keyof T>(value: T, ...keys: readonly K[]): Omit<T, K> {
+  const copy = { ...value };
+  for (const key of keys) delete copy[key];
+  return copy;
+}
+
+/** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
+export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    if (found?.[1].switch === undefined) return false;
+    const { permissionMode } = found[1].switch;
+    const record = without(found[1], "switch", "permissionMode");
+    // A record that has moved on keeps its own conversation's mode.
+    records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...(permissionMode === "bypass" ? { permissionMode } : {}) });
+    return true;
+  });
+}
+
+/** The switch a judgement of this record is about; null is a record with none. */
+export function standingSwitch({ switch: saved }: Readonly<{ switch?: SavedSwitch }>): string | null {
+  return saved?.id ?? null;
+}
+
+/** Undefined where the record has nothing left to change. */
+function switchUpdated(current: StoredRecord, update: SwitchUpdate): StoredRecord | undefined {
+  if (standingSwitch(current) !== update.judgedSwitch) return undefined;
+  if ("switchHome" in update) {
+    return current.switch === undefined ? undefined : { ...current, switch: { ...current.switch, home: { ...update.switchHome } } };
+  }
+  const closed = switchLeftBehind(current);
+  return closed.switch === undefined ? undefined : { ...current, ...closed };
+}
+
+function seenOn(record: StoredRecord, { tuple, key }: PaidSeenUpdate["paidSeen"]): StoredRecord | undefined {
+  const { launchSettings } = record;
+  if (launchSettings === undefined || !sameProviderTuple(record.tuple, tuple) || (launchSettings.paidKey ?? null) === key) return undefined;
+  const { paidKey, ...settings } = launchSettings;
+  void paidKey;
+  return { ...record, launchSettings: { ...(settings as SavedLaunchSettings), ...(key === null ? {} : { paidKey: key }) } };
+}
+
+function unmarkedRecord(record: StoredRecord): StoredRecord {
+  const unmarked = { ...record };
+  delete (unmarked as { attached?: AttachedMark }).attached;
+  // The agent left, so its paid key ends with it: what opens the conversation next is another run.
+  const { paidKey, ...settings } = record.launchSettings ?? {};
+  return paidKey === undefined ? unmarked : { ...unmarked, launchSettings: settings as SavedLaunchSettings };
 }
 
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
+  if ("switchHome" in update || "switchClosed" in update) return switchUpdated(current, update);
   if ("launchProcess" in update) {
     const stale = current.launchProcess !== undefined
       || current.launchId !== update.launchId
@@ -431,11 +650,10 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
       || !sameProviderTuple(current.tuple, update.tuple);
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
+  if ("paidSeen" in update) return seenOn(current, update.paidSeen);
   if ("attached" in update) {
     if (update.attached !== null) return { ...current, attached: { ...update.attached } };
-    const unmarked = { ...current };
-    delete (unmarked as { attached?: AttachedMark }).attached;
-    return unmarked;
+    return unmarkedRecord(current);
   }
   return {
     ...current,
@@ -448,7 +666,8 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
 async function mutateAgentIdentities(
   identitiesPath: string,
   mutation: (records: Map<string, StoredRecord>) => boolean,
-  onUnreadable: (reason: string) => void,
+  // A caller that answers with an outcome of its own says so; for every other, nothing was written is an error.
+  onUnreadable: (reason: string) => void = (reason) => { throw new Error(`Identity store is unreadable (${reason}).`); },
   replaceOptions: StoreReplaceOptions = {},
 ): Promise<void> {
   await mkdir(dirname(identitiesPath), { recursive: true });
@@ -558,8 +777,9 @@ function storedOf(record: AgentIdentityRecord): StoredRecord {
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
-  const { model, effort } = value;
+  const { model, effort, paidKey } = value;
   if (model !== undefined && !isText(model)) return undefined;
+  if (paidKey !== undefined && !paidKeyName.safeParse(paidKey).success) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
   const role = parseSavedRole(value);
   if (role === undefined) return undefined;
@@ -568,6 +788,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
+    ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
     ...role,
   };
 }
@@ -619,6 +840,8 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
   }
+  const saved = storedSwitch(value.switch);
+  if (saved === undefined) return undefined;
   return {
     cairnAgentId,
     herdrSession: value.herdrSession,
@@ -637,7 +860,48 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
     ...storedAttached(value),
+    ...saved,
   };
+}
+
+/** Never dropped alone: a lost switch would leave its agent away with nothing said. */
+function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | undefined {
+  if (value === undefined) return {};
+  if (!isRecord(value)) return undefined;
+  const process = parseProcessIdentity(value.process);
+  const route = value.expectedRoute === undefined ? undefined : managedRouteSchema.safeParse(value.expectedRoute);
+  const { sessionId, deadlineAtMs, paidKey, endSentAtMs, goneAtMs } = value;
+  const home = storedHome(value.home);
+  if (process === undefined || route?.success === false || !isText(sessionId) || home === undefined || !isTime(deadlineAtMs)
+    || (paidKey !== undefined && !isText(paidKey)) || (endSentAtMs !== undefined && !isTime(endSentAtMs))
+    || (goneAtMs !== undefined && !isTime(goneAtMs))) return undefined;
+  let shown: AgentSwitch;
+  try { shown = parseAgentSwitch(value); }
+  catch (error: unknown) {
+    if (error instanceof UplinkWireError) return undefined;
+    throw error;
+  }
+  return { switch: {
+    ...shown, sessionId, home, process, deadlineAtMs,
+    ...(route === undefined ? {} : { expectedRoute: route.data }),
+    ...(paidKey === undefined ? {} : { paidKey }),
+    ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
+    ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
+    ...(goneAtMs === undefined ? {} : { goneAtMs }),
+    ...(value.written === true ? { written: true as const } : {}),
+    ...(value.byPerson === true ? { byPerson: true as const } : {}),
+  } };
+}
+
+function storedHome(value: unknown): SwitchHome | undefined {
+  if (!isRecord(value)) return undefined;
+  const { paneId, terminalId, cwd, agentFolder } = value;
+  if (!isText(paneId) || !isText(terminalId) || !isText(cwd) || (agentFolder !== undefined && !isText(agentFolder))) return undefined;
+  return { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) };
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 /** A malformed time is dropped alone: the whole session is then read. */

@@ -91,6 +91,8 @@ export async function readWindowsPasteWindow(label: string, signal: AbortSignal,
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { exit 3 }
 Add-Type -AssemblyName System.Windows.Forms
+$first = New-Object Windows.Forms.Form
+try { $first.Show() } finally { $first.Dispose() }
 $form = New-Object Windows.Forms.Form
 try {
   $form.Text = 'Cairn setup'
@@ -137,7 +139,8 @@ try {
 `;
   let child;
   try {
-    // The process starts hidden; the script shows the paste window itself.
+    // The process starts with SW_HIDE, which Windows applies to its first ShowWindow call, whatever that call asks.
+    // The script's throwaway window takes that call, so the paste window is shown.
     child = options.start === undefined ? startWindowsScriptProcess(script, { sta: true }) : options.start(script, { sta: true });
   } catch (error) {
     if (signal.aborted) throw error;

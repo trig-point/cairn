@@ -362,6 +362,24 @@ void test("CAI-6083: ask receipt reads only the local disk and exits 0 found, 10
     otherCase: [10, "none", [], 0], absent: [10, "none", [], 0], human: [0, undefined, undefined, 0], usage: [2, 2, 2, 2, 2],
     corrupt: [11, "cannot-read", [], 0], folder: "pane-773156533a7031", sentDuringReads: 0 });
 });
+void test("CAI-6822: ask post says when the host did not check the command's folder", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { root } = await lanePlane(context, { askReplies: ({ requestId, operation }) => {
+    if (operation.action !== "post") return [];
+    const { reviewRound, ...post } = operation;
+    void reviewRound;
+    const ask: OperatorAsk = { ...post, machine: REMOTE_NODE, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+      status: "open", answer: null, deliveryPane: "pane-asking" };
+    return [{ type: "operator.ask.result", requestId, result: { kind: "detail", link: `https://host/operator-asks/${ask.id}`, ask, folderUnchecked: true } }];
+  } });
+  const file = join(root, "command.txt");
+  await writeFile(file, "git push");
+  const output = context.mock.method(console, "log", () => undefined);
+  const errors = context.mock.method(console, "error", () => undefined);
+  assert.equal(await runAskCommand(["post", "--crew", "build", "--title", "Push?", "--body-file", file, "--pane", "pane-asking",
+    "--command-file", file, "--machine", "member-a", "--folder", "/work/repo"], undefined), 0);
+  assert.deepEqual([errors.mock.calls.map(call => call.arguments[0] as unknown), output.mock.calls.length],
+    [["cairn ask: folder not checked on member-a"], 1]);
+});
 void test("CAI-6597: ask post sends the command file's one line, refuses a host that dropped it, and ask get shows its run", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   let host: "current" | "refuses the field" | "drops the command" | "changes the command" = "current";
   let changed: "nodeId" | "folder" | "text" = "nodeId";
@@ -431,7 +449,8 @@ void test("CAI-6597: ask post sends the command file's one line, refuses a host 
   await attempt("git push");
   output.mock.resetCalls();
   assert.equal(await runAskCommand(["get", ask?.id], undefined), 0);
-  assert.equal(output.mock.calls[0]?.arguments[0], JSON.stringify({ status: "open", answer: null, run: { state: "exited", exitCode: 7 } }));
+  assert.equal(output.mock.calls[0]?.arguments[0], JSON.stringify({ status: "open", answer: null, command: { machine: "member-a", folder: "/work/repo", command: "git push" },
+    run: { state: "exited", exitCode: 7 } }));
   output.mock.resetCalls();
   assert.equal(await runAskCommand(["--help"], undefined), 0);
   const help = String(output.mock.calls[0]?.arguments[0]);

@@ -147,6 +147,11 @@ void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder
   }
 });
 
+void test("a guard failure that cannot be signed exits with a status no caller excuses", () => {
+  const run = runProbe(`process.env.CAIRN_TEST_GUARD_FAILURE_DIR = process.env.CAIRN_TEST_PROCESS_GUARD_DIR + "/absent"; (await import(${JSON.stringify(guard)})).failRun(); process.exitCode = 1;`);
+  assert.equal(run.status, 98, run.stderr);
+});
+
 const file = "packages/x/test/y.test.mts";
 const starts = (count: number) => () => "C:\\Windows\\powershell.exe\n".repeat(count);
 const allows = (count: number) => () => JSON.stringify({ [file]: { count, reason: "restarts a crashed session" } });

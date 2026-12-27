@@ -43,6 +43,9 @@ While you're scrolled up, a `Back to live` button takes you back to the live scr
 
 ## When the picture starts over
 
+A busy agent fills the sidecar's frame history every few minutes or sooner. A page that is keeping
+up is redrawn in place, with no notice.
+
 A resize, a reattach or a recovery on the sidecar starts the stream over from a fresh copy of the
 screen. Most of the time that costs you nothing: a resize or a reattach sends the whole screen again,
 and the scrollback is rebuilt from rows already fetched. When the sidecar had to skip output to

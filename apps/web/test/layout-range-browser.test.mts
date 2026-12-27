@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Browser, Page } from "playwright";
+import type { Browser, FileChooser, Page } from "playwright";
 import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
@@ -195,5 +195,225 @@ void test("on the inner screen notices show beside Kill without resizing the pag
       assert.deepEqual(await read(), { ...quiet, notice: "Send failed" });
       await page.close();
     }
+  });
+});
+
+/** The composer with images offered, on a touch screen or with a mouse. */
+async function openComposer(browser: Browser, width: number, touch: boolean): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  await page.evaluate(async (origin) => {
+    await import(`${origin}/src/styles.css`);
+    const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    harness.mountComposerDraftsFixture(host);
+  }, sharedWebTestServerUrl());
+  await page.getByRole("button", { name: "Attach image" }).waitFor();
+  return page;
+}
+
+void test("on a touch screen the image button offers Take photo and Choose photo, and with a mouse it opens the picker", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const [width, touch] of [[390, true], [360, true], [1280, false]] as const) {
+      const page = await openComposer(browser, width, touch);
+      const attach = page.getByRole("button", { name: "Attach image" });
+      const take = page.getByRole("button", { name: "Take photo" });
+      assert.equal(await page.locator("input[type=file][capture]").count(), touch ? 1 : 0, `${String(width)} px`);
+      assert.equal(await take.count(), 0);
+      if (!touch) {
+        const chooser = page.waitForEvent("filechooser");
+        await attach.click();
+        assert.equal(await (await chooser).element().getAttribute("capture"), null);
+        assert.equal(await take.count(), 0);
+        await page.close();
+        continue;
+      }
+      await attach.tap();
+      const lines = await Promise.all([take, page.getByRole("button", { name: "Choose photo" })].map(async (line) => (await line.boundingBox())!.height));
+      assert.ok(lines.every((height) => height >= TOUCH_TARGET_MINIMUM_PX), JSON.stringify(lines));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.keyboard.press("Escape");
+      await take.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Attach image");
+      await attach.tap();
+      await take.waitFor();
+      await page.touchscreen.tap(width / 2, 100);
+      await take.waitFor({ state: "detached" });
+      await page.close();
+    }
+  });
+});
+
+void test("a photo is attached like a picked image, and a camera closed without one changes nothing", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openComposer(browser, 390, true);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64");
+    const previews = page.getByRole("list", { name: "Attached images" }).getByRole("img");
+    /** Taps the line and returns what the input it opened asks the phone for. */
+    const openFrom = async (line: "Take photo" | "Choose photo"): Promise<(string | null)[]> => {
+      await page.getByRole("button", { name: "Attach image" }).tap();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: line }).tap();
+      const input = (await chooser).element();
+      await page.getByRole("button", { name: line }).waitFor({ state: "detached" });
+      return Promise.all(["accept", "capture"].map((name) => input.getAttribute(name)));
+    };
+    await page.locator("textarea").fill("Look.");
+    assert.deepEqual(await openFrom("Choose photo"), ["image/png,image/jpeg", null]);
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "picked.png", mimeType: "image/png", buffer: png });
+    await previews.first().waitFor();
+    assert.deepEqual(await openFrom("Take photo"), ["image/png,image/jpeg", "environment"]);
+    const camera = page.locator("[data-prompt-camera-input]");
+    await camera.setInputFiles([]);
+    await camera.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
+    await previews.nth(1).waitFor();
+    assert.deepEqual(await previews.evaluateAll((images) => images.map((image) => image.getAttribute("alt"))), ["picked.png", "photo.png"]);
+    assert.equal(await page.locator("textarea").inputValue(), "Look.");
+    await page.getByRole("button", { name: "Remove photo.png" }).tap();
+    await previews.nth(1).waitFor({ state: "detached" });
+  });
+});
+
+type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "gone";
+
+/** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
+async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  const show = (state: SurfaceState): Promise<void> => page.evaluate(async ({ origin, next }) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
+    const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
+    const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"LiveNoQuestion" | "LiveQuestionWithTextField", { args: AgentSurfaceProps }>;
+    await import(`${origin}/src/styles.css`);
+    const held = window as unknown as { surfaceRoot?: ReturnType<typeof createRoot>; surfaceSent: string[] };
+    if (held.surfaceRoot === undefined) {
+      const host = document.createElement("div");
+      host.style.height = "100vh";
+      document.body.replaceChildren(host);
+      held.surfaceRoot = createRoot(host);
+      held.surfaceSent = [];
+    }
+    const record = (kind: string) => (text: string): boolean => held.surfaceSent.push(`${kind}:${text}`) > 0;
+    const table: Record<SurfaceState, Partial<Pick<AgentSurfaceProps, "agent" | "attachmentsAvailable" | "question">>> = {
+      ready: {},
+      noImages: { attachmentsAvailable: false },
+      asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
+      queued: { attachmentsAvailable: false, question: { ...stories.LiveQuestionWithTextField.args.question!, needsOpen: true } },
+      gone: {},
+      dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
+    };
+    const changes = table[next];
+    const { Toaster } = await import(`${origin}/src/shared/ui/index.ts`) as typeof import("../src/shared/ui/index.ts");
+    const surface = next === "gone" ? null : createElement(AgentSurface, {
+      ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: (_questionId: string, answer: string) => { record("answer")(answer); }, ...changes,
+    });
+    await act(() => held.surfaceRoot!.render(createElement("div", { style: { height: "100%" } }, surface, createElement(Toaster, { position: "top-center" }))));
+  }, { origin: sharedWebTestServerUrl(), next: state });
+  await show("ready");
+  return { page, show, sent: () => page.evaluate(() => (window as unknown as { surfaceSent: string[] }).surfaceSent) };
+}
+
+const PHOTO = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64") };
+
+async function openCamera(page: Page): Promise<FileChooser> {
+  await page.getByRole("button", { name: "Attach image" }).tap();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take photo" }).tap();
+  return chooser;
+}
+
+void test("a photo still arrives when image support drops and returns while the camera is open", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("noImages");
+    await show("dropped");
+    await camera.setFiles(PHOTO);
+    await page.getByRole("img", { name: "photo.png" }).waitFor();
+    assert.equal(await page.getByText("Photo not added").count(), 0);
+  });
+});
+
+void test("a photo that arrives under a text question is refused and leaves where the typed text goes", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show, sent } = await openChangingSurface(browser);
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    const camera = await openCamera(page);
+    await show("asked");
+    await camera.setFiles(PHOTO);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
+    await page.getByRole("combobox", { name: "Message to the agent" }).press("Enter");
+    assert.deepEqual(await sent(), [], "the prompt text does not become the answer");
+    await show("ready");
+    await page.getByRole("combobox", { name: "Message to the agent" }).press("Enter");
+    assert.deepEqual(await sent(), ["prompt:Look."]);
+  });
+});
+
+void test("the choice stays closed after image support returns, and its lines are disabled with the composer", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const take = page.getByRole("button", { name: "Take photo" });
+    await page.getByRole("button", { name: "Attach image" }).tap();
+    await take.waitFor();
+    await show("dropped");
+    assert.deepEqual([await take.isDisabled(), await page.getByRole("button", { name: "Choose photo" }).isDisabled()], [true, true]);
+    await show("noImages");
+    await show("ready");
+    assert.equal(await take.count(), 0);
+  });
+});
+
+/** Picks on the input the camera opened, which may no longer be on the page. */
+async function returnPhoto(camera: FileChooser): Promise<void> {
+  await camera.element().evaluate((input) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["photo"], "photo.png", { type: "image/png" }));
+    (input as HTMLInputElement).files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+void test("a photo that returns after the composer is gone says it was not added", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("gone");
+    await returnPhoto(camera);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.locator("textarea").count(), 0);
+  });
+});
+
+void test("the refusal of a late photo is inside the visible page on a phone, however far its rows are scrolled", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    // Without the slide-in, the toast is measured where it rests.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const camera = await openCamera(page);
+    await show("asked");
+    await page.evaluate(() => document.querySelectorAll("*").forEach((element) => { element.scrollLeft = element.scrollWidth; }));
+    await returnPhoto(camera);
+    const toast = page.locator("[data-sonner-toast]", { hasText: "Photo not added" });
+    await toast.and(page.locator("[data-mounted=true]")).waitFor();
+    const box = (await toast.boundingBox())!;
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0, JSON.stringify(box));
+    const composer = (await page.getByRole("form", { name: "Message to the agent" }).boundingBox())!;
+    assert.ok(box.y + box.height <= composer.y, "the toast leaves the message box and Send free");
+  });
+});
+
+void test("a photo that returns while a queued question waits to be opened is refused aloud", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("queued");
+    await returnPhoto(camera);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
   });
 });

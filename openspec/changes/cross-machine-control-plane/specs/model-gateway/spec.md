@@ -38,25 +38,29 @@ One fleet machine, named by a setting (the gateway machine), SHALL run the model
 
 The configured Gemini V1 gateway machine SHALL run CLIProxyAPI as a Docker container like TeamClaude and codex-lb, through WSL Docker on a Windows gateway machine. Its upstream Gemini API keys SHALL be stored in a named Docker volume dedicated to CLIProxyAPI and SHALL be managed through its gateway-local authenticated management API. Management operations and the management credential SHALL stay off the member listener and inference relay. Production upstream credentials SHALL be API keys or the operator's own Google account (operator, Dec 24, 2026), signed in by the balancer's own Antigravity sign-in; a pool SHALL NOT hold both. At most one expendable Google AI Ultra OAuth account MAY be used in a separate test harness. It SHALL NOT enter the production pool. The CAI-5241 key store and CAI-5247 owner account SHALL remain outside the Gemini V1 path. The operator accepts that a lane with Docker daemon access can read the volume, the same exposure as TeamClaude and codex-lb.
 
-The Dec 12 image probe used the digest-pinned CLIProxyAPI v8.1.23 image. Because an empty client key list permits keyless requests, install SHALL generate a random placeholder before the listener comes up. The placeholder SHALL stay unissued and remain in the list after the last machine key is revoked. The list SHALL never be empty while the listener is up. Install SHALL disable the control panel to prevent downloading an unpinned management page.
+The Dec 12 image probe used the digest-pinned CLIProxyAPI v8.1.23 image. Because an empty client key list permits keyless requests, install SHALL generate a random placeholder before the listener comes up. The placeholder SHALL stay unissued and remain in the list after the last machine key is revoked. The list SHALL never be empty while the listener is up. The balancer SHALL serve its management page on the gateway machine by default. The page file SHALL ship inside Cairn's release. Cairn SHALL put it, checked by its SHA-256, into a folder of the balancer's volume that the balancer cannot write to, before it turns the page on, and SHALL turn the balancer's page updates off, so the balancer never stores a page of its own. A new balancer SHALL start with the page off, and without that file the page SHALL stay off. An installed balancer SHALL get the page at the end of its next setup or update, or from `cairn model-gateway open gemini`, without a restart and with its keys, accounts and other settings unchanged. Before it turns the page on, Cairn SHALL ask through the relay whether the running connector refuses management itself, and SHALL leave the page off when it does not. A page step that fails SHALL print one line and SHALL NOT change the result of the setup, update or login. `cairn model-gateway close gemini` SHALL turn the page off, and a deploy that goes back a release SHALL run it first.
 
-Management SHALL run only through a digest-pinned helper sharing the CLIProxyAPI container's network namespace, with `allow-remote` disabled. The helper SHALL receive the management secret and request bodies on stdin. The gateway SHALL keep the plaintext secret in a separate owner-only file and SHALL never send it to members. CLIProxyAPI SHALL keep a bcrypt hash in `config.yaml`. Client and upstream key PUTs SHALL take effect without restarting the balancer and SHALL leave open streams for still-authorized machines running. Revocation SHALL close the revoked machine's relay streams.
+The gateway's end of every Gemini relay stream SHALL carry one request, and SHALL pass it only for the native Gemini calls Cairn's agents make, the paid Codex paths and `/v1/chat/completions`, compared as exact methods and raw paths. It SHALL send the request on with its query, its end-to-end headers and the calling machine's own client key unchanged, and SHALL set no limit on the body. It SHALL refuse every other path before the balancer sees it, whatever the calling machine filters. The gateway's end of every Claude relay stream SHALL pass only a CONNECT to `anthropic.com` or a subdomain on port 443, because TeamClaude relays to any private address a caller names, the other balancers included.
+
+When another managed setting differs, Cairn's management reads SHALL refuse and name that setting. The open command SHALL then still open the page, so that the operator can put the setting back.
+
+Cairn's own management SHALL run only through a digest-pinned helper sharing the CLIProxyAPI container's network namespace. `allow-remote` SHALL be on only so that the page works through the loopback port; every management request SHALL still need the management secret. The helper SHALL receive the management secret and request bodies on stdin. The gateway SHALL keep the plaintext secret in a separate owner-only file and SHALL never send it to members. The open command SHALL hand the secret to the clipboard on stdin, SHALL report it copied only after reading it back, SHALL keep it out of Windows clipboard history and cloud sync, and SHALL never print it, log it or pass it as an argument. CLIProxyAPI SHALL keep a bcrypt hash in `config.yaml`. Client and upstream key PUTs SHALL take effect without restarting the balancer and SHALL leave open streams for still-authorized machines running. Revocation SHALL close the revoked machine's relay streams.
 
 #### Scenario: No machine key is enrolled
 
 - **WHEN** the listener is up with an upstream key configured, before the first enrollment or after the last machine key is revoked
 - **THEN** the placeholder remains in the client key list and a keyless `GET /v1beta/models` returns HTTP 401
 
-#### Scenario: Management stays inside the container namespace
+#### Scenario: Management needs its secret and stays on the gateway machine
 
-- **WHEN** the operator sends a management request through the published port and through the helper
-- **THEN** the published port returns HTTP 403 and the helper succeeds
+- **WHEN** a management request comes through the published port with the secret, through that port with a wrong secret, and through a member's relay stream
+- **THEN** the first succeeds, the second returns HTTP 401, and the gateway's end of the stream refuses the third before the balancer sees it
 - **AND** `config.yaml` holds a bcrypt hash after startup and after a PUT, and the original plaintext still authenticates after restart
 
-#### Scenario: The balancer starts with the control panel disabled
+#### Scenario: The balancer serves the pinned page
 
-- **WHEN** the balancer starts or restarts
-- **THEN** it downloads no management page and serves no control panel
+- **WHEN** the balancer starts or restarts, or someone opens `/management.html` on the gateway machine
+- **THEN** it serves the file with the pinned SHA-256 and downloads no management page
 
 #### Scenario: Keys change while a stream is open
 
@@ -70,6 +74,7 @@ Management SHALL run only through a digest-pinned helper sharing the CLIProxyAPI
 #### Scenario: A machine client attempts a management operation
 - **WHEN** a member uses its Gemini client key on the inference path to attempt a management operation
 - **THEN** it cannot read or change the pool
+- **AND** a Claude stream that names the balancer's address, by CONNECT or by plain HTTP, is refused before TeamClaude sees it
 
 ### Requirement: Gemini is opt-in and leaves cleanly before a rollback
 
@@ -120,7 +125,7 @@ Revoking a machine SHALL close that machine's live relay streams as well as refu
 - **THEN** the relay closes that stream within the stated bound, refuses the machine's next stream, and its gateway client key is no longer accepted
 
 ### Requirement: Each connector serves local gateway ports and builds the launch route
-On every machine other than the gateway machine, the connector SHALL listen on a loopback port per balancer and carry each accepted connection to the relay over its own WebSocket, using the machine credential; a closed relay connection SHALL close the local socket. On the gateway machine, the connector SHALL also keep streams open outbound to the relay and deliver each paired stream to its loopback balancer ports, and SHALL NOT require that machine's own agents to go through the relay. The connector SHALL build each agent's launch route on the spawned process only, never in its own environment: for Claude Code, `HTTPS_PROXY` set to its local port and TeamClaude's CA in `NODE_EXTRA_CA_CERTS`; for Codex, a `model_providers` entry whose `base_url` is its local port, with WebSocket support. For Gemini on the gateway route, the connector SHALL set `GOOGLE_GEMINI_BASE_URL` to the Gemini inference listener and `GEMINI_API_KEY` to a placeholder; the connector's local port adds the member's Gemini client key. Gemini uses no TLS interception or CA. No upstream provider credential SHALL be read, stored or logged on the way.
+On every machine other than the gateway machine, the connector SHALL listen on a loopback port per balancer and carry each accepted connection to the relay over its own WebSocket, using the machine credential; a closed relay connection SHALL close the local socket. On the gateway machine, the connector SHALL also keep streams open outbound to the relay and deliver each paired stream it lets through to its loopback balancer ports, and SHALL NOT require that machine's own agents to go through the relay. The connector SHALL build each agent's launch route on the spawned process only, never in its own environment: for Claude Code, `HTTPS_PROXY` set to its local port and TeamClaude's CA in `NODE_EXTRA_CA_CERTS`; for Codex, a `model_providers` entry whose `base_url` is its local port, with WebSocket support. For Gemini on the gateway route, the connector SHALL set `GOOGLE_GEMINI_BASE_URL` to the Gemini inference listener and `GEMINI_API_KEY` to a placeholder; the connector's local port adds the member's Gemini client key. Gemini uses no TLS interception or CA. No upstream provider credential SHALL be read, stored or logged on the way.
 
 #### Scenario: Requests from another machine reach the gateway
 - **WHEN** an agent on a fleet machine other than the gateway machine sends one Claude Code request and one Codex request over WebSocket

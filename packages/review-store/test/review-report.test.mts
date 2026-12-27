@@ -96,10 +96,10 @@ void test("the host's read gives each pull request's recorded rounds, without on
   const { add, tokens } = store(context);
   const [first, second] = ["a".repeat(40), "b".repeat(40)];
   const replaced = add({ pr: 7, commit: first, verdict: "SHIP", recordedAt: noon("2026-12-01") });
-  add({ pr: 7, commit: `agent/branch@${second}`, recordedAt: noon("2026-12-02"), supersedes: replaced });
+  add({ pr: 7, commit: `agent/branch@${second}`, recordedAt: noon("2026-12-02"), supersedes: replaced, seats: [{ id: "codex" }] });
   add({ pr: 7, commit: first, verdict: "HOLD", recordedAt: noon("2026-12-03"), seats: [{ id: "codex", start: noon("2026-11-30") }] });
   const [answer, unknown] = tokens(noon("2026-11-01"), ["owner/repo", 7], ["owner/none", 7]).pullRequests as { recorded: unknown }[];
-  assert.deepEqual(answer?.recorded, [{ recordedAt: noon("2026-12-03"), commit: first, judged: true }, { recordedAt: noon("2026-12-02"), commit: second, judged: false }]);
+  assert.deepEqual(answer?.recorded, [{ recordedAt: noon("2026-12-03"), startedAt: noon("2026-11-30"), commit: first, judged: true }, { recordedAt: noon("2026-12-02"), commit: second, judged: false }]);
   assert.deepEqual(unknown?.recorded, []);
 });
 

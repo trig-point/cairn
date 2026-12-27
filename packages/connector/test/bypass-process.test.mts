@@ -181,7 +181,7 @@ function tupleOf(value: string, agent = "claude") {
 const SEEDED = (): AgentIdentityRecord => defaultRecord({ launchId: "launch-1", launchProcess: LAUNCH_PROCESS });
 const ROTATION: SessionRotation = {
   cairnAgentId: FIRST_ID, fromTuple: tupleOf(SESSION), tuple: tupleOf(NEXT_SESSION),
-  launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1",
+  launchProcess: LAUNCH_PROCESS, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch: null,
 };
 
 async function seeded(t: test.TestContext, records: readonly AgentIdentityRecord[]): Promise<string> {

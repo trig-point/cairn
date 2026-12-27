@@ -1,5 +1,6 @@
 export { AgentDeparted } from "./components/AgentDeparted.tsx";
 export { AgentStuck } from "./components/AgentStuck.tsx";
+export { InputLineNotice } from "./components/InputLineNotice.tsx";
 export {
   AgentSurface,
 } from "./components/AgentSurface.tsx";
@@ -9,6 +10,6 @@ export type {
 } from "./components/AgentSurface.tsx";
 export type { AgentQuestion, KillEvidence, KillState, StartingKillState } from "./surfaceState.ts";
 export { startingKillState, withResumeSettling } from "./surfaceState.ts";
-export { useStopControl } from "./useStopControl.ts";
+export { useStopControl, usesGuardedStop } from "./useStopControl.ts";
 export { ComposerDraftReleaser } from "./composerDrafts.ts";
 export type { StopControl } from "./useStopControl.ts";

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
-import { addLcov, changedLineRanges, measureChangedCoverage, readCoverage } from "./changed-line-coverage.mts";
+import { addLcov, changedLineRanges, measureChangedCoverage, report, readCoverage } from "./changed-line-coverage.mts";
 
 const from = "packages/notify/src/old.ts";
 const target = "packages/notify/src/new name.ts";
@@ -103,9 +103,9 @@ void test("coverage downloads each shard's newest checked artifact for the curre
     context: { repo: {}, runId: 10, payload: { pull_request: { head: { sha: "head" } } } }, require: (name: string) => name === "node:fs" ? { mkdtempSync } : { join },
     core: { setOutput: (name: string, value: string) => outputs.set(name, value) },
   }) as Promise<void>), outputs.get("ids"));
-  const rerun = [fake(1, "cli-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-shard1-1-unchecked"), fake(5, "rest-shard1-2"),
+  const rerun = [fake(1, "cli-shard1-1"), fake(11, "cli-shard2-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-shard1-1-unchecked"), fake(5, "rest-shard1-2"),
     fake(6, "rest-shard1-3", "older"), fake(7, "rest-shard1-3", "head", true), fake(8, "rest-shard1-3", "head", false, 9), fake(10, "rest-shard2-1")];
-  assert.equal(await select(rerun), "1,2,5,10");
+  assert.equal(await select(rerun), "1,11,2,5,10");
   await assert.rejects(select([...rerun, fake(9, "rest-shard1-2")]), /Duplicate checked LCOV artifact: coverage-build-test-rest-shard1-2/u);
   for (const folder of [1, 2].map((attempt) => join(directory, `coverage-build-test-rest-${attempt}/packages/notify`))) { mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "lcov.lcov"), ""); }
   const failures: string[] = [];
@@ -139,4 +139,26 @@ void test("a browser package's component lines count as web lines, its modules a
   const changes = new Map(["View.tsx", "text.ts", "View.stories.tsx"].map((name) => [`packages/chat-view/src/${name}`, lines]));
   const result = measureChangedCoverage(changes, new Map(), () => "export const value = 1;\n");
   assert.deepEqual(result, { covered: 0, coverable: 1, webLines: 1, uncovered: [{ path: "packages/chat-view/src/text.ts", ranges: lines, missing: true }] });
+});
+
+void test("a package marked not measured has its changed lines counted neither way", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-not-measured-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const folder = join(directory, "coverage-build-test-rest-1/packages/notify");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "node-test.not-measured"), "cut off\n");
+  const failures: string[] = [], unmeasured = new Map<string, string>();
+  readCoverage(directory, "rest", "packages/notify", new Map(), failures, unmeasured);
+  assert.deepEqual([failures, [...unmeasured]], [[], [["packages/notify", "cut off"]]]);
+  const changes = new Map([["packages/notify/src/index.ts", [{ start: 1, count: 2 }]]]);
+  const covered = new Map([["packages/notify/src/index.ts", new Map([[1, true], [2, false]])]]);
+  const result = measureChangedCoverage(changes, covered, () => "one();\ntwo();\n", unmeasured);
+  assert.deepEqual(result,
+    { coverable: 0, covered: 0, webLines: 0, uncovered: [], notMeasured: [{ directory: "packages/notify", reason: "cut off", lines: 2 }] });
+  const summary = join(directory, "summary.md");
+  context.mock.property(process, "env", { ...process.env, GITHUB_STEP_SUMMARY: summary });
+  context.mock.method(process.stdout, "write", () => true);
+  context.mock.method(console, "log", () => {});
+  report(result, []);
+  assert.match(readFileSync(summary, "utf8"), /<code>packages\/notify<\/code> not measured \(2 added or modified lines\): cut off/u);
 });

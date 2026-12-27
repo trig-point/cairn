@@ -7,6 +7,8 @@ import { createServer } from "node:net";
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { startWindowsScriptProcess } from "@cairn/host-service";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired, readPastedValue, readWindowsPasteWindow, runTerminalProgram } from "../src/setup-handoffs.ts";
@@ -107,6 +109,100 @@ await test("Windows paste window script keeps its exit codes, masked input and d
   await pending;
   for (const part of ["[Environment]::UserInteractive", ".SessionId -eq 0) { exit 3 }", ".UseSystemPasswordChar = $true", "[Windows.Forms.DialogResult]::OK) { exit 2 }"])
     assert.ok(script.includes(part), part);
+});
+
+// Reports once the paste window of the named process holds the keyboard focus, which is after it was shown.
+const PASTE_WINDOW_PROBE = `
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PasteWindowProbe {
+  delegate bool Visit(IntPtr window, IntPtr data);
+  [StructLayout(LayoutKind.Sequential)]
+  struct Gui { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public int left, top, right, bottom; }
+  [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr window);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  public static IntPtr Find(uint target) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr window, IntPtr data) {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      StringBuilder title = new StringBuilder(64);
+      GetWindowText(window, title, title.Capacity);
+      if (owner == target && title.ToString() == "Cairn setup") found = window;
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static bool HasFocus(IntPtr window) {
+    uint owner;
+    Gui info = new Gui();
+    info.size = Marshal.SizeOf(typeof(Gui));
+    return GetGUIThreadInfo(GetWindowThreadProcessId(window, out owner), ref info) && IsChild(window, info.focus);
+  }
+}
+'@
+[Console]::Out.WriteLine("session=$([Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)")
+$target = [uint32][Console]::In.ReadLine()
+$seen = $false
+while ($true) {
+  $window = [PasteWindowProbe]::Find($target)
+  if ($window -ne [IntPtr]::Zero) {
+    $visible = [PasteWindowProbe]::IsWindowVisible($window)
+    if (-not $seen) { $seen = $true; [Console]::Out.WriteLine("found visible=$visible") }
+    if ([PasteWindowProbe]::HasFocus($window)) { break }
+  }
+  Start-Sleep -Milliseconds 50
+}
+$visible = [PasteWindowProbe]::IsWindowVisible($window)
+[Console]::Out.WriteLine("focused visible=$visible foreground=$([PasteWindowProbe]::GetForegroundWindow() -eq $window)")
+`;
+
+await test("CAI-7163 the Windows paste window is visible when the production start runs its script", {
+  skip: process.platform === "win32" ? false : "needs a Windows window manager",
+  timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS,
+}, async (context) => {
+  const probe = startWindowsScriptProcess(PASTE_WINDOW_PROBE);
+  context.after(() => { probe.kill(); });
+  let errors = "";
+  probe.stderr.on("data", (chunk: Buffer) => { errors += chunk.toString("utf8"); });
+  const lines = createInterface({ input: probe.stdout })[Symbol.asyncIterator]();
+  const nextLine = async (): Promise<string> => {
+    const line = await lines.next();
+    if (line.done === true) assert.fail(`window probe ended: ${errors}`);
+    context.diagnostic(line.value);
+    return line.value;
+  };
+  const desktop = await nextLine();
+  // Without a desktop the script exits 3 before the form, so only that line is taken out there.
+  const headless = desktop.startsWith("session=0 ") || desktop.endsWith("interactive=False");
+  if (headless) context.diagnostic("no desktop here: checking the form part of the script without its desktop check");
+
+  const controller = new AbortController();
+  let child: ReturnType<typeof startWindowsScriptProcess> | undefined;
+  const pending = readWindowsPasteWindow("token", controller.signal, { start: (script, options) => {
+    const form = headless ? script.replace(/^if \(-not \[Environment\]::UserInteractive.*$/mu, "") : script;
+    assert.equal(form !== script, headless, "desktop check line");
+    child = startWindowsScriptProcess(form, options);
+    return child;
+  } });
+  context.after(() => { child?.kill(); });
+  const ended = pending.then(() => assert.fail("the paste window ended before it was checked"));
+  probe.stdin.write(`${child?.pid}\n`);
+  let state = "";
+  while (!state.startsWith("focused ")) state = await Promise.race([nextLine(), ended]);
+  assert.match(state, /^focused visible=True /u);
+
+  controller.abort();
+  await assert.rejects(ended, SetupCancelled);
+  assert.ok(child !== undefined && (child.exitCode !== null || child.signalCode !== null), "paste window process is gone");
 });
 
 await test("Windows paste exit two cancels without opening the hidden prompt", async () => {

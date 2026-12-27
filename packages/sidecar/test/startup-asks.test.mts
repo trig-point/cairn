@@ -11,7 +11,7 @@ import { operatorAskRequestSchema, parseServerMessage, PROTOCOL_VERSION_MAX, typ
 import { FeedConsumer } from "../src/feed/consumer.ts";
 import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
-import { StartupAsks } from "../src/router/startup-asks.ts";
+import { isKnownStartupScreen, StartupAsks } from "../src/router/startup-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { agentList, CLAUDE_APPROVAL_SCREEN, CLAUDE_EMPTY_PROMPT_SCREEN, CODEX_EMPTY_PROMPT_SCREEN, paneClosed, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
@@ -46,7 +46,7 @@ async function world(context: TestContext, { screen = TRUST_SCREEN, feedScreen =
     // The feed reads a blocked pane itself; that read is what makes a row say "question".
     const reader = new ScriptedPaneReader();
     reader.screens.set("pane-lane", feedScreen);
-    const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000,
+    const feed = new FeedConsumer([lanes, parents], { heartbeatSilenceMs: 3_600_000, isKnownStartupScreen,
       question: { observer: new RecordingQuestionObserver(), reader, paneReadLines: 80 } });
     lanes.open(1);
     parents.open(1);
@@ -214,6 +214,42 @@ void test("an ordinary question on a row never seen working raises none, after o
   live.list(asking());
   await live.pass(0);
   assert.equal(live.reads(), 1);
+  assert.equal(live.open().length, 0);
+});
+
+void test("an idle ready Codex keeps its sign-in ask across a feed read that cannot identify the prompt", async context => {
+  const signIn = "Welcome to Codex\n1. Sign in with ChatGPT\n2. Sign in with Device Code";
+  const live = await world(context, { screen: signIn, feedScreen: signIn });
+  const ready = asking({
+    agent: "codex", agent_status: "idle", interactive_ready: true, state_change_seq: 1,
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "session-lane" },
+  });
+  live.list(ready);
+  await live.pass(0);
+  assert.equal(live.state(), "unknown");
+  await live.pass(120_000);
+  const [ask] = live.open();
+  assert.ok(ask);
+  assert.equal((await live.detail(ask.id)).body, "Asking to sign in");
+
+  live.feedShows("A screen the feed does not recognize");
+  live.show("A screen the feed does not recognize");
+  live.list({ ...ready, state_change_seq: 2 });
+  await live.pass(0);
+  assert.equal(live.state(), "waiting");
+  assert.deepEqual(live.open().map(entry => entry.id), [ask.id]);
+
+  live.briefLost("started-not-delivered");
+  live.list({ ...ready, state_change_seq: 2 });
+  live.listParent();
+  await live.pass(0);
+  assert.deepEqual(live.open().map(entry => entry.id), [ask.id]);
+  assert.deepEqual(live.notices, []);
+
+  live.feedShows(CODEX_EMPTY_PROMPT_SCREEN);
+  live.list({ ...ready, state_change_seq: 3 });
+  await live.pass(0);
+  assert.equal(live.state(), "waiting");
   assert.equal(live.open().length, 0);
 });
 

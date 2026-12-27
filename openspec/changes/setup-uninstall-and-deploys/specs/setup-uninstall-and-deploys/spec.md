@@ -16,7 +16,7 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 
 ### Requirement: A failed host update is seen at once
 
-When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator at once, once per incident and once per update result, with one message for everything a cycle finds. Every message SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
+When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator and, when configured, the agents at once, once per incident and once per update result, with one message for everything a cycle finds. Every message SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
 
 #### Scenario: The update ends with an outcome that is not good
 

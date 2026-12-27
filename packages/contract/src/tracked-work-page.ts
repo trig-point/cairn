@@ -534,6 +534,29 @@ export const BOARD_WINDOW_DAYS = 7;
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
+/** What the host saw on a ticket. A thing that it only saw says "seen": when it began is not known. */
+export const BOARD_SEEN_WORDS = {
+  "lane-first-seen": "Lane first seen",
+  "lane-last-seen": "Lane last seen",
+  "round-started": "Review round started",
+  "round-recorded": "Review round recorded",
+  "last-round": "Last review round, started or recorded",
+  "check-ended": "Approach check ended",
+  "commit-seen": "Commit first seen",
+  "merged": "Merged",
+  "merge-seen": "Seen merged",
+} as const;
+export const BOARD_SOURCE_WORDS = {
+  "lanes": "Lanes",
+  "pull-requests": "Pull requests",
+  "rounds": "Review rounds",
+  "checks": "Approach checks",
+} as const;
+export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.";
+/** An agent reads this part whole, so it stays small whichever limit comes first. */
+export const BOARD_AFTER_MAX_STEPS = 50;
+export const BOARD_AFTER_MAX_BYTES = 32 * 1024;
+
 /** The host's step, stop and action names, which it checks against these three tables. */
 export const BOARD_STEP_WORDS = {
   "approach-check": "Run the approach check",
@@ -643,6 +666,24 @@ const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
+/** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
+export const boardAfterSchema = zod.object({
+  /** `until` is null while the step is in force. */
+  steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), firstSeen: timestamp, until: timestamp.nullable(),
+    /** The step ended in a gap of the record, so `until` is the latest it can have ended. */
+    untilAtLatest: zod.boolean(),
+    seen: zod.array(zod.object({ at: timestamp, what: label(200), about: label(1000) }).strict()),
+    /** Sources without a good reading after the step's end, or whose newest reading failed while it is in force. `lastRead` is when the last good one began. */
+    notRead: zod.array(zod.object({ source: label(200), on: label(1000).nullable(), lastRead: timestamp.nullable() }).strict()) }).strict()).max(BOARD_AFTER_MAX_STEPS),
+  leftOut: count,
+  /** Recorded steps that cannot be read, of any project. */
+  damaged: count,
+  /** Stored commits that cannot be read, of any pull request. */
+  damagedCommits: count,
+  /** What the reader must know before an empty list means anything. */
+  note: label(500),
+}).strict();
+export type BoardAfter = zod.output<typeof boardAfterSchema>;
 const boardListSchema = zod.object({
   readAt: timestamp,
   /** Board setting fields that could not be read and fell back. */
@@ -658,6 +699,8 @@ const boardListSchema = zod.object({
   /** Damaged entries, each by its ticket or entry number. */
   damaged: zod.array(zod.string()),
   damagedLeftOut: count,
+  /** Absent when the setting names no project of the answer. */
+  after: zod.union([boardAfterSchema, zod.literal("not-read")]).optional(),
 }).strict();
 export type BoardList = zod.output<typeof boardListSchema>;
 
@@ -680,6 +723,22 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: (
   ];
 }
 
+function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
+  return [
+    `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
+    `  ${note}`,
+    ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
+    ...steps.flatMap(({ ticket, step, about, firstSeen, until, untilAtLatest, seen, notRead }) => [
+      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`,
+      ...(seen.length === 0 ? ["    Nothing new seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
+      ...notRead.map(({ source, on, lastRead }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`),
+    ]),
+    ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
+    ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),
+    ...(damagedCommits === 0 ? [] : [`  Commits that cannot be read: ${damagedCommits}`]),
+  ];
+}
+
 /** The answer as text. */
 export function boardListLines(list: BoardList, formatTime: (timestamp: string) => string): string[] {
   const stops = list.stops.flatMap(({ group, types }) => [
@@ -693,6 +752,7 @@ export function boardListLines(list: BoardList, formatTime: (timestamp: string) 
     // With the setting's projects unread, nothing can be said about which it names.
     ...(list.unreadable.includes("projects") ? [] : list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
     ...(list.projects.some(({ named }) => named) ? [`Stops in the last ${BOARD_WINDOW_DAYS} days:`, ...stops, BOARD_RECORD_LIMITS_TEXT] : []),
+    ...(list.after === undefined ? [] : list.after === "not-read" ? ["Could not read what happened"] : boardAfterLines(list.after, formatTime)),
     ...(list.damaged.length === 0 ? [] : [`Entries that cannot be read: ${list.damaged.join(", ")}${more}`]),
   ];
 }

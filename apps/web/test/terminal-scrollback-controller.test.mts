@@ -62,6 +62,7 @@ class FakeTerminal implements ScrollbackTerminal {
     if (next === undefined) {
       return;
     }
+    if (next.data.startsWith("\u001bc")) this.reset();
     const lineFeeds = next.data.split("\n").length - 1;
     if (lineFeeds > 0) {
       const following = this.viewportY === this.baseY;
@@ -180,6 +181,20 @@ void test("an agent with no history is read again only after a pause, not at eve
   assert.equal(reads(), 2);
   scrollback.dispose();
   context.mock.timers.reset();
+});
+
+void test("redrawing held history never empties the terminal before the redraw is parsed", () => {
+  const { terminal, scrollback, turn } = answeredScrollback(() => settledRead);
+  turn();
+  const held = terminal.baseY;
+  assert.ok(held > 0);
+  scrollback.writeFrame(fullFrame);
+  // One parse runs the rewrite's own step; the rewrite itself still waits, and the screen may be painted now.
+  terminal.parseNext();
+  assert.equal(terminal.baseY, held);
+  terminal.parse();
+  assert.equal(terminal.baseY, held);
+  scrollback.dispose();
 });
 
 void test("a screen-only answer keeps the history already held", () => {

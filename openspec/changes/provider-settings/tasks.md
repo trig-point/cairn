@@ -66,9 +66,9 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 ## 4. Inference gateway
 
-- [ ] 4.3 Gemini agents are proven through the live gateway with the real Antigravity CLI (CAI-5234)
+- [x] 4.3 Gemini agents are proven through the live gateway with the real Antigravity CLI (CAI-5234)
 
-  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and the account that is signed in there. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs on a machine whose gateway serves Gemini (4.52). The guide's text on Gemini lanes changes here.
+  Use the installed Antigravity lane from 4.12 and 6.6 through CLIProxyAPI with a machine client key and the account that is signed in there. Capture the Neon main turn, the title call for `gemini-3.1-flash-lite` and a successful `countTokens` request. Revoke the machine key and verify its live relay streams close and subsequent requests fail. Take the route down and require a named refusal or error with zero direct provider requests. It proves first-prompt delivery and exact resume on the gateway route; 6.4 and 6.5 proved them on the machine's own login. It runs on a machine whose gateway serves Gemini (4.52). The guide's text on Gemini lanes changes here. Done on Dec 26, 2026; a revoked machine key is checked when a machine leaves (CAI-7165).
 
 - [x] 4.6 Register gemini as a model-gateway balancer id with the CLIProxyAPI image pin and port (CAI-5968)
 
@@ -82,7 +82,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Run digest-pinned v8.1.23 on the gateway machine through its configured Docker endpoint (WSL Docker on Windows). Before starting the listener, initialize a named volume with the configuration from 4.14. Keep the plaintext management secret in a separate owner-only file on the gateway. On reinstall, validate the configuration and keep existing keys. Refuse live Gemini configuration until Migration M and the fleet parser gate pass.
 
-  Tests from the Dec 12 image probe: with an upstream key configured and before the first enrollment, keyless `GET /v1beta/models` returns HTTP 401. Management returns HTTP 403 through the published port and succeeds through the helper. Verify the control panel stays off and the container downloads no management page at startup or restart. Check that `config.yaml` holds a bcrypt hash after start and after a PUT, and that the original plaintext still authenticates after restart. Confirm that the volume persists and an upstream key PUT applies without restart while an open stream survives. Run live probes in an isolated harness before Migration M.
+  Tests from the Dec 12 image probe: with an upstream key configured and before the first enrollment, keyless `GET /v1beta/models` returns HTTP 401. Management returns HTTP 403 through the published port and succeeds through the helper. At that time the control panel stayed off; since 4.61 the container serves the page Cairn ships. It downloads no management page at startup or restart. Check that `config.yaml` holds a bcrypt hash after start and after a PUT, and that the original plaintext still authenticates after restart. Confirm that the volume persists and an upstream key PUT applies without restart while an open stream survives. Run live probes in an isolated harness before Migration M.
 
 - [x] 4.9 Enroll one Gemini client key per machine (CAI-5974)
 
@@ -108,7 +108,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [x] 4.14 Manage the CLIProxyAPI Gemini upstream pool (CAI-5978)
 
-  Use a digest-pinned helper in the verified container's network namespace. Pass the management secret and request bodies on stdin. Use ETags to guard pool writes and expose only fingerprints to operators. Give each key the explicit list of Gemini models Cairn calls. Generate first-start configuration with an unissued random client key. Disable remote management, the control panel, request logging, and quota-exceeded model switching. Enable usage statistics.
+  Use a digest-pinned helper in the verified container's network namespace. Pass the management secret and request bodies on stdin. Use ETags to guard pool writes and expose only fingerprints to operators. Give each key the explicit list of Gemini models Cairn calls. Generate first-start configuration with an unissued random client key. Start with remote management and the control panel off; the page step turns them on once the pinned page is in the volume. Disable request logging and quota-exceeded model switching. Enable usage statistics.
 
   Tests: cover native and WSL Docker with fakes, management refusals, malformed responses, stale ETags, secret redaction, pool operations, and the exact model list.
 
@@ -276,7 +276,23 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Seen on Dec 25, 2026 on Windows and macOS: `agy acp` signed out refuses to make or list a conversation, and every gateway start and resume asks it first. On the gateway route it gets a folder of Cairn's own with its settings file, which works signed out and leaves the person's files alone. Uninstall removes the folder. The machine's own sign-in route does not change.
 
+- [x] 4.57 A person can stop all gateways cleanly before WSL ends, and start them again (CAI-5323)
+
+  `cairn model-gateway stop` says that WSL can be stopped only after every gateway closed its data and WSL saved its files. If one did not, it starts them again and says so. `cairn model-gateway start` brings back every recorded gateway that is down. The stop times of the three gateways are one table, which the TeamClaude update uses too.
+
+- [ ] 4.58 The clean stop also works when the WSL session no longer answers (CAI-7157)
+
+  Until then the stop needs a working WSL session. A second way to Docker goes behind the same adapter, so the two commands do not change.
+
+- [ ] 4.59 Cairn records the usage of all AI accounts itself, and a setting copies it to a folder of the user's choice (CAI-7122)
+
+- [ ] 4.60 OPS (no PR): jetragon's WSL keeps opening new sessions under load (CAI-7147)
+
 ## 5. Muse lanes
+
+- [x] 4.61 The Gemini balancer's own page works on the gateway machine, on by default (CAI-7184)
+
+  Cairn ships the pinned page and turns it on with the next setup or update, without a restart. The gateway's end of a relay stream passes only model traffic: named Gemini paths, and for Claude only a tunnel to Anthropic. `cairn model-gateway open gemini` copies the management key, and `close gemini` turns the page off before an older Cairn is installed.
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
 
@@ -332,7 +348,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Does not hold Web V1. Its restart half went to CAI-6957. Starts when a Claude or Codex agent is seen waiting behind a slow Gemini agent, and not before CAI-5273 and CAI-6957, which move this work into the connector.
 
-- [ ] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
+- [x] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
 
   The host and one member run Windows, and the connector refuses every such start there. Third of three parts: resume, the check for panes without a route, `agy acp`, and the route, opened last after its probes. The proof is 6.10, the starter 6.11, the start and stop 6.12.
 
@@ -506,13 +522,29 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.34 and 7.38. The key gets the prefix `paid-<name>`. First `force-model-prefix` is on and an entry that catches the model name `auto` is in, both read back; then the key is written. Shown on the pinned image: a plain model name, `auto`, an unknown prefix and an empty name do not reach it, even after a restart. New endpoint names may not start with `paid-`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there. codex-lb was the first choice; there, a request that compacts a conversation goes to a subscription even with a tied client key.
 
-- [ ] 7.40 A Claude agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6928)
+- [x] 7.40 A Claude agent on a paid key keeps it, and never changes to it by itself (CAI-6928)
 
-  Starts after 7.54. The choice in the start form, for the operator only and locked on a resume, and the guide. Before it, the merged 7.54 runs once with a real Claude Code, a made-up key and a stand-in upstream, on macOS and on Windows.
+  Starts after 7.54. The merged 7.54 runs once with a real Claude Code, a made-up key and a stand-in upstream, on macOS and on Windows.
 
-- [ ] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
+- [x] 7.55 The start page offers paid keys and shows a conversation's saved one (CAI-7070)
 
-  Starts after 7.40 and 7.44. Host and page, as 7.40. Before a pane is made or an agent stopped, the host asks whether the key serves the chosen model. One short live run with a real key closes it, after 4.45; the operator is asked for that key only then.
+  Starts after 7.40. The account field, locked on the saved key of a listed resume and open on "Subscriptions" for one the list doesn't hold, the key in the confirmation, a line where the key list can't be read, and the guide.
+
+- [x] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
+
+  Starts after 7.40 and 7.44. The contract, the connector and the host. Before a pane is made, the host asks whether the key serves the model, of the new start or saved with the conversation. An agent that Cairn brings back asks before its launch and stays closed with the key's name where the key cannot serve it. The start form and the guide are 7.57.
+
+- [x] 7.57 The start form and the guide offer a paid key for a Codex agent (CAI-7139)
+
+  Starts after 7.41.
+
+- [ ] 7.58 OPS (no PR): one short real run of a Claude and a Codex agent, each on a paid key (CAI-7138)
+
+  Starts after 7.55 and 7.57. The operator is asked for the keys only then.
+
+- [ ] 7.59 A Gemini start on Windows tries its check again when it ran out of time (CAI-7129)
+
+- [x] 7.60 The connector's saved-port test no longer fails when the system hands out the same free port again (CAI-7130)
 
 - [x] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
 
@@ -625,7 +657,7 @@ Their numbers are not used again.
     { "task": "2.7", "ticket": "CAI-5238", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for shared service tokens to be built.", "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-2695", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": null },
     { "task": "3.2", "ticket": "CAI-4763", "noPr": null, "dependsOn": ["2.1", "2.2", "3.1"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "4.45", "4.51", "4.52", "4.56", "6.5", "6.6", "6.7", "6.9"], "waitsFor": "Herdr no longer restores agents itself (CAI-5273).", "complexity": "judgment", "gate": null },
+    { "task": "4.3", "ticket": "CAI-5234", "noPr": null, "dependsOn": ["4.11", "4.13", "4.22", "4.45", "4.51", "4.52", "4.56", "6.5", "6.6", "6.7", "6.9"], "complexity": "judgment", "gate": null },
     { "task": "4.6", "ticket": "CAI-5968", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": null },
     { "task": "4.7", "ticket": "CAI-5977", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-5973", "noPr": null, "dependsOn": ["4.6", "4.14"], "complexity": "judgment", "gate": "none" },
@@ -672,10 +704,15 @@ Their numbers are not used again.
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "4.51", "ticket": "CAI-6980", "noPr": null, "dependsOn": ["4.50"], "complexity": "standard", "gate": "none" },
     { "task": "4.52", "ticket": "CAI-7051", "noPr": null, "dependsOn": ["4.45", "4.56"], "complexity": "standard", "gate": "none" },
-    { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "waitsFor": "The public cutover is done; setup changes merge after it.", "complexity": "standard", "gate": "none" },
+    { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.54", "ticket": "CAI-6998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.55", "ticket": "CAI-7020", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.56", "ticket": "CAI-7027", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.57", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.58", "ticket": "CAI-7157", "noPr": null, "dependsOn": ["4.57"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.59", "ticket": "CAI-7122", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is finished.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
@@ -745,6 +782,11 @@ Their numbers are not used again.
     { "task": "7.52", "ticket": "CAI-7017", "noPr": null, "dependsOn": ["7.50"], "complexity": "judgment", "gate": "none" },
     { "task": "7.53", "ticket": "CAI-7029", "noPr": null, "dependsOn": ["7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.54", "ticket": "CAI-7034", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.55", "ticket": "CAI-7070", "noPr": null, "dependsOn": ["7.40"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.57", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["7.41"], "complexity": "standard", "gate": "none" },
+    { "task": "7.58", "ticket": "CAI-7138", "noPr": "OPS", "dependsOn": ["7.55", "7.57"], "complexity": "standard", "gate": "none" },
+    { "task": "7.59", "ticket": "CAI-7129", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.60", "ticket": "CAI-7130", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.56", "ticket": "CAI-7099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },

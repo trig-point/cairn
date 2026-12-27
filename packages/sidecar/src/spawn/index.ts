@@ -1,3 +1,4 @@
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
@@ -47,7 +48,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal } from "../gateway-accounts.ts";
+import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -212,9 +213,15 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
+function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
+  route: ManagedRoute): PlacementOffer {
+  return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
+}
+
 function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
   return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
-    && confirmation.kind === offer.kind && sameManagedRoute(confirmation.route, offer.route);
+    && confirmation.kind === offer.kind && confirmation.paidKey === offer.paidKey
+    && sameManagedRoute(confirmation.route, offer.route);
 }
 
 function refusedPlacementStatus(error: ReservationRefused, reservation: LaneReservation | undefined): "consumed" | "reusable" {
@@ -479,6 +486,8 @@ export type SpawnHandlerOptions = Readonly<{
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** Why a start on that paid key is refused; without it, every paid start is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
+  /** The machine's answer about a paid Codex key, with the route a start on it must take. */
+  readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -524,6 +533,8 @@ type ReadySpawn = Readonly<{
   kind: "ready";
   parentResolution: ReadyParent;
   resolvedWorkingDirectory: string;
+  /** Set where a paid Codex start was answered "served". */
+  paidRoute?: ManagedRoute | undefined;
 }>;
 type PlacementReading = Readonly<{ leg: object; daemonGeneration: number; runtime: string; route: ManagedRoute }>;
 type PlacementPort = Readonly<{
@@ -673,6 +684,17 @@ function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expe
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
 
+/** A refusal, or what a paid Codex start takes with it. */
+type LaunchCheck = string | Readonly<{ paidRoute: ManagedRoute }> | undefined;
+
+const PAID_MODELS_UNREAD = "The paid key's model list could not be read.";
+
+/** A paid Codex start takes its key's route, which the machine does not report among its own. */
+function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: PlacementCandidate): Pick<SpawnRequester, "expectedRoute" | "paidCodexKey"> {
+  return preflight.paidRoute === undefined ? { expectedRoute: { kind, route } }
+    : { expectedRoute: { kind, route: preflight.paidRoute }, paidCodexKey: message.paidKey! };
+}
+
 export class SpawnHandler {
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
@@ -697,6 +719,9 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
+  readonly #readPaidModel: SpawnHandlerOptions["readPaidModel"];
+  /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
+  readonly #paidRefusals = new WeakMap<ErrorMessage, "machine" | "start">();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -745,6 +770,7 @@ export class SpawnHandler {
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
+    this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -914,7 +940,7 @@ export class SpawnHandler {
       }
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
-      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route };
+      const offer = placementOffer(nodeId, placement.startId, selected, route);
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }
@@ -957,7 +983,7 @@ export class SpawnHandler {
       if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
     };
     const result = await this.spawn(candidate.message,
-      { ...requester, requestId, expectedRoute: { kind, route }, checkPlacement, recheckWorkspace }, progress,
+      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace }, progress,
       () => reservation, candidate.preflight);
     if (changedRoute !== undefined && !reservation.dispatched()) {
       return response("confirm", { offer: { ...offer, route: changedRoute } });
@@ -1008,10 +1034,14 @@ export class SpawnHandler {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
       if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
-      if (typeof reading === "string") return reading;
+      if (typeof reading === "string") {
+        // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
+        const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
+        return unusable ? this.startRefusal(message, reading, true) : reading;
+      }
       const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
       const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
-        ...(expectedRoute === undefined ? {} : { expectedRoute }) });
+        ...(expectedRoute === undefined ? {} : { expectedRoute }) }, true);
       if (preflight.kind === "error") return preflight.response;
       if (!posix.isAbsolute(preflight.resolvedWorkingDirectory) && !win32.isAbsolute(preflight.resolvedWorkingDirectory)) {
         return "Workspace unavailable";
@@ -1053,10 +1083,7 @@ export class SpawnHandler {
     });
     const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
-    const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
-      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
-        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
-      : undefined;
+    const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0 ? this.#fleetRefusal(checked) : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
@@ -1066,6 +1093,15 @@ export class SpawnHandler {
       code: ready.length === 0
         ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate)?.code : undefined,
     };
+  }
+
+  /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
+  #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
+    const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
+    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || isNoAccountRefusal(entry.message)
+      || this.#paidRefusals.get(entry) === "start");
+    const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
+    return shared ?? (everyMachines ? refusals[0] : undefined);
   }
 
   private async spawn(
@@ -1477,6 +1513,7 @@ export class SpawnHandler {
   private async preflightSpawn(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
+    placed = false,
   ): Promise<
     ReadySpawn
     | Readonly<{ kind: "error"; response: ErrorMessage }>
@@ -1558,11 +1595,13 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
-      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
-    if (refusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", refusal) };
+    const checked: LaunchCheck = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+      ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
+    if (typeof checked === "string") {
+      const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;
+      return { kind: "error", response: this.startRefusal(message, checked, thisMachine) };
     }
+    const paidRoute = checked?.paidRoute;
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
       return {
@@ -1583,7 +1622,7 @@ export class SpawnHandler {
     }
     const resolvedWorkingDirectory = await this.resolveWorkingDirectory(message, requester);
     return typeof resolvedWorkingDirectory === "string"
-      ? { kind: "ready", parentResolution, resolvedWorkingDirectory }
+      ? { kind: "ready", parentResolution, resolvedWorkingDirectory, paidRoute }
       : {
           kind: "error",
           response: this.preSendError(
@@ -1593,6 +1632,12 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private startRefusal(message: AgentSpawnMessage, refusal: string, thisMachine: boolean): ErrorMessage {
+    const response = this.preSendError(message, "validation-failed", refusal);
+    if (message.paidKey !== undefined) this.#paidRefusals.set(response, thisMachine ? "machine" : "start");
+    return response;
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
@@ -1605,10 +1650,36 @@ export class SpawnHandler {
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
     // Lane automation may start agents, but money is the operator's.
     if (requester.operator !== true) return "Only the operator can start on a paid key.";
-    if (message.kind !== "claude") return "A paid key starts Claude only.";
+    if (message.kind !== "claude" && message.kind !== "codex") return "A paid key starts Claude or Codex only.";
     if (requester.profile != null) return "A pinned profile cannot use a paid key.";
+    // OpenAI keys are not among the Claude accounts: the machine's answer about key and model proves a Codex start.
+    if (message.kind === "codex") return undefined;
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
     return await this.#paidKeyRefusalFor(message.nodeId, name);
+  }
+
+  private async paidLaunch(message: AgentSpawnMessage, name: string, requester: SpawnRequester, placed: boolean): Promise<LaunchCheck> {
+    const refusal = await this.paidRefusal(message, name, requester);
+    if (refusal !== undefined || message.kind !== "codex") return refusal;
+    const asked = await this.paidCodexAnswer(message, name, placed);
+    return typeof asked === "string" ? asked : { paidRoute: asked };
+  }
+
+  /** Asked before anything is made: the model has to be served, and the start takes the route of the answer. */
+  private async paidCodexAnswer(message: AgentSpawnMessage, name: string, placed: boolean): Promise<ManagedRoute | string> {
+    // Only a placed start carries the route the connector compares.
+    if (!placed) return "A paid Codex agent starts from the start form.";
+    const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
+    const payload = message.model === undefined ? asked : { name, model: message.model };
+    if (payload === undefined) return "Choose a model for a paid key.";
+    let reading: AgentPaidModelReadResult | undefined;
+    try {
+      reading = await this.#readPaidModel?.(message.nodeId, payload);
+    } catch (error: unknown) {
+      this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`);
+    }
+    if (reading?.answer === "served") return reading.route;
+    return reading?.answer === "not-served" ? "This paid key does not serve that model." : PAID_MODELS_UNREAD;
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

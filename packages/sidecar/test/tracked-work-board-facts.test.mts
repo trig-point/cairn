@@ -4,8 +4,10 @@ import { REVIEWS_SUBJECT, type ApproachCheck, type WorkflowCategory } from "@cai
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
+import { fleetReader } from "../src/tracked-work-owners.ts";
 import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
+import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { at, fleetOf, host, issue, laneOn, LINEAR, MINUTE, nameOf, OTHER, PROJECT, pull, SETTINGS, START, unstamped } from "./support/tracked-work-board-host.mts";
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
@@ -25,6 +27,31 @@ void test("each ticket of the plan or the project gives one input, and a finishe
   run.poll();
   assert.deepEqual(run.facts("CAI-4").delivery, { doubt: "too-old" });
   assert.deepEqual(run.load().finishedNotRead, ["CAI-5", "CAI-6", "CAI-7"]);
+});
+
+void test("a finished lane with a ready signal over a draft keeps the board's unknown-state stop", async context => {
+  const run = host(context, { "CAI-1": "completed" });
+  run.merged("CAI-1", 1, "merged");
+  await withFakeClock(async clock => {
+    const feed = createQuestionHarness({ nodeId: "box" });
+    try {
+      feed.source.open(1);
+      feed.source.inventorySession("board-fixture");
+      feed.reader.screens.set("pane-lane", readPromptFixture("claude-2.1.358-windows-named-draft-ansi.txt"));
+      feed.source.emit(agentList([rawAgent("lane", {
+        agent_status: "idle", interactive_ready: true, role: "lane", lane_ticket: "CAI-1",
+      })]));
+      await clock.flush();
+      assert.equal(feed.consumer.getRoster()[0]?.message.state, "waiting");
+      const readBoardFleet = fleetReader(feed.consumer, {
+        hostNodeId: "box", hostHasUplink: true, hostHasConnector: true, protocolOf: () => undefined,
+      }, () => undefined, { screenOnly: true });
+      run.see(readBoardFleet());
+      assert.equal(nameOf(run.facts()), "lane-state-unknown");
+    } finally {
+      feed.close();
+    }
+  });
 });
 
 void test("a machine that is off is named for a ticket only while a session of it was open there", async (context) => {

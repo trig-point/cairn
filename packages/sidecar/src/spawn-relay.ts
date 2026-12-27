@@ -672,7 +672,7 @@ export class SpawnRelay {
         const message = value.message;
         if (message.type === "agent.gone" && message.occurrenceId === occurrenceId) finish();
         if (message.type === "agent.state" && message.occurrenceId === occurrenceId && matches(message)) finish(message);
-      });
+      }, { screenOnly: true });
       subscribing = false;
       if (settled) unsubscribe();
     });

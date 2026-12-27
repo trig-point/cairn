@@ -2,11 +2,11 @@ import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { askSetupSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath } from "../src/setup-selection.ts";
+import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath } from "../src/setup-selection.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
@@ -41,7 +41,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
     const previous = await readSavedSetupSelection(environment, line => lines.push(line));
     const result = await askSetupSelection((question, fallback) => { if (question === "Use these answers?") assert.equal(fallback, "Y/n"); assert.ok(pending.length); return Promise.resolve(pending.shift()!); }, "default", new AbortController().signal, undefined, previous, undefined, line => lines.push(line));
     assert.deepEqual([result, pending.length], [{ ...selection, nodeId }, 0]);
-    assert.deepEqual(lines, saved === "malformed" ? ["Cannot read saved answers."] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
+    assert.deepEqual(lines, saved === "malformed" ? [`Cannot read saved answers: ${setupSelectionPath(environment)}`] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
   }
   const member = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
   await saveAnswers(member, hostAnswers);
@@ -179,4 +179,14 @@ void test("missing, empty and malformed selections refuse before checks", () => 
   for (const gatewayKinds of [null, "codex", ["other"], ["codex", "codex"], []]) {
     assert.throws(() => readSetupSelection({ role: "host", nodeId: "m1", agents: ["codex"], modelGatewayMachine: "gateway", gatewayKinds }));
   }
+});
+
+void test("an update on Windows refuses an empty answers file before any question", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-empty-answers-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config") };
+  const path = join(dirname(setupSelectionPath(environment)), "setup-answers.json");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "", { mode: 0o600 });
+  await assert.rejects(readConfirmedSelection(environment, "win32", assert.fail), { message: `Cannot replace saved answers: ${path}` });
 });

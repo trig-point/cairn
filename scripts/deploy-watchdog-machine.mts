@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 
 /** The watchdog runs every few minutes, so one late cycle passes and a stopped watchdog does not. */
 const LAST_CYCLE_LIMIT_MS = 10 * 60_000;
-export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; accessFile?: string };
+export type Machine = { sshHost: string; origin: string; stateFile: string; folder: string; alertCommand: string[]; agentCommand?: string[]; accessFile?: string };
 export const lastCyclePath = (folder: string): string => join(folder, "last-cycle.json");
 export const alertsPath = (folder: string): string => join(folder, "alerts.json");
 /** The open condition of a watchdog that cannot check at all. */
@@ -20,18 +20,23 @@ export function parseMachine(value: unknown): Machine {
     if (!valid(found)) throw new Error(`machine file field ${name} must be ${shape}`);
     return found;
   };
-  const command = fields.alertCommand;
-  if (command === undefined) throw new Error("machine file is missing alertCommand");
-  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string" && part !== "")) {
-    throw new Error("machine file field alertCommand must be a list: the program, then its arguments");
-  }
+  const command = (name: string): string[] => {
+    const found = fields[name];
+    if (found === undefined) throw new Error(`machine file is missing ${name}`);
+    if (!Array.isArray(found) || found.length === 0 || !found.every((part) => typeof part === "string" && part !== "")) {
+      throw new Error(`machine file field ${name} must be a list: the program, then its arguments`);
+    }
+    return found as string[];
+  };
+  const alertCommand = command("alertCommand");
   return {
     // A leading dash would reach ssh as an option.
     sshHost: text("sshHost", (found) => !found.startsWith("-"), "an ssh host name"),
     origin: text("origin", (found) => URL.parse(found)?.protocol === "https:", "an https address"),
     stateFile: text("stateFile", isAbsolute, "an absolute path"),
     folder: text("folder", isAbsolute, "an absolute path"),
-    alertCommand: command as string[],
+    alertCommand,
+    ...(fields.agentCommand === undefined ? {} : { agentCommand: command("agentCommand") }),
     ...(fields.accessFile === undefined ? {} : { accessFile: text("accessFile", isAbsolute, "an absolute path") }),
   };
 }

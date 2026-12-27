@@ -14,6 +14,7 @@ import { markdownBudgetExceeded } from "./markdownBudget.ts";
 import type { Reference, ReferenceFacts } from "./references.ts";
 import type { TicketFactsSource } from "./ticketFactsSource.ts";
 import { AgentLink, ReferenceLink } from "./TicketLink.tsx";
+import { remarkWindowsPaths } from "./windowsPaths.ts";
 
 interface TreeNode {
   type: string;
@@ -95,7 +96,7 @@ function Anchor({ children, href, title, node, ...rest }: ComponentProps<"a"> & 
 // Every image becomes a link to its address, so agent text can never make the page fetch a URL on its own.
 const REFUSE_EVERY_IMAGE: ImagePolicy = { keepImage: () => false };
 
-const REMARK_PLUGINS: Options["remarkPlugins"] = [remarkGfm];
+const REMARK_PLUGINS: Options["remarkPlugins"] = [remarkGfm, remarkWindowsPaths];
 // Local links are replaced after images become links, so a local image address is caught too. Sanitize runs last, as in the corpus reader.
 function rehypePluginsFor(facts: ReferenceFacts): Options["rehypePlugins"] {
   return [

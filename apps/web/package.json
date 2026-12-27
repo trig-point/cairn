@@ -4,12 +4,15 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "node ../../scripts/heavy.mts build",
+    "build:direct": "vite build",
     "build-storybook": "storybook build --output-dir storybook-static",
     "dev": "vite",
     "storybook": "storybook dev --port 6006",
-    "test": "node test/support/run-web-test-suite.mts",
-    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.test.json && tsc --noEmit --project .storybook/tsconfig.json && tsc --noEmit --project tsconfig.config.json"
+    "test": "node ../../scripts/heavy.mts test",
+    "test:direct": "node test/support/run-web-test-suite.mts",
+    "typecheck": "node ../../scripts/heavy.mts typecheck",
+    "typecheck:direct": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.test.json && tsc --noEmit --project .storybook/tsconfig.json && tsc --noEmit --project tsconfig.config.json"
   },
   "dependencies": {
     "@cairn/chat-view": "workspace:*",

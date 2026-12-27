@@ -260,11 +260,11 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
       const distanceFromBottom = requestedDistance ?? buffer.baseY - buffer.viewportY;
       const lines = scrollbackLines(held, readScreen());
       const screen = serializer.serialize({ scrollback: 0, excludeModes: true, excludeAltBuffer: true });
-      terminal.reset();
       const history = lines.map((line) => `${line}\r\n`).join("");
       const pushAboveScreen = "\n".repeat(Math.max(0, terminal.rows - 1));
       // Scroll events stay ignored until the rewrite is parsed, so putting the viewer back is not a scroll up.
-      terminal.write(`${history}${pushAboveScreen}\u001b[H${screen}`, () => {
+      // `ESC c` clears inside the write, so no emptied screen is painted while the rewrite waits.
+      terminal.write(`\u001bc${history}${pushAboveScreen}\u001b[H${screen}`, () => {
         if (disposed || rebuildGeneration !== generation) {
           return;
         }

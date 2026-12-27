@@ -176,11 +176,29 @@ function unqualifiedReason(found: ReadonlySet<string>, startMissing: boolean): s
   return `${base}: ${[...surprises].slice(0, 5).join(", ")}${more}`;
 }
 
-function codexToolEvent(event: Json, tools: readonly string[]): boolean {
-  if (event.type !== "item.started" && event.type !== "item.completed") return false;
+// A todo_list is Codex's own plan: it runs nothing.
+const quietCodexItems = ["reasoning", "agent_message", "todo_list"];
+
+// Codex adds these to any seat that has an MCP server, and has no switch for them.
+const codexResourceTools = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+
+function codexToolUse(event: Json, tools: readonly string[]): string | undefined {
+  if (event.type !== "item.started" && event.type !== "item.completed") return undefined;
   const item = record(event.item);
-  if (item?.type === "mcp_tool_call") return !tools.includes(`mcp__${String(item.server)}__${String(item.tool)}`);
-  return !["reasoning", "agent_message"].includes(String(item?.type));
+  // tools is non-empty only when committed_view is the seat's one server.
+  const resourceTool = tools.length > 0 && codexResourceTools.includes(String(item?.tool));
+  if (item?.type === "mcp_tool_call") {
+    // A list call that names no server is reported under "codex"; a read always names its server.
+    const listsAll = item.server === "codex" && item.tool !== "read_mcp_resource";
+    if (resourceTool && (item.server === committedServerName || listsAll)) return undefined;
+    const name = `mcp__${String(item.server)}__${String(item.tool)}`;
+    return tools.includes(name) ? undefined : surprise("tool", name);
+  }
+  // Codex reports a resource call that failed before dispatch this way, naming no server.
+  if (item?.type === "tool_call") return resourceTool ? undefined : surprise("item tool_call", item.tool);
+  // Codex reports a switch to another model as an error item, so error items stay refused: this review may not be the model's own.
+  if (item?.type === "error" && String(item.message).startsWith("model rerouted: ")) return "item error (another model answered)";
+  return quietCodexItems.includes(String(item?.type)) ? undefined : surprise("item", item?.type);
 }
 
 const museModelOperation = "model.meta.response";
@@ -219,7 +237,8 @@ function createToolTally() {
   return {
     record(event: Json): void {
       const item = event.type === "item.completed" ? record(event.item) : undefined;
-      if (item?.type === "mcp_tool_call" && item.server === committedServerName) count(item.id, String(item.tool));
+      if (item?.type === "mcp_tool_call" && item.server === committedServerName &&
+          !codexResourceTools.includes(String(item.tool))) count(item.id, String(item.tool));
       const content = record(event.message)?.content;
       if (event.type !== "assistant" || !Array.isArray(content)) return;
       for (const entry of content) {
@@ -289,7 +308,11 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let museModelRequested = false;
   const surprises = new Set<string>();
   function validateToolSurface(event: Json): void {
-    if (cli === "codex") unexpectedTools ||= codexToolEvent(event, tools);
+    if (cli === "codex") {
+      const used = codexToolUse(event, tools);
+      if (used) surprises.add(used);
+      unexpectedTools ||= used !== undefined;
+    }
     if (cli !== "claude") return;
     if (event.type === "system" && event.subtype === "init") {
       if (claudeInit) surprises.add("second start event");
@@ -301,6 +324,10 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   }
   function startMissing(code: number | null): boolean {
     return cli === "claude" && !claudeInit && code === 0;
+  }
+  function toolSurfaceReason(exit: Parameters<CliSeatCapture["finish"]>[0]): string {
+    const lost = cli === "codex" && exit.droppedRow ? ["a row was dropped"] : [];
+    return unqualifiedReason(new Set([...surprises, ...lost]), startMissing(exit.code));
   }
   function readMuse(event: Json): void {
     const kind = event.payload_type;
@@ -369,7 +396,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     },
     finish(exit): SeatOutcome {
       if (unexpectedTools || (toolFree && (exit.droppedRow || startMissing(exit.code)))) {
-        return { status: "unavailable", reason: unqualifiedReason(surprises, startMissing(exit.code)) };
+        return { status: "unavailable", reason: toolSurfaceReason(exit) };
       }
       // Without its own model intent, a stream cannot show that intents are reported at all.
       if (cli === "muse" && exit.code === 0 && !museModelRequested) {

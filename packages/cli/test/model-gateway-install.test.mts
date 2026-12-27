@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -9,11 +10,12 @@ import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
-import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
+import { runModelGatewayStopCommand, type GatewayStopContext } from "../src/model-gateway-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src/install-shared-types.ts";
@@ -37,7 +39,7 @@ import { probeAdmission } from "../src/admission-probe.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { receiptSite } from "../src/install-receipt-writes.ts";
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { runInstall, runMemberInstall } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
@@ -53,6 +55,12 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
+import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
+import { runToolProcess, withPowerShellScript } from "@cairn/host-service/windows-powershell";
+import { copyToClipboard } from "../src/clipboard.ts";
+import { runGeminiPageCommand } from "../src/cliproxy-open-command.ts";
+import { turnOnGeminiPage } from "../src/cliproxy-page.ts";
 import { hash } from "bcryptjs";
 import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 
@@ -133,6 +141,9 @@ type FakeContainer = {
   restarting: boolean;
   /** Docker's word for the state; absent means one that says nothing more than the two above. */
   status?: string;
+  /** How the last run ended, as `container inspect` reports it. */
+  exitCode?: number;
+  outOfMemory?: boolean;
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
   extraMounts?: readonly Readonly<{ Type: string; Name?: string; Destination: string; RW: boolean }>[];
@@ -173,6 +184,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public execExitCode = 0;
   public accountFileExists = true;
   public accountConfig = TEAMCLAUDE_CONFIG_FIXTURE;
+  public appendLoginAccount = false;
   public quotaConfig: Record<string, unknown> = {};
   public prepareExitCode = 0;
   public bootstrapLog = BOOTSTRAP_BANNER_FIXTURE;
@@ -197,6 +209,9 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public healthOf: ((containerId: string) => string | undefined) | undefined;
   public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean; type?: string }>[] | undefined = () => MOVE_ACCOUNTS;
   public readonly draining = new Set<string>();
+  /** What a stop leaves of a container, by name; absent means a clean end. */
+  public readonly endings = new Map<string, Partial<FakeContainer>>();
+  public syncWsl: () => Promise<DockerCommandResult | undefined> = () => Promise.resolve(undefined);
 
   public run(argumentsList: readonly string[], outputMode: DockerOutputMode = "capture"): Promise<DockerCommandResult> {
     this.calls.push({ argumentsList: [...argumentsList], outputMode });
@@ -321,19 +336,21 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   }
 
   private startContainer(argumentsList: readonly string[]): DockerCommandResult {
-    const container = this.findContainer(argumentsList[2] ?? "");
-    if (container === undefined) return { exitCode: 1, stdout: "" };
-    container.running = true;
-    container.effectivePorts = structuredClone(container.ports);
-    return { exitCode: 0, stdout: "" };
+    const containers = argumentsList.slice(2).map((id) => this.findContainer(id));
+    for (const container of containers) {
+      if (container === undefined) continue;
+      container.running = true;
+      container.effectivePorts = structuredClone(container.ports);
+      delete container.exitCode;
+      delete container.outOfMemory;
+    }
+    return { exitCode: containers.includes(undefined) ? 1 : 0, stdout: "" };
   }
 
   private stopContainer(argumentsList: readonly string[]): DockerCommandResult {
-    const container = this.findContainer((argumentsList[2] === "--time" ? argumentsList.at(-1) : argumentsList[2]) ?? "");
-    if (container === undefined) return { exitCode: 1, stdout: "" };
-    container.running = false;
-    container.restarting = false;
-    return { exitCode: 0, stdout: "" };
+    const containers = argumentsList.slice(2).filter((argument, index, rest) => argument !== "--time" && rest[index - 1] !== "--time").map((id) => this.findContainer(id));
+    for (const container of containers) if (container !== undefined) Object.assign(container, { running: false, restarting: false, exitCode: 0 }, this.endings.get(container.name));
+    return { exitCode: containers.includes(undefined) ? 1 : 0, stdout: "" };
   }
 
   private removeContainer(argumentsList: readonly string[]): DockerCommandResult {
@@ -367,7 +384,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   private listContainers(argumentsList: readonly string[]): DockerCommandResult {
     const filter = argumentsList[argumentsList.indexOf("--filter") + 1] ?? "";
     if (filter.startsWith("volume=")) {
-      const users = [...this.containers.values()].filter((container) => `volume=${container.volume}` === filter);
+      const users = [...this.containers.values()].filter((container) => `volume=${container.volume}` === filter
+        && (argumentsList.includes("--all") || container.running || container.restarting));
       return { exitCode: 0, stdout: users.map((container) => `${container.name}\n`).join("") };
     }
     if (filter.startsWith("id=") || filter.startsWith("label=")) {
@@ -382,6 +400,11 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     return { exitCode: 0, stdout: container === undefined ? "" : `${container.name}\n` };
   }
 
+  private inspectState(container: FakeContainer): DockerCommandResult {
+    const status = container.restarting ? "restarting" : container.running ? "running" : "exited";
+    return { exitCode: 0, stdout: [container.containerId, `/${container.name}`, container.restart, status, container.exitCode ?? 0, container.outOfMemory ?? false, `${container.volume} `].join("|") };
+  }
+
   private inspectContainer(argumentsList: readonly string[]): DockerCommandResult {
     const name = argumentsList[argumentsList.length - 1] ?? "";
     const container = this.findContainer(name);
@@ -393,6 +416,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     }
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
+    if (format.includes(".State.ExitCode")) return this.inspectState(container);
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
     if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
@@ -429,7 +453,14 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (argumentsList.includes("python3")) return this.readCodexAccounts(argumentsList.at(-1)!);
     if (argumentsList.includes("login")) {
       if (this.loginResult instanceof Error) throw this.loginResult;
-      if (this.loginResult.exitCode === 0) { this.accountFileExists = true; this.accountConfig = TEAMCLAUDE_CONFIG_FIXTURE; this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; }
+      if (this.loginResult.exitCode === 0) {
+        this.accountFileExists = true;
+        const signedIn = JSON.parse(TEAMCLAUDE_CONFIG_FIXTURE) as { accounts: FakeRow[] };
+        this.accountConfig = this.appendLoginAccount
+          ? JSON.stringify({ accounts: [...accountRows(this), ...signedIn.accounts] })
+          : TEAMCLAUDE_CONFIG_FIXTURE;
+        this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
+      }
       return this.loginResult;
     }
     if (argumentsList.at(-2)?.includes("/teamclaude/")) return this.controlTeamClaude(argumentsList[3]!, argumentsList.at(-1)!);
@@ -2502,7 +2533,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
+  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2525,6 +2556,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   };
   function volumeResult(args: readonly string[], stdin: string, emit: (value: string) => void): DockerCommandResult {
     assert.ok(args.includes("--log-driver") && args.includes("none"));
+    if (args.some(arg => arg.includes("/data/static/management.html"))) return pageResult(args, stdin, emit);
     if (args.at(-1) === "/data/management-secret") state.secret = stdin;
     else if (args.at(-1) === "/data/config.yaml") {
       if (state.interrupt) return { exitCode: 1, stdout: "", stderr: state.secret };
@@ -2536,6 +2568,36 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
       return { exitCode: 1, stdout: "" };
     } else emit(state.secret + "\0" + (state.malformed && docker.containers.get(name)?.running ? "{" : state.config));
     return { exitCode: 0, stdout: "" };
+  }
+  function pageResult(args: readonly string[], stdin: string, emit: (value: string) => void): DockerCommandResult {
+    if (args.includes("--mount") && args.some(arg => arg.endsWith(",readonly"))) emit(state.page + "\n");
+    else {
+      // As in the volume: the size cuts off the runner's newline, and a file with another hash is not put in place.
+      const file = Buffer.from(stdin).subarray(0, Number(args.at(-2)));
+      if (createHash("sha256").update(file).digest("hex") !== args.at(-1)) return { exitCode: 1, stdout: "" };
+      state.page = args.at(-1)!;
+      state.steps.push("page");
+    }
+    return { exitCode: 0, stdout: "" };
+  }
+  function panelRequest(stdin: string, emit: (value: string) => void): boolean {
+    if (!stdin.includes('/v8/management/config/management"')) return false;
+    const config = JSON.parse(state.config) as { management: Record<string, unknown> };
+    const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
+    if (written !== undefined && state.conflicts > 0) {
+      state.conflicts--;
+      emit("HTTP/1.1 412 Precondition Failed\r\n\r\n{}");
+      return true;
+    }
+    if (written !== undefined) {
+      assert.ok(stdin.includes('request = "PATCH"') && stdin.includes("If-Match: "));
+      Object.assign(config.management, JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string));
+      state.config = JSON.stringify(config);
+      state.steps.push("setting");
+    }
+    if (state.panelLostAfterWrite && state.steps.includes("setting")) return true;
+    emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.management)}`);
+    return true;
   }
   // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
   function googleRequest(stdin: string, emit: (value: string) => void): boolean {
@@ -2562,7 +2624,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     if (args.includes("python3")) return docker.runWithInput(args, () => Promise.resolve(stdin), signal, output);
     assert.equal(stdin.includes(state.secret.replace(/\r?\n$/u, "")), true);
     // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
-    if (googleRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
+    if (googleRequest(stdin, emit) || panelRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
       if (state.conflicts > 0) {
@@ -3121,7 +3183,8 @@ for (const machine of ["a host", "a member"] as const) {
     state.interrupt = false;
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
-    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // This machine has no relay, so the Gemini page step after it adds its one line and changes nothing.
+    assert.deepEqual(output.slice(-2), ["Gateway sign-in complete.", "Gemini page is not on (Cairn works without it): The model relay did not answer. Retry: cairn model-gateway open gemini"]);
   }));
 }
 
@@ -4470,10 +4533,11 @@ for (const { label, answers, running, unfinished } of [
   adapter.accountFileExists = false;
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
   const run = adapter.run.bind(adapter);
-  const stop = ["container", "stop", fakeContainerId("teamclaude")];
+  const stop = ["container", "stop", fakeContainerId("teamclaude"), "--time", String(MODEL_GATEWAY_STOP_SECONDS.claude)];
   let stops = 0;
   adapter.run = (argumentsList, mode) => {
     if (argumentsList[1] !== "stop") return run(argumentsList, mode);
+    assert.deepEqual(argumentsList, stop);
     stops += 1;
     if (stops === 1) process.emit("SIGINT");
     return stops > 1 && answers ? run(argumentsList, mode) : Promise.resolve({ exitCode: 130, stdout: "" });
@@ -4534,10 +4598,16 @@ void test("CAI-6884 the company account's name cannot be the placeholder's", asy
   assert.deepEqual(answers, ["Company account input is invalid.", "Could not save the company account."]);
 });
 
+const PAID_LOGIN_ROW = { name: "paid-fixture-account", type: "apikey", apiKey: "fixture-paid-credential", disabled: true };
+
 const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; atConsent?: (adapter: FakeDockerAdapter) => void;
   outcome?: string; server: readonly string[] }>[] = [
   { label: "without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: true, server: ["stop", "start"] },
   { label: "restarting without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restarting = true; }, signIn: true, server: ["stop", "start", "stop", "start"] },
+  { label: "restarting with only a paid key", change: ({ adapter, server }) => {
+    adapter.accountConfig = JSON.stringify({ accounts: [PAID_LOGIN_ROW] });
+    server.restarting = true;
+  }, signIn: true, server: [] },
   { label: "whose account is rejected", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, signIn: true, server: ["stop", "start"] },
   { label: "whose sign-in is declined", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
     outcome: "TeamClaude login incomplete.", server: [] },
@@ -5538,21 +5608,450 @@ async function hostInstallAsksNothing(testContext: TestContext): Promise<void> {
   assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
 }
 
-void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async () => {
-  for (const name of ["paid-work", "cairn-placeholder"]) {
-    await withTemporaryDirectory(async directory => {
-      const gateway = expectedContainer(MODEL_GATEWAY_CONTAINER_NAMES.claude, TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
-      const adapter = Object.assign(new FakeDockerAdapter(),
-        { accountConfig: JSON.stringify({ accounts: [{ name, type: "apikey", apiKey: "fixture-made-up", disabled: true }] }) });
-      adapter.containers.set(gateway.name, gateway);
-      adapter.volumes.add(gateway.volume);
-      const record: InstallRecord = { ...emptyRecord(), modelGateway: { publicCaPath: join(directory, "model-gateway", "teamclaude-ca.pem"),
-        resources: [{ kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: true }] } };
-      const refused = await installModelGateway({ adapter, record, balancers: ["claude"], stateDirectory: directory, platform: "darwin",
-        rerunCommand: "unused", persist: () => Promise.resolve(), print: () => undefined });
-      assert.equal(refused, name === "cairn-placeholder" ? "TeamClaude login incomplete." : undefined, name);
-      assert.equal(gateway.running, true, name);
-      assert.equal(adapter.calls.some(call => call.argumentsList[0] === "stop" || call.argumentsList[1] === "stop"), false, name);
+void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async (testContext) => {
+  const paid = PAID_LOGIN_ROW;
+  const company = { ...paid, apiKey: "fixture-company-credential", upstream: "http://127.0.0.1:4141" };
+  const subscription = { name: "fixture-subscription", type: "oauth", accessToken: SECRET_SENTINEL };
+  for (const { label, accounts, offersSignIn, keepsRunning, owned, stopped } of [
+    { label: "none", accounts: [], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "placeholder", accounts: [PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key", accounts: [paid], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key and placeholder", accounts: [paid, PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key on a stopped unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false, stopped: true },
+    { label: "paid key on an unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false },
+    { label: "switched-off company account", accounts: [company], offersSignIn: false, keepsRunning: true, owned: true },
+    { label: "subscription", accounts: [subscription], offersSignIn: false, keepsRunning: true, owned: true },
+  ]) await testContext.test(label, async () => withTemporaryDirectory(async directory => {
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
+    const paths = resolveHostInstallPaths(environment, "");
+    const gateway = expectedContainer(MODEL_GATEWAY_CONTAINER_NAMES.claude, TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
+    const adapter = Object.assign(new FakeDockerAdapter(), { accountConfig: JSON.stringify({ accounts }) });
+    adapter.containers.set(gateway.name, gateway);
+    adapter.volumes.add(gateway.volume);
+    const record: InstallRecord = { ...emptyRecord(), modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(paths.cairnState),
+      resources: [{ kind: "volume", name: gateway.volume, created: owned },
+        { kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: owned }] } };
+    await writeInstallRecord(paths.recordPath, record);
+    const output: string[] = [];
+    const print = (line: string) => { output.push(line); };
+    let offeredWhileRunning: boolean | undefined;
+    const login = (confirmTeamClaudeLogin: () => Promise<boolean>) => runModelGatewayLoginCommand(["login"],
+      { adapter, environment, platform: "darwin", print, loginPrompt: () => Promise.resolve("no"), confirmTeamClaudeLogin });
+    const exit = await login(() => {
+      offeredWhileRunning = gateway.running;
+      return Promise.resolve(false);
     });
+    assert.equal(offeredWhileRunning, offersSignIn ? keepsRunning : undefined);
+    assert.equal(exit, offersSignIn ? 1 : 0);
+    if (!owned) {
+      let companyOffered = false;
+      await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
+        askForSignIn: true, rerunCommand: "unused", persist: () => Promise.resolve(), print,
+        confirmTeamClaudeCompany: () => { companyOffered = true; return Promise.resolve(false); } });
+      assert.equal(companyOffered, true, "company sign-in is still offered");
+      assert.ok(output.includes("Sign in to Claude inside your TeamClaude server."));
+      assert.equal((await readInstallRecord(paths.recordPath, [])).modelGateway?.unfinished, undefined);
+    }
+    if (accounts.some(account => account === paid)) assert.ok(output.includes("TeamClaude is running with paid keys."));
+    if (stopped) gateway.running = false;
+    assert.equal(await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
+      askForSignIn: false, rerunCommand: "unused", persist: () => Promise.resolve(), print }), undefined);
+    assert.equal(adapter.containers.get(gateway.name), gateway);
+    assert.equal(gateway.running, keepsRunning);
+    assert.deepEqual(serverChanges(adapter), stopped ? ["start"] : []);
+    if (owned && accounts.some(account => account === paid)) {
+      adapter.calls.length = 0;
+      adapter.appendLoginAccount = true;
+      assert.equal(await login(() => Promise.resolve(true)), 0);
+      assert.deepEqual(accountRows(adapter).slice(0, accounts.length), accounts);
+      assert.ok(adapter.calls.some(({ argumentsList }) => argumentsList.includes("login")));
+      assert.equal(adapter.containers.get(gateway.name), gateway);
+      assert.equal(gateway.running, keepsRunning);
+    }
+    assert.equal(output.some(line => accounts.some(account =>
+      [account.name, "accessToken" in account ? account.accessToken : account.apiKey].some(value => value !== undefined && line.includes(value)))), false);
+  }));
+});
+
+/** All three gateways running and recorded, as the stop and start commands find them. */
+async function stoppable(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-gateway-stop-"));
+  const releases: (() => void)[] = [];
+  t.after(() => { for (const release of releases) release(); return rm(directory, { recursive: true, force: true }); });
+  const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
+  const paths = resolveHostInstallPaths(environment, "");
+  const adapter = new FakeDockerAdapter();
+  adapter.syncWsl = () => Promise.resolve({ exitCode: 0, stdout: "" });
+  const claude = expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
+  const codex = codexContainer();
+  const gemini = expectedContainer("cliproxyapi", GEMINI_IMAGE, "cliproxyapi-data", "/data", [{ hostPort: 8317, containerPort: 8317 }]);
+  for (const container of [claude, codex, gemini]) adapter.containers.set(container.name, container);
+  const entry = ({ name, image, volume, ports, containerId }: FakeContainer) => ({ kind: "container", name, image, volume, containerId, created: true,
+    ports: Object.values(ports).map(([binding]) => Number(binding!.HostPort)) }) as const;
+  const gateway = { balancers: ["claude", "codex", "gemini"], publicCaPath: teamClaudeCaPath(paths.cairnState), resources: [claude, codex, gemini].map(entry) } as NonNullable<InstallRecord["modelGateway"]>;
+  const save = (changes: Partial<typeof gateway>) => writeInstallRecord(paths.recordPath, { ...emptyRecord(), modelGateway: { ...gateway, ...changes } });
+  await save({});
+  const output: string[] = [];
+  const clock = new SteppedAdmissionClock();
+  const context: GatewayStopContext = { environment, adapter, clock, print: (line) => output.push(line), stdinIsTerminal: false, progress: { write: () => undefined, isTerminal: false },
+    probe: (_kind, port) => Promise.resolve([...adapter.containers.values()].some((container) => container.running && Object.values(container.ports).some(([binding]) => binding!.HostPort === String(port)))) };
+  /** The stop of the servers takes this long, and its Docker client ends early at the limit or at Ctrl+C. */
+  const stopTakes = (milliseconds: number, interrupt = false) => {
+    const run = adapter.run.bind(adapter);
+    let ends = false;
+    adapter.run = async (argumentsList, mode, signal?: AbortSignal) => {
+      // Ctrl+C is pressed once, so a repeated stop goes through and is counted.
+      if (ends || argumentsList[1] !== "stop" || !argumentsList.includes("-1")) return run(argumentsList, mode);
+      const before = [...adapter.containers.values()].map((container) => [container, container.running] as const);
+      const result = await run(argumentsList, mode);
+      ends = true;
+      if (interrupt) process.emit("SIGINT");
+      else clock.step(milliseconds);
+      if (signal?.aborted !== true && !interrupt) return result;
+      for (const [container, running] of before) if (container === codex && !interrupt) container.running = running;
+      return { exitCode: 1, stdout: "" };
+    };
+  };
+  return { adapter, claude, codex, gemini, entry, gateway, save, paths, output, clock, context, stopTakes, releases };
+}
+
+type Stoppable = Awaited<ReturnType<typeof stoppable>>;
+const ALL_GATEWAYS = ["teamclaude", "codex-lb", "cliproxyapi"];
+const INTERRUPT_HINT = "If this is interrupted, run: cairn model-gateway start";
+const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
+const REQUESTS_FAIL = "Requests through the gateways fail until they run again.";
+/** The record as an install writes it when connector.codexGatewayImage names codex-lb's image. */
+const namedImage = (resources: readonly ModelGatewayResourceRecord[]) => resources.map((entry) => entry.name === "codex-lb" ? { ...entry, image: `sha256:${"d".repeat(64)}` } : entry);
+const CLEAN = [INTERRUPT_HINT, "You can stop WSL now."];
+const ALL_AGAIN = ["Running again: teamclaude, codex-lb, cliproxyapi.", "Run again: cairn model-gateway stop"];
+const upNow = ({ adapter }: Stoppable) => [...adapter.containers.values()].filter((container) => container.running || container.restarting).map((container) => container.name);
+/** The gateways each stop call named; a sign-in helper is stopped at once, and is no gateway. */
+const gatewayStops = ({ adapter }: Stoppable) => adapter.calls.map((call) => call.argumentsList).filter((args) => args[1] === "stop" && args.includes("-1"))
+  .map((args) => [...adapter.containers.values()].filter((container) => args.includes(container.containerId)).map((container) => container.name));
+
+type StopCase = Readonly<{
+  label: string;
+  arrange?: (gateway: Stoppable) => Partial<GatewayStopContext> | void | Promise<Partial<GatewayStopContext> | void>;
+  args?: readonly string[];
+  code: number;
+  says: readonly string[];
+  /** What runs afterwards. */
+  up: readonly string[];
+  /** What the one stop call named; none means there was no stop call. */
+  stopped?: readonly string[];
+}>;
+
+const stopCases: readonly StopCase[] = [
+  { label: "closes all gateways, a slow codex-lb too", arrange: ({ stopTakes }) => stopTakes(56_000), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "starts again after a server ended by the signal", arrange: ({ adapter }) => { adapter.endings.set("codex-lb", { exitCode: 143 }); }, code: 1,
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 143).", ...ALL_AGAIN, "Data may be damaged: codex-lb."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "names a killed server that does not come back", code: 1, up: ALL_GATEWAYS, stopped: ALL_GATEWAYS,
+    arrange: ({ adapter, context }) => { adapter.endings.set("codex-lb", { exitCode: 137 }); return { probe: (kind, port, limit) => kind === "codex" ? Promise.resolve(false) : context.probe!(kind, port, limit) }; },
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 137).", "Running again: teamclaude, cliproxyapi.", "Did not come back: codex-lb.", "Data may be damaged: codex-lb."] },
+  { label: "names a server that ran out of memory", arrange: ({ adapter }) => { adapter.endings.set("teamclaude", { outOfMemory: true }); }, code: 1,
+    says: [INTERRUPT_HINT, "teamclaude ran out of memory.", ...ALL_AGAIN, "Data may be damaged: teamclaude."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "does not call an unreadable server clean", arrange: ({ adapter, codex }) => {
+    const readable = failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running);
+    // A later read that works says nothing about how it closed.
+    adapter.syncWsl = () => { readable(); return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "leaves a server that is still closing at the deadline", arrange: ({ stopTakes }) => stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000), code: 1,
+    says: [INTERRUPT_HINT, "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.", "Running again: teamclaude, cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "starts again when WSL cannot save its files", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve({ exitCode: 1, stdout: "" }); }, code: 1,
+    says: [INTERRUPT_HINT, "WSL could not save its files.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "gives no go-ahead when a server was started while WSL saved its files", arrange: ({ adapter, codex }) => {
+    adapter.syncWsl = () => { codex.running = true; return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb was started during the stop.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "gives no go-ahead when a server cannot be read after WSL saved its files", arrange: ({ adapter, codex }) => {
+    adapter.syncWsl = () => { failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running); return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "is clean when nothing ran, and names a bad last end", arrange: ({ claude, codex, gemini }) => { for (const server of [claude, codex, gemini]) server.running = false; codex.exitCode = 1; }, code: 0,
+    args: ["stop"], says: ["codex-lb was already down (exit code 1).", "You can stop WSL now."], up: [] },
+  { label: "does not start a server that was down before", arrange: ({ adapter, gemini }) => { gemini.running = false; adapter.endings.set("codex-lb", { exitCode: 143 }); }, code: 1,
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 143).", "Running again: teamclaude, codex-lb.", ALL_AGAIN[1]!, "Data may be damaged: codex-lb."],
+    up: ["teamclaude", "codex-lb"], stopped: ["teamclaude", "codex-lb"] },
+  { label: "stops a restart loop without judging it", arrange: ({ adapter, gemini }) => { Object.assign(gemini, { running: false, restarting: true }); adapter.endings.set("cliproxyapi", { exitCode: 1 }); }, code: 0,
+    says: [INTERRUPT_HINT, "Kept restarting, not checked: cliproxyapi.", "You can stop WSL now."], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops an owner's container by its name", arrange: ({ save, gateway }) => save({ resources: gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, containerId: "f".repeat(64), created: false } : entry) }),
+    code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a Gemini that is no longer selected", arrange: ({ save }) => save({ balancers: ["claude", "codex"] }), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "names a recorded server that is gone", arrange: ({ adapter }) => { adapter.containers.delete("cliproxyapi"); }, code: 0,
+    says: ["cliproxyapi is gone.", ...CLEAN], up: [], stopped: ["teamclaude", "codex-lb"] },
+  { label: "refuses a record without a server", arrange: ({ save }) => save({ resources: [{ kind: "volume", name: "teamclaude-data", created: true }] }), code: 1,
+    says: ["No gateway server is here.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "refuses a foreign container on a gateway volume", arrange: ({ adapter, codex }) => { adapter.containers.set("mine", { ...codex, name: "mine", containerId: "e".repeat(64) }); }, code: 1,
+    says: ["mine uses the gateway volume codex-lb-data. Stop it first.", NOTHING_STOPPED], up: [...ALL_GATEWAYS, "mine"] },
+  { label: "refuses while a TeamClaude update is open", arrange: ({ save, claude }) => save({ move: { step: "stopping", oldId: claude.containerId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } }),
+    code: 1, says: ["A TeamClaude update is not finished. Run: cairn model-gateway update", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "refuses while another run holds the lock", arrange: async ({ paths, releases }) => {
+    const attempt = await tryTakeRunLock(paths.lockPath, "another run");
+    assert.equal(attempt.kind, "held");
+    if (attempt.kind === "held") releases.push(() => attempt.lock.release());
+  }, code: 1, says: ["Model gateway is busy.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "ends a Docker check that never answers", arrange: ({ clock }) => ({ adapter: createModelGatewayDockerAdapter("win32", (_program, _args, _mode, signal) => new Promise((resolve) => {
+      const end = () => resolve({ exitCode: 1, stdout: "" });
+      // With no limit on the check it answers, and the stop goes on.
+      if (signal === undefined) return resolve({ exitCode: 0, stdout: "1" });
+      if (signal.aborted) return end();
+      signal.addEventListener("abort", end);
+      clock.step(60_000);
+    })) }), code: 1, says: ["Docker is missing or unreachable. Native Docker: exit 1 (no server version). WSL Docker: exit 1 (no server version).", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "sends no second stop after Ctrl+C and starts again", arrange: ({ stopTakes }) => stopTakes(0, true), code: 1, says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "starts again after Ctrl+C while WSL saves its files", arrange: ({ adapter }) => { adapter.syncWsl = () => { process.emit("SIGINT"); return Promise.resolve({ exitCode: 0, stdout: "" }); }; }, code: 1,
+    says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "names a server that WSL will not bring back", arrange: ({ codex }) => { codex.restart = "unless-stopped"; }, code: 0,
+    says: [...CLEAN, "codex-lb: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
+  { label: "names a server that was down before and that WSL will not bring back", arrange: ({ gemini }) => { Object.assign(gemini, { running: false, restart: "unless-stopped" }); }, code: 0,
+    says: [...CLEAN, "cliproxyapi: run cairn model-gateway start when WSL is back."], up: [], stopped: [ALL_GATEWAYS[0]!, ALL_GATEWAYS[1]!] },
+  { label: "says nothing of WSL when Docker is not in it", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve(undefined); }, code: 0,
+    says: [INTERRUPT_HINT, "Gateways stopped.", "Start them with: cairn model-gateway start"], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a running sign-in helper first", arrange: async ({ adapter, claude, entry, gateway, save }) => {
+    const helper = { ...claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+    adapter.containers.set(helper.name, helper);
+    await save({ resources: [...gateway.resources, entry(helper)] });
+  }, code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "says that only the sign-in helper was stopped", arrange: async ({ adapter, claude, codex, entry, gateway, save }) => {
+    const helper = { ...claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+    adapter.containers.set(helper.name, helper);
+    await save({ resources: [...gateway.resources, entry(helper)] });
+    const run = adapter.run.bind(adapter);
+    adapter.run = (argumentsList, mode) => {
+      if (argumentsList[1] === "stop") adapter.containers.set("mine", { ...codex, name: "mine", containerId: "e".repeat(64) });
+      return run(argumentsList, mode);
+    };
+  }, code: 1, says: ["mine uses the gateway volume codex-lb-data. Stop it first.", "No gateway was stopped. Do not stop WSL."], up: [...ALL_GATEWAYS, "mine"] },
+  { label: "judges a restart loop that recovered during the question", args: ["stop"], arrange: ({ adapter, gemini }) => {
+    Object.assign(gemini, { running: false, restarting: true });
+    adapter.endings.set("cliproxyapi", { exitCode: 1 });
+    return { stdinIsTerminal: true, loginPrompt: () => { Object.assign(gemini, { running: true, restarting: false }); return Promise.resolve("y"); } };
+  }, code: 1, says: [REQUESTS_FAIL, INTERRUPT_HINT, "cliproxyapi did not close cleanly (exit code 1).", ...ALL_AGAIN, "Data may be damaged: cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "stops a gateway that was started during the question", args: ["stop"], arrange: ({ gemini }) => {
+    gemini.running = false;
+    return { stdinIsTerminal: true, loginPrompt: () => { gemini.running = true; return Promise.resolve("y"); } };
+  }, code: 0, says: [REQUESTS_FAIL, ...CLEAN], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "names a stopped restart loop that WSL will not bring back", arrange: ({ gemini }) => { Object.assign(gemini, { running: false, restarting: true, restart: "on-failure" }); }, code: 0,
+    says: [INTERRUPT_HINT, "Kept restarting, not checked: cliproxyapi.", "You can stop WSL now.", "cliproxyapi: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
+  { label: "asks before it stops anything", args: ["stop"], arrange: () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), code: 1,
+    says: [REQUESTS_FAIL, "Not confirmed.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "needs --yes without a terminal", args: ["stop"], code: 1, says: ["Add --yes to run without a terminal.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+];
+
+for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped } of stopCases) {
+  void test(`gateway stop ${label}`, async (t) => {
+    const gateway = await stoppable(t);
+    const changes = await arrange?.(gateway);
+    assert.equal(await runModelGatewayStopCommand(args, { ...gateway.context, ...changes }), code, gateway.output.join("\n"));
+    assert.deepEqual(gateway.output, says);
+    assert.deepEqual(upNow(gateway), up);
+    assert.deepEqual(gatewayStops(gateway), stopped === undefined ? [] : [stopped]);
+  });
+}
+
+const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: (gateway: Stoppable) => void | Promise<void>; code: number; says: readonly string[]; up?: readonly string[]; step?: string }>[] = [
+  { label: "brings every server back and waits for its answer", code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
+  { label: "names a server that never answers", silent: "gemini", code: 1, says: ["No answer from: cliproxyapi."] },
+  { label: "brings back a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
+  { label: "names a server that Docker refused, although its port answers", arrange: ({ adapter, codex }) => { failDocker(adapter, (args) => args[1] === "start" && args.includes(codex.containerId)); answerFor(codex, adapter); },
+    code: 1, says: ["Docker could not start codex-lb.", "No answer from: codex-lb."], up: ["teamclaude", "cliproxyapi", "other"] },
+  { label: "waits for a codex-lb that an interrupted stop still closes, then starts it", arrange: ({ codex, clock }) => {
+    const ports = codex.ports;
+    Object.assign(codex, { running: true, ports: {} });
+    clock.schedule(() => { Object.assign(codex, { running: false, ports }); }, 70_000);
+  }, code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."], step: "cairn: waiting for codex-lb to close or answer (0s)\n" },
+  { label: "names a server that keeps restarting, although its port answers", arrange: ({ adapter, codex }) => { codex.restarting = true; answerFor(codex, adapter); },
+    code: 1, says: ["No answer from: codex-lb."], up: [...ALL_GATEWAYS, "other"] },
+];
+/** Another program holds the server's port and answers there. */
+function answerFor(server: FakeContainer, adapter: FakeDockerAdapter): void {
+  adapter.containers.set("other", { ...server, name: "other", containerId: "e".repeat(64), volume: "other-data", running: true, restarting: false });
+}
+
+for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS, step } of startCases) void test(`gateway start ${label}`, async (t) => {
+  const gateway = await stoppable(t);
+  for (const container of gateway.adapter.containers.values()) container.running = false;
+  await arrange?.(gateway);
+  const asked = new Set<string>();
+  const probe: GatewayStopContext["probe"] = (kind, port, limit) => {
+    const first = !asked.has(kind);
+    asked.add(kind);
+    return first || kind === silent ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
+  };
+  const shown: string[] = [];
+  assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe, progress: { write: (text) => { shown.push(text); }, isTerminal: false } }), code);
+  if (step !== undefined) assert.ok(shown.includes(step), shown.join(""));
+  assert.deepEqual(gateway.output, says);
+  assert.deepEqual(upNow(gateway), up);
+});
+
+void test("gateway stop run again waits for a codex-lb that is still closing", async (t) => {
+  const { context, output, stopTakes, adapter } = await stoppable(t);
+  stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 1);
+  assert.equal(output[1], "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.");
+  output.length = 0;
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 0);
+  assert.deepEqual(output, CLEAN);
+  assert.deepEqual([...adapter.containers.values()].map((container) => [container.running, container.exitCode]), [[false, 0], [false, 0], [false, 0]]);
+});
+
+void test("gateway stop shows a step for every wait", async (t) => {
+  const gateway = await stoppable(t);
+  const helper = { ...gateway.claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+  gateway.adapter.containers.set(helper.name, helper);
+  await gateway.save({ resources: [...gateway.gateway.resources, gateway.entry(helper)] });
+  gateway.adapter.endings.set("codex-lb", { exitCode: 137 });
+  const shown: string[] = [];
+  const probe: GatewayStopContext["probe"] = (kind, port, limit) => kind === "codex" ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], { ...gateway.context, probe, progress: { write: (text) => { shown.push(text); }, isTerminal: false } }), 1);
+  assert.deepEqual(shown.flatMap((line) => /^cairn: (.*) \(0s\)\n$/u.exec(line)?.[1] ?? []), ["reading the gateways", "checking the gateway volumes", "stopping the sign-in helper", "reading the gateways",
+    "checking the gateway volumes", "closing teamclaude, codex-lb, cliproxyapi", "starting teamclaude, codex-lb, cliproxyapi", "reading the gateways"]);
+});
+
+void test("the files of WSL are saved through wsl.exe, and only when Docker runs there", async () => {
+  for (const native of [false, true]) {
+    const calls: string[] = [];
+    const adapter = createModelGatewayDockerAdapter("win32", (program, argumentsList) => {
+      calls.push([program, ...argumentsList].join(" "));
+      return Promise.resolve(program === "docker" && !native ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "27.0" });
+    });
+    assert.equal((await adapter.syncWsl!())?.exitCode, native ? undefined : 0);
+    assert.equal(calls.includes("wsl.exe --exec sync"), !native);
   }
+});
+
+const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
+const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
+
+/** An installed, running Gemini without the page file. `prove` stands for the running connector. */
+async function geminiWithoutPage() {
+  const gateway = fakeGemini("darwin");
+  const record = emptyRecord();
+  const { adapter, docker, state } = gateway;
+  assert.equal(await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} }), undefined);
+  state.page = "absent";
+  state.steps.length = 0;
+  docker.calls.length = 0;
+  const settings = () => {
+    const { "secret-key": key, ...management } = (JSON.parse(state.config) as { management: Record<string, unknown> }).management;
+    assert.equal(key === state.secret, true);
+    return management;
+  };
+  const output: string[] = [];
+  const prove = () => { state.steps.push("proof"); return Promise.resolve(); };
+  const pageStep = (proof: () => Promise<void> = prove) => addGeminiPage({ adapter, record, environment: {}, print: line => output.push(line), progress: undefined, signal: undefined, prove: proof });
+  return { ...gateway, record, settings, output, prove, pageStep };
+}
+
+void test("the page step puts the file in first, asks for the filter, then changes only the three settings, without a restart", async () => {
+  const { adapter, docker, state, record, settings, output, pageStep } = await geminiWithoutPage();
+  assert.deepEqual(settings(), PAGE_OFF);
+  const before = JSON.parse(state.config) as { management: Record<string, unknown> };
+  // As an earlier Cairn wrote it.
+  delete before.management["disable-auto-update-panel"];
+  state.config = JSON.stringify(before);
+  state.conflicts = 1;
+  await pageStep();
+  assert.deepEqual([state.steps, state.page, output], [["page", "proof", "setting"], GEMINI_PAGE_SHA256, []]);
+  assert.deepEqual(JSON.parse(state.config), { ...before, management: { ...before.management, ...PAGE_ON } });
+  assert.equal(docker.calls.some(({ argumentsList: [noun, verb] }) => noun === "container" && verb !== "inspect"), false);
+  // Cairn's own reads still open, and a second run changes nothing.
+  assert.deepEqual(await (await openInstalledGeminiPool(adapter, record.modelGateway)).list(), []);
+  await pageStep(() => assert.fail("a page that is on needs no proof"));
+  assert.deepEqual(state.steps, ["page", "proof", "setting"]);
+});
+
+void test("a page step that fails prints one line, keeps the settings and ends normally", async () => {
+  const { state, settings, output, pageStep } = await geminiWithoutPage();
+  await pageStep(() => Promise.reject(new Error("The running connector lets other machines reach the Gemini page.")));
+  assert.deepEqual([settings(), state.steps], [PAGE_OFF, ["page"]]);
+  assert.deepEqual(output, ["Gemini page is not on (Cairn works without it): The running connector lets other machines reach the Gemini page. Retry: cairn model-gateway open gemini"]);
+  // The change is in, but its reply and the read after it are lost.
+  state.panelLostAfterWrite = true;
+  await pageStep();
+  assert.deepEqual([settings(), output.at(-1)], [PAGE_ON,
+    "Gemini page is not confirmed (Cairn works without it): CLIProxyAPI did not confirm the management page setting. Retry: cairn model-gateway open gemini"]);
+});
+
+void test("another changed setting stops Cairn's reads by its name, and the page still opens to put it back", async () => {
+  const { adapter, state, record, settings, output, prove, pageStep } = await geminiWithoutPage();
+  const config = JSON.parse(state.config) as { management: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  config.observability.logs["request-log"] = true;
+  state.config = JSON.stringify(config);
+  await pageStep();
+  assert.match(output.join(), /^Gemini page is not on \(Cairn works without it\): .*settings: observability\.logs\.request-log\. No machine key can be added or revoked until it is put back\./u);
+  const open = () => turnOnGeminiPage(adapter, record.modelGateway, prove, undefined, undefined, verifyKeyOnly);
+  assert.equal(await open() === state.secret, true);
+  assert.deepEqual(settings(), PAGE_ON);
+  state.config = JSON.stringify({ ...config, management: { ...config.management, "allow-remote": true } });
+  await assert.rejects(open(), /managed settings: management page\./u);
+  state.config = JSON.stringify({ ...config, management: { ...config.management, "secret-key": "another key" } });
+  await assert.rejects(open(), /management secret is missing or mismatched/u);
+});
+
+void test("open hands the key to the clipboard program on stdin and reads it back, never printing it, and close turns the page off", { skip: process.platform === "win32" }, async () => {
+  await withTemporaryDirectory(async directory => {
+    const { adapter, state, record, settings, output, prove } = await geminiWithoutPage();
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state"), PATH: join(directory, "bin") };
+    const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+    await mkdir(cairnState, { recursive: true });
+    await mkdir(environment.PATH);
+    await writeInstallRecord(recordPath, record);
+    const run = (action: string) => runGeminiPageCommand([action, "gemini"], { environment, platform: "linux", adapter, prove, print: line => output.push(line) });
+    for (const args of [["close", "claude"], ["show", "gemini"]]) assert.equal(await runGeminiPageCommand(args, { environment, platform: "linux", adapter, prove, print: line => output.push(line) }), 2);
+    assert.deepEqual(output.splice(0), ["Usage: cairn model-gateway close gemini", "Usage: cairn model-gateway <open|close> gemini"]);
+    // wl-copy fails here as it does without Wayland, and this xclip keeps the text but does not give it back.
+    await writeFile(join(environment.PATH, "wl-copy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exit 0\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
+    assert.equal(await run("open"), 1);
+    assert.deepEqual(output, ["Key not copied: no clipboard here."]);
+    assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === "", true, "a copy that is not confirmed is emptied");
+    await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exec /bin/cat "$0.held"\necho "$@" > "$0.arguments"\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
+    assert.equal(await run("open"), 0);
+    assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === state.secret, true);
+    assert.equal(await readFile(join(environment.PATH, "xclip.arguments"), "utf8"), "-selection clipboard\n");
+    assert.equal(output.at(-1), "Key copied. Open http://127.0.0.1:8317/management.html and paste it.");
+    assert.deepEqual(settings(), PAGE_ON);
+    assert.equal(await run("close"), 0);
+    assert.deepEqual([settings(), output.at(-1)], [PAGE_OFF, "Gemini page is off."]);
+    assert.equal(output.join("\n").includes(state.secret), false);
+  });
+});
+
+void test("a copy that hangs after the write says that it is not confirmed, on every platform", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  await withTemporaryDirectory(async directory => {
+    const { adapter, state, record, output, prove } = await geminiWithoutPage();
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state"), PATH: join(directory, "bin") };
+    const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+    await mkdir(cairnState, { recursive: true });
+    await mkdir(environment.PATH);
+    await writeInstallRecord(recordPath, record);
+    const inheritedPath = process.env.PATH;
+    try {
+      // Without an installed wl-copy, xclip is the one that runs. The Windows program is found on this process's own PATH.
+      process.env.PATH = environment.PATH;
+      for (const [platform, program] of [["linux", "xclip"], ["win32", "powershell.exe"]] as const) {
+        const standIn = join(environment.PATH, program);
+        // It takes the text and hangs; asked again, to empty the clipboard, it fails.
+        await writeFile(standIn, '#!/bin/sh\n[ ! -e "$0.written" ] || exit 1\n/bin/cat > "$0.held"\n: > "$0.written"\nexec /bin/sleep 1000\n', { mode: 0o700 });
+        const limits: AbortController[] = [];
+        const clipboardLimit = () => { limits.push(new AbortController()); return limits.at(-1)!.signal; };
+        const opened = runGeminiPageCommand(["open", "gemini"], { environment, platform, adapter, prove, clipboardLimit, print: line => output.push(line) });
+        while (!existsSync(standIn + ".written")) await new Promise(resolve => setImmediate(resolve));
+        for (const limit of limits) limit.abort();
+        assert.equal(await opened, 1);
+        assert.deepEqual(output.splice(0), ["Copy not confirmed. Clear your clipboard."], platform);
+        assert.equal(await readFile(standIn + ".held", "utf8") === state.secret, true);
+      }
+    } finally { process.env.PATH = inheritedPath; }
+  });
+});
+
+void test("the Windows clipboard holds a copied key and is told to keep it out of history and cloud sync", { skip: process.platform !== "win32" }, async () => {
+  assert.equal(await copyToClipboard("made-up-key-0123456789", "win32", process.env), "copied");
+  // The clipboard cuts a text at its first NUL, so this one reads back shorter and is not confirmed.
+  assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), "not-copied");
+  const held = await withPowerShellScript("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsText()", args => runToolProcess("powershell.exe", ["-STA", ...args]));
+  assert.equal(held.stdout.trim(), "False");
 });

@@ -48,7 +48,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
-`coverage` runs after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
+`coverage` runs after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. When the tests passed but a cut-off V8 coverage file kept Node from reporting, the job stays green, and both this job and the `build-test-*` summary say the package's coverage was not measured. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
 
 ### Guardrails
 
@@ -62,7 +62,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `packages/journeys` holds black-box tests. A journey starts real Cairn processes (sidecar, connector, a stand-in agent program) and drives them the way a person would, usually through Chromium with Playwright. There are two sets:
 
-- On a PR, `web-tests` shard 2 runs `pnpm --filter @cairn/journeys test:pr`. It runs the hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
+- On a PR, `web-tests` shard 3 runs `pnpm --filter @cairn/journeys test:pr`. It runs the hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
 - At night, the `journeys` job runs the real-process set: the harness unit tests, every journey tagged `@smoke`, every journey tagged `@regression`, and the gateway journey. A manual run can pick one tag.
 
 ## What a change triggers
@@ -86,10 +86,10 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | Job | Starts when | Skipped when |
 |---|---|---|
 | `route` | The PR is ready | The PR is a draft |
-| `build-test-cli` | `@cairn/cli` is selected | It is not selected |
+| `build-test-cli` | `@cairn/cli` is selected. It runs as two legs on separate runners: the `test` leg, in two shards on two runners, runs the CLI tests and checks their coverage reports, and the `typecheck` leg typechecks `@cairn/cli` | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
-| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked in their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
-| `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/` | Neither is true |
+| `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked by their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
+| `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in three shards on three runners | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
@@ -171,7 +171,7 @@ The private repository `trig-point/cairn-install-ops` runs the replica installs:
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. In `build-test-cli` and `build-test-sidecar` a package's `typecheck` runs in the same step as its tests; `build-test-rest` runs it in its own leg; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. In `build-test-sidecar` a package's `typecheck` runs in the same step as its tests; `build-test-cli` and `build-test-rest` run it in its own leg; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
 
 On Windows the process guard counts the `powershell.exe` processes each test file starts. A file may start one. In `scripts/`, `apps/web` and `packages/journeys`, which no Windows CI job runs as a suite, only files with an entry are judged. Share one PowerShell session between cases; a file that needs more has an entry with its exact count and a reason in `scripts/powershell-start-allowances.json`. More starts than allowed fails the file and lists each start with its time, test case and callers, and fewer prints a line asking you to lower or remove the entry. It does not see starts made by a child Node process or any other child, by a shell command string that names PowerShell, or by an eval-string worker, it does not count a synchronous start that ran out of its own time limit, and it does not run in Vitest or Playwright.
 

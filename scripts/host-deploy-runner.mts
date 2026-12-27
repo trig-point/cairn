@@ -1260,6 +1260,11 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     }
     baseline = { ...rollbackEntry, panes: rollbackEntry.panes };
   }
+  step("rollback-page-off");
+  // The older release refuses the Gemini page's settings and lets other machines reach it. A gateway without Gemini exits 1 here.
+  const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(60_000), { cwd: releaseDir, env: cairnEnv(paths) })
+    .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
+  receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
   const stopped = cairnTasks(go);
   step("rollback-stop");
   await stopCairnTasks(io, stopped, budget(90_000));

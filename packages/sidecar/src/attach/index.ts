@@ -354,6 +354,8 @@ type PaneFeedFrameEvent = Readonly<{
    * A subscriber comparing epochs would skip it and sit on a stale screen (CAI-1893).
    */
   followsLostLeg?: boolean;
+  /** The chain this baseline replaces only because the ring filled, not because a screen was lost. */
+  renews?: PaneFrameChain;
 }>;
 
 type PaneFeedFailureEvent = Readonly<{
@@ -396,6 +398,11 @@ class BoundedClientQueue {
     this.client = client;
     this.maxQueueBytes = maxQueueBytes;
     this.onFailure = onFailure;
+  }
+
+  /** Frames not yet handed to the client; the one in flight already has been. */
+  public get waitingCount(): number {
+    return this.frames.length;
   }
 
   public enqueue(
@@ -631,6 +638,7 @@ class SharedPaneFrameFeed {
   private recoveryGeneration = 0;
   private legLostReobserves = 0;
   private nextBaselineFollowsLostLeg = false;
+  private outgrownChain: PaneFrameChain | undefined;
   private draining = false;
 
   public constructor(
@@ -758,6 +766,7 @@ class SharedPaneFrameFeed {
     // Back to idle first, because a recovery in flight when the leg went owns the phase and
     // startPendingRecovery refuses to start a second recovery while that one holds it.
     this.phase = "idle";
+    this.outgrownChain = undefined;
     this.clearBaselineTimer();
     this.clearBuffer();
     this.ring.invalidate();
@@ -856,6 +865,9 @@ class SharedPaneFrameFeed {
         return;
       }
       default: {
+        if (admission.kind === "overflow") {
+          this.outgrownChain = this.ring.chain;
+        }
         this.ring.invalidate();
         this.phase = "idle";
         this.requestRecovery("overflow");
@@ -967,6 +979,8 @@ class SharedPaneFrameFeed {
     this.legLostReobserves = 0;
     const followsLostLeg = this.nextBaselineFollowsLostLeg;
     this.nextBaselineFollowsLostLeg = false;
+    const renews = this.outgrownChain;
+    this.outgrownChain = undefined;
     const bufferedFrames = [...this.bufferedFrames];
     this.clearBuffer();
     this.deliver({
@@ -974,6 +988,7 @@ class SharedPaneFrameFeed {
       frame: baselineChain.frames[0]!,
       epochReason: reason,
       ...(followsLostLeg ? { followsLostLeg: true } : {}),
+      ...(renews === undefined ? {} : { renews }),
     });
     for (const bufferedFrame of bufferedFrames) {
       if (this.phase !== "streaming") {
@@ -1002,6 +1017,7 @@ class SharedPaneFrameFeed {
   private failObservation(reason: PaneResyncReason, error: unknown): void {
     this.phase = "idle";
     this.pendingRecovery = undefined;
+    this.outgrownChain = undefined;
     this.clearBaselineTimer();
     this.ring.invalidate();
     this.clearBuffer();
@@ -1166,6 +1182,7 @@ export async function attachPane(
   let snapshotPending = true;
   let acceptedObservationEpoch = 0;
   let acceptedSequence = 0;
+  let acceptedGeometry: PaneFrameGeometry | undefined;
   let pendingByteCount = 0;
   let pendingEvents: PaneFeedFrameEvent[] = [];
   let sequence = 0;
@@ -1296,6 +1313,7 @@ export async function attachPane(
     if (followsLostLeg && frame.full) {
       acceptedObservationEpoch = frame.observationEpoch;
       acceptedSequence = frame.sequence;
+      acceptedGeometry = frame.geometry;
       return "baseline";
     }
     if (frame.observationEpoch > acceptedObservationEpoch) {
@@ -1304,6 +1322,7 @@ export async function attachPane(
       }
       acceptedObservationEpoch = frame.observationEpoch;
       acceptedSequence = frame.sequence;
+      acceptedGeometry = frame.geometry;
       return "baseline";
     }
     if (
@@ -1313,14 +1332,30 @@ export async function attachPane(
       return "skip";
     }
     acceptedSequence = frame.sequence;
+    acceptedGeometry = frame.geometry;
     return "continuation";
   };
 
-  const emitFrame = (event: PaneFeedFrameEvent, opensEpoch: boolean): void => {
+  /**
+   * A full frame that follows the last one this page was sent, at the same size, is drawn over its
+   * screen: Herdr repaints in the middle of a stream, and a filled history is read again.
+   */
+  const isInStep = ({ renews, frame, followsLostLeg }: PaneFeedFrameEvent): boolean => frame.full
+    && followsLostLeg !== true
+    && acceptedObservationEpoch === (renews?.observationEpoch ?? frame.observationEpoch)
+    && acceptedSequence === (renews?.lastSequence ?? frame.sequence - 1)
+    && sameGeometry(acceptedGeometry, frame.geometry)
+    && queue.waitingCount === 0;
+
+  const emitFrame = (
+    event: PaneFeedFrameEvent,
+    acceptance: "baseline" | "continuation",
+    redraw = false,
+  ): void => {
     if (detached) {
       return;
     }
-    if (opensEpoch) {
+    if (acceptance === "baseline") {
       epoch = ring.nextEpoch();
     }
     const accepted = queue.enqueue(
@@ -1333,7 +1368,9 @@ export async function attachPane(
           paneId: options.paneId,
           epoch,
           sequence: outputSequence,
-          full: event.frame.full,
+          // An in-step page draws this over its screen: full would reset its terminal.
+          full: redraw ? false : event.frame.full,
+          ...(redraw ? { redraw: true as const } : {}),
           geometry: {
             width: event.frame.geometry.width,
             height: event.frame.geometry.height,
@@ -1368,11 +1405,12 @@ export async function attachPane(
         pendingByteCount += event.frame.bytes.byteLength;
         return;
       }
+      const inStep = isInStep(event);
       const acceptance = acceptFrame(event.frame, event.followsLostLeg === true);
       if (acceptance === "skip") {
         return;
       }
-      emitFrame(event, acceptance === "baseline");
+      emitFrame(event, inStep ? "continuation" : acceptance, inStep);
     } catch (error: unknown) {
       reportFailure(error);
     }
@@ -1419,6 +1457,7 @@ export async function attachPane(
       snapshotGeometry = pendingFrame.geometry;
       snapshotEpochReason = pendingEvent.epochReason;
     }
+    acceptedGeometry = snapshotGeometry;
     const snapshotMessage: Extract<PaneStreamMessage, { type: "pane.snapshot" }> = {
       type: "pane.snapshot",
       requestId: options.requestId,
@@ -1450,7 +1489,7 @@ export async function attachPane(
       if (acceptance === "skip") {
         continue;
       }
-      emitFrame(event, acceptance === "baseline");
+      emitFrame(event, acceptance);
       if (detached) {
         break;
       }

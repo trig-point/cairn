@@ -207,6 +207,7 @@
         "src/index.ts",
         "src/native-file.testing.ts",
         "src/cliproxy-paid-keys.ts", // The connector loads it on first use, through the package export.
+        "src/cliproxy-page-asset.ts", // The CLI loads it through the package export.
         "scripts/**/*.mts",
         "test/**/*.test.mts",
         "smoke/**/*.mts"

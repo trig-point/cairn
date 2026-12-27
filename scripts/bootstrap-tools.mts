@@ -9,7 +9,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
-import { askSetupSelection, keepInstalledGateways, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { askSetupSelection, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
 import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
@@ -19,7 +19,7 @@ import { homedir, hostname } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { markBootstrapReceipt, parseBootstrapArguments, prepareCheckout, recordBootstrapWrite, requireCliOnlyMember, type ReceiptEnvironment } from "./bootstrap-checkout.mts";
+import { CONFIRM_SAVED_ANSWERS_FLAG, markBootstrapReceipt, parseBootstrapArguments, prepareCheckout, recordBootstrapWrite, requireCliOnlyMember, type ReceiptEnvironment } from "./bootstrap-checkout.mts";
 import { bootstrapRoot, ownershipBefore, type Ownership } from "../packages/contract/src/install-receipt.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -364,6 +364,24 @@ export function terminalQuestions(signal: AbortSignal, streams: ReadLineOptions 
   return { prompt, signal: AbortSignal.any([signal, interrupted.signal]), close: () => { terminal.close(); } };
 }
 
+async function recordBootstrapAnswers(site: { environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; tools: string }, selection: SetupSelection, saveSelection: boolean, say: (line: string) => void): Promise<void> {
+  const { environment } = site;
+  try {
+    await markBootstrapReceipt(site, "begin");
+    await recordBootstrapFolders(site);
+    if (saveSelection) {
+      const path = setupSelectionPath(environment);
+      const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
+      for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
+        await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
+        if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
+      }
+      await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
+      await saveSetupSelection(selection, environment, process.platform);
+    }
+  } catch { say("Cannot save answers for the next run."); }
+}
+
 async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, log: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ setupRole?: SetupSelection["role"] }> {
   if (options.launcherOnly !== undefined) return {};
   const environment = process.env;
@@ -372,23 +390,17 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
     await recordBootstrapFolders({ ...site, cliOnly: true });
     return {};
   }
-  const selection = await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry);
+  const confirmSaved = options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG);
+  const confirmed = confirmSaved ? keepInstalledGateways(await readConfirmedSelection(environment, process.platform, say), await readInstalledGateways(environment)) : undefined;
+  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry)
+    : requireLegacySelection(entry.expected, confirmed);
   await validateBootstrapCorpus(environment, entry.expected);
-  process.env.CAIRN_SETUP_SELECTION = JSON.stringify(selection);
-  if (selection.join !== undefined && !options.setupArguments.includes("--join")) options.setupArguments.push("--join", selection.join);
+  // A choice handed to setup counts as newer than the saved answers, so a confirmed one is not handed on.
+  if (confirmed === undefined) process.env.CAIRN_SETUP_SELECTION = JSON.stringify(selection);
+  // With the option, setup takes the join line from the choice and refuses the flag.
+  if (!confirmSaved && selection.join !== undefined && !options.setupArguments.includes("--join")) options.setupArguments.push("--join", selection.join);
   // Prerequisites may stop the bootstrap before setup can save complete answers.
-  if (!options.setupArguments.includes("--answers")) try {
-    await markBootstrapReceipt(site, "begin");
-    await recordBootstrapFolders(site);
-    const path = setupSelectionPath(environment);
-    const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
-    for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
-      await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
-      if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
-    }
-    await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
-    await saveSetupSelection(selection, environment, process.platform);
-  } catch { say("Cannot save answers for the next run."); }
+  if (!options.setupArguments.includes("--answers")) await recordBootstrapAnswers(site, selection, confirmed === undefined, say);
   await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, signal, log, run, say });
   return { setupRole: selection.role };
 }
@@ -404,7 +416,7 @@ async function main(): Promise<void> {
   try {
     if (process.version !== "v22.23.4") throw new Error("Run the bootstrap with Node 22.23.4.");
     if (process.argv.length === 3 && process.argv[2] === "--help") {
-      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\n--ref selects another public release.\n`);
+      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\n--ref selects another public release.\n`);
       return;
     }
     process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter);

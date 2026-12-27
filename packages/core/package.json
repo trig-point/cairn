@@ -10,9 +10,12 @@
     }
   },
   "scripts": {
-    "build": "node build.mjs && tsc --project tsconfig.build.json",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "build": "node ../../scripts/heavy.mts build",
+    "build:direct": "node build.mjs && tsc --project tsconfig.build.json",
+    "test": "node ../../scripts/heavy.mts test",
+    "test:direct": "vitest run",
+    "typecheck": "node ../../scripts/heavy.mts typecheck",
+    "typecheck:direct": "tsc --noEmit"
   },
   "dependencies": {
     "yaml": "^2.9.0"

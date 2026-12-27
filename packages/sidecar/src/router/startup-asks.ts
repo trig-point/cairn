@@ -97,6 +97,15 @@ const askingAtStart = (message: State): boolean => needsMatchedScreen(message) &
 const ready = (message: State): boolean => message.inputReady === true || message.hasWorked === true
   || (message.sessionId != null && (message.state === "running" || message.state === "waiting"));
 
+function startupScreenWords(text: string): string | undefined {
+  const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
+  return code === undefined ? undefined : SCREEN_WORDS.get(code);
+}
+
+export function isKnownStartupScreen(text: string): boolean {
+  return readComposer(text) !== "ready" && startupScreenWords(text) !== undefined;
+}
+
 // A reconnect gives a start a new occurrence ID. Until a start has a session, which can first appear after
 // the reconnect, only its pane, kind and name can tie the two.
 const sameStart = (previous: State, next: State): boolean => previous.occurrenceId === next.occurrenceId
@@ -144,7 +153,7 @@ export class StartupAsks {
     this.load();
     this.subscriptions = [
       options.feed.onRosterComplete(nodeId => this.rosterComplete(nodeId)),
-      options.feed.subscribe(message => this.received(message)),
+      options.feed.subscribe(message => this.received(message), { screenOnly: true }),
     ];
   }
 
@@ -343,8 +352,7 @@ export class StartupAsks {
     try {
       const text = await this.options.readScreen(nodeId, paneId, STARTUP_SCREEN_LINES);
       if (readComposer(text) === "ready") return { kind: "ready" };
-      const code = startupClassifiers.find(classifier => classifier.matches(text))?.code;
-      const words = code === undefined ? undefined : SCREEN_WORDS.get(code);
+      const words = startupScreenWords(text);
       return words === undefined ? { kind: "unknown", letters: stripAnsi(text).replace(/[^\p{L}]/gu, "") } : { kind: "known", words };
     } catch (error: unknown) {
       const cause = error instanceof Error ? error.message : String(error);

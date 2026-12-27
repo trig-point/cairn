@@ -13,6 +13,7 @@ import { loginShellAgent } from "../test-support/agent-cli.mts";
 import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
+import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
 import { bootstrapOutput, bootstrapSelection, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
 import { withEmptyPath } from "../test-support/empty-path.mts";
@@ -148,11 +149,40 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   writeFileSync(join(folder, "setup-answers.json"), JSON.stringify({ role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: ["claude", "codex"],
     destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
   writeFileSync(join(folder, "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway", balancers: ["claude", "codex", "gemini"] } }));
-  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, () => Promise.resolve(replies.shift()!));
+  const questions: string[] = [];
+  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, question => {
+    questions.push(question);
+    return Promise.resolve(replies.shift()!);
+  });
   assert.deepEqual((await rerun([""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.deepEqual(questions, ["Use these answers?"]);
   assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
   assert.deepEqual((await rerun(["n", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
   assert.deepEqual((await rerun(["n", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
+});
+
+void test("an update's bootstrap checks the tools with good saved answers and asks about a newer choice or a bad path", { skip: process.platform === "win32" }, async context => {
+  const { root } = fixture(context);
+  const folder = join(root, "config", "cairn"), answers = join(folder, "setup-answers.json"), selection = join(folder, "setup-selection.json");
+  const agent = await loginShellAgent(root, "codex", "process.exit(1)");
+  const environment = { ...agent.environment, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(answers, JSON.stringify({ role: "host", nodeId: "saved", agents: ["codex"], gatewayKinds: [], destination: { modelGatewayMachine: null } }), { mode: 0o600 });
+  const run = nativeRun(new AbortController().signal);
+  const update = () => run(process.execPath, [fileURLToPath(new URL("./bootstrap-tools.mts", import.meta.url)), "--ref", "8".repeat(40), "--confirm-saved-answers"],
+    false, SCRIPT_TEST_HANG_CEILING_MILLISECONDS, root, environment);
+  const confirmed = await update();
+  assert.match(confirmed.output, /Codex: /u);
+  assert.doesNotMatch(confirmed.output, /setup questions/u);
+  assert.equal(existsSync(selection), false);
+  await saveSetupSelection({ role: "host", nodeId: "newer", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
+  const newer = readFileSync(selection, "utf8");
+  const unfinished = await update();
+  assert.match(unfinished.output, /An unfinished setup choice is newer\.[\s\S]*Answer the setup questions in a terminal/u);
+  assert.equal(readFileSync(selection, "utf8"), newer);
+  rmSync(answers);
+  mkdirSync(answers);
+  assert.ok((await update()).output.includes(`cairn: Cannot replace saved answers: ${answers}`));
 });
 
 void test("Ctrl-C at the terminal cancels a pending host address lookup", async () => {
@@ -381,7 +411,8 @@ function Get-FileHash { param($LiteralPath,$Algorithm); @{Hash=if($env:BAD_HASH)
 function Expand-Archive { param($LiteralPath,$DestinationPath); $target=Join-Path $DestinationPath 'node-v22.23.4-win-x64'; [IO.Directory]::CreateDirectory($target) | Out-Null; Copy-Item -LiteralPath ${quote(process.execPath)} -Destination (Join-Path $target 'node.exe') }
 $initialPath=$env:PATH
 foreach($attempt in 1..2) {
-  & ${quote(join(source, "install.ps1"))} --answers 'a file.json'
+  if ($attempt -eq 1) { & ${quote(join(source, "install.ps1"))} --answers 'a file.json' }
+  else { & ${quote(join(source, "install.ps1"))} --confirm-saved-answers }
   if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
   if($env:PATH -cne $initialPath){throw 'Caller PATH changed after bootstrap'}
 }
@@ -395,6 +426,7 @@ Write-Output "downloads=$global:downloads"
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /downloads=1/u);
   assert.match(first.stdout, /\["--answers","a file.json"\]/u);
+  assert.match(first.stdout, /\["--confirm-saved-answers"\]/u);
   const second = run();
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /downloads=0/u);

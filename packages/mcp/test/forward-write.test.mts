@@ -394,14 +394,16 @@ void test("local read failures retain refusal codes, enforce the final byte cap 
 	}
 	const namedForward = createForwardRead(() => Promise.resolve({route: "forward", target}), () => Promise.resolve({ok: true, reply: named}));
 	assert.deepEqual(await namedForward("aidb_get", {}), {outcome: "forward", result: {isError: true, content: [{type: "text", text: `[host-unreachable] ${named.message}`}]}});
-	for (const [message, expected] of [
-		["connect EACCES /private/member-secret/socket", "connect EACCES [path redacted]"],
-		["EACCES: connect /private/member-secret/socket", "Filesystem operation failed."],
+	const down = "This machine's connector is not running. Nothing was sent.";
+	for (const {message, code, expected} of [
+		{message: "connect EACCES /private/member-secret/socket", expected: "[corpus-read-failed] connect EACCES [path redacted]"},
+		{message: "EACCES: connect /private/member-secret/socket", expected: "[corpus-read-failed] Filesystem operation failed."},
+		{message: down, code: "connector-relay-down", expected: `[connector-relay-down] ${down}`},
 	]) {
-		const forward = createForwardRead(() => Promise.resolve({route: "forward", target}), () => Promise.resolve({ok: false, sent: false, message}));
+		const forward = createForwardRead(() => Promise.resolve({route: "forward", target}), () => Promise.resolve({ok: false, sent: false, code, message}));
 		const outcome = await forward("aidb_get", {});
 		assert.ok(outcome.outcome !== "local");
-		assert.deepEqual(outcome.result.content, [{type: "text", text: `[corpus-read-failed] ${expected}`}]);
+		assert.deepEqual(outcome.result.content, [{type: "text", text: expected}]);
 	}
 });
 

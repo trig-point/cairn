@@ -28,18 +28,22 @@ function parseCommand(args: readonly string[]): Command {
 function describeMachine(machine: Machine): readonly string[] {
   const { nodeId } = machine;
   switch (machine.state) {
-    case "off": return [`${nodeId}: Off`];
     case "waiting": return [`${nodeId}: Waiting for Herdr`];
     case "no-answer": return [`${nodeId}: Did not answer (${machine.reason ?? "no reason given"})`];
   }
   const { entries, since } = machine;
+  if (machine.state === "off") return [`${nodeId}: Off`, ...rows(entries ?? [])];
   if (entries === undefined || since === undefined) return [`${nodeId}: Did not answer (incomplete answer)`];
   if (entries.length === 0) return [`${nodeId}: None`];
   const seen = new Date(since).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long" });
-  return [`${nodeId}: Not back since Herdr restarted, ${seen}`, ...entries.flatMap((entry) => [
+  return [`${nodeId}: Not back since Herdr restarted, ${seen}`, ...rows(entries)];
+}
+
+function rows(entries: NonNullable<Machine["entries"]>): readonly string[] {
+  return entries.flatMap((entry) => [
     `  ${entry.name ?? "(no name)"}  ${entry.reason}  ${entry.working ? "working" : "not working"}  ${entry.cairnAgentId}  pane ${entry.paneId ?? "none"}`,
     ...(entry.command === undefined ? [] : [`    ${entry.command}`]),
-  ])];
+  ]);
 }
 
 async function ask(command: Command, runtime: LaneCommandRuntime): Promise<number> {

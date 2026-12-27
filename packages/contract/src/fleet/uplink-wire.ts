@@ -1,3 +1,5 @@
+import { fitsInputLine, type InputLineRows } from "../input-line.ts";
+import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -39,6 +41,8 @@ import {
 import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProfile, PROFILE_SPAWN_REFUSALS, managedRouteSchema, managedRoutesSchema, type ManagedRoute, type ManagedRoutes,
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -267,6 +271,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.list",
   "agent.sessions.tokens",
   "agent.restarts",
+  "agent.switch",
   "agent.settings.read",
   "agent.paid-model.read",
   "agent.command.proof",
@@ -436,6 +441,7 @@ export const UPLINK_REFUSAL_CODES = [
   "id-already-recorded",
   // A prompt's image could not be written and read back, so nothing was typed.
   "attachment-write-failed",
+  "attachment-paste-failed",
   "parent-write-failed",
   // A bypass start this machine's config does not allow, refused before any daemon call.
   "bypass-not-allowed",
@@ -473,12 +479,17 @@ export const UPLINK_REFUSAL_CODES = [
   "resume-model-unknown",
   // A guarded prompt refused before typing: a menu or question is on the Claude screen,
   "prompt-menu-open",
+  "stop-approval-open",
+  "stop-question-open",
+  "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
+  "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
+  "prompt-image-proof-unavailable",
   "unrouted-agy",
   "agy-could-not-check",
   ...TRANSCRIPT_REFUSAL_CODES,
@@ -559,8 +570,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
-export const START_REFUSAL_CAUSES = Object.freeze([
-  "Resume it in Cairn Web", "Launch it in Cairn Web",
+const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
@@ -570,8 +581,7 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent cannot use a pinned profile.",
   "A paid Codex agent needs its launch route.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
-  "This Codex session ran on a paid key that has no record.",
-  "This Codex session's file was not found or cannot be read.",
+  "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -602,9 +612,13 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Launch route cannot be confirmed",
   "Herdr refused the launch.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
+  ...Object.values(AGENT_SWITCH_REFUSALS),
 ] as const);
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
+/** The one cause with a name in it: the paid key a resume has to be given. */
+export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -614,6 +628,8 @@ export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  /** The rows in the input line, sent only to a sender that set inputLineCheck. */
+  | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
   | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;
 
@@ -622,8 +638,14 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
-function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause);
+/** Why an agent that Cairn brings back stays closed: the reason has to name the key, as no person chose it just now. */
+export function paidModelCause(name: string, answer: "not-served" | "unreadable") {
+  return answer === "not-served" ? `Paid key ${name} does not serve that model.` as const : `Paid key ${name} could not be asked for its models.` as const;
+}
+
+export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
+  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+    || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
@@ -1141,6 +1163,8 @@ export type PromptInputActionPayload = Readonly<{
   attachments?: readonly EncodedPromptAttachment[];
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
+  /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
+  inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
@@ -1150,6 +1174,9 @@ export type PromptInputActionPayload = Readonly<{
 }>;
 
 export type KeysInputActionPayload = Readonly<{
+  stopSessionId?: string;
+  /** Set on the operator's Clear line: the session and the rows he was shown. */
+  clearLine?: Readonly<{ sessionId: string; rows: readonly string[] }>;
   paneId: string;
   keys: readonly string[];
 }> & ExpectedTerminal;
@@ -1199,7 +1226,8 @@ type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
 export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
-export type AgentPaidModelReadActionPayload = Readonly<{ name: string; model: string }>;
+/** Either the model of a new start, or the conversation whose saved model its machine reads. */
+export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
 /** Whether a paid key serves a model. Only a served one comes with the route a start on that key must take. */
 export type AgentPaidModelReadResult = Readonly<{ answer: "served"; route: ManagedRoute } | { answer: "not-served" | "unreadable" }>;
 
@@ -1212,6 +1240,7 @@ export type AgentNotBack = Readonly<{
   reason: string;
   working: boolean;
   command?: string;
+  switch?: AgentSwitch;
 }>;
 
 /**
@@ -1219,7 +1248,9 @@ export type AgentNotBack = Readonly<{
  * `refused` says why a dismissal took nothing away.
  */
 export type AgentRestartsResult = Readonly<{ refused?: string }> & (
-  | Readonly<{ state: "off" | "waiting" }>
+  | Readonly<{ state: "waiting" }>
+  /** `entries` of a machine that restarts nothing are its open switches. */
+  | Readonly<{ state: "off"; since?: string; entries?: readonly AgentNotBack[] }>
   | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
 
 /** Reads what one command wrote into a Claude transcript after byte `from`. */
@@ -1433,6 +1464,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.sessions.list"; payload: AgentSessionsListActionPayload }>
   | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
+  | Readonly<{ action: "agent.switch"; payload: AgentSwitchActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
@@ -1515,6 +1547,8 @@ export type PaneResizeActionResult = Readonly<{
 }>;
 
 export type AcceptedActionResult = Readonly<{
+  stopNotice?: string;
+  inputLine?: InputLineRows;
   accepted: boolean;
 }>;
 
@@ -1883,6 +1917,7 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: AgentRestartsResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "agent.switch"; outcome: "ok"; result: AgentSwitchActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.settings.read";
       outcome: "ok";
@@ -1958,6 +1993,9 @@ export type ConnectorHelloFrame = Readonly<{
   launchEnvironment?: LaunchEnvironment;
   /** Present when agent.prompt writes attached images; absent means it would drop them. */
   promptAttachments?: true;
+  guardedStop?: true;
+  /** Present when pane.keys reads a Claude input line and clears it on request. */
+  clearLine?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -3208,6 +3246,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
       ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
+    ...offeredFlag(payload, "inputLineCheck"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -3236,8 +3275,28 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     keys: requiredStringArray(payload, "keys"),
+    ...presentFields({ stopSessionId: optionalText(payload, "stopSessionId") }),
+    ...(payload.clearLine === undefined ? {} : { clearLine: parseClearLine(payload.clearLine) }),
     ...expectedTerminalOf(payload),
   };
+}
+
+/** The errors name no row: they reach logs. */
+function parseInputLineRows(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.every((row): row is string => typeof row === "string") || !fitsInputLine(value)) {
+    throw new UplinkWireError("Uplink input line rows are invalid or too long");
+  }
+  return value;
+}
+
+function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["clearLine"]> {
+  const record = asRecord(value, "Uplink pane.keys clearLine");
+  return { sessionId: requiredString(record, "sessionId"), rows: parseInputLineRows(record.rows) };
+}
+
+function parseInputLine(value: unknown): InputLineRows {
+  const record = asRecord(value, "Uplink pane.keys inputLine");
+  return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
 }
 
 function parseDirectoryListPayload(value: unknown): DirectoryListActionPayload {
@@ -3343,6 +3402,36 @@ function parseAgentRestartsPayload(value: unknown): AgentRestartsActionPayload {
   return payload.dismiss === undefined ? {} : { dismiss: requiredString(payload, "dismiss") };
 }
 
+function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
+  const context = "Uplink agent.switch payload";
+  const payload = asRecord(value, context);
+  const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
+  const switchId = requiredString(payload, "switchId");
+  if (step !== "save") return { step, switchId };
+  return {
+    step,
+    switchId,
+    paneId: requiredString(payload, "paneId"),
+    terminalId: requiredString(payload, "terminalId"),
+    sessionId: requiredString(payload, "sessionId"),
+    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
+    ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+  };
+}
+
+export function parseAgentSwitch(value: unknown): AgentSwitch {
+  const context = "Uplink agent switch";
+  const record = asRecord(value, context);
+  return {
+    id: requiredString(record, "id"),
+    permissionMode: oneOf(record, "permissionMode", ["default", "bypass"] as const, context),
+    state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
+    ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
+    ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+  };
+}
+
 function parseAgentSettingsReadPayload(value: unknown): AgentSettingsReadActionPayload {
   const context = "Uplink agent.settings.read payload";
   const payload = asRecord(value, context);
@@ -3361,7 +3450,11 @@ function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
 
 function parseAgentPaidModelReadPayload(value: unknown): AgentPaidModelReadActionPayload {
   const payload = asRecord(value, "Uplink agent.paid-model.read payload");
-  return { name: paidKeyName.parse(payload.name), model: requiredString(payload, "model") };
+  const name = paidKeyName.parse(payload.name);
+  if ((payload.model === undefined) === (payload.sessionId === undefined)) throw new UplinkWireError("A paid model read takes a model or a session");
+  if (payload.sessionId === undefined) return { name, model: requiredString(payload, "model") };
+  if (!isResumeSessionId(payload.sessionId)) throw new UplinkWireError("Uplink agent.paid-model.read payload field sessionId is not a lowercase UUID");
+  return { name, sessionId: payload.sessionId };
 }
 
 function parseAgentPaidModelReadResult(value: unknown): AgentPaidModelReadResult {
@@ -3377,14 +3470,15 @@ export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const result = asRecord(value, context);
   const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);
   const words = result.refused === undefined ? {} : { refused: requiredString(result, "refused") };
-  if (state !== "listed") return { state, ...words };
+  if (state === "waiting" || (state === "off" && result.entries === undefined)) return { state, ...words };
   if (!Array.isArray(result.entries)) throw new UplinkWireError(`${context} field entries must be an array`);
   const entries = result.entries.map((entryValue) => {
     const entry = asRecord(entryValue, `${context} entry`);
     const optional = (field: "name" | "paneId" | "command") =>
       entry[field] === undefined ? {} : { [field]: requiredString(entry, field) };
     return { cairnAgentId: requiredString(entry, "cairnAgentId"), ...optional("name"), kind: requiredString(entry, "kind"),
-      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command") };
+      ...optional("paneId"), reason: requiredString(entry, "reason"), working: requiredBoolean(entry, "working"), ...optional("command"),
+      ...(entry.switch === undefined ? {} : { switch: parseAgentSwitch(entry.switch) }) };
   });
   const since = requiredString(result, "since");
   if (!new RegExp(utcMillisecondTimestampField.pattern, "u").test(since)) {
@@ -3868,6 +3962,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentSessionsTokensPayload(record.payload) };
     case "agent.restarts":
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
+    case "agent.switch":
+      return { ...base, action, payload: parseAgentSwitchPayload(record.payload) };
     case "agent.settings.read":
       return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
     case "agent.paid-model.read":
@@ -4362,7 +4458,8 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
   const result = asRecord(value, "Uplink action result");
-  return { accepted: requiredBoolean(result, "accepted") };
+  return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }),
+    ...(result.inputLine === undefined ? {} : { inputLine: parseInputLine(result.inputLine) }) };
 }
 
 function parseDirectoryListResult(value: unknown): DirectoryListActionResult {
@@ -5096,8 +5193,9 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   const reasonFields = Object.keys(reason);
   const code = requiredString(reason, "code");
   if (reasonFields.some((fieldName) => fieldName !== "code"
-    && !(action === "agent.start" && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
+    && !((action === "agent.start" || action === "agent.switch") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
+    && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
     && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
@@ -5124,6 +5222,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     }
     return { code, requiredVersion, found };
   }
+  if (code === "prompt-draft-present") return "inputLine" in reason ? { code, inputLine: parseInputLine(reason.inputLine) } : { code };
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
@@ -5453,6 +5552,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentRestartsResult(record.result),
         ...replyTiming,
       };
+    case "agent.switch":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: { switch: parseAgentSwitch(asRecord(record.result, "Uplink agent.switch result").switch) },
+        ...replyTiming,
+      };
     case "agent.settings.read":
       return {
         type: "connector.action.reply",
@@ -5575,9 +5683,11 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine"> {
   return {
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
+    ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
+    ...(record.clearLine === true ? { clearLine: true as const } : {}),
     ...(record.boundPrompt === true ? { boundPrompt: true as const } : {}),
   };
 }

@@ -1,0 +1,9 @@
+❯ Isolated ordinary chat image comparison
+  Attached image: /state/prompt-images/a.png
+  Attached image: /state/prompt-images/b.png
+
+● Ready.
+
+────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────

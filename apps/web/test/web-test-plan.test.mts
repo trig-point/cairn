@@ -30,23 +30,40 @@ void test("explicit test files build Storybook only when one is a story test", (
 
 void test("the shards together hold every planned file once, with browser files spread evenly", () => {
   const isBrowserFile = (testFile: string): boolean => testFile.includes("browser");
+  const weights = new Map([["test/browser-long-a.test.mts", 900], ["test/browser-long-c.test.mts", 800]]);
+  const weightOf = (testFile: string): number => weights.get(testFile) ?? 10;
+  // Dealt alternately in plan order, both long files would land in the first shard.
+  const longInOneShard = ["test/browser-long-a.test.mts", "test/browser-b.test.mts", "test/browser-long-c.test.mts", "test/browser-d.test.mts"];
   const plans: ReadonlyArray<readonly string[]> = [
     [],
     ["test/browser-a.test.mts"],
     ["test/browser-a.test.mts", "test/browser-b.test.mts", "test/browser-c.test.mts", "test/model-a.test.mts", "test/model-b.test.mts"],
     ["test/model-a.test.mts", "test/model-b.test.mts", "test/browser-a.test.mts", "test/model-c.test.mts"],
+    longInOneShard,
   ];
   for (const testFiles of plans) {
-    const shards = splitWebTestFiles(testFiles, isBrowserFile, 2);
-    assert.equal(shards.length, 2, testFiles.join(" "));
-    assert.deepEqual(shards.flat().toSorted(), testFiles.toSorted(), testFiles.join(" "));
-    assert.equal(new Set(shards.flat()).size, shards.flat().length, testFiles.join(" "));
-    const sizes = shards.map((shard) => shard.length);
-    const browserSizes = shards.map((shard) => shard.filter(isBrowserFile).length);
-    assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `${testFiles.join(" ")}: sizes ${sizes.join(",")}`);
-    assert.ok(browserSizes[0]! >= browserSizes[1]! && browserSizes[0]! - browserSizes[1]! <= 1, `${testFiles.join(" ")}: browser ${browserSizes.join(",")}`);
-    for (const shard of shards) assert.deepEqual(shard, testFiles.filter((testFile) => shard.includes(testFile)), "shard keeps plan order");
+    for (const count of [2, 3]) {
+      const label = `${testFiles.join(" ")} in ${String(count)}`;
+      const shards = splitWebTestFiles(testFiles, isBrowserFile, weightOf, count);
+      assert.equal(shards.length, count, label);
+      assert.deepEqual(shards.flat().toSorted(), testFiles.toSorted(), label);
+      assert.equal(new Set(shards.flat()).size, shards.flat().length, label);
+      const sizes = shards.map((shard) => shard.length);
+      const browserSizes = shards.map((shard) => shard.filter(isBrowserFile).length);
+      assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `${label}: sizes ${sizes.join(",")}`);
+      assert.ok(browserSizes[0] === Math.max(...browserSizes) && browserSizes[0] - Math.min(...browserSizes) <= 1, `${label}: browser ${browserSizes.join(",")}`);
+      for (const shard of shards) assert.deepEqual(shard, testFiles.filter((testFile) => shard.includes(testFile)), "shard keeps plan order");
+    }
   }
+  const longPerShard = splitWebTestFiles(longInOneShard, isBrowserFile, weightOf, 2).map((shard) => shard.filter((testFile) => weights.has(testFile)).length);
+  assert.deepEqual(longPerShard, [1, 1], "the heavy files are spread over the shards");
+  // Dealt by name, or without looking at the shard loads, these pair up as 900 with 400.
+  const unequal = new Map([["test/browser-a.test.mts", 900], ["test/browser-b.test.mts", 500], ["test/browser-c.test.mts", 400], ["test/browser-d.test.mts", 100]]);
+  assert.deepEqual(
+    splitWebTestFiles([...unequal.keys()], isBrowserFile, (testFile) => unequal.get(testFile)!, 2),
+    [["test/browser-a.test.mts", "test/browser-d.test.mts"], ["test/browser-b.test.mts", "test/browser-c.test.mts"]],
+    "the heaviest of each group goes to the lightest shard",
+  );
 });
 
 void test("a shard setting picks its part of the plan, and a bad setting or a missing plan is refused", () => {
@@ -74,6 +91,15 @@ void test("a shard setting picks its part of the plan, and a bad setting or a mi
     assert.deepEqual(first?.storybookStoryFiles, [], "story selection stays whole");
     assert.equal(first?.lines.at(-1), "Web test shard 1 of 2: 2 of 3 test files, 1 of 1 browser test files.");
     assert.equal(readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile }, directory)?.testFiles.length, 3, "no shard setting runs the whole plan");
+    // Awaits and lines rank these differently, and the last file has no await at all.
+    const browserFiles = ([["a", 9, 30], ["b", 5, 40], ["c", 4, 20], ["d", 0, 10]] as const).map(([name, awaits, padding]) => {
+      const testFile = `test/weight-${name}.test.mts`;
+      writeFileSync(join(directory, testFile), `import { browser } from "./support/page.mts";\n${"await browser;\n".repeat(awaits)}${"void 0;\n".repeat(padding)}`);
+      return testFile;
+    });
+    writeFileSync(planFile, JSON.stringify({ suite: "package", testFiles: browserFiles, storybookStoryFiles: [], lines: [] }));
+    const weighed = ["1/2", "2/2"].map((setting) => readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile, [WEB_TEST_SHARD_ENV]: setting }, directory)?.testFiles);
+    assert.deepEqual(weighed, [["test/weight-a.test.mts", "test/weight-d.test.mts"], ["test/weight-b.test.mts", "test/weight-c.test.mts"]], "browser files are weighed by their awaits");
     for (const setting of ["0/2", "3/2", "1", "a/2"]) {
       assert.throws(() => readWebTestPlan({ [WEB_TEST_PLAN_ENV]: planFile, [WEB_TEST_SHARD_ENV]: setting }, directory), /must look like 1\/2/u, setting);
     }

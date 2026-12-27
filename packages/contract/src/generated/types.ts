@@ -584,6 +584,9 @@ export type OperatorAskRequestMessage = {
     answer: string;
     updatedAt: string;
     option?: string | undefined;
+    attachments?: Array<{
+      data: string;
+    }> | undefined;
   } | {
     action: "retry";
     id: string;
@@ -713,6 +716,7 @@ export type OperatorAskResultMessage = {
   } | {
     kind: "detail";
     link: string | null;
+    folderUnchecked?: boolean | undefined;
     ask: {
       id: string;
       crew: string;
@@ -724,6 +728,12 @@ export type OperatorAskResultMessage = {
       options: Array<string>;
       updatedAt: string;
       answer: string | null;
+      answerImages?: Array<{
+        id: string;
+        type: "png" | "jpeg";
+        sizeBytes: number;
+        state: "kept" | "gone" | "not-kept";
+      }> | undefined;
       ticket?: string | undefined;
       reviewRound?: {
         repository: string;
@@ -757,6 +767,12 @@ export type OperatorAskResultMessage = {
       deliveryReason?: string | undefined;
       deliveryCheckedAt?: string | undefined;
       retryableDelivery?: boolean | undefined;
+      deliveryInputLine?: {
+        rows?: Array<string> | undefined;
+        tooLong?: true | undefined;
+        sessionId?: string | undefined;
+        occurrenceId?: string | undefined;
+      } | undefined;
       directorDelivery?: {
         delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
         deliveryPane?: string | undefined;
@@ -764,6 +780,12 @@ export type OperatorAskResultMessage = {
         deliveryReason?: string | undefined;
         deliveryCheckedAt?: string | undefined;
         retryableDelivery?: boolean | undefined;
+        deliveryInputLine?: {
+          rows?: Array<string> | undefined;
+          tooLong?: true | undefined;
+          sessionId?: string | undefined;
+          occurrenceId?: string | undefined;
+        } | undefined;
         machine?: string | undefined;
       } | undefined;
     };
@@ -1085,7 +1107,7 @@ export type TrackedWorkDirectorResultMessage = {
       machine: string;
       agent: string;
       paidKey?: string | undefined;
-      paidRecord?: "unreadable" | undefined;
+      paidRecord?: "unreadable" | "unmatched" | undefined;
     }>;
   } | {
     kind: "board-setting";
@@ -1351,6 +1373,8 @@ export type AgentRestartsRequestMessage = {
   requestId: string;
   nodeId?: string | undefined;
   dismiss?: string | undefined;
+  switchId?: string | undefined;
+  switchStep?: "start" | "cancel" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -1443,6 +1467,10 @@ export type SessionKeysMessage = {
   epoch: number;
   data: string;
   effort?: boolean | undefined;
+  guardedStop?: boolean | undefined;
+  clearLine?: {
+    rows: Array<string>;
+  } | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -1531,6 +1559,7 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
   } | {
     mode: "explicit";
@@ -1545,9 +1574,11 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
     nodeId: string;
   });
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnReleaseMessage = {
@@ -1607,6 +1638,7 @@ export type AgentSpawnPlacementMessage = {
       revision: string;
       native?: "muse" | "gemini" | undefined;
     };
+    paidKey?: string | undefined;
   } | undefined;
   nodeId?: string | undefined;
   message?: string | undefined;
@@ -1816,6 +1848,10 @@ export type AgentQuestionAnswerMessage = {
 export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   operationId?: string | undefined;
   code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
@@ -1905,10 +1941,12 @@ export type AgentFeedStatusMessage = {
       build: string;
     };
   } | undefined;
-  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.switch" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys" | "terminal.run"> | undefined;
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
+  guardedStop?: boolean | undefined;
+  clearLine?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {
@@ -2261,6 +2299,13 @@ export type AgentFeedStatusMessage = {
 
 export type AgentStateMessage = {
   type: "agent.state";
+  agentSwitch?: {
+    id: string;
+    permissionMode: "default" | "bypass";
+    state: "waiting" | "starting" | "stopped" | "switched" | "closed";
+    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+    detail?: string | undefined;
+  } | undefined;
   slashCommands?: Array<{
     name: string;
     description: string;
@@ -2306,7 +2351,7 @@ export type AgentStateMessage = {
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
-  paidRecord?: "unreadable" | undefined;
+  paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
     status: "known";
     key: string;
@@ -2406,6 +2451,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2418,6 +2464,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2516,6 +2563,7 @@ export type AgentRestartsResultMessage = {
     since?: string | undefined;
     reason?: string | undefined;
     refused?: string | undefined;
+    unconfirmed?: boolean | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;
@@ -2524,6 +2572,13 @@ export type AgentRestartsResultMessage = {
       reason: string;
       working: boolean;
       command?: string | undefined;
+      switch?: {
+        id: string;
+        permissionMode: "default" | "bypass";
+        state: "waiting" | "starting" | "stopped" | "switched" | "closed";
+        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+        detail?: string | undefined;
+      } | undefined;
     }> | undefined;
   }>;
 };
@@ -2720,12 +2775,20 @@ export type KeysAcceptedMessage = {
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   sessionId: string;
 } | {
   type: "keys.accepted";
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   occurrenceId: string;
 };
 

@@ -34,13 +34,9 @@ export function checksumLine(bytes: Uint8Array, name: string): string {
   return `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`;
 }
 
-/**
- * The folders under a download base that may hold a build, in the order to try them. A build is whole in one of them.
- * On GitHub, builds from before the shared pre-release keep a release of their own; the downloads host has one folder per build.
- */
-export function buildPlaces(downloads: string, commit: string): [string, ...string[]] {
-  const own = `${TAG_PREFIX}${commit}`;
-  return downloads.startsWith(`${GITHUB_WEB_ORIGIN}/`) ? [BUILDS_TAG, own] : [own];
+/** The folder under a download base that holds a build: the shared pre-release on GitHub, else one folder per build. */
+export function buildPlace(downloads: string, commit: string): string {
+  return downloads.startsWith(`${GITHUB_WEB_ORIGIN}/`) ? BUILDS_TAG : `${TAG_PREFIX}${commit}`;
 }
 
 export function publicKeys(commit: string, place = `${TAG_PREFIX}${commit}`): { archive: string; checksum: string } {
@@ -53,9 +49,9 @@ export function bootstrapKeys(commit: string, place = `${TAG_PREFIX}${commit}`):
   return { archive: `${place}/${name}`, checksum: `${place}/${name}.sha256` };
 }
 
-/** The address of a build's bootstrap under a download base, in the first place that holds new builds. */
+/** The address of a build's bootstrap under a download base, in the folder that holds it. */
 export function bootstrapUrl(downloads: string, commit: string): string {
-  return `${downloads}/${bootstrapKeys(commit, buildPlaces(downloads, commit)[0]).archive}`;
+  return `${downloads}/${bootstrapKeys(commit, buildPlace(downloads, commit)).archive}`;
 }
 
 /** Where a build's bootstrap and archive are downloaded from: the downloads host when set, else GitHub Releases. */

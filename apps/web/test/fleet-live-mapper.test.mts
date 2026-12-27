@@ -128,6 +128,13 @@ void test("recovery clears the previous unavailable state and reason", () => {
   assert.equal(propertyValue(machineFeed, "reason"), undefined);
 });
 
+void test("shows per machine whether it can clear an input line", () => {
+  const offered = reduceFleetMessage(emptySnapshot(), { ...feedStatus("machine-a", "feed-available"), clearLine: true }, firstObservedAt);
+  assert.equal(offered.feeds[0]?.clearLine, true);
+  const withdrawn = reduceFleetMessage(offered, feedStatus("machine-a", "feed-available"), secondObservedAt);
+  assert.equal(withdrawn.feeds[0]?.clearLine, undefined);
+});
+
 void test("keeps an unfinished agent list on the machine's feed until a status stops saying so", () => {
   const unfinished = reduceFleetMessage(
     emptySnapshot(),
@@ -185,6 +192,11 @@ void test("an id parent reference resolves to the live unnamed parent without a 
   assert.equal(parentGroup?.orchestrator?.isParentStub, undefined);
   assert.deepEqual(parentGroup?.lanes.map((lane) => lane.id), [child.id]);
   assert.equal(groups.some((group) => group.id === "unparented"), false);
+});
+
+void test("carries the feed's saved permission switch to the agent row", () => {
+  const agentSwitch = { id: "switch-1", permissionMode: "bypass", state: "waiting" } as const;
+  assert.deepEqual(mapAgentStateMessage({ ...agentState("machine-a", "lane"), agentSwitch }, "live").agentSwitch, agentSwitch);
 });
 
 void test("keeps native pane dimensions on the selected agent row", () => {

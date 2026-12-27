@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
+import type { TestEvent } from "node:test/reporters";
 import { pathToFileURL } from "node:url";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
-import { emptyShardPackages, expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, writeTestFilePlan, TEST_FILE_PLAN_VARIABLE, TEST_FILE_PROGRESS_DIRECTORY, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
+import reportTestFileProgress, { emptyShardPackages, expectedPackagesFromSelection, recordEmptyShard, summarizeTestFileProgress, writeTestFilePlan, TEST_FILE_PLAN_VARIABLE, TEST_FILE_PROGRESS_DIRECTORY, TEST_VERDICT_FILE_VARIABLE, TOUCHED_NIGHTLY_PROGRESS_SCOPE, type TestFileProgress } from "./test-file-progress.mts";
 
 const reporter = resolve("scripts/test-file-progress.mts");
 const reporterArguments = [
@@ -224,4 +226,52 @@ void test("--only limits expected packages to the named ones and refuses an unkn
   writeFileSync(selection, JSON.stringify({ tasks: ["@cairn/cli", "@cairn/sidecar"].map(name => ({ task: "test", package: name, command })) }));
   assert.deepEqual(expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
   assert.throws(() => expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/absent"])), /--only names no test task/u);
+});
+
+void test("the packages that must report are read from the real manifests, through heavy.mts", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-manifests-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  const root = new URL("../", import.meta.url);
+  const tasks = ["apps", "packages"].flatMap(group => readdirSync(new URL(group, root)).flatMap(name => {
+    const manifest = new URL(`${group}/${name}/package.json`, root);
+    if (!existsSync(manifest)) return [];
+    const { name: packageName, scripts } = JSON.parse(readFileSync(manifest, "utf8")) as { name: string; scripts: Record<string, string> };
+    return scripts.test === undefined ? [] : [{ task: "test", package: packageName, directory: `${group}/${name}`, command: scripts.test }];
+  }));
+  const expected = (names: readonly string[]) => {
+    writeFileSync(selection, JSON.stringify({ tasks: tasks.filter(task => names.includes(task.package)) }));
+    return expectedPackagesFromSelection(selection, new Set(["@cairn/journeys"]));
+  };
+  const all = expected(tasks.map(task => task.package));
+  assert.ok(["@cairn/cli", "@cairn/sidecar", "@cairn/notify"].every(name => all.includes(name)), all.join(", "));
+  assert.deepEqual(expected(["@cairn/core", "@cairn/web", "@cairn/journeys"]), []);
+  writeFileSync(selection, JSON.stringify({ tasks: [{ task: "test", package: "@cairn/x", command: "node ../../scripts/some-new-wrapper.mts test" }] }));
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
+});
+
+void test("one package that would drop out of the expected list is an error, beside others that report", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-one-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  writeFileSync(selection, JSON.stringify({ tasks: [
+    { task: "test", package: "@cairn/cli", command: "node --test-reporter=../../scripts/test-file-progress.mts" },
+    { task: "test", package: "@cairn/x", command: "node --test test/*.test.mts" },
+  ] }));
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
+});
+
+void test("the verdict is not green without a final summary or with a cancelled count", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "test-verdict-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const verdict = join(directory, "verdict.json");
+  context.mock.property(process, "env", { ...process.env, [TEST_VERDICT_FILE_VARIABLE]: verdict, RUNNER_TEMP: undefined, CAIRN_NIGHTLY_FAILURES_FILE: undefined });
+  const summary = (file: string | undefined, cancelled: number) => ({ type: "test:summary", data: { file, success: false, counts: { failed: 0, cancelled } } }) as unknown as TestEvent;
+  const green = async (events: TestEvent[]) => {
+    for await (const line of reportTestFileProgress(Readable.from(events))) assert.fail(line);
+    return (JSON.parse(readFileSync(verdict, "utf8")) as { green: boolean }).green;
+  };
+  assert.equal(await green([summary(undefined, 0)]), true);
+  assert.equal(await green([]), false);
+  assert.equal(await green([summary(undefined, 1)]), false);
 });

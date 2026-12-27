@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   composerRequestsSubmit,
   composerRequestsStop,
+  keyboardOutcomeNotice,
 } from "../src/features/agent/stopControl.ts";
 
 void test("only Ctrl+C on a literally empty composer requests Stop", () => {
@@ -13,6 +14,14 @@ void test("only Ctrl+C on a literally empty composer requests Stop", () => {
   assert.equal(composerRequestsStop(" ", ctrlC), false);
   assert.equal(composerRequestsStop("", { ...ctrlC, key: "Escape" }), false);
   assert.equal(composerRequestsStop("", { ...ctrlC, metaKey: true }), false);
+});
+
+void test("Stop shows the machine's short dialog and uncertainty messages", () => {
+  const at = "2026-12-25T00:00:00.000Z";
+  for (const reason of ["A question is open", "An approval is open", "A menu is open", "Not sent", "Stop unconfirmed"]) {
+    assert.equal(keyboardOutcomeNotice({ kind: "refused", at, reason: `validation-failed: ${reason}` }), reason);
+  }
+  assert.equal(keyboardOutcomeNotice({ kind: "accepted", at, notice: "A question is open" }), "A question is open");
 });
 
 void test("only a plain Enter requests prompt submission", () => {

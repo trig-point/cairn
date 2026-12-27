@@ -9,6 +9,11 @@ import { Input } from "../../../shared/ui/input.tsx";
 
 type Balancer = ProviderKeysRequest["balancer"];
 
+/** The query of one balancer's keys, which the start page shares for Codex. */
+export function providerKeysQueryKey(balancer: Balancer): readonly string[] {
+  return ["settings", "provider-keys", balancer];
+}
+
 const views = {
   gemini: { title: "Gemini keys", field: "Google API key", add: "Add key", reasons: PROVIDER_KEYS_REASON_TEXT },
   // The command the Gemini text names would add an Anthropic key switched on, so it is not offered here.
@@ -106,7 +111,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   readonly offerKey?: boolean;
 }): React.JSX.Element | null {
   const view = views[balancer];
-  const queryKey = ["settings", "provider-keys", balancer];
+  const queryKey = providerKeysQueryKey(balancer);
   const [told, setTold] = useState<string | null>(null);
   const [pending, setPending] = useState<"add" | "remove">();
   // Set at the call, so a second click before the page redraws sends nothing.

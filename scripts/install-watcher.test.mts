@@ -228,11 +228,8 @@ void test("the watcher's build check follows one release redirect to a GitHub as
   };
   const toAsset = (url: string) => url === asset ? reply(200) : reply(302, asset);
   assert.deepEqual(await check(RELEASE_DOWNLOADS, toAsset), { resolved: "", asked: shared.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset]) });
-  // A build from before the shared pre-release has a release of its own.
-  const older = await check(RELEASE_DOWNLOADS, url => url.includes("/builds/") ? reply(404) : toAsset(url));
-  assert.deepEqual(older, { resolved: "", asked: [`${RELEASE_DOWNLOADS}/${shared[0]}`, ...own.flatMap(key => [`${RELEASE_DOWNLOADS}/${key}`, asset])] });
   assert.deepEqual(await check(RELEASE_DOWNLOADS, () => reply(404)), { resolved: `Install build is not published: ${RELEASE_DOWNLOADS}/${shared[0]} (HTTP 404)`,
-    asked: [`${RELEASE_DOWNLOADS}/${shared[0]}`, `${RELEASE_DOWNLOADS}/${own[0]}`] });
+    asked: [`${RELEASE_DOWNLOADS}/${shared[0]}`] });
   // A 404 is a build not published yet; any other status is unreadable evidence, so it rejects.
   assert.deepEqual(await check(host, () => reply(404)),
     { resolved: `Install build is not published: ${host}/${own[0]} (HTTP 404)`, asked: [`${host}/${own[0]}?verify=n1`] });

@@ -389,17 +389,19 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 	if (reply.type !== "agent.restarts.result") return failure(dismissing ? lost : "invalid-reply");
 	const listed = line(JSON.stringify(reply.machines));
 	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
-	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
+	const undone = dismissing && reply.machines.some(({state, refused, unconfirmed}) => state === "no-answer" || refused !== undefined || unconfirmed === true);
 	if (!undone) return listed;
-	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
+	const unsure = reply.machines.some(machine => machine.unconfirmed === true || machine.state === "no-answer" && machine.refused === undefined && !NOTHING_SENT.has(machine.reason ?? ""));
 	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
-function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {
-	const lost = dismiss === undefined ? "no-answer" : "dismissal-unconfirmed";
+function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string, switchId?: string) {
+	const changes = dismiss !== undefined || switchId !== undefined;
+	const lost = changes ? "dismissal-unconfirmed" : "no-answer";
+	const act = switchId !== undefined ? {switchId, switchStep: "cancel" as const} : dismiss === undefined ? {} : {dismiss};
 	return readHost(options, MAX_RESTARTS_REPLY_BYTES, AGENT_RESTARTS_REQUEST_MILLISECONDS,
-		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...(dismiss === undefined ? {} : {dismiss})},
-		reply => notBackAnswer(reply, lost, dismiss !== undefined), lost);
+		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...act},
+		reply => notBackAnswer(reply, lost, changes), lost);
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
@@ -506,6 +508,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
 			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read. ` +
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
+			"under after what the host saw on the ticket after each step of the week, without judging it, " +
 			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
 		annotations: {readOnlyHint: true},
@@ -520,7 +523,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("paid_agents_read", {
 		roles: ROLES,
 		title: "Read the agents on a paid key",
-		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. ${FOR_WHOM} ` +
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. "unmatched" is an agent not started on the key that its open conversation is recorded on. ${FOR_WHOM} ` +
 			"An agent on a machine that is not connected is left out.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
@@ -584,7 +587,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Read the agents that did not come back",
 		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
-			"machine is a machine ID; leave it out to ask every machine.",
+			"An entry's switch is its saved permission switch. machine is a machine ID; leave it out to ask every machine.",
 		inputSchema: noArguments.extend({machine: nodeId}),
 		annotations: {readOnlyHint: true},
 	}, ({machine}) => askNotBack(options, machine));
@@ -592,10 +595,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Dismiss an agent that did not come back",
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
-			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
-		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId. " +
+			"switchId cancels that saved permission switch instead. For an agent that is missing, the cancel also removes its entry, resume command included, " +
+			"and a dismissal by agentId alone also closes a switch that is not running: a stopped one, or a waiting one whose stop has not taken effect.",
+		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
-	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
+	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",

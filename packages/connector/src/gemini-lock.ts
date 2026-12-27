@@ -98,7 +98,12 @@ async function heldInProc(file: string, options: GeminiLockOptions): Promise<boo
       if (gone(error)) continue;
       // sd-pam and ssh-agent hide their files from their own user. Only a hidden agy could hold the lock.
       if (!["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
-      if ((await readFile(join(root, pid, "comm"), "utf8")).trim() === "agy") throw error;
+      // A process that ended since its refusal has no name left to read, and holds nothing.
+      const name = await readFile(join(root, pid, "comm"), "utf8").catch((failure: unknown) => {
+        if (gone(failure)) return "";
+        throw failure;
+      });
+      if (name.trim() === "agy") throw error;
     }
   }
   return false;

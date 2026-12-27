@@ -24,3 +24,5 @@ export {
 export type { ThemeChoice } from "./theme.ts";
 export { fleetSettingsView, pinnedMachineNames } from "./fleet/model.ts";
 export type { FleetSettingsView } from "./fleet/model.ts";
+export { reasonText } from "./providers/CodexAccounts.tsx";
+export { providerKeysQueryKey } from "./providers/GeminiKeys.tsx";

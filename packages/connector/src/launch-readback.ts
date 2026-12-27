@@ -24,6 +24,9 @@ import {
   settingsModel,
   type ClaudeSettingsTarget,
   type SettingsLaunch,
+  readClaudeSettingsBypass,
+  type ClaudeSettingsReadOptions,
+  type SettingsBypass,
 } from "./claude-settings-launch.ts";
 import {
   geminiSettingsLaunch,
@@ -39,6 +42,12 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
   const argv = processInfo.foreground.find(process => process.pid === pid)?.argv;
   if (!argv?.[0]) return undefined;
   return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
+}
+
+export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
+  const bypass = argv.includes("--permission-mode=bypassPermissions")
+    || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
+  return bypass ? "bypass" : "default";
 }
 
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
@@ -93,7 +102,7 @@ export function foregroundProcessSummary(processInfo: unknown) {
 }
 
 /** The harness's own working directory, which names its Claude project directory. */
-function harnessCwd(processInfo: unknown, platform: NodeJS.Platform): string | undefined {
+export function harnessCwd(processInfo: unknown, platform: NodeJS.Platform): string | undefined {
   const cwd = groupLeader(processInfo)?.cwd;
   // Windows reports the folder with a separator at its end, which would name another Claude project folder.
   return typeof cwd === "string" && cwd.length > 0 ? withoutTrailingSeparator(cwd, platform) : undefined;
@@ -116,7 +125,7 @@ function groupLeader(processInfo: unknown): Record<string, unknown> | undefined 
 }
 
 /** The value after `flag`, whether spelled `flag value` or `flag=value`. */
-function flagValues(argv: readonly string[], flags: readonly string[]): string[] {
+export function flagValues(argv: readonly string[], flags: readonly string[]): string[] {
   const values: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -157,9 +166,14 @@ function inlineSettings(argv: readonly string[]): unknown {
   }
 }
 
-function settingsFilePath(argv: readonly string[]): string | undefined {
+export function settingsFilePath(argv: readonly string[]): string | undefined {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
+}
+
+/** Whether these arguments' settings, or the folder's, start Claude in bypass. */
+export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
+  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), options);
 }
 
 function claudeArgvModel(argv: readonly string[]): string | undefined {

@@ -20,7 +20,7 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 
 The list of repositories your agents have worked in is the `.architecture.json` file beside the fleet state file, so the Cairn state row above covers it unless you set `sidecar.fleet.statePath`.
 
-You can leave out the folder whose name ends in `.sent-images`, beside the fleet state file. It holds the host's copies of the images you sent to agents, up to 2 GB. Without it, those images are no longer available after a restore. Everything else works.
+The `.sent-images` folder beside the fleet state file holds the host's copies of chat images, up to 2 GB. Keep its `ask-answers` subfolder with your ask history. It holds up to 1 GiB of answer images. After a restore without those files, the answers are still readable and retries that need the missing images are refused.
 
 Also keep any files you changed outside these folders. Gateway sign-ins can be done again too, but to keep them, save the Docker volumes `teamclaude-data` and `codex-lb-data`. If you attached a SQLite enrichment database, back up the file named by `corpus.databasePath` in the machine config.
 

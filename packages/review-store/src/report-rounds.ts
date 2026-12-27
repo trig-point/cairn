@@ -274,7 +274,8 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
   return {
     pullRequests: asked.map(({ repository, number, own }) => ({ repository, number, rounds: own?.length ?? null,
       ...pullRequestTokens((own ?? []).flatMap(({ key }) => runs.get(key)!)),
-      recorded: (own ?? []).map(({ recordedAt, commit, result }) => ({ recordedAt: new Date(instant(recordedAt)).toISOString(), commit: commitOf(commit), judged: result !== null })) })),
+      recorded: (own ?? []).map(({ recordedAt, started, at, commit, result }) => ({ recordedAt: new Date(instant(recordedAt)).toISOString(),
+        ...started ? { startedAt: new Date(at).toISOString() } : {}, commit: commitOf(commit), judged: result !== null })) })),
     unnamedRounds: [...Map.groupBy(unnamed, ({ repo }) => repo)].map(([repository, own]) => ({ repository, rounds: own.length })),
   };
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
 import { CONFIG_DIRECTORY_NAME, ConfigResolutionError, STATE_HOME_FALLBACK_SEGMENTS, loadConfig, resolveDispatchRosterPath, type CairnConfig } from "@cairn/contract/config";
 import { parseSpawnRelayRequest, type AttemptRow, type OpenAttempt } from "@cairn/contract/fleet";
-import { paidAccount, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
+import { recordedPaidKey, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { shellCommandLine } from "./setup-tool-platform.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
@@ -249,7 +249,7 @@ function reopenLine(lane: EndedLane, config: CairnConfig, warn: (line: string) =
   const folder = lane.machine === config.daemon.nodeId && config.connector !== undefined
     ? paidConversationsPath(config.connector.paths.stateRoot) : undefined;
   try {
-    if (paidAccount(folder, lane.sessionId) !== null) return "   paid key: Resume it in Cairn Web";
+    if (recordedPaidKey(folder, lane.sessionId) !== null) return "   paid key: Resume it in Cairn Web";
   } catch (error: unknown) {
     warn(error instanceof Error ? error.message : String(error));
     return "   paid key: Resume it in Cairn Web";

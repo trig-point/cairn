@@ -93,6 +93,22 @@ function steppedHighlight(highlighted: string | null, step: 1 | -1, paths: reado
   return paths[next] ?? null;
 }
 
+export function visibleRecentFolders(draft: string, paths: readonly string[]): readonly string[] {
+  return draft.length === 0 ? paths : [];
+}
+
+export function chooseRecentFolder(path: string, setFolder: (path: string) => void, validate: (path: string) => void): void {
+  const folder = path.trim();
+  setFolder(folder);
+  validate(folder);
+}
+
+export function directoryResolutionError(
+  intent: "validate" | "open" | "navigate", askedPath: string | undefined, value: string, message: string | null,
+): string | null {
+  return intent === "validate" && (askedPath === undefined || askedPath !== value.trim()) ? null : message;
+}
+
 export function shouldOpenDirectoryPicker(
   resolveRequestId: string | null,
   pickerRequestId: string | null,
@@ -133,7 +149,7 @@ export function directoryPickerReducer(
     case "navigate":
       return navigateTo(state, action.path);
     case "draft":
-      return { ...state, pathDraft: action.text, highlighted: null };
+      return { ...state, pathDraft: action.text, highlighted: null, awaitedRequestId: null };
     case "highlight":
       return { ...state, highlighted: steppedHighlight(state.highlighted, action.step, action.paths) };
     case "await":

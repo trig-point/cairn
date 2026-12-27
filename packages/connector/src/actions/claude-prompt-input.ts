@@ -4,12 +4,16 @@ import { ATTACHMENT_LINE_PREFIX, dimSuggestionGlyph, styledCharacters } from "@c
 export type ClaudeImagePrompt = Readonly<{
   text: string;
   imagePaths: readonly string[];
+  imageNumbers?: readonly number[];
 }>;
 
 /** What the screen read just before the paste proves, so later reads can tell new from old. */
 export type PromptBaseline = Readonly<{
   /** The composer showed nothing the operator typed, so a matching draft can only be this send. */
   composerEmpty: boolean;
+  composerReading: ComposerReading;
+  composerHasImages: boolean;
+  imagePasting: boolean;
   imageNumbers: ReadonlySet<number>;
 }>;
 
@@ -36,7 +40,6 @@ const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to s
 const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
-const PLACEHOLDERS = [/^Try ".*"$/u, /^Press up to edit queued messages$/u];
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
@@ -45,14 +48,29 @@ const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 type Composer = Readonly<{ topRuleIndex: number; contentLines: readonly string[] }>;
 
 export function promptBaseline(screen: string): PromptBaseline {
+  const raw = screenLines(screen);
+  const lines = raw.map((line) => styledCharacters(line)?.map(({ character }) => character).join("").trimEnd() ?? "");
+  const composer = composerOf(lines);
+  const content = composer?.contentLines.join("\n").trim() ?? "";
+  const composerReading = readComposer(lines.join("\n"));
+  const composerEmpty = composer !== undefined
+    && composerReading === "ready"
+    && composer.contentLines.length === 1
+    && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+  return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
+    imagePasting: composer !== undefined && lines.slice(composer.topRuleIndex + composer.contentLines.length + 2).some(line => line.trim() === "Pasting…"),
+    imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
+}
+
+export function imageDraftNumbers(screen: string, baseline: PromptBaseline, previous: readonly number[]): readonly number[] | undefined {
   const lines = screenLines(screen);
   const composer = composerOf(lines);
-  const content = composer?.contentLines.join("\n").trim();
-  const composerEmpty = composer !== undefined
-    && !menuOpen(lines, composer)
-    && content !== undefined
-    && (content.length === 0 || PLACEHOLDERS.some((placeholder) => placeholder.test(content)));
-  return { composerEmpty, imageNumbers: new Set(imageNumbersIn(withoutWhitespace(screen))) };
+  if (composer === undefined || readComposer(screen) !== "ready") return undefined;
+  const text = withoutWhitespace(composer.contentLines.join(""));
+  const markers = imageNumbersIn(text);
+  return text.replace(IMAGE_TOKEN, "") === "" && markers.length === previous.length + 1
+    && markers.every((number, index) => index < previous.length ? number === previous[index]
+      : !baseline.imageNumbers.has(number) && !previous.includes(number)) ? markers : undefined;
 }
 
 /** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
@@ -85,8 +103,27 @@ export function readComposer(screen: string, claudePane = true): ComposerReading
 const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
-const TURN_FOOTER = /esc to interrupt/u;
+const TURN_FOOTER = /esc to interrupt/iu;
 const MAX_SPINNER_LINES_ABOVE_COMPOSER = 15;
+
+function turnWorking(lines: readonly string[], composer: Composer): boolean {
+  const above = lines.slice(Math.max(0, composer.topRuleIndex - MAX_SPINNER_LINES_ABOVE_COMPOSER), composer.topRuleIndex);
+  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+  return above.some((line) => TURN_SPINNER.test(line)) || below.some((line) => TURN_FOOTER.test(line));
+}
+
+export function readClaudeStopScreen(screen: string): "approval" | "question" | "menu" | "working" | "unclear" {
+  const lines = screenLines(screen);
+  const reading = readComposer(screen);
+  if (reading === "menu") {
+    const active = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).join("\n");
+    if (/Do you want to proceed\?/u.test(active)) return "approval";
+    return /Enter to select/u.test(active) ? "question" : "menu";
+  }
+  const composer = composerOf(lines);
+  if (reading !== "ready" || composer === undefined) return "unclear";
+  return turnWorking(lines, composer) ? "working" : "unclear";
+}
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
@@ -99,9 +136,7 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const reading = readComposer(lines.join("\n"));
   const composer = composerOf(lines);
   if (reading !== "ready" || composer === undefined) return reading === "ready" ? "unconfirmed" : reading;
-  const above = lines.slice(Math.max(0, composer.topRuleIndex - MAX_SPINNER_LINES_ABOVE_COMPOSER), composer.topRuleIndex);
-  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
-  if (above.some((line) => TURN_SPINNER.test(line)) || below.some((line) => TURN_FOOTER.test(line))) return "busy";
+  if (turnWorking(lines, composer)) return "busy";
   const content = composer.contentLines.join("\n").trim();
   // Queued messages are painted dim like a suggestion, so they are refused by their words first.
   if (QUEUED_MESSAGES.test(content)) return "queued";
@@ -109,6 +144,28 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const empty = composer.contentLines.length === 1
     && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
   return empty ? "ready" : "draft";
+}
+
+export type InputLineReading =
+  | Readonly<{ state: "empty" | "unclear" }>
+  | Readonly<{ state: "text"; rows: readonly string[] }>;
+
+/**
+ * Whether Claude's input box holds typed text: a visible character that is not dim, in any row of the box.
+ * Suggestions and the queued hint are dim. Running turns and open lists do not change it. Needs ANSI.
+ */
+export function readInputLine(screen: string): InputLineReading {
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const composer = composerOf(lines);
+  if (composer === undefined) return { state: "unclear" };
+  const typed = composer.contentLines.some((_, offset) => styled[composer.topRuleIndex + 1 + offset]!
+    .filter(({ character }) => character.trim() !== "")
+    // The first row starts with the box's marker.
+    .slice(offset === 0 ? 1 : 0)
+    .some(({ dim }) => !dim));
+  return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
 }
 
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
@@ -165,7 +222,7 @@ export function readPromptScreen(screen: string, prompt: ClaudeImagePrompt, base
   if (transcriptEnd !== -1 && newestTurnIsThisSend(lines.slice(0, transcriptEnd), prompt, baseline)) {
     return "submitted";
   }
-  if (composer === undefined || menuOpen(lines, composer) || !baseline.composerEmpty) {
+  if (composer === undefined || readComposer(screen) !== "ready" || !baseline.composerEmpty) {
     return "unclear";
   }
   return sameSend(composer.contentLines, prompt) === undefined ? "unclear" : "held";
@@ -257,25 +314,23 @@ function menuOpen(lines: readonly string[], composer: Composer): boolean {
   return false;
 }
 
-/**
- * The newest user turn is the last unindented marker line and its indented continuation, up to
- * the first blank or result line, so assistant output is never part of it.
- */
+/** The selected user turn must contain the image markers seen before submission. */
 function newestTurnIsThisSend(transcript: readonly string[], prompt: ClaudeImagePrompt, baseline: PromptBaseline): boolean {
-  const turnLines = newestTurnLines(transcript);
+  const turnLines = newestTurnLines(transcript, true);
   if (turnLines === undefined) return false;
   const match = sameSend(turnLines, prompt);
   return match !== undefined
-    && (match.namesPath || match.imageNumbers.some((imageNumber) => !baseline.imageNumbers.has(imageNumber)));
+    && new Set(match.imageNumbers.filter(number => !baseline.imageNumbers.has(number))).size === prompt.imagePaths.length;
 }
 
-function newestTurnLines(transcript: readonly string[]): string[] | undefined {
+function newestTurnLines(transcript: readonly string[], allowParagraphs = false): string[] | undefined {
   const turnIndex = transcript.findLastIndex((line) => USER_TURN_LINE.test(line));
   if (turnIndex === -1) {
     return undefined;
   }
   const turnLines = [(transcript[turnIndex] ?? "").replace(USER_TURN_LINE, "")];
   for (const line of transcript.slice(turnIndex + 1)) {
+    if (allowParagraphs && line.trim().length === 0) continue;
     if (line.trim().length === 0 || RESULT_MARKER.test(line) || !line.startsWith(CONTINUATION_INDENT)) {
       break;
     }
@@ -291,7 +346,7 @@ function newestTurnLines(transcript: readonly string[]): string[] | undefined {
 function sameSend(
   contentLines: readonly string[],
   prompt: ClaudeImagePrompt,
-): Readonly<{ imageNumbers: readonly number[]; namesPath: boolean }> | undefined {
+): Readonly<{ imageNumbers: readonly number[] }> | undefined {
   const content = withoutWhitespace(contentLines.join(""));
   const imageNumbers = imageNumbersIn(content);
   const [text, ...attachmentTails] = content.replace(IMAGE_TOKEN, "").split(ATTACHMENT_LINE);
@@ -302,7 +357,9 @@ function sameSend(
   if (!tailsMatch || imageNumbers.length > prompt.imagePaths.length) {
     return undefined;
   }
-  return { imageNumbers, namesPath: attachmentTails.some((tail) => tail.length > 0) };
+  if (prompt.imageNumbers !== undefined && (imageNumbers.length !== prompt.imageNumbers.length
+    || imageNumbers.some((number, index) => number !== prompt.imageNumbers?.[index]))) return undefined;
+  return { imageNumbers };
 }
 
 function imageNumbersIn(compactText: string): number[] {

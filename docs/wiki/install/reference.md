@@ -64,6 +64,11 @@ On a Mac without Cairn installed, run `sh install.sh --cli-only` to install the
 CLI without running setup. Put `--cli-only` first. It accepts only the download
 selectors `--ref` and `--downloads`.
 
+For an update, pass `--confirm-saved-answers` to the installer or `cairn setup` to
+confirm your saved choices. Keep the terminal open for any other setup prompts. If
+setup cannot use the saved file, or finds a newer unfinished choice, it asks again.
+To change a saved choice, omit this flag.
+
 ## Bootstrap commit selector
 
 To install another public build, give both the base and `--ref`:
@@ -272,6 +277,17 @@ To add it, rerun setup on the host and name it at [the gateway question](setup-q
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
 `cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
+To see quotas and settings on the balancer's own page, run this on the gateway machine:
+
+```sh
+cairn model-gateway open gemini
+```
+
+It copies the management key and prints the address, `http://127.0.0.1:8317/management.html`. Open it and
+paste the key. The page opens only on the gateway machine. Five wrong keys lock it for 30 minutes.
+Cairn needs request logging and quota switching left off, and usage statistics left on. To turn the page off, run
+`cairn model-gateway close gemini`.
+
 To stop using it, leave it out at setup's question. Its container, keys and Google account stay on the
 gateway machine, so naming it again brings it back.
 
@@ -337,7 +353,8 @@ cairn model-gateway endpoint list
 
 Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
 it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
-with `paid-`. Every machine's gateway key reaches every endpoint. `--model` replaces the whole model list, and a new base URL
+with `paid-`. Every machine's gateway key reaches every endpoint.
+Other machines reach the gateway's API at `/v1/chat/completions`, `/v1/responses` and `/v1/models`. `/v1/messages` is refused. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
 `127.0.0.1` is the container itself. Never put a key into `--base-url`, because the shell history
@@ -404,10 +421,47 @@ keeps it running. Run `cairn setup` on the gateway machine: its readiness step i
 hand-made task and stops with `Cannot check WSL holder`. If you made one from an earlier version of
 this page, delete it first with `Unregister-ScheduledTask -TaskName cairn-wsl-holder`, then run
 `cairn setup` again. The holder restarts WSL on its own after a restart such as `wsl --shutdown`.
+Stop the gateways first, as described in
+[Stop WSL on a gateway machine](#stop-wsl-on-a-gateway-machine).
 
 To check, run `Get-ScheduledTask -TaskName 'cairn-wsl-holder' | Select-Object TaskName, State`
 and `wsl.exe --exec docker info`. The task's State should be `Running`, and Docker should show a
 Server section. That shows only that WSL is staying up.
+
+### Stop WSL on a gateway machine
+
+When WSL stops, it ends the gateways at once, and they can lose data. Close them first:
+
+```powershell
+cairn model-gateway stop
+```
+
+It asks, closes every gateway and waits until each one has saved its data. Stop WSL only when it says
+`You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
+starts the closed gateways again.
+
+To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
+WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's
+files.
+
+```powershell
+cairn model-gateway stop --yes; if ($LASTEXITCODE -eq 0) { wsl --shutdown }
+```
+
+If the window closes during the stop, run `cairn model-gateway stop` again. It waits for a gateway
+that is still closing.
+
+When WSL is back, the gateways start with it. If one doesn't, run `cairn model-gateway start`. It
+starts every gateway that is down and names any that doesn't answer.
+
+These also end WSL or its containers, so stop the gateways before them:
+
+- a Windows restart or sign-out
+- `wsl --update`
+- a Docker upgrade inside WSL
+
+The clean stop needs a working WSL session. If `wsl.exe --exec docker info` doesn't answer, the
+command stops nothing and says so.
 
 ## Host install output
 
@@ -514,6 +568,8 @@ If a host update left a Windows host broken, follow [Go back after a Windows hos
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
+If the machine you move back runs the Gemini gateway, first run `cairn model-gateway close gemini` on it, before you stop the sidecar or install the older release. It prints `Gemini page is off.` If it fails, go on: going back matters more.
+
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
 
 1. Take the SHA you noted from `cairn --version` before the update. If you did not note it, choose from the `cairn-<SHA>` folders in `.local/share/cairn/tools/releases` under your home folder on macOS, or `%LOCALAPPDATA%\Cairn\tools\releases` on Windows. A folder can also belong to an update that never finished, so choose a release you know worked.
@@ -549,6 +605,7 @@ operator asks database into that folder, along with `operator-rulings` if presen
 store's version (the asks database has no version and shows `version 0`). If
 `backup` prints the usage list, the installed release predates it: use the steps below instead. To roll back,
 stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
+The backup holds no pictures, and restoring an older backup permanently removes pictures from later answers.
 Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the

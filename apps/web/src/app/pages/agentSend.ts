@@ -2,7 +2,7 @@ import type { EncodedPromptAttachment } from "@cairn/contract";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
 import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
-import type { SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
+import type { ClearLineReply, SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
 import type { KillRecord, KillTarget } from "../../features/kill/state.js";
 import { inputEpoch } from "../../features/agent/sendKeysForAgent.ts";
 import { isSlashPrompt } from "@cairn/contract";
@@ -75,6 +75,19 @@ export function sendKeysForStartingAgent(
   return sendTransport.sendKeys(leaseKey, inputEpoch(leaseState), data);
 }
 
+/** Undefined while this agent's line cannot be cleared from the page. */
+export function clearLineForAgent(
+  agent: Readonly<{ machine: string; sessionId: string | null; occurrenceId?: string | undefined }>,
+  machineFeed: Readonly<{ clearLine?: boolean }> | undefined,
+  leaseState: LeaseState,
+  sendTransport: Pick<SendTransportContextValue, "clearInputLine">,
+): ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined {
+  const { clearInputLine } = sendTransport;
+  const { machine, sessionId, occurrenceId } = agent;
+  if (clearInputLine === undefined || machineFeed?.clearLine !== true || sessionId === null || occurrenceId === undefined) return undefined;
+  return (rows) => clearInputLine({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), rows);
+}
+
 export function sendPromptForAgent(
   agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">,
   feedState: FeedState,
@@ -96,6 +109,19 @@ export function sendPromptForAgent(
     return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt);
   }
   return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments);
+}
+
+/** Runs one send and names the record it began, so a refusal is matched to this message alone. */
+export function namedSend(
+  store: Pick<SendTransportContextValue["store"], "list">,
+  key: Readonly<{ nodeId: string; sessionId: string }>,
+  send: () => SendSubmissionResult,
+): SendSubmissionResult {
+  const earlier = new Set(store.list(key.nodeId, key.sessionId).map((record) => record.requestId));
+  const result = send();
+  if (result !== true) return result;
+  const begun = store.list(key.nodeId, key.sessionId).find((record) => !earlier.has(record.requestId));
+  return begun === undefined ? result : { requestId: begun.requestId };
 }
 
 export function sendPromptForStartingAgent(

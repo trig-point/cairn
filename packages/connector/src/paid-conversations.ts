@@ -1,9 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
+import { paidConversationCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import { writeFileDurably } from "./durable-write.ts";
+import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 
 export type LaunchAccount = string | null;
+
+/** "paid" is a file that names only one of the paid provider and a key's model; with both, it names the key. */
+export type CodexSessionRoute = "paid" | "ordinary" | "unreadable" | Readonly<{ paidKey: string }>;
 
 /** How long a paid port waits for its hook, and the hook for itself. */
 export const PAID_HOOK_WAIT_MILLISECONDS = 10_000;
@@ -12,7 +17,8 @@ export function paidConversationsPath(stateRoot: string): string {
   return join(stateRoot, "paid-sessions");
 }
 
-export function paidAccount(folder: string | undefined, sessionId: string): LaunchAccount {
+/** For marks, lists and refusals. A launch takes its account from `paidStartAccount` alone. */
+export function recordedPaidKey(folder: string | undefined, sessionId: string): LaunchAccount {
   if (folder === undefined || !isResumeSessionId(sessionId)) return null;
   const path = join(folder, sessionId);
   let name: string;
@@ -26,11 +32,87 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
   return name;
 }
 
+export class PaidStartRefusal extends Error {
+  /** Null where the conversation is on no paid key; undefined where its record cannot be read. */
+  public readonly recorded: LaunchAccount | undefined;
+  public readonly refusal: StartRefusalCause;
+
+  public constructor(refusal: StartRefusalCause, recorded: LaunchAccount | undefined, options?: ErrorOptions) {
+    super(refusal, options);
+    this.refusal = refusal;
+    this.recorded = recorded;
+  }
+}
+
+const RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const SESSION_UNRECORDED = "This Codex session ran on a paid key that has no record.";
+
+/**
+ * The account of a start, and the only way a record or a Codex session file becomes one: a resumed conversation's
+ * key has to be the key that was named. Refused where they differ in any way, or neither can be read.
+ * "unread" is a Codex file that is read before the first write.
+ */
+export function paidStartAccount(folder: string | undefined, sessionId: string | undefined, named: string | undefined,
+  codexFile?: "unread" | CodexSessionRoute): LaunchAccount {
+  if (sessionId === undefined) return named ?? null;
+  let recorded: LaunchAccount;
+  try {
+    recorded = recordedPaidKey(folder, sessionId);
+  } catch (error: unknown) {
+    throw new PaidStartRefusal(RECORD_UNREADABLE, undefined, { cause: error });
+  }
+  const paidFile = codexFile === "paid" || typeof codexFile === "object";
+  if (recorded === (named ?? null) && !(recorded === null && paidFile)) return recorded;
+  if (recorded !== null) throw new PaidStartRefusal(paidConversationCause(recorded), recorded);
+  // A session made inside a paid pane has no record: its own file has to name the same key.
+  if (named !== undefined && (codexFile === "unread" || typeof codexFile === "object" && codexFile.paidKey === named)) return named;
+  if (named === undefined || codexFile === "paid") throw new PaidStartRefusal(SESSION_UNRECORDED, null);
+  throw new PaidStartRefusal(codexFile === "unreadable" ? "The Codex session file could not be read." : "This conversation does not run on that paid key.", null);
+}
+
 /** Codex has no hook: its session is put on the list before its pane starts. */
 export function recordPaidSession(folder: string, sessionId: string, name: string): void {
   if (!isResumeSessionId(sessionId)) throw new Error("no session ID to record on a paid key");
   const written = writeFileDurably(join(folder, sessionId), name, 0o600);
   if (!written.written) throw new Error(written.error);
+}
+
+type PaneSessionOptions = Readonly<{
+  folder: string;
+  route: (sessionId: string, signal: AbortSignal, onDiagnostic: (message: string) => void) => Promise<CodexSessionRoute>;
+  onDiagnostic: (message: string, error?: unknown) => void;
+}>;
+
+/**
+ * Codex runs no hook, so /new, /clear and /fork in a paid pane leave a session with no record. An agent that was
+ * launched on a key has its new session's file asked, at every list until the file proves that key.
+ */
+export class PaidCodexPaneSessions {
+  readonly #asking = new Set<string>();
+  readonly #said = new Set<string>();
+  readonly #options: PaneSessionOptions;
+
+  public constructor(options: PaneSessionOptions) {
+    this.#options = options;
+  }
+
+  public observe(sessionId: string, launchedOn: string): void {
+    if (this.#asking.has(sessionId) || existsSync(join(this.#options.folder, sessionId))) return;
+    this.#asking.add(sessionId);
+    void this.#record(sessionId, launchedOn).catch((error: unknown) => this.#options.onDiagnostic(`paid record not written for ${sessionId}`, error))
+      .finally(() => this.#asking.delete(sessionId));
+  }
+
+  async #record(sessionId: string, launchedOn: string): Promise<void> {
+    const file = await this.#options.route(sessionId, AbortSignal.timeout(SESSION_READ_LIMIT_MS), (message) => {
+      // Every list asks, for hours where no turn is written: each line is logged once.
+      if (this.#said.has(message)) return;
+      this.#said.add(message);
+      this.#options.onDiagnostic(message);
+    });
+    if (typeof file !== "object" || file.paidKey !== launchedOn) return;
+    recordPaidSession(this.#options.folder, sessionId, paidStartAccount(this.#options.folder, sessionId, launchedOn, file)!);
+  }
 }
 
 /**

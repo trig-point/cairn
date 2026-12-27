@@ -889,6 +889,29 @@ void test("prompt receipts survive the action deadline for the configured grace"
   }
 });
 
+void test("a late no-write refusal settles its image answer attempt", async () => {
+  const leg: UplinkActionLeg = { nodeId: CREDENTIAL.nodeId, credentialGeneration: 11 };
+  let now = 0;
+  for (const imageAnswer of [true, false]) {
+    now = 0;
+    const dispatcher = new UplinkActionDispatcher({ resolveControlLeg: () => leg, trySend: () => ({ sent: true }),
+      initialTransitAllowanceMs: 0, lateReplyGraceMs: 30, maxPendingActions: 64, now: () => now,
+      schedule: inertSchedule, requestId: () => "late-image-attempt" });
+    dispatcher.controlAdmitted(leg, ["agent.prompt"]);
+    const outcomes: string[] = [];
+    const pending = dispatcher.dispatch(CREDENTIAL.nodeId, "agent.prompt", { paneId: "pane-a", text: "Continue",
+      ...(imageAnswer ? { attachments: [{ data: "iVBORw0KGgo=" }], verifySubmission: true as const } : {}) }, {
+      deadline: Deadline.after(100, () => now), fence: 3, daemonGeneration: 7, mutation: true,
+      onLateOk: receipt => outcomes.push(receipt.outcome),
+    });
+    now = 101;
+    dispatcher.replyReceived(leg, { type: "connector.action.reply", requestId: "late-image-attempt", action: "agent.prompt",
+      outcome: "refused", reason: { code: "prompt-pane-unread" } });
+    assert.equal((await pending).outcome, "unknown");
+    assert.deepEqual(outcomes, imageAnswer ? ["refused"] : []);
+  }
+});
+
 void test("a checkpoint answer belongs to the admitted member", async () => {
   await withBoundedUplinkFixture(register => buildActionRig(register, { maxPendingActions: 1 }), async ({ server, control, memory }) => {
     const authority = new MachineAuthorityRegistry({ sendOnControlLeg: server.sendOnControlLeg.bind(server) });

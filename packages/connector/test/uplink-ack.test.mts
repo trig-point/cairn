@@ -96,6 +96,7 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 // Offered only by a connector with a model gateway, which these connectors are not (CAI-7029).
 const NOT_OFFERED_HERE: readonly string[] = [
+  "agent.switch",
   "agent.paid-model.read",
   "balancer.accounts",
   "balancer.gatewayEndpoints",

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
 
 import { readClaudeSettingsLaunch, readSettingsSource, type SettingsSourceRead } from "../src/claude-settings-launch.ts";
+import { claudeSettingsBypass } from "../src/launch-readback.ts";
 import { awaitWithDeadline } from "./support/await-with-deadline.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -159,4 +160,21 @@ void test("a source that stalls past its deadline is skipped, and the next file 
   );
   assert.deepEqual(launch, { effort: "low" });
   assert.deepEqual(diagnostics.messages, [`settings ${stalled} timed out; skipped`]);
+});
+
+void test("bypass as the default mode is found wherever Claude reads settings, and an unreadable file leaves it open", async () => {
+  const bypass = { permissions: { defaultMode: "bypassPermissions" } };
+  const named = join(scratch, "named.json");
+  const local = projectFile("settings.local.json");
+  for (const [place, argv, files, expected] of [
+    ["the project's local file", [], [[local, JSON.stringify(bypass)]], "named"],
+    ["a file named by --settings", ["--settings", named], [[named, JSON.stringify(bypass)]], "named"],
+    ["inline in --settings", ["--settings", JSON.stringify(bypass)], [], "named"],
+    ["nowhere", [], [[local, JSON.stringify({ permissions: { defaultMode: "plan" } })]], "none"],
+    ["a file that is no JSON", [], [[local, "{broken"]], "unread"],
+  ] as const) {
+    await rm(local, { force: true });
+    for (const [path, text] of files) await writeFile(path, text);
+    assert.equal(await claudeSettingsBypass(["claude", ...argv], projectDirectory, { claudeHome }), expected, place);
+  }
 });

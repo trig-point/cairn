@@ -1,22 +1,29 @@
 import type { ServerMessage } from "@cairn/contract";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
+import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 
 export interface KeyboardSessionKey {
   readonly nodeId: string;
   readonly sessionId: string;
   readonly occurrenceId?: string;
+  /** The occurrence a session write was aimed at. */
+  readonly targetOccurrenceId?: string;
 }
 
 interface PendingKeyboardRequest {
   readonly key: KeyboardSessionKey;
   readonly onDelivery: KeyboardDeliveryListener | undefined;
+  readonly guardedStop: boolean;
+  readonly isStop: boolean;
   cancelDeadline: () => void;
 }
 
 /** What a failed send of the operator's input shows. */
 export const NOT_SENT_NOTICE = "Not sent";
+export const STOP_UNCONFIRMED_NOTICE = "Stop unconfirmed";
 
 export type KeyboardOutcome =
-  | { readonly kind: "accepted"; readonly at: string }
+  | { readonly kind: "accepted"; readonly at: string; readonly notice?: string }
   | { readonly kind: "refused"; readonly at: string; readonly reason: string };
 
 export type KeyboardDeliveryListener = (delivery: "sent" | "not-sent" | "unknown") => void;
@@ -58,6 +65,8 @@ export class KeyboardStateStore {
   private readonly outcomes = new Map<string, KeyboardOutcome>();
   // Kept apart from refusals so a socket closing never erases the only sign typed input went nowhere.
   private readonly droppedInput = new Map<string, KeyboardOutcome & { readonly kind: "refused" }>();
+  // The launch each "Stop unconfirmed" notice is about; the tag lives as long as the notice.
+  private readonly unconfirmedStops = new Map<string, KeyboardSessionKey>();
   private readonly pendingRequests = new Map<string, PendingKeyboardRequest>();
   private readonly listeners = new Set<KeyboardStateListener>();
   private readonly expiryListeners = new Set<(requestId: string) => void>();
@@ -114,16 +123,17 @@ export class KeyboardStateStore {
    * it; the operator typing to that agent again does.
    */
   public markInputDropped(key: KeyboardSessionKey, reason: string): void {
+    this.unconfirmedStops.delete(keyboardStateKey(key));
     this.droppedInput.set(keyboardStateKey(key), { kind: "refused", at: this.now(), reason });
     this.publish(key);
   }
 
-  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener): boolean {
+  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener, guardedStop = false, isStop = guardedStop): boolean {
     if (this.pendingRequests.has(requestId)) {
       this.onProtocolError(new Error(`Keyboard request ${requestId} was already tracked`));
       return false;
     }
-    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, cancelDeadline: () => undefined };
+    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, guardedStop, isStop, cancelDeadline: () => undefined };
     this.pendingRequests.set(requestId, pendingRequest);
     this.changePendingCount(pendingRequest, 1);
     this.publish(key);
@@ -134,7 +144,9 @@ export class KeyboardStateStore {
         }
         this.pendingRequests.delete(requestId);
         this.changePendingCount(pendingRequest, -1);
-        if (onDelivery === undefined) {
+        if (guardedStop) {
+          this.markStopUnconfirmed(key);
+        } else if (onDelivery === undefined) {
           this.markRefused(key, `keyboard request deadline exceeded after ${String(this.requestDeadlineMs)}ms`);
         } else {
           onDelivery("unknown");
@@ -181,6 +193,7 @@ export class KeyboardStateStore {
       this.outcomes.set(keyboardStateKey(pendingRequest.key), {
         kind: "accepted",
         at: this.now(),
+        ...(pendingRequest.guardedStop && message.deliveryNote !== undefined ? { notice: message.deliveryNote } : {}),
       });
       this.publish(pendingRequest.key);
       return true;
@@ -202,12 +215,47 @@ export class KeyboardStateStore {
       return false;
     }
     this.settlePendingRequest(requestId, pendingRequest);
-    if (pendingRequest.onDelivery === undefined) {
+    if (pendingRequest.guardedStop && delivery === "unknown") {
+      this.markStopUnconfirmed(pendingRequest.key);
+    } else if (pendingRequest.onDelivery === undefined) {
       this.markRefused(pendingRequest.key, reason);
     } else {
       pendingRequest.onDelivery(delivery);
     }
     return true;
+  }
+
+  public markStopsUnconfirmed(): void {
+    for (const [requestId, request] of this.pendingRequests) {
+      if (request.guardedStop) this.markRequestRefused(requestId, STOP_UNCONFIRMED_NOTICE, "unknown");
+    }
+  }
+
+  /**
+   * Forgets Stops aimed at a launch the machine's complete list no longer has, and returns their
+   * request ids. A list that is not complete says nothing about which launches ended.
+   */
+  public forgetDepartedStops(snapshot: FleetSnapshot, nodeId: string): readonly string[] {
+    if (!machineRosterComplete(snapshot, nodeId)) return [];
+    const listed = new Set(snapshot.agents.filter((agent) => agent.machine === nodeId).map((agent) => agent.occurrenceId));
+    const departed = (key: KeyboardSessionKey): boolean =>
+      key.nodeId === nodeId && key.targetOccurrenceId !== undefined && !listed.has(key.targetOccurrenceId);
+    const forgotten: string[] = [];
+    for (const [requestId, request] of this.pendingRequests) {
+      if (request.isStop && departed(request.key)) {
+        this.settlePendingRequest(requestId, request);
+        forgotten.push(requestId);
+        this.publish(request.key);
+      }
+    }
+    for (const [stateKey, key] of this.unconfirmedStops) {
+      if (departed(key)) {
+        this.unconfirmedStops.delete(stateKey);
+        this.droppedInput.delete(stateKey);
+        this.publish(key);
+      }
+    }
+    return forgotten;
   }
 
   public markRefused(key: KeyboardSessionKey, reason: string): void {
@@ -222,6 +270,7 @@ export class KeyboardStateStore {
   /** The operator typed to this agent again, so earlier refusals stop showing. Requests in flight stay tracked. */
   public clearRefusals(key: KeyboardSessionKey): void {
     const stateKey = keyboardStateKey(key);
+    this.unconfirmedStops.delete(stateKey);
     const droppedChanged = this.droppedInput.delete(stateKey);
     const refusalChanged = this.refusals.delete(stateKey);
     const outcomeChanged = this.outcomes.get(stateKey)?.kind === "refused" && this.outcomes.delete(stateKey);
@@ -246,6 +295,13 @@ export class KeyboardStateStore {
     this.pendingRequests.clear();
     for (const key of resetKeys) {
       this.publish(key);
+    }
+  }
+
+  private markStopUnconfirmed(key: KeyboardSessionKey): void {
+    this.markInputDropped(key, STOP_UNCONFIRMED_NOTICE);
+    if (key.targetOccurrenceId !== undefined) {
+      this.unconfirmedStops.set(keyboardStateKey(key), key);
     }
   }
 

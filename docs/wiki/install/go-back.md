@@ -101,7 +101,15 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    Go on only if it ends with `Host install check passed` and does not say `Herdr would restart`.
    Up to here nothing has changed.
 
-2. Stop the sidecar task.
+2. If this machine runs the Gemini gateway, turn its page off.
+
+   ```powershell
+   & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" model-gateway close gemini
+   ```
+
+   It prints `Gemini page is off.` If it fails, go on: going back matters more.
+
+3. Stop the sidecar task.
 
    ```powershell
    Stop-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
@@ -113,7 +121,7 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue
    ```
 
-3. Restore the backup. Go on only if it succeeds.
+4. Restore the backup. Go on only if it succeeds.
 
    ```powershell
    & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup --if-unchanged
@@ -134,7 +142,7 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
 
    This page only ever restores with `--if-unchanged`.
 
-4. Delete the turn-completions files.
+5. Delete the turn-completions files.
 
    ```powershell
    Get-ChildItem $state -File -Filter 'fleet-revocation.json.turn-completions.sqlite*' |
@@ -144,7 +152,7 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    If you set `sidecar.fleet.statePath`, use that file's folder for `$state` and its name in place of
    `fleet-revocation.json`.
 
-5. Install the old release. The window must still be in `$release`, as step 1 left it.
+6. Install the old release. The window must still be in `$release`, as step 1 left it.
 
    ```powershell
    & $node packages\cli\dist\bin.js install --role host --herdr $herdr --overwrite
@@ -153,7 +161,7 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    It prints the numbered Cloudflare setup list again. There is nothing to do there: the tunnel is
    already set up.
 
-6. Check that it worked. Run the three commands in
+7. Check that it worked. Run the three commands in
    [Do you need to go back?](#do-you-need-to-go-back) again: `ok`, the old release, and every task
    `Running`.
 

@@ -78,6 +78,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.sessions.list", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.sessions.tokens", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.restarts", mutation: false, scope: "read", evidence: "none" },
+  { action: "agent.switch", mutation: true, scope: "spawn", evidence: "none" },
   { action: "agent.settings.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.paid-model.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.command.proof", mutation: false, scope: "read", evidence: "none" },
@@ -185,7 +186,7 @@ void test("a fence raised while waiting requires acknowledgement of the newer fe
 
 type RecordedDispatch = Readonly<{ fence: number; daemonGeneration: number; mutation: boolean }>;
 
-function recordingRegistry(): Readonly<{
+function recordingRegistry(captureSend?: (check: Parameters<AuthorityDispatcherPort["dispatch"]>[3]["beforeSend"]) => void): Readonly<{
   authority: MachineAuthorityRegistry;
   dispatches: RecordedDispatch[];
   resolved: Array<Readonly<{ fence: number; generation: number }>>;
@@ -196,6 +197,7 @@ function recordingRegistry(): Readonly<{
   const fenceFrames: number[] = [];
   const dispatcher: AuthorityDispatcherPort = {
     dispatch: (_nodeId, action, _payload, options) => {
+      captureSend?.(options.beforeSend);
       dispatches.push({
         fence: options.fence,
         daemonGeneration: options.daemonGeneration,
@@ -222,8 +224,8 @@ function recordingRegistry(): Readonly<{
   return { authority, dispatches, resolved, fenceFrames };
 }
 
-function acknowledgedRegistry(): ReturnType<typeof recordingRegistry> & Readonly<{ leg: object }> {
-  const world = recordingRegistry();
+function acknowledgedRegistry(captureSend?: Parameters<typeof recordingRegistry>[0]): ReturnType<typeof recordingRegistry> & Readonly<{ leg: object }> {
+  const world = recordingRegistry(captureSend);
   const leg = {};
   world.authority.controlAdmitted(NODE_ID, leg);
   world.authority.fenceAcknowledged(NODE_ID, leg, {
@@ -803,7 +805,7 @@ void test("every mutation that names a pane passes the terminal write check befo
   const namesPane: Readonly<Record<string, boolean>> = {
     "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
     "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true, "agent.ticket.set": true,
-    "bulk-move.hold": false, "agent.start.attempt": false, "workspace.create": false, "review-round.write": false,
+    "bulk-move.hold": false, "agent.start.attempt": false, "agent.switch": false, "workspace.create": false, "review-round.write": false,
     "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
   };
   assert.deepEqual(Object.entries(ACTION_AUTHORITY_TABLE).filter(([, row]) => row.mutation).map(([action]) => action).sort(),
@@ -834,6 +836,22 @@ void test("a terminal open or close goes out only under its own operator grant",
     assert.equal(send(() => true).kind, "dispatched", action);
   }
   assert.equal(world.dispatches.length, 3);
+});
+
+void test("a switch end requires the live operator at dispatch and at send", () => {
+  let beforeSend: Parameters<AuthorityDispatcherPort["dispatch"]>[3]["beforeSend"];
+  const world = acknowledgedRegistry((check) => { beforeSend = check; });
+  const caller = { sessionKey: { nodeId: NODE_ID, sessionId: "switch" }, ownerId: "operator", epoch: 0 };
+  const send = (operatorGrant?: () => boolean) => world.authority.dispatch(NODE_ID, caller, "agent.switch",
+    { step: "end", switchId: "switch-one" }, { ...authorityMutationOptions(),
+      ...(operatorGrant === undefined ? {} : { operatorGrant }) });
+  for (const refused of [send(), send(() => false)]) {
+    assert.equal(refused.kind === "refused" && refused.reason, "not-authorized");
+  }
+  let live = true;
+  assert.equal(send(() => live).kind, "dispatched");
+  live = false;
+  assert.equal(beforeSend?.(() => undefined), "not-authorized");
 });
 
 void test("a lane's lease is granted while an open is unanswered", () => {

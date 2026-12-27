@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readIdleEmptyComposer, holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
+import { readIdleEmptyComposer, readInputLine, holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
 
 // Visible pane reads of a real Claude Code 2.1.293 agent from the CAI-2506 repro, and the sidecar's
 // captured question screen. Hand-built screens below change only the lines they name.
@@ -12,6 +12,11 @@ function screen(name: string): string {
 void test("a Claude composer with an effort badge is ready and empty", () => {
   const visible = screen("idle-effort-badge");
   assert.deepEqual([readComposer(visible), promptBaseline(visible).composerEmpty], ["ready", true]);
+});
+
+void test("a dim suggestion is empty even with menu words in the history", () => {
+  const visible = ["Esc to cancel", "❯ 1. Previous choice", "", RULE, "❯\u00a0\u001b[2mAsk about the build\u001b[0m", RULE, "esc to interrupt"].join("\n");
+  assert.equal(promptBaseline(visible).composerEmpty, true);
 });
 
 void test("captured Claude effort badges leave the composer ready and empty", () => {
@@ -116,6 +121,20 @@ void test("an image prompt whose Enter was dropped is held: the composer holds e
 
 void test("the prompt echoed as a new user turn above an empty composer is submitted", () => {
   assert.equal(readPromptScreen(screen("image-prompt-submitted"), OPERATOR_PROMPT, EMPTY_BASELINE), "submitted");
+});
+
+void test("Claude echoing two literal paths does not prove it received two images", () => {
+  const prompt = { text: "Isolated ordinary chat image comparison", imagePaths: ["/state/prompt-images/a.png", "/state/prompt-images/b.png"] };
+  assert.equal(readPromptScreen(screen("two-image-paths-macos"), prompt, EMPTY_BASELINE), "unclear");
+  const submitted = composerScreen([], ["❯ [Image #5][Image #6]Isolated ordinary chat image comparison", "", "  Attached image:", "  Attached image:"]);
+  assert.equal(readPromptScreen(submitted, prompt, EMPTY_BASELINE), "submitted");
+});
+
+void test("a submitted turn needs every staged marker in its original order", () => {
+  const prompt = { text: "Look", imagePaths: ["/first.png", "/second.png"], imageNumbers: [5, 6] };
+  for (const markers of ["[Image #5]", "[Image #5][Image #7]", "[Image #6][Image #5]"]) {
+    assert.equal(readPromptScreen(composerScreen([], ["❯ " + markers + "Look", "  Attached image:", "  Attached image:"]), prompt, EMPTY_BASELINE), "unclear");
+  }
 });
 
 void test("a Bash permission prompt is never a composer, whatever sits above its rule", () => {
@@ -226,3 +245,27 @@ void test("only an empty or suggested composer with no turn on screen reads as r
     assert.equal(readIdleEmptyComposer(screen), reading, screen.slice(-200));
   }
 });
+
+const inputLineCases = [
+  { title: "one row wrapped over three holds text", visible: screen("input-line-wrapped-ansi"), rows: [
+    "[cairn-sender: your-operator id=0123456789abcdef0123456789abcdef]",
+    "Write the numbers one to three hundred in words, one per line, without", "tools."] },
+  { title: "a pasted text placeholder holds text", visible: screen("input-line-pasted-ansi"), rows: ["[Pasted text #9 +30 lines]"] },
+  { title: "a draft beside an open completion list holds text", visible: screen("input-line-busy-slash-ansi"), rows: ["/mo"] },
+  { title: "a draft during a running turn holds text", rows: ["half a typed draft"],
+    visible: screen("turn-running-ansi").replace(/❯\u00a0.*/u, "❯\u00a0half a typed draft") },
+  { title: "the queued messages hint is no text", visible: screen("input-line-queued-ansi") },
+  { title: "a grey suggestion is no text", visible: screen("input-line-suggestion-ansi") },
+  { title: "a grey suggestion that wraps is no text",
+    visible: [RULE, "❯\u00a0\u001b[2mAsk about the build and then\u001b[0m", "  \u001b[2mabout the tests\u001b[0m", RULE].join("\n") },
+  { title: "blank rows are no text", visible: [RULE, "❯\u00a0", "  ", "", RULE].join("\n") },
+  { title: "text in a later row only counts", rows: ["", "second row"], visible: [RULE, "❯\u00a0", "  second row", RULE].join("\n") },
+  { title: "a permission prompt in place of the box is unclear", state: "unclear", visible: screen("bash-permission-prompt") },
+  { title: "a cut escape sequence is unclear", state: "unclear", visible: [RULE, "❯\u00a0draft\u001b[", RULE].join("\n") },
+];
+
+for (const { title, visible, rows, state } of inputLineCases) {
+  void test(title, () => {
+    assert.deepEqual(readInputLine(visible), rows === undefined ? { state: state ?? "empty" } : { state: "text", rows });
+  });
+}

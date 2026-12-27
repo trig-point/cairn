@@ -75,3 +75,13 @@
 - 2026-12-25 | 4.52 | added | operator | Gemini uses the gateway as Claude and Codex do, with no saved choice.
 - 2026-12-25 | 7.45 | removed | operator | Taken into 4.52.
 - 2026-12-25 | 7.56 | added | bug | On Dec 25 the limit held the whole fleet to 21 Codex connections, and the account preference had no effect.
+- 2026-12-26 | 7.55 | added | split | The start page of 7.40 became a task and pull request of its own
+- 2026-12-26 | 7.57 | added | split | The start form and guide of 7.41 became a task and pull request of their own.
+- 2026-12-26 | 7.58 | added | missed | The live run with a real key had no row of its own.
+- 2026-12-26 | 7.59 | added | bug | A Gemini start on Windows that ran out of time ended as unverified.
+- 2026-12-26 | 7.60 | added | bug | A connector test goes red when the system hands out the same free port again.
+- 2026-12-26 | 4.57 | added | operator | A person needs a safe way to stop WSL on the gateway machine.
+- 2026-12-26 | 4.58 | added | split | The way to Docker without a WSL session became a task of its own.
+- 2026-12-26 | 4.59 | added | operator | He wants the usage of all AI accounts in Cairn itself.
+- 2026-12-26 | 4.60 | added | missed | The repair of WSL on jetragon had no row of its own.
+- 2026-12-26 | 4.61 | added | operator | He wants the page of Gemini's balancer on, like the ones of the other two.

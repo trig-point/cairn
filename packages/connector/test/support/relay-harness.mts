@@ -67,13 +67,15 @@ export type RelayHarness = Readonly<{
   relay: ModelRelay;
   relayUrl: string;
   logs: RelayLogEntry[];
+  /** Takes a machine out of the admitted list; the relay reads it on its next poll of the stepped clock. */
+  revoke(nodeId: string): void;
   close(): Promise<void>;
 }>;
 
 export async function startRelay(poolTarget = 2, supportsRegistryVersion?: (version: number) => boolean, balancers: readonly ModelBalancerId[] = ["claude", "codex"]): Promise<RelayHarness> {
   const clock = new StepClock();
-  const document = JSON.stringify({ version: 1, ...snapshotOf(1) });
-  const current: RegistrySnapshotRead = { kind: "present", snapshot: parseRevocationDocument(document, supportsRegistryVersion) };
+  const document = (excluded?: string) => JSON.stringify({ version: 1, ...snapshotOf(1), ...(excluded === undefined ? {} : { generation: 2, admitted: snapshotOf(1).admitted.filter(({ nodeId }) => nodeId !== excluded) }) });
+  let current: RegistrySnapshotRead = { kind: "present", snapshot: parseRevocationDocument(document(), supportsRegistryVersion) };
   const follower = new RegistryFollower({ statePath: "/unused", clock, read: () => Promise.resolve(current) });
   await follower.start();
   const logs: RelayLogEntry[] = [];
@@ -99,6 +101,7 @@ export async function startRelay(poolTarget = 2, supportsRegistryVersion?: (vers
     relay,
     logs,
     relayUrl: `ws://127.0.0.1:${relay.port}`,
+    revoke: (nodeId) => { current = { kind: "present", snapshot: parseRevocationDocument(document(nodeId), supportsRegistryVersion) }; },
     close: async () => {
       follower.stop();
       const closing = relay.close();

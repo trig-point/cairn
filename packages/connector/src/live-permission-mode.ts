@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
+import type { SettingsBypass } from "./claude-settings-launch.ts";
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 
@@ -141,7 +142,9 @@ export class CodexPermissionModeReader {
 }
 
 type PermissionReaderOptions = Readonly<{
-  readClaude: (sessionId: string) => Promise<LivePermissionMode | undefined>;
+  /** `processStartedAt` leaves out a mode an earlier process recorded; absent, the reader finds it. */
+  readClaude: (sessionId: string, processStartedAt?: number) => Promise<LivePermissionMode | undefined>;
+  readClaudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   codex: CodexPermissionModeReader | undefined;
   /** The daemon's `pane.process_info` for a Gemini pane; without it Gemini lanes carry no live mode. */
   readGeminiProcessInfo?: (paneId: string) => Promise<unknown>;
@@ -215,4 +218,13 @@ export class LivePermissionModeReader {
   }
 
   public async settled(): Promise<void> { await Promise.all(this.#inFlight); }
+
+  /** Read now, for a caller that cannot wait for a list. */
+  public async claude(sessionId: string, processStartedAt?: number): Promise<LivePermissionMode | undefined> {
+    return await this.#options.readClaude(sessionId, processStartedAt);
+  }
+
+  public async claudeSettingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass> {
+    return await this.#options.readClaudeSettingsBypass?.(argv, cwd) ?? "unread";
+  }
 }

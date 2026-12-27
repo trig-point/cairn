@@ -119,6 +119,10 @@ function cairnAgentIdStatusField(cairnAgentIdStatus: AgentStateMessage["cairnAge
   return cairnAgentIdStatus === undefined ? {} : { cairnAgentIdStatus };
 }
 
+function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"]): Pick<AgentRow, "agentSwitch"> {
+  return agentSwitch === undefined ? {} : { agentSwitch };
+}
+
 function bypassMarkField(permissionMode: AgentStateMessage["permissionMode"]): Pick<AgentRow, "permissionMode"> {
   return permissionMode === "bypass" ? { permissionMode } : {};
 }
@@ -214,6 +218,7 @@ export function mapAgentStateMessage(
     ...cairnAgentIdStatusField(message.cairnAgentIdStatus),
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
+    ...agentSwitchField(message.agentSwitch),
     ...geminiRouteField(message.geminiRoute),
     ...paidFields(message),
     ...backgroundField(message.background),
@@ -578,6 +583,17 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
+function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand"> {
+  return {
+    ...(message.terminals === true ? { terminals: true } : {}),
+    ...(message.updateCommand === undefined ? {} : { updateCommand: message.updateCommand }),
+  };
+}
+
+function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine"> {
+  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}) };
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -610,8 +626,9 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
+    ...guardedStopField(message),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
-    ...(message.terminals === true ? { terminals: true } : {}),
+    ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
     ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
     ...agentPresenceField(message.agentCliPresence),

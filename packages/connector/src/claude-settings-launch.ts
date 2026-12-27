@@ -164,6 +164,24 @@ async function readSettingsFile(source: SettingsSource, options: ClaudeSettingsR
   }
 }
 
+export type SettingsBypass = "named" | "none" | "unread";
+
+/**
+ * Whether the settings Claude reads for this folder, or its inline `--settings`, start it in bypass. Any file that
+ * names it counts, whatever its rank, and one that cannot be read leaves the answer open.
+ */
+export async function readClaudeSettingsBypass(target: Pick<ClaudeSettingsTarget, "cwd" | "settingsFile">, inline: unknown,
+  options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
+  const names = (settings: unknown) => recordAt(recordAt(settings, "permissions"), "defaultMode") === "bypassPermissions";
+  if (names(inline)) return "named";
+  let unread = false;
+  const onDiagnostic = (message: string, error?: unknown) => { unread = true; options.onDiagnostic?.(message, error); };
+  for (const source of settingsSources({ ...target, model: undefined }, options.claudeHome)) {
+    if (names(await readSettingsFile(source, { ...options, onDiagnostic }))) return "named";
+  }
+  return unread ? "unread" : "none";
+}
+
 /**
  * The model and effort a Claude agent's settings files name, each field from the first file that
  * names it. Files are read in order and the read stops once the effort and its keying model are

@@ -11,6 +11,41 @@ export const TEST_FILE_DURATIONS_DIRECTORY = "test-file-durations";
 /** Names a JSON list of the files this run was given, so a run cut off midway can name the ones it never started. */
 export const TEST_FILE_PLAN_VARIABLE = "CAIRN_TEST_FILE_PLAN";
 export const TOUCHED_NIGHTLY_PROGRESS_SCOPE = "touched-nightly";
+/** Names the file the reporter writes its runner's verdict to, for a caller that must tell test failures from other exits. */
+export const TEST_VERDICT_FILE_VARIABLE = "CAIRN_TEST_VERDICT_FILE";
+/** The file that stands in for an lcov report whose coverage could not be measured; it holds the reason. */
+export const NOT_MEASURED_SUFFIX = ".not-measured";
+
+/**
+ * Green only with the run's final summary and no failure in any event. The counts alone are not enough, since a failed
+ * suite hook counts no test. The final summary's own success is ignored: a coverage error clears it.
+ */
+function testVerdict(): { observe: (event: TestEvent) => void; green: () => boolean } {
+  let failed = false;
+  let summed = false;
+  return {
+    observe(event) {
+      if (event.type === "test:fail" && !event.data.todo && !event.data.skip) failed = true;
+      if (event.type !== "test:summary") return;
+      const { file, success } = event.data;
+      // The runtime sends a failed count that Node's types leave out; a missing one is not green.
+      const counts = event.data.counts as typeof event.data.counts & { failed?: number };
+      if (file === undefined) summed = true;
+      if (counts.failed !== 0 || counts.cancelled !== 0 || (file !== undefined && !success)) failed = true;
+    },
+    green: () => summed && !failed,
+  };
+}
+
+function writeVerdict(path: string | undefined, green: boolean): string | undefined {
+  if (path === undefined) return undefined;
+  try {
+    writeFileSync(path, JSON.stringify({ pid: process.pid, green }));
+    return undefined;
+  } catch (error) {
+    return `TEST_VERDICT_UNAVAILABLE ${errorCode(error)}\n`;
+  }
+}
 
 function progressDirectory(runnerTemp: string, touchedNightly: boolean): string {
   const directory = join(runnerTemp, TEST_FILE_PROGRESS_DIRECTORY);
@@ -111,7 +146,9 @@ export default async function* reportTestFileProgress(source: AsyncIterable<Test
   const collectionErrors = new Map<string, string>();
   const opened = progress?.takeUnavailableLine();
   if (opened !== undefined) yield opened;
+  const verdict = testVerdict();
   for await (const event of source) {
+    verdict.observe(event);
     if (failuresFile !== undefined) {
       try { recordNightlyFailure(event, failuresFile, collectionErrors); }
       catch (error) { yield `TEST_FAILURE_REPORT_UNAVAILABLE ${errorCode(error)}\n`; failuresFile = undefined; }
@@ -122,6 +159,8 @@ export default async function* reportTestFileProgress(source: AsyncIterable<Test
     const unavailable = progress.takeUnavailableLine();
     if (unavailable !== undefined) yield unavailable;
   }
+  const unwritten = writeVerdict(process.env[TEST_VERDICT_FILE_VARIABLE], verdict.green());
+  if (unwritten !== undefined) yield unwritten;
   progress?.finish();
   const finished = progress?.takeUnavailableLine();
   if (finished !== undefined) yield finished;
@@ -251,22 +290,44 @@ function readRecord(path: string): TestFileProgress | string {
   return candidate as TestFileProgress;
 }
 
+/** The text a test task really runs: Turbo names only the wrapper for a package that waits in line. */
+function testText(command: string, directory: unknown): string {
+  const waited = /scripts\/heavy\.mts (\S+)/u.exec(command)?.[1];
+  if (waited === undefined) return command;
+  if (typeof directory !== "string") throw new Error(`a task that runs ${command} names no package directory`);
+  const manifest = new URL(`../${directory.replaceAll("\\", "/")}/package.json`, import.meta.url);
+  const text = (JSON.parse(readFileSync(manifest, "utf8")) as { scripts?: Record<string, string> }).scripts?.[`${waited}:direct`];
+  if (text === undefined) throw new Error(`${directory} has no ${waited}:direct script`);
+  return text;
+}
+
+// The runners that never attach the reporter, so a selection of only these expects nothing.
+const REPORTERLESS = /^(?:vitest run\b|node test\/support\/run-web-test-suite\.mts)/u;
+
 /** Packages whose selected test task attaches this reporter, read from turbo's --dry=json selection. */
 export function expectedPackagesFromSelection(selectionFile: string, excluded: ReadonlySet<string> = new Set(), only: ReadonlySet<string> = new Set()): readonly string[] {
   const selection = JSON.parse(readFileSync(selectionFile, "utf8")) as { tasks?: unknown };
   if (!Array.isArray(selection.tasks)) throw new Error(`${selectionFile} has no tasks list`);
   const packages = new Set<string>();
   const tested = new Set<string>();
-  for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown }[]) {
+  const owing: string[] = [];
+  for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown; directory?: unknown }[]) {
     if (typeof task.task !== "string" || typeof task.package !== "string" || typeof task.command !== "string") {
       throw new Error(`${selectionFile} has a task without task, package and command strings`);
     }
     if (task.task !== "test" || task.command === "<NONEXISTENT>") continue;
     tested.add(task.package);
-    if (task.command.includes("scripts/test-file-progress.mts") && !excluded.has(task.package) && (only.size === 0 || only.has(task.package))) packages.add(task.package);
+    if (excluded.has(task.package) || (only.size > 0 && !only.has(task.package))) continue;
+    const text = testText(task.command, task.directory);
+    if (text.includes("scripts/test-file-progress.mts")) packages.add(task.package);
+    else if (!REPORTERLESS.test(text)) owing.push(task.package);
   }
   const missing = [...only].filter(name => !tested.has(name));
   if (missing.length > 0) throw new Error(`--only names no test task in ${selectionFile}: ${missing.join(", ")}`);
+  // A package left off the list passes the check whatever is missing, so its runner has to explain it.
+  if (owing.length > 0) {
+    throw new Error(`no test task in ${selectionFile} attaches the progress reporter for: ${owing.sort().join(", ")}`);
+  }
   return [...packages].sort();
 }
 
@@ -368,6 +429,7 @@ async function main(): Promise<number> {
     process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
     selectionFailed = true;
   }
+  process.stdout.write(`Packages expected to report: ${expectedPackages.join(", ") || "none"}\n`);
   const summary = summarizeTestFileProgress(runnerTemp, expectedPackages);
   process.stdout.write(summary.text);
   const stepSummary = process.env.GITHUB_STEP_SUMMARY;

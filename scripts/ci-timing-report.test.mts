@@ -71,13 +71,13 @@ void test("classifies a Blacksmith Windows job by its runner label", () => {
 });
 
 void test("counts both build-test-rest matrix legs", () => {
-  for (const name of ["build-test-rest (test)", "build-test-rest (test, 1)", "build-test-rest (test, 2)", "build-test-rest (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
+  for (const name of ["build-test-rest (test)", "build-test-rest (test, 1)", "build-test-rest (test, 2)", "build-test-rest (typecheck)", "build-test-cli (test, 1)", "build-test-cli (test, 2)", "build-test-cli (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
   for (const name of ["build-test-rest (lint)", "build-test-cli (test)"]) assert.equal(isCiTestJob(name), false, name);
 });
 
 void test("counts each web-tests matrix leg as a web test job, and only legs within the matrix width", () => {
-  for (const name of ["web-tests", "web-tests (1)", "web-tests (2)"]) assert.equal(isCiTestJob(name), true, name);
-  for (const name of ["web-tests (3)", "web-tests (0)", "storybook (1)", "web-tests(1)"]) assert.equal(isCiTestJob(name), false, name);
+  for (const name of ["web-tests", "web-tests (1)", "web-tests (2)", "web-tests (3)"]) assert.equal(isCiTestJob(name), true, name);
+  for (const name of ["web-tests (4)", "web-tests (0)", "storybook (1)", "web-tests(1)"]) assert.equal(isCiTestJob(name), false, name);
 });
 
 void test("Actions requests retry HTTP 502 and 503 up to three attempts", async () => {

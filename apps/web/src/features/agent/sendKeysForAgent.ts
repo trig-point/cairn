@@ -17,6 +17,7 @@ export function sendKeysForAgent(
   data: string,
   source: TerminalDataSource = "user",
   onHeldDelivery?: KeyboardDeliveryListener,
+  purpose?: "stop",
 ): boolean {
   const key = {
     nodeId: agent.machine,
@@ -30,5 +31,5 @@ export function sendKeysForAgent(
   if (!canSendToAgent(feedState, leaseState, canTakeOver)) {
     return false;
   }
-  return sendTransport.sendKeys(key, inputEpoch(leaseState), data, onHeldDelivery);
+  return sendTransport.sendKeys(key, inputEpoch(leaseState), data, onHeldDelivery, purpose);
 }

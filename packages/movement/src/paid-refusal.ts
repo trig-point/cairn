@@ -1,4 +1,4 @@
-import { paidAccount, paidConversationsPath } from "@cairn/connector/paid-conversations";
+import { recordedPaidKey, paidConversationsPath } from "@cairn/connector/paid-conversations";
 import { ConfigResolutionError, loadConfig } from "@cairn/contract/config";
 import { readManifest } from "./movement.ts";
 
@@ -12,7 +12,7 @@ async function isPaidConversation(sessionId: string, environment: NodeJS.Process
     if (error instanceof ConfigResolutionError && error.failure === "missing") return false;
     throw error;
   }
-  return stateRoot !== undefined && paidAccount(paidConversationsPath(stateRoot), sessionId) !== null;
+  return stateRoot !== undefined && recordedPaidKey(paidConversationsPath(stateRoot), sessionId) !== null;
 }
 
 /** A moved conversation leaves this machine's paid list behind, so it would resume on the subscriptions. */

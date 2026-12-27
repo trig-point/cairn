@@ -20,6 +20,7 @@ export const CLIPROXY_CODEX_KEYS_PATH = "/config/api-keys/codex";
 export const CLIPROXY_FORCE_PREFIX_PATH = "/config/routing/force-model-prefix";
 export const CLIPROXY_GOOGLE_ACCOUNTS_PATH = "/credentials";
 export const CLIPROXY_OAUTH_CONFIG_PATH = "/config/oauth";
+export const CLIPROXY_PANEL_PATH = "/config/management";
 export const CLIPROXY_HELPER_FAILURE = "CLIProxyAPI management helper failed.";
 export const CLIPROXY_DEBUG_REFUSAL = "Disable NODE_DEBUG for CLIProxyAPI management.";
 
@@ -61,7 +62,8 @@ export function cliproxyReadFailure(error: unknown): CliproxyReadFailure {
 
 type ManagementRequest =
   | Readonly<{ method: "GET"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH | "/config.yaml" | "/observability/usage/api-keys" | typeof CLIPROXY_GOOGLE_ACCOUNTS_PATH
-    | typeof CLIPROXY_OAUTH_CONFIG_PATH | `/oauth/auth-url?${string}` | `/oauth/status?${string}` | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH }>
+    | typeof CLIPROXY_OAUTH_CONFIG_PATH | `/oauth/auth-url?${string}` | `/oauth/status?${string}` | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_PANEL_PATH }>
+  | Readonly<{ method: "PATCH"; path: typeof CLIPROXY_PANEL_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH
     | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
@@ -132,12 +134,12 @@ function curlConfig(request: ManagementRequest, managementSecret: string): strin
     `request = ${JSON.stringify(request.method)}`,
     `header = "Authorization: Bearer ${managementSecret}"`,
   ];
-  if (request.method === "PUT" || request.method === "POST") {
-    if (request.method === "PUT" && !CONFIG_ETAG.test(request.ifMatch)) throw new Error("Invalid CLIProxyAPI management ETag.");
+  if (request.method === "PUT" || request.method === "PATCH" || request.method === "POST") {
+    if (request.method !== "POST" && !CONFIG_ETAG.test(request.ifMatch)) throw new Error("Invalid CLIProxyAPI management ETag.");
     let body: string | undefined;
     try { body = JSON.stringify(request.body); } catch { throw new Error("Invalid CLIProxyAPI management body."); }
     if (body === undefined) throw new Error("Invalid CLIProxyAPI management body.");
-    if (request.method === "PUT") lines.push(`header = ${JSON.stringify(`If-Match: ${request.ifMatch}`)}`);
+    if (request.method !== "POST") lines.push(`header = ${JSON.stringify(`If-Match: ${request.ifMatch}`)}`);
     lines.push('header = "Content-Type: application/json"',
       'header = "Expect:"', `data-binary = ${JSON.stringify(body)}`);
   }

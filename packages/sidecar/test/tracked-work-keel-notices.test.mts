@@ -19,6 +19,7 @@ import { SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { agent, restoredAgent } from "./tracked-work-fleet-fixture.mts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const NOW = Date.parse("2026-12-18T12:00:00.000Z");
@@ -32,8 +33,6 @@ const at = (epoch: number) => new Date(epoch).toISOString();
 const POLICY: ConnectionPolicy = { derive: { refreshIntervalMs: { project: INTERVAL, membership: INTERVAL }, reviewStates: new Map() }, staleAfterMs: 60 * MINUTE };
 /** For a test that lasts days: its reads never count as old. */
 const LASTING: ConnectionPolicy = { ...POLICY, staleAfterMs: null };
-/** Durable flushes are not under test here, so macOS skips its full flush. */
-const FAST = { platform: process.platform === "darwin" ? "linux" as const : process.platform };
 
 type SourceMember = Extract<SourceSnapshot<"membership">["members"][number], { presence: "present" }>;
 const LINEAR = new URL(LINEAR_GRAPHQL_ENDPOINT).origin;
@@ -63,8 +62,8 @@ function scratch(context: TestContext): string {
   return path;
 }
 
-function openStore(path: string, options: TrackedWorkStoreOptions = {}): TrackedWorkStore {
-  const opened = TrackedWorkStore.open(path, { ...FAST, ...options });
+function openStore(path: string, options: Omit<TrackedWorkStoreOptions, "databaseFactory"> = {}): TrackedWorkStore {
+  const opened = openFastStore(path, options);
   assert.ok(opened.kind === "opened");
   storesOn.set(path, [...storesOn.get(path) ?? [], opened.store]);
   return opened.store;

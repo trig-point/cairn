@@ -72,7 +72,7 @@ export type BoardPass = Readonly<{
   cleared: readonly string[];
 }>;
 /** `firstEntryId` names the first entry of a stop that came back without having been cleared; that one may be deleted by now. */
-type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
+export type BoardEntry = BoardFinding & Readonly<{ entryId: number; rulesVersion: number; setting: number; endedMs: number | null; clearedMs: number | null; firstEntryId: number | null }>;
 /** The columns as stored, so a damaged entry can still be found and ended. */
 type UnreadableEntry = Readonly<{ entryId: number; kind: string; ref: ExternalRef; ticketKey: string | null; ended: boolean; reason: string }>;
 /** `uncleared` are the stops that ended and were not cleared. A cause can be in both, when its stop came back after it was cleared. */
@@ -308,6 +308,31 @@ export function readBoardEvidence(database: Database): BoardEvidence {
       setting: whole(row.setting, "setting"), order: checkedOrder(JSON.parse(String(row.ready))) })),
     commits: readAll("board_commits", (row) => checkedCommit(row.pull_request, row.head, row.read_ms)),
     damaged,
+  };
+}
+
+/** Every commit that a pass was shown, and how many rows of them are damaged. */
+export function readBoardCommits(database: Database): Readonly<{ commits: readonly ShownCommit[]; damaged: number }> {
+  const read = database.prepare("SELECT * FROM board_commits ORDER BY rowid").all().map((row) => {
+    try {
+      return checkedCommit(row.pull_request, row.head, row.read_ms);
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  });
+  return { commits: read.filter((commit): commit is ShownCommit => !(commit instanceof Error)), damaged: read.filter((commit) => commit instanceof Error).length };
+}
+
+/** `endedAfterGap`: the step ended at an unknown time before its stored end. */
+export type BoardStep = BoardEntry & Readonly<{ endedAfterGap: boolean }>;
+
+/** The next steps first seen after `sinceMs`, ended ones too, oldest first, and when each damaged entry was first seen on which ticket. */
+export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardStep[]; damaged: readonly Readonly<{ ref: ExternalRef; firstSeenMs: number }>[] }> {
+  const read = database.prepare("SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL ORDER BY first_seen_ms, entry_id").all(sinceMs)
+    .map((row) => ({ entry: entryOrDamage(row), endedAfterGap: row.ended_after_gap === 1, firstSeenMs: Number(row.first_seen_ms) }));
+  return {
+    steps: read.flatMap(({ entry, endedAfterGap }) => isRead(entry) && entry.answer.kind === "step" && entry.ticketKey !== null ? [{ ...entry, endedAfterGap }] : []),
+    damaged: read.flatMap(({ entry, firstSeenMs }) => isRead(entry) ? [] : [{ ref: entry.ref, firstSeenMs }]),
   };
 }
 

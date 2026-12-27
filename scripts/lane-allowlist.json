@@ -1,5 +1,5 @@
 {
-  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1: cross-machine control plane", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package"],
+  "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1: cross-machine control plane", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package", "Agent setup cleanup"],
   "tickets": {
     "CAI-6482": { "reason": "operator-request" },
     "CAI-6483": { "reason": "operator-request" },
@@ -639,6 +639,11 @@
     "CAI-1165": { "reason": "operator-request" },
     "CAI-1172": { "reason": "operator-request" },
     "CAI-1173": { "reason": "operator-request" },
-    "CAI-5668": { "reason": "operator-request" }
+    "CAI-5668": { "reason": "operator-request" },
+    "CAI-7131": { "reason": "operator-request" },
+    "CAI-3144": { "reason": "operator-request" },
+    "CAI-7149": { "reason": "operator-request" },
+    "CAI-7152": { "reason": "operator-request" },
+    "CAI-7150": { "reason": "operator-request" }
   }
 }

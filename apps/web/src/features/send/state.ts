@@ -2,6 +2,7 @@ import type {
   EncodedPromptAttachment,
   ErrorMessage,
   InputAcceptedMessage,
+  InputLineRows,
   KeysAcceptedMessage,
   PromptAcceptedMessage,
   PromptDeliveredMessage,
@@ -46,8 +47,10 @@ export interface SendRecord {
   readonly pageImageIds?: readonly string[];
   readonly status: SendStatus;
   readonly errorCode?: ErrorMessage["code"];
-  /** The sidecar's line for a refused image send, which is short enough to show as written. */
+  /** The host's whole line for a refused prompt; only its known short lines are shown as written. */
   readonly errorMessage?: string;
+  /** The rows in the agent's input line on a refused send. */
+  readonly inputLine?: InputLineRows;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;
   readonly startedBy?: PromptAcceptedMessage["startedBy"];
@@ -246,11 +249,22 @@ export class SendStateStore {
           ...currentRecord,
           status: "failed",
           errorCode: message.code,
-          ...(currentRecord.attachmentCount === undefined ? {} : { errorMessage: message.message }),
+          ...(currentRecord.kind === "prompt" ? { errorMessage: message.message } : {}),
+          ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }),
         };
     this.records.set(currentRecord.requestId, nextRecord);
     this.publish();
     return true;
+  }
+
+  /** Drops a refused send's rows once the composer has taken them over. */
+  public forgetInputLine(requestId: string): void {
+    const record = this.records.get(requestId);
+    if (record?.inputLine === undefined) return;
+    const { inputLine, ...rest } = record;
+    void inputLine;
+    this.records.set(requestId, rest);
+    this.publish();
   }
 
   public markConnectionLost(reason = "connection lost while pending"): void {

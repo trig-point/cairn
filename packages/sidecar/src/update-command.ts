@@ -1,4 +1,5 @@
 import type { AgentFeedStatusMessage } from "@cairn/contract";
+import { CONFIRM_SAVED_ANSWERS_FLAG } from "@cairn/contract/config-values";
 import type { HarnessStatusField } from "./harness-status.ts";
 import type { MachineReport } from "./machine-reports.ts";
 
@@ -29,7 +30,7 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
       + `trap "cd /; rm -rf \\"\\$dir\\"" EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; `
       + `cd "$dir" && curl -fsSL -o cairn.tar.gz "${url}" && tar -xzf cairn.tar.gz && cd "${folder}" `
       + `|| { echo "Cairn download or unpack failed." >&2; exit 1; }; `
-      + `sh install.sh "$@"' cairn-update`;
+      + `sh install.sh ${CONFIRM_SAVED_ANSWERS_FLAG} "$@"' cairn-update`;
   }
   // One script block, so that a failed step also stops the lines after it in a pasted command.
   return "& { $ErrorActionPreference = 'Stop'; "
@@ -37,7 +38,7 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
     + "Push-Location; try { New-Item -ItemType Directory -Path $dir | Out-Null; Set-Location -LiteralPath $dir; "
     + `curl.exe -fsSL -o cairn.tar.gz '${url}'; if ($LASTEXITCODE -ne 0) { throw 'Cairn download failed.' }; `
     + "tar.exe -xzf cairn.tar.gz; if ($LASTEXITCODE -ne 0) { throw 'Cairn unpack failed.' }; "
-    + `Set-Location -LiteralPath '${folder}'; powershell -ExecutionPolicy Bypass -File .\\install.ps1 @args `
+    + `Set-Location -LiteralPath '${folder}'; powershell -ExecutionPolicy Bypass -File .\\install.ps1 ${CONFIRM_SAVED_ANSWERS_FLAG} @args `
     // An error here would replace the installer's result, so a folder still in use is only named.
     + "} finally { Pop-Location; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue; "
     + "if (Test-Path -LiteralPath $dir) { Write-Host ('Could not delete ' + $dir) } } }";

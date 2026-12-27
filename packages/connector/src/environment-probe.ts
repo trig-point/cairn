@@ -108,7 +108,7 @@ export function envProbeCommandLine(nodePath: string, helperPath: string, nonce:
   return `${quoteForPosixShell(nodePath)} ${quoteForPosixShell(helperPath)} ${nonce}`;
 }
 
-function foregroundShellName(processInfo: unknown): string | undefined {
+export function foregroundShellName(processInfo: unknown): string | undefined {
   if (typeof processInfo !== "object" || processInfo === null) {
     return undefined;
   }

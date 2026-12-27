@@ -1,0 +1,15 @@
+  forty
+  forty-one
+  forty-two
+  forty-three
+  forty-four
+
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;168;168;168m❯ [0m/mo
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;177;185;249m❯ /[0m[1m[38;2;177;185;249mmo[0m[38;2;177;185;249mdel                      Switch [0m[1m[38;2;177;185;249mmo[0m[38;2;177;185;249mdel (currently Haiku 5.5)[0m
+  [0m[38;2;168;168;168m  /[0m[1mmo[0m[38;2;168;168;168mbile                     Show QR code to download the Claude [0m[1mmo[0m[38;2;168;168;168mbile app[0m
+  [0m[38;2;168;168;168m  /auto-[0m[1mmo[0m[38;2;168;168;168mde-setup            Teach auto [0m[1mmo[0m[38;2;168;168;168mde about your environment[0m
+  [0m[38;2;168;168;168m  /me[0m[1mmo[0m[38;2;168;168;168mry                     Edit CLAUDE.md files and me[0m[1mmo[0m[38;2;168;168;168mry settings[0m
+  [0m[38;2;168;168;168m  /update-config              Change settings: hooks, permissions, environm…[0m
+  [0m[38;2;168;168;168m  /code-review                Review the current diff or a PR for bugs[0m

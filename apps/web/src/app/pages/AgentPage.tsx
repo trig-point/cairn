@@ -40,6 +40,7 @@ import {
   type AgentQuestion,
   type AgentSurfaceProps,
   useStopControl,
+  usesGuardedStop,
   withResumeSettling,
   type StartingKillState,
   type StopControl,
@@ -52,6 +53,7 @@ import {
   useTerminalPane,
 } from "../../features/terminal/index.ts";
 import type { RenderedForgetState } from "../../features/forget/index.ts";
+import { STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { chatAvailability, chatInputState, chatSentPrompts, fullOutputAvailability } from "../../features/chat/index.ts";
 import { AgentChat, ChatUnavailable } from "../../features/chat/index.tsx";
@@ -115,7 +117,9 @@ import {
   sendInputForAgent,
   sendKeysForAgent,
   sendKeysForStartingAgent,
+  namedSend,
   sendPromptForAgent,
+  clearLineForAgent,
   sendPromptForStartingAgent,
 } from "./agentSend.ts";
 import type { TerminalDataSource } from "../../features/send/index.ts";
@@ -299,12 +303,15 @@ function createAgentSurfaceProps({
     keyboardPendingCount: stopControl.pendingCount,
     question: questionFor(agent),
     sends: sends ?? [],
+    sendStore: sendTransport.store,
+    onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
-      return sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments);
+      return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
+        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments));
     },
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
-    onStop: stopControl.onStop,
+    onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
     onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
@@ -318,6 +325,10 @@ function createAgentSurfaceProps({
   };
 }
 
+function stopKeyboardTarget(agent: SessionAgentRow | null | undefined) {
+  return agent == null ? {} : { keyboardKey: { nodeId: agent.machine, sessionId: agent.sessionId } };
+}
+
 /**
  * The surface while the pane's session is being replaced, or while the new session's lease is not
  * read yet: the same component, so the open chat and its switcher state stay mounted, with every
@@ -329,6 +340,7 @@ function pausedAgentSurfaceProps(
   terminalPane: ReturnType<typeof useTerminalPane>,
   reason: string,
   sessionChanging: boolean,
+  stopControl: StopControl,
   machineWaiting = false,
 ): AgentSurfaceProps {
   return {
@@ -348,7 +360,7 @@ function pausedAgentSurfaceProps(
       protocolError: terminalProtocolError(machineFeed.feed, terminalPane.protocolError),
       notConnected: terminalPane.notConnected,
       ...(machineWaiting ? {} : { onRetry: terminalPane.retry }),
-      keyboardRefusalReason: null,
+      keyboardRefusalReason: stopControl.refusalReason === STOP_UNCONFIRMED_NOTICE ? stopControl.refusalReason : null,
       chat: chatForAgent(agent, machineFeed, [], sessionChanging),
     },
     question: null,
@@ -691,8 +703,10 @@ function renderPreSessionAgentCenter({
       // The age warning carries Kill for a stuck agent.
       {...(stuck ? { killAvailable: false } : {})}
       sends={occurrenceSendRecords}
+      sendStore={sendTransport.store}
       onSendPrompt={(prompt, attachments) => (
-        sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments)
+        namedSend(sendTransport.store, occurrenceLeaseKey(agent.machine, agent.occurrenceId ?? "", agent.id), () =>
+          sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments))
       )}
       promptSuccessNotice="Sent"
       takeoverAvailable={sendTransport.takeoverAvailable?.() === true}
@@ -810,7 +824,7 @@ function renderAgentCenter({
       : agentSurfaceCenter(
           <AgentSurface
             machineNames={machineNames}
-            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, paused.machineWaiting)}
+            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting)}
             {...phoneBack}
           />,
           paused.machineWaiting === true ? paused.message : undefined,
@@ -826,7 +840,7 @@ function renderAgentCenter({
     return agentSurfaceCenter(
       <AgentSurface
         machineNames={machineNames}
-        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false)}
+        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl)}
         {...phoneBack}
       />
     );
@@ -1109,7 +1123,10 @@ export function AgentPage(): React.JSX.Element {
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
-  const stopControl = useStopControl({ agent: paneAgent, leaseState: paneLeaseState }, sendTransport);
+  const stopControl = useStopControl({
+    agent: paneAgent, leaseState: paneLeaseState, guardedStopAvailable: paneMachineFeed?.guardedStop === true,
+    ...stopKeyboardTarget(paneAgent ?? paused?.shown),
+  }, sendTransport);
   const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
     if (paneAgent === null || paneLeaseState === undefined) {
       return false;

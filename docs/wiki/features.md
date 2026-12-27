@@ -27,6 +27,10 @@ shows the departure page.
   `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
+- A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
+  keeps its backslashes and the underscores in its names. It ends at the first space: after a space in
+  `C:\Program Files\App\.config`, Markdown applies again and hides a backslash before punctuation. A path in
+  code is always shown whole.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
@@ -43,10 +47,24 @@ shows the departure page.
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+If the machine refuses a message before typing any of it, the message comes back into the empty box
+with its images and a short reason, or `Not sent`. If you have typed or attached something else, the
+page shows `Not sent:` with the message's text, and the message comes back once the box is empty.
+Several refused messages come back one at a time, the first sent first. A message that may have arrived
+does not come back, and neither does a slash command or an answer to a question.
+
+Claude Code can have text standing in its input line, for example a message you stopped within a few
+seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
+text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
+slash command held back this way returns to the box too. On the Operator asks page the same notice
+names the agent, and **Retry delivery** sends the saved answer once the line is clear.
+
+Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
+Clear line yet, and for agents other than Claude Code.
+A starting agent's page shows the rows without **Clear line**.
+
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
-the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
-and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
-the images.
+the oldest message go first.
 
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
@@ -58,9 +76,16 @@ the images.
   Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
-  `This machine can't take images yet.`
+  `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
+  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
+  the composer is gone, or after images can no longer be added to it, is not added, and a message
+  at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
+  approval or menu is open, the page tells you and leaves it open. A prompt returned to the
+  agent's input line stays there for you to review. **Stop** requires a machine that can check
+  the terminal before sending the key.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
   (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
@@ -76,6 +101,8 @@ and reports **Not delivered**.
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
   lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
+  You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
@@ -149,6 +176,12 @@ cairn answer get <id>
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
+When that machine is connected, the post looks up the folder there, as **Run** does. A folder that is
+not found, is a file or is outside the machine's root refuses the post with `Folder is invalid: <folder>`, showing the folder as the host got
+it, so a path your shell rewrote is visible. Nothing is stored and you get no alert. When the machine
+is not connected, cannot look the folder up or does not answer within 3 seconds, the ask is posted and the command prints
+`folder not checked on <machine>`. `cairn ask get` prints the machine, folder and command.
+
 `--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
 `--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
 reads this machine's record of what was posted for a pane, without asking the host.
@@ -175,6 +208,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
   puts the old one back if the new one fails. Run it again if it was stopped partway.
+- `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
+  them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
   New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
@@ -322,6 +357,7 @@ including `--template` for saved spawn templates.
   in use, the lane gets the next free one, such as `misc-2`. **Rename** and
   **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
   templates, and `cairn lane start --template <id>` uses one.
+- Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

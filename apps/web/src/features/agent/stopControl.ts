@@ -1,4 +1,4 @@
-import { NOT_SENT_NOTICE, type KeyboardStateStore } from "../keyboard/index.ts";
+import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE, type KeyboardStateStore } from "../keyboard/index.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 
@@ -47,7 +47,7 @@ export function visibleKeyboardOutcome(
     return null;
   }
   // Input that never left stays reported until the operator types to the agent again.
-  if (outcome.kind === "refused" && outcome.reason === NOT_SENT_NOTICE) {
+  if (outcome.kind === "refused" && (outcome.reason === NOT_SENT_NOTICE || outcome.reason === STOP_UNCONFIRMED_NOTICE)) {
     return outcome;
   }
   const outcomeTimeMs = Date.parse(outcome.at);
@@ -63,7 +63,7 @@ export function keyboardOutcomeNotice(outcome: KeyboardOutcome | null): string |
     return null;
   }
   if (outcome.kind === "accepted") {
-    return "interrupt accepted";
+    return outcome.notice ?? "interrupt accepted";
   }
   if (outcome.reason === NOT_SENT_NOTICE) {
     return NOT_SENT_NOTICE;
@@ -71,5 +71,10 @@ export function keyboardOutcomeNotice(outcome: KeyboardOutcome | null): string |
   if (outcome.reason.includes("not-authorized")) {
     return "keystroke refused: not authorized for this machine";
   }
-  return `keystroke refused: ${outcome.reason.replace(/^[^:]+:\s*/u, "")}`;
+  const message = outcome.reason.replace(/^[^:]+:\s*/u, "");
+  return isStopNotice(message) ? message : `keystroke refused: ${message}`;
+}
+
+export function isStopNotice(message: string): boolean {
+  return ["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE].includes(message);
 }

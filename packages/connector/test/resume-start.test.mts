@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
-import { parseConnectorFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
@@ -86,6 +86,7 @@ class ResumeDaemon {
   shellChildren: readonly string[] = [];
   shellName = "bash";
   readonly prompts: unknown[] = [];
+  readonly keys: unknown[] = [];
 
   private processInfo() {
     const [pid, only] = this.agyArgv === undefined ? [4242, { name: this.shellName }] as const : [5151, { argv: this.agyArgv }] as const;
@@ -110,6 +111,13 @@ class ResumeDaemon {
 
   public constructor(log: string[]) {
     this.log = log;
+  }
+
+  /** Keys and text sent to a pane are kept; anything else is a request this daemon does not serve. */
+  private keyed(method: string, params: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> {
+    if (method !== "pane.send_text" && method !== "pane.send_keys") return Promise.reject(new Error(`unexpected ${method}`));
+    this.keys.push([method, params.text ?? params.keys]);
+    return Promise.resolve({ type: "ok" });
   }
 
   public async request(
@@ -166,9 +174,7 @@ class ResumeDaemon {
       else await this.runShellSetup(String(params.text));
       return { type: "ok" };
     }
-    if (method !== "agent.start") {
-      return Promise.reject(new Error(`unexpected ${method}`));
-    }
+    if (method !== "agent.start") return await this.keyed(method, params);
     if (this.refuseStartBeforeWrite) {
       return Promise.reject(new HerdrDaemonClientError("feed-unavailable", "generation moved before the write"));
     }
@@ -510,6 +516,20 @@ function keptIdentity(kind: "claude" | "codex", launch: Partial<AgentIdentityRec
 function restoreTarget(cwd: string) {
   return { type: "session.resume", kind: "codex", name: "restore", cwd,
     paneId: "w1:p1", terminalId: "term-w1:p1", sessionId: THREAD } as const;
+}
+
+const ATTACHED = { cwd: "/srv/work" } as const;
+
+async function recordLaunch(path: string, kind: "claude" | "codex", paidKey: string | undefined,
+  over: Readonly<Record<string, unknown>> = {}): Promise<void> {
+  await recordAgentIdentity(path, keptIdentity(kind, { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
+    launchedAtMs: 1, attached: ATTACHED,
+    launchSettings: { permissionMode: "default", ...(paidKey === undefined ? {} : { paidKey }) }, ...over }), []);
+}
+
+async function savedKey(path: string): Promise<string | undefined> {
+  const stored = JSON.parse(await readFile(path, "utf8")) as { records: Record<string, { launchSettings?: { paidKey?: string } }> };
+  return Object.values(stored.records)[0]?.launchSettings?.paidKey;
 }
 
 const laneRepo = "trig-point/cairn";
@@ -2209,6 +2229,7 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
     idle: async () => await writes,
+    closeSwitch: () => assert.fail("no switch"),
     ready: () => true,
     resume: async (target) => await harness.resume(target, 0),
     processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
@@ -2465,6 +2486,7 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
     idle: async () => await writes,
+    closeSwitch: () => assert.fail("no switch"),
     ready: () => true,
     resume: async (target) => await harness.resume(target, 0),
     processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "zsh" }] }),
@@ -2849,11 +2871,10 @@ void test("every path that launches a paid conversation bills its key, and a sub
   type Row = readonly [string, Readonly<Record<string, unknown>>, Readonly<Record<string, string>>, readonly unknown[]];
   const rows: readonly Row[] = [
     ["new start", startPayload("claude", { paidKey: "work" }), {}, ["work"]],
-    ["page resume", resumePayload("claude"), { [SESSION]: "work" }, ["work"]],
     ["page resume naming the listed key", resumePayload("claude", { paidKey: "work" }), { [SESSION]: "work" }, ["work"]],
-    ["permission switch", resumePayload("claude", { settingsFinal: true, permissionMode: "default" }), { [SESSION]: "work" }, ["work"]],
-    ["old conversation after /clear", resumePayload("claude"), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
-    ["new conversation after /clear", resumePayload("claude", { resumeSessionId: NEW_SESSION }), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["permission switch", resumePayload("claude", { paidKey: "work", settingsFinal: true, permissionMode: "default" }), { [SESSION]: "work" }, ["work"]],
+    ["old conversation after /clear", resumePayload("claude", { paidKey: "work" }), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
+    ["new conversation after /clear", resumePayload("claude", { resumeSessionId: NEW_SESSION, paidKey: "work" }), { [SESSION]: "work", [NEW_SESSION]: "work" }, ["work"]],
     ["relayed resume on the subscriptions", resumePayload("claude", { relayed: true }), {}, [undefined]],
     ["subscription resume beside a paid one", resumePayload("claude"), { [NEW_SESSION]: "work" }, [undefined]],
   ];
@@ -2870,14 +2891,61 @@ void test("every path that launches a paid conversation bills its key, and a sub
   }
 });
 
+void test("a request to resume a recorded paid conversation bills the key it names, and is refused with none", async (context) => {
+  // A request has to name the key itself; one relayed from a lane is refused even then.
+  const requests = [["page resume, managed start, setup check or reopen", {}, /runs on paid key work\./u],
+    ["permission switch", { settingsFinal: true, permissionMode: "default" }, /runs on paid key work\./u],
+    ["relayed resume", { relayed: true }, /Resume it in Cairn Web/u]] as const;
+  for (const [way, extra, cause] of requests) {
+    for (const paidKey of [undefined, "work"]) {
+      const harness = await paidWorld(context);
+      harness.receive(resumePayload("claude", { ...extra, ...(paidKey === undefined ? {} : { paidKey }) }));
+      await harness.replied();
+      const billed = paidKey !== undefined && way !== "relayed resume";
+      assert.equal(harness.reply().outcome, billed ? "ok" : "refused", `${way} ${paidKey ?? "unnamed"}`);
+      if (!billed) assert.match(JSON.stringify(harness.reply().reason), cause, way);
+      assert.deepEqual(await harness.launchedKeys(), billed ? ["work"] : [], way);
+      assert.equal((await readdir(`${harness.directory}.ran`).catch(() => [])).length, billed ? 1 : 0, way);
+    }
+  }
+});
+
+void test("a resume Cairn makes by itself bills the key of the agent's own last launch, and is refused with none", async (context) => {
+  const own = [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
+    ["cairn lane resume", {}]] as const;
+  for (const [way, extra] of own) {
+    for (const paidKey of [undefined, "work"]) {
+      const harness = await paidWorld(context);
+      await recordLaunch(harness.path, "claude", paidKey);
+      const resumed = harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
+      if (paidKey === undefined) await assert.rejects(resumed, /resume it in Cairn Web/u, way);
+      else await resumed;
+      assert.deepEqual(await harness.launchedKeys(), paidKey === undefined ? [] : ["work"], way);
+    }
+  }
+});
+
+void test("a Codex resume of a paid conversation bills the key it names, and is refused with none", async (context) => {
+  for (const paidKey of [undefined, "work"]) {
+    const harness = await paidCodexWorld(context, "work");
+    const named = paidKey === undefined ? {} : { paidKey, expectedRoute: (await harness.question(paidKey, "gpt-5.5")).route };
+    const before = harness.frames.length;
+    harness.receive(resumePayload("codex", { model: "gpt-5.5", ...named }));
+    await harness.replied(before + 1);
+    assert.equal(harness.reply(before).outcome, paidKey === undefined ? "refused" : "ok", `codex ${harness.diagnostics.join("\n")}`);
+    assert.equal(/cairn-gateway-paid/u.test(harness.launched()), paidKey !== undefined);
+    if (paidKey === undefined) assert.deepEqual(harness.daemon.starts, []);
+  }
+});
+
 void test("a paid conversation is refused rather than billed anywhere else", async (context) => {
   type Row = readonly [string, Readonly<Record<string, unknown>>, "configured" | "missing", RegExp];
   const rows: readonly Row[] = [
-    ["another key", resumePayload("claude", { paidKey: "other" }), "configured", /does not run on that paid key/u],
+    ["another key", resumePayload("claude", { paidKey: "other" }), "configured", /runs on paid key work\./u],
     ["a subscription conversation given a key", resumePayload("claude", { resumeSessionId: NEW_SESSION, paidKey: "work" }), "configured", /does not run on that paid key/u],
     ["a relayed resume", resumePayload("claude", { relayed: true }), "configured", /Resume it in Cairn Web/u],
     ["a relayed new start", startPayload("claude", { paidKey: "work", relayed: true }), "configured", /Launch it in Cairn Web/u],
-    ["no gateway route", resumePayload("claude"), "missing", /gateway/iu],
+    ["no gateway route", resumePayload("claude", { paidKey: "work" }), "missing", /gateway/iu],
     ["no gateway route, new start", startPayload("claude", { paidKey: "work" }), "missing", /gateway/iu],
   ];
   for (const [name, payload, gatewayMember, cause] of rows) {
@@ -2895,14 +2963,17 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
   for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
     const target = (cwd: string) => ({ ...claudeResumeTarget(cwd), ...own });
     const harness = await paidWorld(context);
+    await recordLaunch(harness.path, "claude", "work");
     await harness.resume(target(harness.directory), 0);
     assert.deepEqual(await harness.launchedKeys(), ["work"]);
+    assert.equal(await savedKey(harness.path), "work", "the next restart still knows");
 
     const subscription = await paidWorld(context, { [NEW_SESSION]: "work" });
     await subscription.resume(target(subscription.directory), 0);
     assert.deepEqual(await subscription.launchedKeys(), [undefined], "a subscription conversation stays off the paid key");
 
     const unrouted = await paidWorld(context, { [SESSION]: "work" }, "missing");
+    await recordLaunch(unrouted.path, "claude", "work");
     await assert.rejects(unrouted.resume(target(unrouted.directory), 0), (error: Error) => {
       assert.ok(error instanceof LocalResumeRefusal);
       assert.equal(error.paid, true);
@@ -2912,12 +2983,113 @@ void test("the restart sweep's resume and an upgrade restore keep the paid key o
   }
 });
 
+void test("a resume that nobody chose a key for does not move an ordinary agent onto one", async (context) => {
+  type Harness = Awaited<ReturnType<typeof paidWorld>>;
+  const rows: readonly (readonly [string, (harness: Harness) => Promise<unknown>])[] = [
+    ["an agent started on the subscriptions", harness => recordLaunch(harness.path, "claude", undefined)],
+    ["an agent started on another key", harness => recordLaunch(harness.path, "claude", "other")],
+    ["an agent with no launch record", () => Promise.resolve()],
+    ["a launch record that cannot be read", harness => writeFile(harness.path, "not json")],
+  ];
+  for (const [name, prepare] of rows) {
+    for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+      const harness = await paidWorld(context);
+      await prepare(harness);
+      await assert.rejects(harness.resume({ ...claudeResumeTarget(harness.directory), ...own }, 0), (error: Error) => {
+        assert.ok(error instanceof LocalResumeRefusal, name);
+        assert.deepEqual([error.paid, /resume it in Cairn Web/u.test(error.message)], [true, true], `${name}: ${error.message}`);
+        return true;
+      });
+      assert.deepEqual(harness.daemon.starts, [], name);
+    }
+  }
+});
+
+void test("a paid key is not taken from a record of the conversation that another agent's run left", async (context) => {
+  type Harness = Awaited<ReturnType<typeof paidWorld>>;
+  const later = { cairnAgentId: "3f0c2a52-6c61-4d0b-9d0e-5f1d9a1c7b11", tuple: tupleOf("claude", NEW_SESSION), launchId: undefined,
+    launchedAtMs: 2 };
+  const rows: readonly (readonly [string, (harness: Harness) => Promise<unknown>])[] = [
+    ["a closed agent's record", harness => recordLaunch(harness.path, "claude", "work", { attached: undefined })],
+    ["an agent in another pane", harness => recordLaunch(harness.path, "claude", "work", { launchPaneId: "w2:p9" })],
+    ["its record followed this agent into this pane", harness => recordLaunch(harness.path, "claude", "work",
+      { launchPaneId: "w2:p9", launchTerminalId: "term-a", lastBoundPaneId: "w1:p1", lastBoundTerminalId: "term-b" })],
+    ["a later agent in the same pane", async (harness) => {
+      await recordLaunch(harness.path, "claude", "work");
+      await recordLaunch(harness.path, "claude", undefined, later);
+    }],
+    ["an agent that left, its conversation opened again in its terminal", async (harness) => {
+      await recordLaunch(harness.path, "claude", "work");
+      await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, attached: null }, { cairnAgentId: KEPT_ID, attached: ATTACHED }]);
+    }],
+  ];
+  for (const [name, prepare] of rows) {
+    for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old" }, {}]) {
+      const harness = await paidWorld(context);
+      await prepare(harness);
+      await assert.rejects(harness.resume({ ...claudeResumeTarget(harness.directory), ...own }, 0), LocalResumeRefusal, name);
+      assert.deepEqual(harness.daemon.starts, [], name);
+    }
+  }
+});
+
+void test("a record's key follows what its conversation was last seen running on", async (context) => {
+  for (const [key, billed] of [[null, false], ["work", true]] as const) {
+    const harness = await paidWorld(context);
+    await recordLaunch(harness.path, "claude", key === null ? "work" : undefined);
+    await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, paidSeen: { tuple: tupleOf("claude", SESSION), key } }]);
+    const resumed = harness.resume({ ...claudeResumeTarget(harness.directory), unasked: true as const, name: "lane" }, 0);
+    if (billed) await resumed;
+    else await assert.rejects(resumed, /resume it in Cairn Web/u);
+    assert.deepEqual(await harness.launchedKeys(), billed ? ["work"] : []);
+  }
+});
+
+void test("a paid agent comes back on its key after a second restart too", async (context) => {
+  const harness = await paidWorld(context);
+  await recordLaunch(harness.path, "claude", "work");
+  const target = { ...claudeResumeTarget(harness.directory), unasked: true as const, name: "lane" };
+  await harness.resume(target, 0);
+  // What the next list writes once it sees the agent in its pane.
+  await rewriteIdentityHints(harness.path, [{ cairnAgentId: KEPT_ID, lastBoundTerminalId: target.terminalId, lastBoundPaneId: target.paneId }]);
+  // A second Herdr restart: the same record, and no agent left running.
+  const restarted = await paidWorld(context);
+  await writeFile(restarted.path, await readFile(harness.path, "utf8"));
+  await restarted.resume({ ...target, cwd: restarted.directory }, 0);
+  assert.deepEqual([await restarted.launchedKeys(), await savedKey(restarted.path)], [["work"], "work"]);
+});
+
+void test("a paid start saves its key with the launch", async (context) => {
+  const harness = await paidWorld(context);
+  harness.receive(startPayload("claude", { paidKey: "work" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.equal(await savedKey(harness.path), "work");
+});
+
+void test("an agent started on a paid key is brought back on it by the sweep", async (context) => {
+  const harness = await paidWorld(context, {});
+  harness.receive(startPayload("claude", { paidKey: "work" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  const started = await readAgentIdentities(harness.path);
+  assert.ok(started.kind === "ok" && started.records[0] !== undefined);
+  const [{ cairnAgentId, tuple, launchPaneId = "", launchTerminalId = "" }] = started.records as [AgentIdentityRecord];
+  // What the first list writes, and what the paid hook puts on the list of conversations.
+  await rewriteIdentityHints(harness.path, [{ cairnAgentId, attached: ATTACHED },
+    { cairnAgentId, lastBoundTerminalId: launchTerminalId, lastBoundPaneId: launchPaneId }]);
+  const restarted = await paidWorld(context, { [tuple.value]: "work" });
+  await writeFile(restarted.path, await readFile(harness.path, "utf8"));
+  await restarted.resume({ ...claudeResumeTarget(restarted.directory, tuple.value), paneId: launchPaneId, unasked: true, name: "lane" }, 0);
+  assert.deepEqual(await restarted.launchedKeys(), ["work"]);
+});
+
 void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {
   for (const [name, damage] of [["no key name", (folder: string) => writeFile(join(folder, SESSION), "Not A Name")],
     ["unreadable record", async (folder: string) => { await rm(join(folder, SESSION)); await mkdir(join(folder, SESSION)); }]] as const) {
     const harness = await paidWorld(context);
     await damage(paidConversationsPath(harness.directory));
-    harness.receive(resumePayload("claude"));
+    harness.receive(resumePayload("claude", { paidKey: "work" }));
     await harness.replied();
     assert.equal(harness.reply().outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
@@ -2995,14 +3167,15 @@ async function paidBalancer(context: test.TestContext) {
   return Object.assign(state, { port: (server.address() as AddressInfo).port });
 }
 
-const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" = "ordinary",
-  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
+const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" | { paidKey: string } = "ordinary",
+  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string, sessionSettings?: SessionSettingsReader) => {
   const asked: string[] = [];
   const homes: Array<string | undefined> = [];
   const balancer = await paidBalancer(context);
   const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
     balancerPort: balancer.port,
     newCodexThread: THREAD,
+    ...(sessionSettings === undefined ? {} : { sessionSettings }),
     // A restored Codex passes its hook-trust check only off Windows.
     ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
     codexSessionRoute: (sessionId, _signal, codexHome) => { asked.push(sessionId); homes.push(codexHome); return Promise.resolve(file); } });
@@ -3046,9 +3219,10 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
 
   // A model sent with the prefix already on it is not prefixed twice.
   const resumed = await paidCodexWorld(context, "work");
-  resumed.receive(resumePayload("codex", { model: "paid-work/gpt-5.5" }));
-  await resumed.replied();
-  assert.equal(resumed.reply().outcome, "ok", resumed.diagnostics.join("\n"));
+  const { route } = await resumed.question("work", "gpt-5.5");
+  resumed.receive(resumePayload("codex", { model: "paid-work/gpt-5.5", paidKey: "work", expectedRoute: route }));
+  await resumed.replied(2);
+  assert.equal(resumed.reply(1).outcome, "ok", resumed.diagnostics.join("\n"));
   for (const flag of PAID_FLAGS) assert.match(resumed.launched(), flag);
   assert.doesNotMatch(resumed.launched(), /paid-work\/paid-/u);
   assert.deepEqual(resumed.asked, [], "a listed session needs no look at its file");
@@ -3056,32 +3230,33 @@ void test("a paid Codex agent starts and resumes on its key, listed before its p
 
 void test("a Codex resume follows the list and the session file, and is refused only when the file says paid or neither can be read", async (context) => {
   const UNREADABLE_LIST = "Not A Name";
-  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "key" | "ordinary" | RegExp];
+  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "key" | "ordinary" | RegExp, string?];
   const paidFile = /ran on a paid key that has no record/u;
   const rows: readonly Row[] = [
-    ["list names a key", "work", "ordinary", "key"],
+    ["list names a key, and so does the request", "work", "ordinary", "key", "work"],
     ["no entry, file says paid", undefined, "paid", paidFile],
     ["no entry, file says not paid", undefined, "ordinary", "ordinary"],
     ["no entry, no file to read", undefined, "unreadable", "ordinary"],
-    ["unreadable list, file says paid", UNREADABLE_LIST, "paid", paidFile],
-    ["unreadable list, file says not paid", UNREADABLE_LIST, "ordinary", "ordinary"],
-    ["neither can be read", UNREADABLE_LIST, "unreadable", /file was not found or cannot be read/u],
+    ["unreadable record, file says paid", UNREADABLE_LIST, "paid", /paid record for this conversation cannot be read/u],
+    ["unreadable record, file says not paid", UNREADABLE_LIST, "ordinary", /paid record for this conversation cannot be read/u],
   ];
-  for (const [name, listed, file, expected] of rows) {
+  for (const [name, listed, file, expected, named] of rows) {
     const harness = await paidCodexWorld(context, listed, file);
-    harness.receive(resumePayload("codex", { model: "gpt-5.5" }));
-    await harness.replied();
+    const key = named === undefined ? {} : { paidKey: named, expectedRoute: (await harness.question(named, "gpt-5.5")).route };
+    const at = harness.frames.length;
+    harness.receive(resumePayload("codex", { model: "gpt-5.5", ...key }));
+    await harness.replied(at + 1);
     if (expected instanceof RegExp) {
-      assert.equal(harness.reply().outcome, "refused", name);
-      assert.match(JSON.stringify(harness.reply().reason), expected, name);
+      assert.equal(harness.reply(at).outcome, "refused", name);
+      assert.match(JSON.stringify(harness.reply(at).reason), expected, name);
       assert.deepEqual(harness.daemon.starts, [], name);
     } else {
-      assert.equal(harness.reply().outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
+      assert.equal(harness.reply(at).outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
       assert.equal(/cairn-gateway-paid/u.test(harness.launched()), expected === "key", name);
     }
   }
   const unrouted = await paidCodexWorld(context, "work", "ordinary", "missing");
-  unrouted.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  unrouted.receive(resumePayload("codex", { model: "gpt-5.5", paidKey: "work", expectedRoute: { label: "paid-work", revision: "0".repeat(64) } }));
   await unrouted.replied();
   assert.equal(unrouted.reply().outcome, "refused");
   assert.deepEqual(unrouted.daemon.starts, []);
@@ -3177,6 +3352,110 @@ void test("a paid Codex start asks again, so a key removed or unreadable since t
   }
 });
 
+void test("a Codex session made inside a paid pane resumes only where the request, the file and the record name one key", async (context) => {
+  const unrecorded = /ran on a paid key that has no record/u;
+  const other = /does not run on that paid key/u;
+  const rows: readonly (readonly [string, "paid" | "ordinary" | "unreadable" | { paidKey: string }, string | undefined, RegExp | undefined])[] = [
+    ["the file proves the named key", { paidKey: "work" }, "work", undefined],
+    ["no key named", { paidKey: "work" }, undefined, unrecorded],
+    ["the file names another key", { paidKey: "other" }, "work", other],
+    ["only one of provider and prefix", "paid", "work", unrecorded],
+    ["an ordinary file", "ordinary", "work", other],
+    ["no file to read", "unreadable", "work", /Codex session file could not be read/u],
+  ];
+  const own = [{}, { unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
+    legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }];
+  for (const [name, file, named, refused] of rows) {
+    const page = await paidCodexWorld(context, undefined, file);
+    const key = named === undefined ? {} : { paidKey: named, expectedRoute: (await page.question(named, "gpt-5.5")).route };
+    const at = page.frames.length;
+    page.receive(resumePayload("codex", { model: "gpt-5.5", ...key }));
+    await page.replied(at + 1);
+    assert.equal(page.reply(at).outcome, refused === undefined ? "ok" : "refused", `${name} ${page.diagnostics.join("\n")}`);
+    if (refused !== undefined) assert.match(JSON.stringify(page.reply(at).reason), refused, name);
+    assert.deepEqual(await page.listedKeys(), refused === undefined ? ["work"] : [], name);
+    assert.equal(/cairn-gateway-paid/u.test(page.launched()), refused === undefined, name);
+
+    for (const start of own) {
+      const local = await paidCodexWorld(context, undefined, file, "configured", true);
+      await recordAgentIdentity(local.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
+        launchedAtMs: 1, launchProcess: { pid: 4242, startedAtMs: 1 }, attached: ATTACHED,
+        launchSettings: { permissionMode: "default" as const, model: "gpt-5.5", ...(named === undefined ? {} : { paidKey: named }) } }), []);
+      const resumed = local.resume({ ...restoreTarget(local.directory), ...start }, 0);
+      if (refused === undefined) await resumed;
+      else await assert.rejects(resumed, (error: unknown) => error instanceof LocalResumeRefusal && error.paid
+        && error.message.includes("Paid conversation: resume it in Cairn Web"), name);
+      assert.equal(/cairn-gateway-paid/u.test(local.launched()), refused === undefined, name);
+    }
+  }
+});
+
+void test("a paid Codex agent that Cairn brings back stays closed with its key's name when the key cannot serve it", async (context) => {
+  const served = { status: 200, body: "{\"data\":[{\"id\":\"paid-work/gpt-5.5\"}]}" };
+  const rows = [
+    ["not served", [{ status: 200, body: "{\"data\":[]}" }], /Paid key work does not serve that model\./u, 1],
+    ["never readable", [{ status: 500, body: "{}" }], /Paid key work could not be asked for its models\./u, undefined],
+    ["readable on the second try", [{ status: 500, body: "{}" }, served], undefined, 2],
+    ["answering after a stalled read", [undefined, served], undefined, 2],
+  ] as const;
+  for (const [name, answers, refused, questions] of rows) {
+    const harness = await paidCodexWorld(context, "work", "ordinary", "configured", true);
+    await recordAgentIdentity(harness.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID,
+      launchedAtMs: 1, launchProcess: { pid: 4242, startedAtMs: 1 }, attached: ATTACHED,
+      launchSettings: { permissionMode: "default" as const, model: "gpt-5.5", paidKey: "work" } }), []);
+    let asked = 0;
+    Object.defineProperty(harness.balancer, "answer", { // The stand-in reads its answer twice for one request.
+      get: () => answers[Math.min(Math.floor(asked++ / 2), answers.length - 1)] });
+    let settled = false;
+    const outcome = harness.resume({ ...restoreTarget(harness.directory), unasked: true, name: "lane" }, 0)
+      .then(() => undefined, (error: unknown) => error).finally(() => { settled = true; });
+    await until(() => {
+      // Time passes through a read that stalls, and otherwise only through the pause between two questions.
+      const stalled = answers[0] === undefined && asked <= 2 && asked > 0;
+      if (!settled && harness.clock.parked(stalled ? 60_000 : 250)) harness.clock.advance(250);
+      return settled;
+    }, name);
+    const error = await outcome;
+    if (refused === undefined) assert.equal(error, undefined, name);
+    else {
+      assert.ok(error instanceof LocalResumeRefusal && error.paid === (name === "not served"), name);
+      assert.equal(error.code, name === "not served" ? "launch-precondition-failed" : "gateway-unreachable", name);
+      assert.match(error.message, refused, name);
+      assert.deepEqual(harness.daemon.starts, [], name);
+    }
+    if (questions !== undefined) assert.equal(asked / 2, questions, name);
+    else assert.ok(asked / 2 > 1, name);
+  }
+});
+
+void test("a paid model question by session takes the model that session saved", async (context) => {
+  const harness = await paidCodexWorld(context, "work");
+  const ask = async (payload: Readonly<Record<string, string>>) => {
+    const at = harness.frames.length;
+    harness.receive(payload, `question-${String(at)}`, "agent.paid-model.read" as never);
+    await harness.replied(at + 1);
+    return harness.reply(at);
+  };
+  const session = { name: "work", sessionId: THREAD };
+  assert.deepEqual((await ask(session)).result, { answer: "unreadable" });
+  await recordAgentIdentity(harness.path, keptIdentity("codex", { launchSettings: { permissionMode: "default", model: "gpt-5.5" } }), []);
+  assert.partialDeepStrictEqual((await ask(session)).result, { answer: "served", route: { label: "paid-work" } });
+
+  // A model picked in the file before the last launch is not the one a resume takes.
+  const relaunched = await paidCodexWorld(context, "work", "ordinary", "configured", false, undefined,
+    ({ sinceMs }) => Promise.resolve(sinceMs === undefined ? { model: "gpt-4" } : {}));
+  await recordAgentIdentity(relaunched.path, keptIdentity("codex", { launchedAtMs: 1, launchSettings: { permissionMode: "default", model: "gpt-5.5" } }), []);
+  relaunched.receive(session, "question-relaunched", "agent.paid-model.read" as never);
+  await relaunched.replied();
+  assert.partialDeepStrictEqual(relaunched.reply().result, { answer: "served" });
+  const request = (payload: Readonly<Record<string, string>>) => parseSidecarFrame(JSON.stringify({ type: "connector.action.request",
+    requestId: "question", nodeId: "node-a", fence: 1, daemonGeneration: 1, budgetMs: 5_000, action: "agent.paid-model.read", payload }));
+  const wire = { name: "work", sessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" };
+  assert.ok(request(wire));
+  assert.throws(() => request({ ...wire, model: "gpt-5.5" }), /a model or a session/u);
+  assert.throws(() => request({ name: "work" }), /a model or a session/u);
+});
+
 void test("a start with the route of another key, or a paid Codex start with no route, is refused, and a paid Claude start needs none", async (context) => {
   const unrouted = /A paid Codex agent needs its launch route/u;
   const rows: readonly (readonly [string, Readonly<Record<string, unknown>>, boolean, RegExp])[] = [
@@ -3205,7 +3484,8 @@ void test("the restart sweep and an upgrade restore keep a paid Codex session on
   for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
     legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }, {}]) {
     const paid = await paidCodexWorld(context, "work", "ordinary", "configured", true);
-    const saved = { launchSettings: { permissionMode: "default" as const, model: "gpt-5.5" } };
+    const saved = { launchedAtMs: 1, launchProcess: { pid: 4242, startedAtMs: 1 }, attached: ATTACHED,
+      launchSettings: { permissionMode: "default" as const, model: "gpt-5.5", paidKey: "work" } };
     await recordAgentIdentity(paid.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, ...saved }), []);
     await paid.resume({ ...restoreTarget(paid.directory), ...own }, 0).catch((error: unknown) => { paid.diagnostics.push(String(error)); });
     assert.match(paid.launched(), /cairn-gateway-paid/u, paid.diagnostics.join("\n"));
@@ -3217,5 +3497,102 @@ void test("the restart sweep and an upgrade restore keep a paid Codex session on
       return true;
     });
     assert.deepEqual(unrecorded.daemon.starts, []);
+  }
+});
+
+void test("a saved switch's resume carries its own paid key and route, and asks before typing", async (context) => {
+  const route = { label: "Gemini gateway", revision: "e".repeat(64) } as const;
+  for (const [over, refused, starts] of [
+    [{ paidKey: null }, undefined, 1],
+    [{ paidKey: "work" }, /paid/iu, 0],
+    [{}, /./u, 0],
+    [{ paidKey: null, expectedRoute: route }, /./u, 0],
+    [{ paidKey: null, readyLine: () => Promise.resolve("refused" as const) }, /./u, 0],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordLaunch(harness.path, "claude", "work");
+    const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true, ...over } as const;
+    const resumed = harness.resume(target, 0);
+    if (refused === undefined) await resumed;
+    else await assert.rejects(resumed, refused);
+    assert.equal(harness.daemon.starts.length, starts, JSON.stringify(over));
+  }
+});
+
+void test("a switch's resume drops whatever stood in the input line before its first key", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordLaunch(harness.path, "claude", undefined);
+  context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => Promise.resolve());
+  // Busy at the first look, as a shell is while a prompt hook runs: it is asked again, then typed into.
+  const states = ["busy" as const];
+  let asked = 0;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+    readyLine: () => { asked += 1; return Promise.resolve(states.shift() ?? "ready"); } }, 0);
+  // Busy, then ready before the clearing, and asked once more after it.
+  assert.equal(asked, 3);
+  assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
+  // Cleared as the start is written, not where the pane is first checked, seconds of other work before it.
+  assert.ok(harness.log.indexOf("pane.send_text") > harness.log.indexOf("agent.start"), harness.log.join());
+});
+
+void test("an ordinary Claude, Codex or Gemini restore sends the requests main sends, and nothing to clear a line", async (context) => {
+  const claude = ["pane.get", "find", "agent.list", "pane.get", "relaunch", "trust", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  const codex = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "pane.get", "agent.start", "pane.get", "pane.report_agent_session",
+    "pane.get"];
+  const gemini = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  // With the lane's GitHub setup line, which the shell is read for before and after.
+  const setUp = ["pane.get", "find", "agent.list", "pane.get", "record", "trust", "pane.process_info", "pane.send_input", "pane.get", "pane.get",
+    "pane.process_info", "pane.process_info", "pane.get", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
+  for (const [kind, setup, expected] of [["claude", false, claude], ["codex", false, codex], ["gemini", false, gemini], ["codex", true, setUp]] as const) {
+    const harness = await world(context, { gatewayMember: kind === "gemini" ? "missing" : "configured", trustWorkspace: true,
+      ...(kind === "gemini" ? { geminiGateway: true } : {}), ...(setup ? { githubLane: true } : {}),
+      codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+    harness.daemon.cwd = harness.directory;
+    if (kind === "claude") await recordLaunch(harness.path, "claude", undefined);
+    const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+    const read = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+    context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+    context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(read));
+    context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
+    await harness.resume({ ...restoreTarget(harness.directory), kind, ...(kind === "codex" ? {} : { sessionId: SESSION }), unasked: true,
+      ...(kind === "gemini" ? { stillFree: () => Promise.resolve(true) } : {}) }, 0);
+    assert.deepEqual(harness.log, expected, kind);
+    assert.deepEqual(harness.daemon.keys, [], kind);
+  }
+});
+
+void test("a busy shell before a switch's line is waited for as long as the start has time", async (context) => {
+  for (const [readyAfterMs, over, starts] of [[12_000, "ready", 1], [Infinity, "ready", 0], [0, "refused", 0]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordLaunch(harness.path, "claude", undefined);
+    let waitedMs = 0;
+    context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+      waitedMs += 1_000;
+      harness.clock.advance(1_000);
+      return Promise.resolve();
+    });
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+      readyLine: () => Promise.resolve(waitedMs >= readyAfterMs ? over : "busy") }, 0);
+    if (starts === 1) await resumed;
+    else await assert.rejects(resumed, LocalResumeRefusal);
+    assert.deepEqual([harness.daemon.starts.length, harness.daemon.keys.length > 0], [starts, starts === 1], `${readyAfterMs} ${over}`);
+    // Busy for good ends inside the start's time, with the agent's own share left; a refusal ends at once.
+    if (starts === 0) assert.ok(over === "refused" ? waitedMs === 0 : waitedMs > 12_000 && waitedMs <= 40_000, String(waitedMs));
+  }
+});
+
+void test("a switch's resume knows its folder in a Windows pane that names it with a closing backslash", { skip: process.platform !== "win32" }, async (context) => {
+  for (const [readyLine, starts] of [[() => Promise.resolve("ready" as const), 1], [undefined, 0]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = `${harness.directory}\\`;
+    await recordLaunch(harness.path, "claude", undefined);
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+      ...(readyLine === undefined ? {} : { readyLine }) }, 0);
+    if (starts === 1) await resumed;
+    else await assert.rejects(resumed, LocalResumeRefusal);
+    assert.equal(harness.daemon.starts.length, starts, String(starts));
   }
 });

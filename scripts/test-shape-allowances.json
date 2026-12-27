@@ -217,6 +217,10 @@
         "count": 2,
         "reason": "test \"CAI-3547: cleanup waits for verified exits and survives its parent\": spawn(...) (owned alive target); spawn(...) (owned parent using the built entry point)."
       },
+      "packages/connector/test/agent-identity-binder.test.mts": {
+        "count": 1,
+        "reason": "The agy sync fixture needs a separate process that holds a real lock file and starts with a known environment."
+      },
       "packages/connector/test/bin.test.mts": {
         "count": 9,
         "reason": "restartConnector waiting-launcher regression: one native fixture launch remains from the operator exception on Nov 5 for CAI-3722; test \"the real systemctl runner kills a never-answering child and its descendant at the stepped deadline\": generated source: [ `#!${process.execPath}`, 'const { spawn } = require(\"node:child_process\");', 'const { writeFileSync, renameSync } = require(\"node:fs\");', 'const descendant = spawn(process.execPath, [\"-e\", \"process.send(process.pid); setInterval(() => {}, 60000)\"], { stdio: [\"ignore\", \"inherit\", \"inherit\", \"ipc\"] });', `descendant.once(\"message\", (grandchild) => { writeFileSync(${JSON.stringify(readyPath + \".tmp\")}, JSON.stringify({ parent: process.pid, grandchild })); renameSync(${JSON.stringify(readyPath + \".tmp\")}, ${JSON.stringify(readyPath)}); });`, ].join(\"\\n\") (unanalyzable reference); test \"the no-supervisor path stops the recorded process before starting its replacement\": spawn(...) (child launch); test \"the Windows kill path accepts node.exe for the Node executable\": spawn(...) (child launch); test `refuses an impostor command line when ${impostor.label}`: spawn(...) (child launch); test \"refuses a connector record when the process start time changed\": spawn(...) (child launch); test \"rechecks process start time immediately before sending SIGTERM\": spawn(...) (child launch); test \"a revoked connector exits 3 after printing the typed reason\": runFile(...) (child launch)."
@@ -453,6 +457,10 @@
         "count": 1,
         "reason": "child: spawn launches a child process in a unit test."
       },
+      "packages/movement/test/ledger-workload.test.mts": {
+        "count": 10,
+        "reason": "Boundary file: runs the real starter and runLedgerWorkload with a stand-in task-ledger, because the start mark, exit codes and a killed push cross processes."
+      },
       "packages/movement/test/movement.test.mts": {
         "count": 2,
         "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
@@ -544,6 +552,10 @@
       "scripts/ci-runner.test.mts": {
         "count": 1,
         "reason": "runScript: spawnSync launches a child process in a unit test."
+      },
+      "scripts/heavy.test.mts": {
+        "count": 4,
+        "reason": "Boundary file: runs heavy.mts as a package script would, with a stand-in package manager and task-ledger."
       },
       "scripts/launchd-bootout-sites.test.mts": {
         "count": 1,
@@ -800,6 +812,10 @@
       "apps/web/test/support/user-input-browser-harness.mts": {
         "count": 1,
         "reason": "mountUserInput: lets xterm record composition completion before Enter."
+      },
+      "apps/web/test/support/web-test-exit.mts": {
+        "count": 1,
+        "reason": "processHost.afterGrace: unreferenced grace before the runner ends itself; runtime code of the runner, not a test wait."
       },
       "apps/web/test/tunnel-session.test.mts": {
         "count": 12,

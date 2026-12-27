@@ -18,6 +18,13 @@ export function isPaidKeyAccount(account: Record<string, unknown>): boolean {
     // A company account has an upstream of its own, whatever its name.
     && !account.upstream;
 }
+/** TeamClaude's container has no Cairn modules, so pass the predicates and their constants together. */
+export const TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT = [
+  `const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = ${JSON.stringify(TEAMCLAUDE_PLACEHOLDER_ACCOUNT)};`,
+  `const PAID_KEY_PREFIX = ${JSON.stringify(PAID_KEY_PREFIX)};`,
+  isPlaceholderAccount.toString(),
+  isPaidKeyAccount.toString(),
+].join("\n");
 export const MAX_USAGE_FRESHNESS_MS = 180_000;
 /** A window measured longer ago than this no longer describes the account. */
 export const MAX_USAGE_MEASUREMENT_AGE_MS = 15 * 60_000;

@@ -16,10 +16,12 @@
  * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
  */
 import {
+  inputLineRows,
   checkEncodedPromptAttachments,
   errorSchema,
   inputAcceptedSchema,
   isSlashPrompt,
+  WRITES_LANDED_PHRASE,
   prependPromptSenderLine,
   PROMPT_SENDER_ID_PATTERN,
   promptAttachmentProblemText,
@@ -45,10 +47,11 @@ import {
   isSetupCheckAgentName,
   supportedAgentKindFor,
   type SupportedAgentKind,
+  type InputLineRows,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readComposer } from "@cairn/connector";
+import { readInputLine, readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -145,7 +148,16 @@ export type InputAdmissionVerdict =
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
+export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["stop-approval-open", "An approval is open"],
+  ["stop-question-open", "A question is open"],
+  ["stop-menu-open", "A menu is open"],
+]);
+
 export type InputAdmissionValidator = Readonly<{
+  guardedStop?: true;
+  /** The rows the operator was shown; marks the pane.keys write as his Clear line. */
+  clearLineRows?: readonly string[];
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -156,6 +168,7 @@ export type InputAdmissionValidator = Readonly<{
 }>;
 
 export interface DaemonInputPort {
+  clearLineOffered?(nodeId: string): boolean;
   sendText(
     nodeId: string,
     paneId: string,
@@ -167,7 +180,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void>;
+  ): Promise<void | string | InputLineRows>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -180,7 +193,7 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
@@ -474,7 +487,10 @@ export interface SessionInputHandlerOptions {
   /** The same, for an agent addressed by its occurrence before it has a session. */
   readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
   readonly observer: PaneObserver;
-  /** The visible screen with its colours, read right before a write that is not the operator's; absent means no such check. */
+  /**
+   * The visible screen with its colours, read before a write that is not the operator's, and for the text in the
+   * input line when a menu refuses one that is; absent means neither look.
+   */
   readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
   readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined) => string | undefined;
   readonly deliveryTimeoutMs: number;
@@ -834,6 +850,13 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     : undefined;
 }
 
+/** Carries the rows of a refusal made for text in the input line back to the page that sent the message. */
+function withInputLine(error: ErrorMessage, failure: unknown): ErrorMessage {
+  return typeof failure === "object" && failure !== null && "inputLine" in failure && failure.inputLine !== undefined
+    ? { ...error, inputLine: failure.inputLine as NonNullable<ErrorMessage["inputLine"]> }
+    : error;
+}
+
 function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
   if (failure instanceof PromptAttachmentRefusal) {
     return createError(requestId, failure.routerCode, failure.message);
@@ -854,6 +877,13 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
 
 function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
+}
+
+function releaseRefusedPrompt(failure: unknown, askImages: boolean, onNotTyped: SessionPromptContext["onPromptNotTyped"]): boolean {
+  const refused = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
+  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true);
+  else if (refused && askImages) onNotTyped?.(false);
+  return provesNothingTyped(failure) || refused || admissionVerdictFromFailure(failure) !== undefined;
 }
 
 function admissionVerdictFromFailure(
@@ -880,6 +910,14 @@ function createError(
     message,
     ...(fieldPath === undefined ? {} : { fieldPath }),
   });
+}
+
+/** Stop and Clear line are the operator's own, and each is exactly one key. */
+function refusesMarkedKeys(message: SessionKeysMessage, origin: InputOrigin): boolean {
+  if (message.guardedStop !== true && message.clearLine === undefined) return false;
+  if (origin !== "operator" || message.effort === true) return true;
+  if (message.clearLine === undefined) return message.data !== "\x1b";
+  return message.guardedStop === true || message.data !== "\x15" || message.occurrenceId === undefined;
 }
 
 /**
@@ -918,7 +956,7 @@ function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalB
   return createError(
     error.requestId ?? "",
     error.code,
-    `${error.message}; ${String(writtenBatches)} of ${String(totalBatches)} key writes already reached the pane before the refusal`,
+    `${error.message}; ${String(writtenBatches)} of ${String(totalBatches)} key writes ${WRITES_LANDED_PHRASE} before the refusal`,
     error.fieldPath,
   );
 }
@@ -1115,6 +1153,18 @@ export class SessionInputHandler {
     }
   }
 
+  /** The rows in a Claude agent's input line, on a machine whose Clear line can empty it; undefined without any. */
+  async #heldInputLine({ nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>): Promise<InputLineRows | undefined> {
+    const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
+    if (this.#readScreen === undefined || session === undefined || this.#port.clearLineOffered?.(nodeId) !== true) return undefined;
+    if (this.#occupantOf(nodeId, session.occurrenceId)?.agentKind !== "claude") return undefined;
+    // An unread screen leaves the menu refusal, which types nothing either.
+    const screen = await this.#readScreen(nodeId, session.paneId)
+      .catch((failure: unknown) => new Error(`Input line unread: ${describeFailure(failure)}`));
+    const line = typeof screen === "string" ? readInputLine(screen) : undefined;
+    return line?.state === "text" ? inputLineRows(line.rows) : undefined;
+  }
+
   #occupantOf(nodeId: string, occurrenceId: string | undefined): LocatedOccurrence | undefined {
     return occurrenceId === undefined ? undefined : this.#occurrenceLocator?.locateOccurrence(nodeId, occurrenceId);
   }
@@ -1140,6 +1190,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     current?: () => boolean,
   ): Promise<ServerMessage> {
+    if (refusesMarkedKeys(message, origin)) return createError(message.requestId, "validation-failed", "Not sent");
     if (message.effort === true) {
       if (origin !== "operator") {
         return createError(message.requestId, "operator-session-required", "Effort requires an operator session");
@@ -1172,17 +1223,17 @@ export class SessionInputHandler {
     // Enter can submit whatever the terminal typed, so a keys write with it is ordered as a prompt.
     const sequence = message.data.includes("\r") ? this.#reservePromptSequence() : undefined;
     const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
-    return this.#enqueueSessionFrame(
-      sessionChainKey,
-      message.requestId,
-      () => {
-        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
-        const outcome = takenOver(message, takeover);
-        return "refused" in outcome
-          ? Promise.resolve(outcome.refused)
-          : this.#deliverKeys(outcome.deliver, ownerId, sequence, origin, current);
-      },
-    );
+    const deliver = () => {
+      if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+      const outcome = takenOver(message, takeover);
+      return "refused" in outcome
+        ? Promise.resolve(outcome.refused)
+        : this.#deliverKeys(outcome.deliver, ownerId, sequence, origin, current);
+    };
+    // A clear takes the agent's whole order, so no message is typed between its read and its keys.
+    return message.clearLine !== undefined && message.occurrenceId !== undefined
+      ? this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, deliver)
+      : this.#enqueueSessionFrame(sessionChainKey, message.requestId, deliver);
   }
 
   /**
@@ -1348,6 +1399,9 @@ export class SessionInputHandler {
       inputAdmission: admission,
       admit,
     };
+    // A feed agent is keyed by its terminal, so this names the terminal the occurrence holds.
+    const marked = this.#deliverMarkedKeys(message, admissionValidator, session.agentId);
+    if (marked !== undefined) return await marked;
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
     if (keyBatches === undefined) {
@@ -1400,6 +1454,47 @@ export class SessionInputHandler {
       sessionId: message.sessionId,
     });
     return acceptedMessage;
+  }
+
+  /** Stop and Clear line leave by their own path; undefined for every other keys write. */
+  #deliverMarkedKeys(message: SessionKeysMessage, validator: InputAdmissionValidator, terminalId: string | undefined): Promise<ServerMessage> | undefined {
+    if (message.guardedStop === true) return this.#deliverStop(message.requestId, validator);
+    if (message.clearLine === undefined) return undefined;
+    const held = terminalId === undefined ? validator : { ...validator, expectedTerminalId: terminalId };
+    return this.#deliverClearLine(message.requestId, message.clearLine.rows, held);
+  }
+
+  async #deliverStop(requestId: string, validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const deliveryNote = await this.#port.sendKeys(nodeId, paneId, ["escape"], { ...validator, guardedStop: true });
+      return keysAcceptedSchema.parse({
+        type: "keys.accepted", requestId, nodeId, sessionId,
+        ...(typeof deliveryNote === "string" ? { deliveryNote } : {}),
+      });
+    } catch (failure: unknown) {
+      const code = routerCodeFromFailure(failure);
+      if (code === "delivery-unconfirmed") return createError(requestId, code, "Stop unconfirmed");
+      const notice = failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
+        ? failure.message : "Not sent";
+      return createError(requestId, code ?? "internal", notice);
+    }
+  }
+
+  async #deliverClearLine(requestId: string, rows: readonly string[], validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const inputLine = await this.#port.sendKeys(nodeId, paneId, ["ctrl+u"], { ...validator, clearLineRows: rows });
+      // A receipt with no reading says nothing about the line.
+      if (typeof inputLine !== "object") return createError(requestId, "delivery-unconfirmed", "Clear unconfirmed");
+      return keysAcceptedSchema.parse({ type: "keys.accepted", requestId, nodeId, sessionId, inputLine });
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) return createAdmissionError(requestId, validator.inputAdmission, rejectedAdmission);
+      const code = routerCodeFromFailure(failure);
+      // Only a refusal that typed nothing has words of its own; any other failure may follow a key.
+      return createError(requestId, code ?? "internal", provesNothingTyped(failure) && failure instanceof Error ? failure.message : "Clear unconfirmed");
+    }
   }
 
   async #deliverOccurrenceKeys(
@@ -1646,11 +1741,11 @@ export class SessionInputHandler {
           keyBatches.length,
         );
       }
-      return createError(
+      return withInputLine(createError(
         message.requestId,
         routerCodeFromFailure(failure) ?? "internal",
         `Failed to deliver occurrence keys to pane ${paneId}: ${describeFailure(failure)}`,
-      );
+      ), failure);
     }
   }
 
@@ -2083,10 +2178,10 @@ export class SessionInputHandler {
 
   /** Saves the images of the operator's own prompt from the page; images from asks, lanes and automations are never kept. */
   async #saveSentImages(
-    { nodeId, attachments }: SessionPromptMessage, origin: InputOrigin | undefined, { deliveryId, sender }: ClaimedDelivery,
+    { attachments }: SessionPromptMessage, origin: InputOrigin | undefined, { deliveryId, sender }: ClaimedDelivery,
   ): Promise<boolean> {
     if (attachments === undefined || !isWebOperator(origin, sender) || this.#sentImages === undefined) return false;
-    const images = await this.#sentImages.save(deliveryId, nodeId, attachments);
+    const images = await this.#sentImages.save(deliveryId, attachments);
     if (this.#promptSender?.recordImages(deliveryId, images) === true) return true;
     this.#sentImages.discard(deliveryId);
     return false;
@@ -2138,6 +2233,8 @@ export class SessionInputHandler {
       if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
+      const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
+      const options = screenCheck(admission, message.requestId, idleEmpty);
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2160,18 +2257,11 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          screenCheck(admission, message.requestId, idleEmpty),
+          askImages ? { ...options, requireImageSubmission: true } : options,
         );
       } catch (failure: unknown) {
-        if (provesNothingTyped(failure)) {
-          onPromptNotTyped?.(failure.composerBusy === true);
-        }
-        // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
-        const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
-        if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
-          claimKept = false;
-        }
-        return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
+        if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
+        return withInputLine(sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true), failure);
       }
       confirmWrite();
       const deliveredAt = this.#now();
@@ -2380,9 +2470,13 @@ export class SessionInputHandler {
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
       // Recent text can show a menu that the screen no longer does; waiting for the line would then never help.
-      if (await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
-      return { count: createError(message.requestId, "operator-session-required",
-        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
+      // Text in the line is checked before the menu: Claude's slash list shows both, and the operator can clear text.
+      const inputLine = origin === "operator" ? await this.#heldInputLine(message) : undefined;
+      if (inputLine === undefined && await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
+      const why = inputLine === undefined ? "a menu is open on screen" : "Input line has text";
+      return { count: Object.assign(createError(message.requestId, "operator-session-required",
+        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${why}`),
+        inputLine === undefined ? {} : { inputLine }) };
     }
     // An unread screen may hold a menu, and an ask's answer gets no later screen check.
     const agent = this.#occupantOf(message.nodeId, message.occurrenceId);

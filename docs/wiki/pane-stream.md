@@ -102,12 +102,24 @@ Five terms carry the whole model.
 
 `pane.snapshot` is the frame you get when you attach, and it is always a full frame: the contract
 declares `full` on a snapshot as the literal `true`, so a snapshot with anything else fails
-validation. `pane.output` can be either, because a full output frame is how the sidecar starts a
-fresh baseline in the middle of a stream.
+validation. `pane.output` can be either. A full output frame is how the sidecar tells a page to
+start over in the middle of a stream.
+
+Herdr also repaints a whole screen in the middle of a running stream, several times a minute while
+some agents work. A page that has been sent every frame before it, at the same size and with no lost
+link between, and with nothing waiting to be sent, gets that repaint as its next frame with `full`
+false and `redraw` true: it is drawn over the screen at the frame's size, and nothing is reset. A page
+that is behind gets it as a full frame. The sidecar's own history starts at the repaint either way.
 
 When an epoch starts because output was lost, the strip shows `Screen reset`. Hover it for the
 reason, `overflow` or `frame-too-large`. A `resubscribe` or `resize` epoch shows nothing, because
 it sends the whole screen again and you lose nothing.
+
+The sidecar keeps a bounded history of each pane's frames so that a page attaching later can be
+drawn. When it fills, the sidecar reads the screen again. A page that has been sent every frame, at
+the same size, gets that screen as the next frame of its current epoch: nothing is reset, and its
+scroll position and selected text stay. A page that is behind gets a new epoch with `overflow`.
+Output produced between the two readings of the screen is in neither's history.
 
 ## What the browser does with a frame
 

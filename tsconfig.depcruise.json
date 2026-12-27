@@ -25,6 +25,7 @@
       "@cairn/chat-view/textRules": ["packages/chat-view/src/textRules.ts"],
       "@cairn/chat-view/ticketFactsSource": ["packages/chat-view/src/ticketFactsSource.ts"],
       "@cairn/chat-view/TicketLink": ["packages/chat-view/src/TicketLink.tsx"],
+      "@cairn/chat-view/windowsPaths": ["packages/chat-view/src/windowsPaths.ts"],
       "@cairn/cli": ["packages/cli/src/bin.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
       "@cairn/connector/yo-adapter": ["packages/connector/src/yo-adapter/setup.ts"],

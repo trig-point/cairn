@@ -2,13 +2,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { RELEASE_DOWNLOADS, archiveName, buildPlaces, checksumLine, publicKeys } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, buildPlace, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
-import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
+import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
+
+export { CONFIRM_SAVED_ANSWERS_FLAG };
 
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
 type DownloadFetch = (url: URL, options: RequestInit) => Promise<Response>;
@@ -77,7 +79,7 @@ function parseSetupArguments(argumentsList: string[], callerDirectory: string, p
     const option = argumentsList[index++]!;
     if (seen.has(option)) throw new Error(`Use ${option} once.`);
     seen.add(option);
-    if (option === "--restart-herdr" || option === "--print-admit-line") {
+    if (option === "--restart-herdr" || option === "--print-admit-line" || option === CONFIRM_SAVED_ANSWERS_FLAG) {
       setupArguments.push(option);
       continue;
     }
@@ -264,16 +266,9 @@ async function downloadPublic(runtime: CheckoutRuntime, base: string, head: stri
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
     return { url, failed, response: await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); }) };
   };
-  const [place, ...older] = buildPlaces(base, head);
-  let keys = publicKeys(head, place), checksum = await fetchKey(keys.checksum);
-  for (const next of older) {
-    if (checksum.response.status !== 404) break;
-    await checksum.response.body?.cancel();
-    keys = publicKeys(head, next);
-    checksum = await fetchKey(keys.checksum);
-  }
+  const keys = publicKeys(head, buildPlace(base, head));
   for (const key of [keys.checksum, keys.archive]) {
-    const { url, response, failed } = key === keys.checksum ? checksum : await fetchKey(key);
+    const { url, response, failed } = await fetchKey(key);
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();

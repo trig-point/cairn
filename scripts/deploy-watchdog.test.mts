@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { parseMachine, watchdogProblems, type Machine } from "./deploy-watchdog-machine.mts";
+import { Worker } from "node:worker_threads";
+import { alertsPath, parseMachine, watchdogProblems, type Machine } from "./deploy-watchdog-machine.mts";
 import { runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
@@ -48,7 +49,7 @@ async function setup(context: TestContext, state: unknown) {
     },
   };
   const cycle = async () => { const result = await runCycle(machine, deps); world.now += 240_000; return result; };
-  return { machine, world, cycle };
+  return { machine, world, cycle, deps };
 }
 
 const tail = `What to do (going back loses data written since the backup): ${page}`;
@@ -231,6 +232,165 @@ void test("an unreadable state file alerts that the watchdog cannot check", asyn
   await cycle();
   assert.equal(world.sent.length, 1);
   assert.match(world.sent[0]!, /^The deploy watchdog cannot check: state file is not a deploy record\.\n/u);
+});
+
+void test("the agent alert starts before a failing phone command finishes", async (context) => {
+  const { world, cycle, deps } = await setup(context, live);
+  const agentAlerts: string[] = [];
+  let started = 0;
+  const startedTogether: number[] = [];
+  world.host = "unreachable";
+  deps.sendAgents = async (text) => {
+    started++;
+    await Promise.resolve();
+    startedTogether.push(started);
+    agentAlerts.push(text);
+  };
+  deps.send = async () => {
+    started++;
+    await Promise.resolve();
+    startedTogether.push(started);
+    throw new Error("phone failed");
+  };
+  const first = await cycle();
+  assert.deepEqual(startedTogether, [2, 2]);
+  assert.equal(first.unsent, 1);
+  assert.match(first.sendFailure ?? "", /phone failed/u);
+
+  deps.send = (text) => { world.sent.push(text); return Promise.resolve(); };
+  assert.equal((await cycle()).unsent, 0);
+  assert.deepEqual(agentAlerts, [message("bbbbbbbb", "Cannot reach the host")]);
+  assert.deepEqual(world.sent, agentAlerts);
+});
+
+void test("an agent retry keeps the original time and lets the host update proceed", async (context) => {
+  const { machine, world, cycle, deps } = await setup(context, live);
+  machine.agentCommand = ["unused"];
+  const machinePath = join(machine.folder, "machine.json");
+  await writeFile(machinePath, JSON.stringify(machine));
+  world.host = "unreachable";
+  deps.sendAgents = () => Promise.reject(new Error("relay failed"));
+  const first = await cycle();
+  assert.equal(first.unsent, 1);
+  assert.match(first.sendFailure ?? "", /agents.*relay failed/u);
+  assert.deepEqual(watchdogProblems(machinePath, machine.stateFile, world.now), []);
+
+  const agentAlerts: string[] = [];
+  deps.sendAgents = (text) => { agentAlerts.push(text); return Promise.resolve(); };
+  assert.equal((await cycle()).unsent, 0);
+  assert.deepEqual(agentAlerts, [message("bbbbbbbb", "Cannot reach the host")]);
+  assert.deepEqual(world.sent, agentAlerts);
+});
+
+void test("a legacy queued alert goes to the phone once", async (context) => {
+  const { machine, world, cycle, deps } = await setup(context, live);
+  const legacyAlert = message("bbbbbbbb", "Cannot reach the host");
+  const path = alertsPath(machine.folder);
+  await writeFile(path, JSON.stringify({ open: ["unreachable"], pending: [legacyAlert] }));
+  const agentAlerts: string[] = [];
+  deps.sendAgents = (text) => { agentAlerts.push(text); return Promise.resolve(); };
+  world.host = "unreachable";
+  await cycle();
+  await cycle();
+  assert.deepEqual(world.sent, [legacyAlert]);
+  assert.deepEqual(agentAlerts, []);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { open: ["unreachable"], reported: [], pending: [] });
+});
+
+void test("the optional agent command uses the phone command format", async (context) => {
+  const { machine } = await setup(context, live);
+  assert.deepEqual(parseMachine(machine), machine);
+  const agentCommand = ["deliver", "--alert"];
+  assert.deepEqual(parseMachine({ ...machine, agentCommand }).agentCommand, agentCommand);
+  for (const invalid of [null, "deliver", [], [""], ["deliver", 1]]) {
+    assert.throws(() => parseMachine({ ...machine, agentCommand: invalid }), /machine file field agentCommand/u);
+  }
+});
+
+void test("removing the agent command keeps its queue and clears the reported failure", async (context) => {
+  const { machine, cycle } = await setup(context, live);
+  const queued = { open: [], reported: [], pending: [], pendingAgents: ["agent alert"] };
+  const path = alertsPath(machine.folder);
+  await writeFile(path, JSON.stringify(queued));
+  const result = await cycle();
+  assert.deepEqual(result, { incidents: [], outcome: undefined, unsent: 0, sendFailure: undefined });
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), queued);
+});
+
+void test("a cycle sends only the oldest agent alert and names the rest", async (context) => {
+  const { machine, cycle, deps } = await setup(context, live);
+  const agentAlerts: string[] = [];
+  deps.sendAgents = (text) => { agentAlerts.push(text); return Promise.resolve(); };
+  await writeFile(alertsPath(machine.folder), JSON.stringify({ open: [], pending: [], pendingAgents: ["first", "second", "third"] }));
+  const result = await cycle();
+  assert.equal(result.unsent, 2);
+  assert.deepEqual(result.unsentAlerts, { agents: ["second", "third"] });
+  assert.deepEqual(agentAlerts, ["first"]);
+  await cycle();
+  assert.deepEqual(agentAlerts, ["first", "second"]);
+});
+
+void test("both queues record delivery when their commands finish together", async (context) => {
+  const { machine, cycle, deps, world } = await setup(context, live);
+  const command = Promise.withResolvers<void>();
+  const started: string[] = [];
+  deps.send = (text) => { started.push(text); return command.promise; };
+  deps.sendAgents = (text) => { started.push(text); command.resolve(); return command.promise; };
+  world.host = "unreachable";
+  assert.equal((await cycle()).unsent, 0);
+  assert.deepEqual(JSON.parse(await readFile(alertsPath(machine.folder), "utf8")),
+    { open: ["unreachable"], reported: [], pending: [], pendingAgents: [] });
+  assert.equal((await cycle()).unsent, 0);
+  assert.deepEqual(started, Array<string>(2).fill(message("bbbbbbbb", "Cannot reach the host")));
+});
+
+void test("the watchdog entry point runs the configured agent command", async (context) => {
+  const { machine } = await setup(context, {});
+  const machinePath = join(machine.folder, "machine.json");
+  const agentLog = join(machine.folder, "agents.txt");
+  machine.alertCommand = [process.execPath, "-e", "process.exit(9)"];
+  machine.agentCommand = [process.execPath, "-e",
+    'require("node:fs").writeFileSync(process.argv[1], require("node:fs").readFileSync(0))', agentLog];
+  await writeFile(machinePath, JSON.stringify(machine));
+  const worker = new Worker(new URL("./deploy-watchdog.mts", import.meta.url), {
+    argv: ["--config", machinePath], stdout: true, stderr: true,
+  });
+  worker.stderr.resume();
+  const log: string[] = [];
+  worker.stdout.setEncoding("utf8").on("data", (chunk: string) => { log.push(chunk); });
+  const status = await new Promise<number>((resolve, reject) => {
+    worker.once("exit", resolve).once("error", reject);
+  });
+  assert.equal(status, 1);
+  const alert = await readFile(agentLog, "utf8");
+  assert.match(alert, /^The deploy watchdog cannot check/u);
+  const output = JSON.parse(log.join("")) as { unsentAlerts: unknown };
+  assert.deepEqual(output.unsentAlerts, { phone: [alert] });
+});
+
+void test("a later save repairs a failed save and the cycle finishes", async (context) => {
+  const { machine, deps, world } = await setup(context, live);
+  const path = alertsPath(machine.folder);
+  await writeFile(path, JSON.stringify({ open: [], pending: ["first", "second"], pendingAgents: ["agent"] }));
+  const firstSaveFailed = Promise.withResolvers<void>();
+  deps.sendAgents = () => firstSaveFailed.promise;
+  deps.send = (text) => {
+    world.sent.push(text);
+    return Promise.resolve();
+  };
+  let queueWrites = 0;
+  const save = async (file: string, value: unknown) => {
+    if (file === path && ++queueWrites === 2) {
+      firstSaveFailed.resolve();
+      throw new Error("first acknowledgement could not be saved");
+    }
+    await writeFile(file, JSON.stringify(value));
+  };
+  assert.equal((await runCycle(machine, deps, save)).unsent, 0);
+  assert.deepEqual(world.sent, ["first", "second"]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { open: [], reported: [], pending: [], pendingAgents: [] });
+  assert.deepEqual(JSON.parse(await readFile(join(machine.folder, "last-cycle.json"), "utf8")),
+    { finishedAt: new Date(world.now).toISOString() });
 });
 
 void test("a machine file with a missing field is refused by name", () => {

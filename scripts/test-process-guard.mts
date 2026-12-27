@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
 import { HOME_VARIABLES } from "../test-support/home-variables.mts";
-import { createRunDirectory, removeRunDirectory, runTempEnvironment } from "../test-support/test-run-temp.mts";
+import { createRunDirectory, GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory, runTempEnvironment } from "../test-support/test-run-temp.mts";
 
 const GUARDED_PROGRAMS = ["docker", "launchctl", "systemctl", "gh"] as const;
 const GUARD_EXIT_CODE = 97;
@@ -54,6 +54,21 @@ function guardShim(program: string, directory: string): string {
   ].join("\n");
 }
 
+let unsigned = false;
+
+// A caller may excuse the runner's exit status, and no test event carries this failure, so it is signed by pid.
+export function failRun(): void {
+  const folder = process.env[GUARD_FAILURE_VARIABLE];
+  try {
+    if (folder !== undefined) writeFileSync(guardFailureSign(folder, process.pid), "");
+  } catch (error) {
+    unsigned = true;
+    process.stderr.write(`Cairn test guard: this failure could not be signed: ${String(error)}\n`);
+  }
+  // No caller excuses this status, so an unsigned failure stays red.
+  process.exitCode = unsigned ? UNRECORDED_EXIT_CODE : 1;
+}
+
 /** A log this process must have read and cannot is a failure: "could not check" never reads as clean. */
 function report(path: string, owner: string, required: boolean): void {
   let calls: string;
@@ -62,12 +77,12 @@ function report(path: string, owner: string, required: boolean): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && !required) return;
     process.stderr.write(`Cairn test guard: ${owner}'s call log ${path} is missing or unreadable, so its calls were not checked: ${String(error)}\n`);
-    process.exitCode = 1;
+    failRun();
     return;
   }
   const lines = calls.split("\n").filter((line) => line.length > 0);
   for (const line of lines) process.stderr.write(`Cairn test guard: ${owner} started the real ${line}\n`);
-  if (lines.length > 0) process.exitCode = 1;
+  if (lines.length > 0) failRun();
 }
 function prependPath(directory: string): void {
   const path = process.env["PATH"] ?? "";
@@ -287,7 +302,7 @@ function countStarts(directory: string): string {
     if (!isPowerShell(program)) return;
     try { appendStart(path, program, root, seconds, runningCase()); } catch (error) {
       process.stderr.write(`Cairn test guard: a powershell.exe start could not be recorded: ${String(error)}\n`);
-      process.exitCode = 1;
+      failRun();
     }
   };
   const childProcess = createRequire(import.meta.url)("node:child_process") as Launchers;
@@ -331,10 +346,11 @@ function reportStarts(path: string, file: string): void {
   if (notice !== undefined) process.stderr.write(`Cairn test guard: ${notice}\n`);
   if (failure === undefined) return;
   process.stderr.write(`Cairn test guard: ${failure}\n`);
-  process.exitCode = 1;
+  failRun();
 }
 // One listener, so every log is read before the folder holding them is removed.
 process.on("exit", () => {
+  if (unsigned) process.exitCode = UNRECORDED_EXIT_CODE;
   report(log, owner, true);
   if (startsLog !== undefined && judged !== undefined) reportStarts(startsLog, judged);
   if (!created) return;
@@ -342,7 +358,7 @@ process.on("exit", () => {
   let names: string[] = [];
   try { names = readdirSync(directory); } catch (error) {
     process.stderr.write(`Cairn test guard: cannot list ${directory}, so other processes' calls were not checked: ${String(error)}\n`);
-    process.exitCode = 1;
+    failRun();
   }
   for (const name of names) if (CALL_LOG.test(name) && name !== logName) report(join(directory, name), `a guarded process (${name})`, true);
   report(join(directory, UNOWNED_LOG), "a process outside any test file", false);

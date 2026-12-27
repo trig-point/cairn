@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  RECENT_LANES_LIMIT, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
+  recentFolderKey, RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
   supportedAgentKindFor, type AgentEffortLevel, type RecentClosedLane,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -71,20 +71,42 @@ export function selectRecentClosedLanes(
     .map((entry) => entry.lane);
 }
 
-export function readRecentClosedLanes(
+export function readRecentLaneHistory(
   candidates: readonly ClosedLaneCandidate[],
   feed: Parameters<typeof readFleet>[0],
   limit = RECENT_LANES_LIMIT,
-): RecentClosedLane[] {
+): RecentLaneHistory {
   const fleet = readFleet(feed, () => undefined);
   const liveSessions = new Set<string>();
-  for (const entry of fleet.roster) {
-    if (entry.message.sessionId !== null) liveSessions.add(entry.message.sessionId);
+  const occurrences = new Map<string, string | undefined>();
+  const occurrenceKey = (machine: string, occurrence: string) => JSON.stringify([machine, occurrence]);
+  for (const { nodeId, message } of fleet.roster) {
+    if (message.sessionId !== null) liveSessions.add(message.sessionId);
+    occurrences.set(occurrenceKey(nodeId, message.occurrenceId), message.cwd);
   }
-  return selectRecentClosedLanes(candidates, liveSessions, fleet.stamping, limit);
+  const dated = candidates.flatMap((candidate) => {
+    if (!fleet.stamping.has(candidate.machine)) return [];
+    const closed = candidate.phase === "done";
+    const path = candidate.workingDirectory ?? (candidate.occurrenceId === undefined
+      ? undefined : occurrences.get(occurrenceKey(candidate.machine, candidate.occurrenceId)));
+    const started = Date.parse(candidate.startedAt ?? "");
+    const time = Number.isFinite(started) ? started : Date.parse(closed ? candidate.endedAt ?? "" : "");
+    return path === undefined || path.length === 0 || !Number.isFinite(time) ? [] : [{ machine: candidate.machine, path, time }];
+  }).sort((left, right) => right.time - left.time);
+  const byMachine = new Map<string, Map<string, string>>();
+  for (const { machine, path } of dated) {
+    const paths = byMachine.get(machine) ?? new Map<string, string>();
+    const key = recentFolderKey(path);
+    if (paths.size < RECENT_FOLDERS_LIMIT && !paths.has(key)) paths.set(key, path);
+    byMachine.set(machine, paths);
+  }
+  return {
+    lanes: selectRecentClosedLanes(candidates, liveSessions, fleet.stamping, limit),
+    folders: Object.fromEntries([...byMachine].map(([machine, paths]) => [machine, [...paths.values()]])),
+  };
 }
 
-function reply(response: ServerResponse, status: number, body: { lanes: readonly RecentClosedLane[] } | { error: string }): void {
+function reply(response: ServerResponse, status: number, body: RecentLaneHistory | { error: string }): void {
   if (response.destroyed) return;
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   response.end(JSON.stringify(body));
@@ -92,7 +114,7 @@ function reply(response: ServerResponse, status: number, body: { lanes: readonly
 
 export function createRecentLanesHandler(
   config: CairnConfig["sidecar"],
-  readRecentLanes: () => readonly RecentClosedLane[],
+  readRecentLanes: () => RecentLaneHistory,
   verifier: AccessAssertionVerifier | undefined,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return (request, response) => {
@@ -106,11 +128,11 @@ export function createRecentLanesHandler(
 
 async function serve(
   request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
-  readRecentLanes: () => readonly RecentClosedLane[], verifier: AccessAssertionVerifier | undefined,
+  readRecentLanes: () => RecentLaneHistory, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
   const live = await verifySettingsOperator(request, config, verifier);
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
-  const lanes = readRecentLanes().slice(0, RECENT_LANES_LIMIT);
-  return live() ? reply(response, 200, { lanes }) : reply(response, 403, { error: "Operator sign-in required" });
+  const history = readRecentLanes();
+  return live() ? reply(response, 200, { ...history, lanes: history.lanes.slice(0, RECENT_LANES_LIMIT) }) : reply(response, 403, { error: "Operator sign-in required" });
 }

@@ -10,6 +10,7 @@ import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator } from "./support/fleet-dashboard-page.mts";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames, storedAsk, TEXT, TITLE, WHEN, withPage } from "./support/ask-page.mts";
+import { createOperatorAskTransport } from "../src/features/transport/operator-asks.ts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
@@ -257,6 +258,196 @@ void test("only a complete, empty list says no orchestrators are open", () => {
  */
 launchBrowser();
 
+void test("an image answer waits 120 seconds for the host to save it", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const bridge = createOperatorAskTransport(() => true);
+  bridge.connect();
+  const answer = { action: "answer" as const, id: storedAsk.id, answer: "See image", updatedAt: storedAsk.updatedAt };
+  const text = assert.rejects(bridge.client.request(answer), /Ask request timed out/u);
+  let imageSettled = false;
+  const image = assert.rejects(bridge.client.request({ ...answer, attachments: [{ data: "iVBORw0KGgo=" }] })
+    .finally(() => { imageSettled = true; }), /Ask request timed out/u);
+  context.mock.timers.tick(10_000);
+  await text;
+  context.mock.timers.tick(109_999);
+  await Promise.resolve();
+  assert.equal(imageSettled, false);
+  context.mock.timers.tick(1);
+  await image;
+});
+
+void test("an ask reply keeps its images through reconnect and sends them with the chosen option", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [storedAsk] }, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    const send = page.getByRole("button", { name: "Send reply" });
+    await reply.waitFor();
+    assert.equal(await page.getByRole("button", { name: "Attach image" }).count(), 1);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const jpeg = Buffer.from([255, 216, 255, 224]);
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "first.png", mimeType: "image/png", buffer: png });
+    await reply.evaluate((box, bytes) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([Uint8Array.from(bytes)], "second.jpg", { type: "image/jpeg" }));
+      box.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, [...jpeg]);
+    await page.getByRole("button", { name: "Remove second.jpg" }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await page.evaluate(() => window.storyAsks!.connect());
+    await page.getByRole("button", { name: "Remove second.jpg" }).waitFor();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await send.click();
+    const frame = await nextFrame(page, "operator.ask.request");
+    assert.deepEqual(frame.operation, { action: "answer", id: storedAsk.id, answer: "Retry", option: "Retry",
+      updatedAt: storedAsk.updatedAt, attachments: [png, jpeg].map(bytes => ({ data: bytes.toString("base64") })) });
+  }));
+
+void test("a full image store leaves the reply and image in the box", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [storedAsk] }, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("See screenshot");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({
+      name: "screen.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64"),
+    });
+    const remove = page.getByRole("button", { name: "Remove screen.png" });
+    await remove.waitFor();
+    await page.evaluate(() => window.storyAsks!.refuseAnswers("Answer image store is full"));
+    const send = page.getByRole("button", { name: "Send reply" });
+    await send.click();
+    await page.getByRole("alert").filter({ hasText: "Answer image store is full" }).waitFor();
+    assert.equal(await reply.inputValue(), "See screenshot");
+    assert.equal(await remove.count(), 1);
+    assert.equal(await send.isEnabled(), true);
+  }));
+
+const cameraAnswerPage = {
+  route: "/operator-asks/ask_HOVER", askDetails: [storedAsk], context: { hasTouch: true },
+};
+const askPhoto = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") };
+
+async function openAskCamera(page: Page) {
+  await page.getByRole("button", { name: "Attach image" }).tap();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take photo" }).tap();
+  return chooser;
+}
+
+void test("a photo from the open camera joins the ask draft after reconnect", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    const unavailable = page.getByText("Operator asks unavailable");
+    await unavailable.waitFor();
+    await page.evaluate(() => {
+      window.storyAsks!.reads("hold");
+      window.storyAsks!.connect();
+    });
+    await page.getByText("Loading ask", { exact: true }).waitFor();
+    await camera.setFiles(askPhoto);
+    const added = page.getByRole("button", { name: "Remove photo.png" });
+    await added.or(page.getByText("Photo not added", { exact: true })).waitFor();
+    assert.equal(await added.count(), 1);
+    await page.evaluate(() => window.storyAsks!.reads("answer"));
+    await page.getByText("Loading ask", { exact: true }).waitFor({ state: "hidden" });
+    assert.equal(await added.count(), 1);
+  }));
+
+void test("a photo from the open camera joins the ask draft while disconnected", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.getByRole("textbox", { name: "Reply" }).fill("See photo");
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await camera.setFiles(askPhoto);
+    const added = page.getByRole("button", { name: "Remove photo.png" });
+    await added.or(page.getByText("Photo not added", { exact: true })).waitFor();
+    assert.equal(await added.count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Send reply" }).isDisabled(), true);
+  }));
+
+void test("a photo returned after the ask was answered says Photo not added", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.getByRole("textbox", { name: "Reply" }).fill("Answered");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
+    await page.evaluate(ask => window.storyAsks!.replace(ask), { ...storedAsk, status: "answered" as const, answer: "Answered" });
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await page.getByRole("status").filter({ hasText: "Not delivered" }).waitFor();
+    assert.equal(await page.getByText("Photo not added", { exact: true }).count(), 0);
+    await camera.setFiles(askPhoto);
+    const refused = page.getByText("Photo not added", { exact: true });
+    await refused.or(page.getByRole("button", { name: "Remove photo.png" })).waitFor();
+    assert.equal(await refused.count(), 1);
+  }));
+
+void test("file drops keep the ask draft and only an enabled form adds the image", () =>
+  withPage(cameraAnswerPage, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Keep this");
+    const drop = (target: typeof reply, name: string) => target.evaluate((element, selected) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)], selected));
+      return ["dragover", "drop"].map(type => element.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
+    }, name);
+    assert.deepEqual(await drop(reply, "kept.png"), [false, false]);
+    const kept = page.getByRole("button", { name: "Remove kept.png" });
+    await kept.waitFor();
+    assert.deepEqual(await drop(page.getByRole("heading", { name: storedAsk.title }), "outside.png"), [false, false]);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    assert.deepEqual(await drop(reply, "offline.png"), [false, false]);
+    await page.getByText("Photo not added", { exact: true }).waitFor();
+    assert.equal(await reply.inputValue(), "Keep this");
+    assert.equal(await kept.count(), 1);
+    assert.equal(await page.getByRole("button", { name: /Remove (outside|offline)/u }).count(), 0);
+  }));
+
+void test("a photo kept offline is refused aloud once when the ask was withdrawn", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await camera.setFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
+    await page.evaluate(ask => {
+      window.storyAsks!.replace(ask);
+      window.storyAsks!.connect();
+    }, { ...storedAsk, status: "withdrawn" as const });
+    await page.getByText("withdrawn", { exact: true }).waitFor();
+    const notice = page.getByText("Photo not added", { exact: true });
+    assert.equal(await notice.count(), 1);
+  }));
+
+void test("an answered ask shows the saved images in their recorded order", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, status: "answered", answer: "Two pictures",
+    answerImages: ["second", "first"].map(id => ({ id, type: "png", sizeBytes: 8, state: "gone" })),
+  }] }, async page => {
+    await page.getByText("Two pictures", { exact: false }).waitFor();
+    const ids = await page.locator("[data-chat-sent-image]").evaluateAll(items => items.map(item => item.getAttribute("data-chat-sent-image")));
+    assert.deepEqual(ids, ["second", "first"]);
+  }));
+
+void test("after a lost reply only someone else's answer discards the draft photo with a notice", async () => {
+  for (const answer of ["My answer", "Another answer"]) await withPage(cameraAnswerPage, async page => {
+    await page.getByRole("textbox", { name: "Reply" }).fill("My answer");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
+    await page.evaluate(() => window.storyAsks!.reads("hold"));
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await nextFrame(page, "operator.ask.request");
+    await page.evaluate(ask => {
+      window.storyAsks!.disconnect();
+      window.storyAsks!.replace(ask);
+      window.storyAsks!.reads("answer");
+      window.storyAsks!.connect();
+    }, { ...storedAsk, status: "answered", answer, answerImages: [{ id: "saved", type: "png", sizeBytes: 8, state: "gone" }] } satisfies OperatorAsk);
+    await page.getByRole("status").filter({ hasText: "Not delivered" }).waitFor();
+    assert.equal(await page.getByText("Photo not added", { exact: true }).count(), answer === "My answer" ? 0 : 1);
+  });
+});
+
 const DEFINITION = "The file is still open.";
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {
@@ -501,3 +692,36 @@ void test("a pull request link in an ask shows the same hover", () => {
     await box.filter({ hasText: TITLE }).filter({ hasText: "Approved" }).filter({ hasText: "3 passed" }).waitFor();
   });
 });
+
+void test("an answer held back for text in the input line shows the rows and the agent beside Retry delivery, on a phone", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, status: "answered", answer: "Wait for CI", delivery: "not-delivered",
+    deliveryReason: "Input line has text", deliveryAgent: "claude-poster", deliveryPane: "w1:p1", deliveryInputLine: { rows: ["half a draft"] } }] }, async page => {
+    const notice = page.locator("[data-input-line]");
+    await notice.getByText("Input line has text · claude-poster", { exact: true }).waitFor();
+    assert.equal(await notice.locator("pre").textContent(), "half a draft");
+    await page.getByRole("button", { name: "Retry delivery" }).waitFor();
+    // No agent in this fleet offers Clear line, so there is no button that cannot work.
+    assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
+    await page.getByText("Wait for CI").waitFor();
+  }, { width: 390, height: 844 }));
+
+for (const [holds, offered] of [["the same conversation", true], ["another conversation", false]] as const) {
+  void test(`an old ask's rows offer Clear line while the pane holds ${holds}`, () => {
+    const snapshot = storyFleet((rows) => rows.map((row, index) => index === 0
+      ? { ...row, machine: "mac", paneId: "w1:p1", sessionId: offered ? "session-poster" : "session-after-clear", occurrenceId: "occurrence-poster" } : row));
+    return withPage({ route: "/operator-asks/ask_HOVER", snapshot, clearLineFinds: ["typed since"], askDetails: [{ ...storedAsk, status: "answered",
+      answer: "Wait for CI", delivery: "not-delivered", deliveryReason: "Input line has text", deliveryPane: "w1:p1",
+      deliveryInputLine: { rows: ["[Pasted text #1 +3 lines]"], sessionId: "session-poster", occurrenceId: "occurrence-poster" } }] }, async page => {
+      const notice = page.locator("[data-input-line]");
+      await notice.locator("pre").waitFor();
+      await page.getByRole("button", { name: "Retry delivery" }).waitFor();
+      if (!offered) {
+        assert.equal(await page.getByRole("button", { name: "Clear line" }).count(), 0);
+        return;
+      }
+      await page.getByRole("button", { name: "Clear line" }).click();
+      await notice.getByText("typed since", { exact: true }).waitFor();
+      assert.equal(await page.locator("body").getAttribute("data-cleared"), "[Pasted text #1 +3 lines]");
+    });
+  });
+}

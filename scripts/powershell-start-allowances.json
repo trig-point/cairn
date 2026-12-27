@@ -48,8 +48,8 @@
     "reason": "the setup and host check cases run the setup command and the real host check, which check the real Windows file rights of the lock, saved answers and config"
   },
   "packages/cli/test/model-gateway-install.test.mts": {
-    "count": 7,
-    "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights"
+    "count": 10,
+    "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights; one puts a made-up key on the real clipboard, fails a second copy and looks at what is left"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 50,
@@ -146,6 +146,10 @@
   "packages/cli/test/setup-final-check.test.mts": {
     "count": 8,
     "reason": "measured when this guard was added; not reduced yet; the cases of a configured spawn root share one session"
+  },
+  "packages/cli/test/setup-handoffs.test.mts": {
+    "count": 2,
+    "reason": "one case runs the real paste window script and one process that asks Windows about that window"
   },
   "packages/cli/test/setup-parts.test.mts": {
     "count": 103,

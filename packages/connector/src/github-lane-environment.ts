@@ -65,11 +65,11 @@ export async function readGitRelayRoute(path: string): Promise<number | "retired
 
 type ReadGitConfig = (args: readonly string[], missingStatus?: number) => Promise<string | undefined>;
 
-export async function repairPrimaryGitRelayInclude(path: string, git: ReadGitConfig): Promise<boolean> {
+export async function repairPrimaryGitRelayInclude(path: string, git: ReadGitConfig, readOnly = false): Promise<boolean> {
   const [gitDir, commonDir, ...extra] = (await git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]))?.trim().split(/\r?\n/u) ?? [];
   if (!gitDir || !commonDir || extra.length > 0) return false;
   const enabled = await git(["config", "--local", "--type=bool", "--get", worktreeConfigKey], 1);
-  if (enabled?.trim() === "true" && await readGitRelayRoute(path) !== undefined) {
+  if (!readOnly && enabled?.trim() === "true" && await readGitRelayRoute(path) !== undefined) {
     // The primary config lives in the common directory even when Git runs from a linked worktree.
     await git(["config", "--file", join(commonDir, "config.worktree"), "--fixed-value", "--unset-all", gitIncludePathKey, path], 5);
   }
@@ -144,7 +144,7 @@ export async function requireExpectedRepository(cwd: string | undefined, directo
 }
 
 export async function probeGitHubWorktree(cwd: string, directory: string, signal: AbortSignal,
-  savedRepo?: string, environment = process.env): Promise<GitHubWorktree | undefined> {
+  savedRepo?: string, environment = process.env, readOnly = false): Promise<GitHubWorktree | undefined> {
   if (!isAbsolute(cwd)) throw new Error("GitHub worktree path unavailable.");
   const windows = process.platform === "win32";
   const laneBin = windows ? dirname(directory) : directory;
@@ -176,7 +176,7 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
     git(args, signal).then(result => result.stdout, (error: unknown) => {
       if (missingStatus !== undefined && error instanceof Error && "code" in error && error.code === missingStatus) return undefined;
       throw error;
-    }));
+    }), readOnly);
   const configState = async () => {
     const enabled = await get(localBool, worktreeConfigKey) === "true";
     if (!enabled && (await get(localBool, "core.bare") === "true" || await get(local, "core.worktree") !== undefined)) {

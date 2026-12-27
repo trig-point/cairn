@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { AnswerRecord } from "../../answer/index.ts";
-import { NOT_SENT_NOTICE } from "../../keyboard/index.ts";
+import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
 import {
   createUnclaimedLeaseState,
   type LeaseState,
@@ -29,6 +29,7 @@ import {
   AttachmentStrip,
   imageSubmitRefusal,
   useComposerImages,
+  type HeldSendStore,
 } from "./PromptAttachments.tsx";
 import { formatAsOf, machineUnavailablePredicate } from "../../../shared/chromeFormat.js";
 import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
@@ -86,6 +87,8 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { InputLineNotice } from "./InputLineNotice.tsx";
+import type { ClearLineReply } from "../../send/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -94,10 +97,12 @@ import {
   composerRequestsSubmit,
   composerRequestsStop,
   keyboardOutcomeNotice,
+  isStopNotice,
   NOTICE_VISIBLE_MS,
   noticeExpired,
   visibleKeyboardOutcome,
 } from "../stopControl.ts";
+import { usesGuardedStop } from "../useStopControl.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 export type { KillEvidence } from "../surfaceState.js";
@@ -193,7 +198,6 @@ interface SurfaceTopBarProps {
   takeoverAvailable?: boolean | undefined;
 }
 
-const NO_SENDS: readonly RecentSend[] = [];
 
 interface PromptInputProps {
   pageRef: RefObject<HTMLDivElement | null>;
@@ -213,8 +217,8 @@ interface PromptInputProps {
   sendRoute: string;
   /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
   attachmentsAvailable?: boolean | undefined;
-  /** Tracks this agent's sends to check whether an image send was refused before anything was typed. */
-  sends?: readonly RecentSend[] | undefined;
+  /** Looks up a held message, to check whether it was refused before anything was typed. */
+  sendStore?: HeldSendStore | undefined;
   placeholder?: string | undefined;
   /** Replaces the send button's label while the lease is yours. */
   submitLabel?: string | undefined;
@@ -224,6 +228,7 @@ interface PromptInputProps {
   outcomeShown: boolean;
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
+  onClearLine?: AgentSurfaceProps["onClearLine"];
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
@@ -464,6 +469,10 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
+  /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
+  onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
+  /** The page's send store; without one a refused message is not brought back. */
+  sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
   /** freeText types the answer into the question's own text field instead of matching an option. */
   onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
@@ -906,7 +915,12 @@ function composerStatusNotice(
   return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" data-outcome="" role="status" title={submissionNotice}>{submissionNotice}</span>;
 }
 
-function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): ReactNode {
+function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined): boolean {
+  return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
+}
+
+function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
+  if (!visible && !(keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)) return null;
   const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;
   return text === null ? null : (
     <span
@@ -945,7 +959,8 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
-  sends = NO_SENDS,
+  sendStore,
+  onClearLine,
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -986,7 +1001,7 @@ function PromptInput({
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
-    sends,
+    sendStore,
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
@@ -1025,7 +1040,7 @@ function PromptInput({
     onDraftEdit();
     draft.route = null;
     replacePrompt("");
-    images.holdForSend(prompt.trim(), sends);
+    images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
   };
 
 
@@ -1111,6 +1126,8 @@ function PromptInput({
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
+      {images.inputLine === undefined ? null : <InputLineNotice className="order-first basis-full"
+        inputLine={images.inputLine} onClear={onClearLine} onChange={images.setInputLine} />}
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
@@ -1145,7 +1162,15 @@ function PromptInput({
       ) : null}
       {actionButton}
       {noticeTarget === null ? null : createPortal(
-        <>{statusNotice}{stopIsVisible ? stopNotice(keyboardOutcome, stopIsPending) : null}</>,
+        <>
+          {statusNotice}
+          {images.refused.map((refused) => (
+            <span className="min-w-0 max-w-1/5! truncate text-step--1 text-caution" data-outcome="" data-refused-send="" key={refused.requestId} role="status" title={`${refused.notice}: ${refused.text}`}>
+              Not sent: {refused.text || "images"}
+            </span>
+          ))}
+          {stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}
+        </>,
         noticeTarget,
       )}
     </form>
@@ -1221,8 +1246,8 @@ function KillDidNotTakeReport({
 function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   const disabledReason = terminal.keyboardDisabledReason ?? null;
   const refusal = terminal.keyboardRefusalReason ?? null;
-  const text = disabledReason ?? refusal;
-  const hasRefusalDetails = disabledReason === null && refusal !== null && refusal !== NOT_SENT_NOTICE;
+  const text = refusal === STOP_UNCONFIRMED_NOTICE ? refusal : disabledReason ?? refusal;
+  const hasRefusalDetails = disabledReason === null && refusal !== null && !isStopNotice(refusal);
   return (
     <p className="text-caution pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center" data-keyboard-hint="" role="status"
       tabIndex={text === null || hasRefusalDetails ? undefined : 0} title={hasRefusalDetails ? undefined : text ?? undefined}>
@@ -1393,7 +1418,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
   const stopIsVisible = stopsWithInterrupt(agent)
     && effectiveFeedState === "live"
-    && leaseState?.kind === "yours"
+    && canControlStop(agent, leaseState, takeoverAvailable)
     && keyboardDisabledReason === null
     && onStop !== undefined;
   const effectiveTerminal = {
@@ -1445,7 +1470,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       stopIsPending={keyboardPendingCount > 0}
       stopIsVisible={stopIsVisible}
       onStop={onStop}
-      sends={sends}
+      sendStore={props.sendStore}
+      onClearLine={props.onClearLine}
       phone={phone}
     />
   ) : promptSlot ?? null;

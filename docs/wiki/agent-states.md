@@ -15,7 +15,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 |---|---|---|
 | `working` | The agent is in the middle of a turn. | Nothing. |
 | `background` | A Claude Code agent finished its turn, but a shell it started in the background is still running. | Nothing, unless that shell should have stopped. |
-| `idle` | The agent is at its prompt and asking for nothing. Cairn saw an empty prompt on its screen, or the agent has no session yet but herdr says it's ready for a prompt, which a fresh Codex agent does until its first turn. | Give it something to do, or leave it. |
+| `idle` | The agent is waiting for input. Cairn saw an empty prompt, or herdr reported that a resting agent was ready for input. A fresh Codex agent can also be ready before its first turn. | Give it something to do, or leave it. |
 | `In review #N` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. | Nothing until the review ends. |
 | `waiting on run` | The agent is idle while a run it started in the background is still going. The wide rail shows `waiting on run · <label>, <age>`, where the label names the run and the age counts from its start. | Nothing, unless the run should have finished. |
 | `question` | Cairn read a question off the agent's screen. | Open the agent and answer it. |
@@ -24,7 +24,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `running` | The agent has run a turn, but herdr never reported its session, so Cairn can't tell busy from idle. | Open it to see. |
 | `checking the screen` | Cairn is reading the screen to see whether the agent is waiting. | Wait a moment. |
 | `input unknown, screen not read` | Cairn didn't read this agent's screen, because its machine's feed has no screen reader for it. | Open it to see. |
-| `input unknown` | Cairn read the screen and couldn't tell what the agent wants. The read failed, the screen made no sense for an agent herdr calls blocked, or the prompt layout isn't one Cairn knows. The Needs you strip shows that last case as `input unknown: prompt layout not recognized`. | Open it. Hover the word for the reason. |
+| `input unknown` | The screen read failed, Cairn couldn't identify what a blocked agent wants, or neither the prompt layout nor Herdr's ready signal settled the reading. The Needs you strip shows an unfamiliar layout as `input unknown: prompt layout not recognized`. | Open it. Hover the word for the reason. |
 | `activity unknown` | A Claude Code agent looks idle, but Cairn couldn't read its session file to check for background work. | Open it to see. |
 | `unknown` | The agent's machine isn't reporting, so Cairn has nothing current. You mostly see this on a spawn that was still pending when its machine went unreachable. | See [The feed and the transport](#the-feed-and-the-transport). |
 
@@ -52,12 +52,19 @@ flowchart LR
   readB -- "question" --> question[question]
   readI -- "question (idle, or Codex done)" --> question
   readI -- "empty prompt" --> waiting[waiting]
+  readI -- "unfamiliar layout and herdr says ready" --> waiting
   readB -- "anything else" --> unknown["unknown, with a reason"]
   readI -- "anything else" --> unknown
 ```
 
 For a resting Claude Code agent, the session file check further down can also turn `waiting` into
 `running` or `unknown`.
+
+For an agent herdr reports as idle or done, an explicit ready signal can settle an unfamiliar prompt
+layout as `idle`. This mainly helps on Windows. The signal is often missing on Macs. A draft can
+look idle too. Before Cairn types an automated report, it reads the line again and holds the report
+if it can't confirm there is room. Recognized startup screens and Gemini still use the screen
+reading.
 
 An agent with no session id is `starting` whatever herdr says, because its session can't be routed
 to yet. A pane only counts as an agent when herdr gives it an agent kind. One with
@@ -81,8 +88,8 @@ Which agents get read depends on the kind:
   for a prompt it knows and never reads the last thing Claude wrote as a question.
 - Codex: `idle` and `done` both get a full read.
 - Muse Code: `blocked` gets a full read, like any blocked agent. `idle` and `done` get the same
-  check Claude Code gets on `done`: a Muse Code prompt Cairn knows makes it `waiting`, shown as
-  `idle`, and anything else is `input unknown`. A question is never read from an idle Muse Code
+  check Claude Code gets on `done`: a known prompt or an unfamiliar layout with Herdr's ready signal
+  can show as `idle`. A question is never read from an idle Muse Code
   screen.
 - Gemini (`agy`): `idle` and `done` get the prompt check too. A Gemini prompt Cairn knows makes it
   `waiting`, a turn still in progress on screen makes it `running`, and anything else is

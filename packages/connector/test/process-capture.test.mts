@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   captureProcessTree,
   paneProcessInfoFrom,
+  switchWindowsBranch,
   type CaptureAgentKind,
   type IdentityPlatform,
   type PaneProcessInfo,
@@ -133,6 +134,25 @@ void test("a nested foreground command under the agent is labelled as started by
     [46000, "started-by-agent"],
     [46010, "started-by-agent"],
   ]);
+});
+
+void test("a Windows switch keeps the shell and wrapper and refuses a second branch", () => {
+  const shell = 2_000;
+  const wrapper = 2_010;
+  const claude = 2_020;
+  const child = 2_030;
+  const editor = 2_040;
+  const info = { shellPid: shell, foreground: [] };
+  const rows = table(valid(shell, 500, "pwsh"), valid(wrapper, shell, "wrapper"), valid(claude, wrapper, "claude"),
+    valid(child, claude, "worker"));
+  const check = (extra: readonly ProcessTableRow[] = []) => {
+    const result = capture(info, [...rows, ...extra], "unknown", "windows");
+    assert.equal(result.status, "observed");
+    return switchWindowsBranch(result, claude);
+  };
+  assert.deepEqual(check(), [{ pid: child, startedAtMs: 1_790_000_000_000 + child * 1_000 }]);
+  assert.equal(check([valid(editor, shell, "editor")]), "outside");
+  assert.equal(check([valid(editor, wrapper, "editor")]), "outside");
 });
 
 void test("a member started within two start-time units of the capture is unread; one started earlier keeps its identity", () => {
