@@ -1,9 +1,14 @@
-import type { ReviewHistory } from "../types.ts";
-import { diffFacts, type DiffFacts } from "./diff-facts.ts";
-import { historyFacts } from "./history-facts.ts";
+import type { DiffFacts } from "./diff-facts.ts";
 import { readPullFiles, type GitHubRequest, type PullMissing, type PullTarget } from "./read-pull.ts";
-import { riskScore, type RiskFacts } from "./score.ts";
+import type { RiskFacts } from "./score.ts";
+import { scorePull, type RoundHistory } from "./score-pull.ts";
 
+export { assessReview } from "./assess.ts";
+export type { Assessment } from "./assess.ts";
+export { decideReview, RISK_RULES } from "./decide.ts";
+export type { DecideInput, ReviewDecision, ReviewedFile, ReviewLevel, ReviewReason } from "./decide.ts";
+export { generalRiskEntries, parseRiskMap } from "./risk-map.ts";
+export type { RiskMap, RiskMapEntry } from "./risk-map.ts";
 export { readPullFiles } from "./read-pull.ts";
 export type { GitHubRequest, PullMissing, PullReading, PullTarget } from "./read-pull.ts";
 export { parseRiskModel, riskScore } from "./score.ts";
@@ -23,20 +28,13 @@ export async function readRisk(
     earlierNames?: readonly string[];
   }>,
   request: GitHubRequest,
-  history: Pick<ReviewHistory, "readTransaction">,
+  history: RoundHistory,
 ): Promise<RiskReading> {
-  const at = Date.parse(target.at);
-  if (Number.isNaN(at)) return { read: false, missing: "target" };
+  if (Number.isNaN(Date.parse(target.at))) return { read: false, missing: "target" };
   const pull = await readPullFiles(target, request);
   if (!pull.read) return pull;
-  let recorded: Pick<RiskFacts, "prs30" | "hot60">;
-  try {
-    recorded = history.readTransaction((read) =>
-      historyFacts(read,
-      { repository: target.repository, earlierNames: target.earlierNames ?? [], headSha: pull.headSha, pr: pull.pr, at }, pull.files));
-  } catch (error) {
-    return { read: false, missing: "store", cause: error };
-  }
-  const facts = { ...diffFacts(pull.files), ...recorded };
-  return { read: true, headSha: pull.headSha, facts, score: riskScore(facts) };
+  const scored = scorePull(pull, target, history);
+  if (!scored.read) return scored;
+  const { read, facts, score } = scored;
+  return { read, headSha: pull.headSha, facts, score };
 }

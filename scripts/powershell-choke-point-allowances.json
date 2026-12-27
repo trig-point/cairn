@@ -362,7 +362,15 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runHostStateCommand: a parameter reaches saveHostState"
+      "reason": "runHostStateCommand: a parameter reaches restoreHostState"
+    },
+    "packages/cli/src/host-state.ts#restoreHostState": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restoreHostState: a parameter reaches putCommandsBack"
     },
     "packages/cli/src/host-state.ts#saveHostState": {
       "value": [
@@ -2132,6 +2140,14 @@
       "arguments": "launch",
       "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
     },
+    "packages/host-service/src/windows-powershell.ts#putTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registers and removes named scheduled tasks through a PowerShell script"
+    },
     "packages/host-service/src/windows-powershell.ts#readTaskXml": {
       "value": [
         ""
@@ -2945,6 +2961,7 @@
     "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
     "packages/host-service/src/index.ts#preparePowerShellScript": "packages/host-service/src/windows-powershell.ts#preparePowerShellScript",
     "packages/host-service/src/index.ts#protectPrivateDirectory": "packages/host-service/src/private-directory.ts#protectPrivateDirectory",
+    "packages/host-service/src/index.ts#putTaskXml": "packages/host-service/src/windows-powershell.ts#putTaskXml",
     "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
@@ -3112,12 +3129,12 @@
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
     "packages/cli/src/host-state-command.ts": {
-      "count": 5,
-      "reason": "readTaskXml in readTasks; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (2); windowsUserEnvironment in windowsSystem"
+      "count": 9,
+      "reason": "putTaskXml in putTasks; readTaskJobProcesses in running; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
-      "count": 1,
-      "reason": "securePrivateDirectory in saveHostState"
+      "count": 10,
+      "reason": "a PowerShell string in finish; a PowerShell string in startLines; createWindowsConfigWriteOperations in stage; finish in restore (2); putBack in restore; putCommandsBack in finish; securePrivateDirectory in saveHostState; stage in putBack; stage in putCommandsBack"
     },
     "packages/cli/src/install-host.ts": {
       "count": 113,

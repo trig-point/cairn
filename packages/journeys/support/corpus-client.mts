@@ -1,22 +1,30 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { bounded } from "./processes.mts";
 import type { JourneyHarness } from "./harness.mts";
 
+/** A client of this checkout's own server, on the harness's corpus. */
+export function journeyCorpusClient(harness: JourneyHarness): CorpusClient {
+  assert.ok(harness.corpusEnvironment);
+  const server = fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url));
+  return new CorpusClient(harness.processes.start(process.execPath, [server], harness.corpusEnvironment, false, true), harness.signal, () => { harness.processes.check(); });
+}
+
 type Reply = { id: number; result?: unknown; error?: unknown };
 export class CorpusClient {
   private sequence = 0;
   private readonly pending = new Map<number, (reply: Reply) => void>();
-  private readonly child;
-  private readonly harness: JourneyHarness;
+  private readonly child: ChildProcess;
   private readonly signal: AbortSignal;
-  constructor(harness: JourneyHarness, signal: AbortSignal) {
-    this.harness = harness;
+  private readonly check: () => void;
+  /** `child` is a running corpus server; `check` throws when the run around it has failed. */
+  constructor(child: ChildProcess, signal: AbortSignal, check: () => void = () => undefined) {
+    this.child = child;
     this.signal = signal;
-    assert.ok(harness.corpusEnvironment);
-    this.child = harness.processes.start(process.execPath, [fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url))], harness.corpusEnvironment, false, true);
+    this.check = check;
     assert.ok(this.child.stdout);
     createInterface({ input: this.child.stdout }).on("line", line => {
       const reply = JSON.parse(line) as Reply;
@@ -31,7 +39,7 @@ export class CorpusClient {
     try {
       const received = await bounded(reply, this.signal);
       assert.equal(received.error, undefined, JSON.stringify(received));
-      this.harness.processes.check();
+      this.check();
       return received.result;
     } finally { this.pending.delete(id); }
   }

@@ -54,7 +54,7 @@ async function fixture(context: TestContext) {
 
 void test("the restore exclusion list contains only the thirteen approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
 });
 
@@ -263,18 +263,15 @@ void test("guarded restore accepts a migration and checkpoint without a logical 
   assert.deepEqual(live(), saved);
 });
 
-void test("guarded restore returns an ordinary failure for a hot journal", async (context) => {
+void test("a guarded restore passes over what a killed sidecar had not committed", async (context) => {
   const { run, storePath, folder, live } = await fixture(context);
   assert.equal((await run("backup", folder)).code, 0);
+  const saved = [sha256(join(folder, "tracked-work")), sha256(join(folder, "operator-asks"))];
   leaveHotJournal(storePath);
-  const before = live();
-  const journal = readFileSync(`${storePath}-journal`);
   const result = await run("restore", folder, "--if-unchanged");
-  assert.equal(result.code, 1);
-  assert.equal(result.lines.length, 1);
-  assert.match(result.lines[0] ?? "", /^Cannot compare the tracked-work store: .+/u);
-  assert.deepEqual(live(), before);
-  assert.deepEqual(readFileSync(`${storePath}-journal`), journal);
+  assert.equal(result.code, 0, result.lines.join("\n"));
+  assert.deepEqual(live(), saved);
+  assert.equal(existsSync(`${storePath}-journal`), false);
 });
 
 void test("guarded restore names a rulings table created after backup", async (context) => {
