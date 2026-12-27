@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
-import { LEAVE_OUT } from "./host-writes.ts";
+import { inOrder, LEAVE_OUT } from "./host-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
@@ -214,7 +214,7 @@ function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Re
   const values = columns.filter((name) => !Object.hasOwn(exclusions, `${table}.${name}`)).flatMap((name) => {
     const inside = `${table}.${name}.`;
     const fields = Object.keys(exclusions).filter((key) => key.startsWith(inside)).map((key) => `'$.${key.slice(inside.length)}'`);
-    const column = fields.length === 0 ? identifier(name) : `json_remove(${[identifier(name), ...fields].join(", ")})`;
+    const column = fields.length === 0 ? identifier(name) : `in_order(json_remove(${[identifier(name), ...fields].join(", ")}))`;
     return [`${column} COLLATE BINARY`, `typeof(${column})`];
   }).join(", ");
   const groups = (schema: "main" | "saved") => `SELECT ${values}, count(*) FROM ${schema}.${identifier(table)} GROUP BY ${values}`;
@@ -261,6 +261,7 @@ function oneLine(error: unknown): string {
 
 /** `leaveOut` changes both copies. */
 function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): string | undefined {
+  live.function("in_order", { deterministic: true }, (record) => record === null ? null : inOrder(JSON.parse(String(record))));
   live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, leaveOut === undefined ? "ro" : "rw"));
   try {
     if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
