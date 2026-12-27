@@ -85,7 +85,8 @@ void test("lineage shows the name of the remote parent's machine", () => {
 
 void test("the agent page puts a role's symbol before the name, and a lane has none", () => {
   const props = surfaceStories.LeaseYours.args;
-  const { parentRef: _parentRef, ...unparented } = props.agent;
+  const unparented = { ...props.agent };
+  delete unparented.parentRef;
   const page = (role: "director" | "orchestrator" | "lane") =>
     renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...unparented, role, parentId: null } }));
   const afterName = (word: string, icon: string) => new RegExp(`data-agent-heading=""[\\s\\S]*?</h1>[\\s\\S]*?<span class="order-first[^"]*"><span class="role-mark" title="${word}"><svg[^>]*lucide-${icon}[\\s\\S]*?<span class="sr-only">${word}</span>`, "u");
