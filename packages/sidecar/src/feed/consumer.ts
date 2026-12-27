@@ -1436,23 +1436,20 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     const replacement = machine.replacement;
-    for (const agentId of machine.agents.keys()) {
-      if (!snapshotsByAgentId.has(agentId)) {
-        const record = machine.agents.get(agentId);
-        if (record === undefined) {
-          throw new Error(`Agent record disappeared during snapshot reconciliation: ${agentId}`);
-        }
-        if (machine.openSwitches?.some(({ terminal_id }) => terminal_id === agentId) === true) continue;
-        if (replacement?.graceAgentIds.delete(agentId) === true) {
-          replacement.missingAgentIds.add(agentId);
-          record.absenceObserved = true;
-          continue;
-        }
-        replacement?.missingAgentIds.delete(agentId);
-        machine.agents.delete(agentId);
-        this.discardQuestionPane(machine, record.paneId);
-        this.publishDeparture(machine, agentId, record, "snapshot-absent");
+    for (const agentId of departedAgents(machine, snapshotsByAgentId)) {
+      const record = machine.agents.get(agentId);
+      if (record === undefined) {
+        throw new Error(`Agent record disappeared during snapshot reconciliation: ${agentId}`);
       }
+      if (replacement?.graceAgentIds.delete(agentId) === true) {
+        replacement.missingAgentIds.add(agentId);
+        record.absenceObserved = true;
+        continue;
+      }
+      replacement?.missingAgentIds.delete(agentId);
+      machine.agents.delete(agentId);
+      this.discardQuestionPane(machine, record.paneId);
+      this.publishDeparture(machine, agentId, record, "snapshot-absent");
     }
     const mappingContext = this.mappingContextFor(machine, snapshotsByAgentId);
     for (const [agentId, snapshot] of snapshotsByAgentId) {
@@ -2491,6 +2488,12 @@ function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> 
     return current === undefined || sessionId === undefined || current.sessionId !== sessionId
       ? [] : [[occurrenceId, current.occurrenceId]] as const;
   }));
+}
+
+/** The agents this list left out; one away for its switch is not among them. */
+function departedAgents({ agents, openSwitches = [] }: MachineState, listed: ReadonlyMap<string, RawAgentSnapshot>): readonly string[] {
+  const away = new Set(openSwitches.map(({ terminal_id }) => terminal_id));
+  return [...agents.keys()].filter((agentId) => !listed.has(agentId) && !away.has(agentId));
 }
 
 /** Terminals whose missing row is no departure: not relisted yet, or away for a permission switch. */

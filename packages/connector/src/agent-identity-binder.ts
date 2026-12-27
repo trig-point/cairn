@@ -476,8 +476,8 @@ function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnap
   return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
 }
 
-function openSwitches(records: readonly AgentIdentityRecord[], herdrSession: string) {
-  return records.flatMap(({ herdrSession: home, switch: saved }) => home !== herdrSession || saved === undefined || !switchOpen(saved) ? []
+function openSwitches(records: readonly AgentIdentityRecord[]) {
+  return records.flatMap(({ switch: saved }) => saved === undefined || !switchOpen(saved) ? []
     : [{ id: saved.id, pane_id: saved.home.paneId, terminal_id: saved.home.terminalId }]);
 }
 
@@ -533,7 +533,7 @@ export function stampFeedEvent(
     return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
       ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
   };
-  const open = openSwitches(records, herdrSession);
+  const open = openSwitches(records);
   return {
     event: {
       ...event,

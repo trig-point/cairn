@@ -733,9 +733,6 @@ void test("a list names each switch that is still open, its agent listed or away
     assert.ok(read.event === "agent.list");
     assert.deepEqual(read.open_switches, named ? [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }] : undefined, state);
   }
-  // A record of another Herdr session names no pane of this one.
-  const elsewhere = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved("switch-1", "waiting"), herdrSession: "other" })];
-  assert.ok(!("open_switches" in stampFeedEvent({ event: "agent.list", agents: [] }, { kind: "ok", records: elsewhere }, "default").event));
 });
 
 void test("the names of open switches are still on the list after every reading has stamped it", () => {

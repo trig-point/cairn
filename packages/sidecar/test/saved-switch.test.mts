@@ -55,7 +55,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
         if (scripted === "refused") return Promise.resolve({ kind: "refused", code: "busy" });
         seen.state ??= "waiting";
         if (scripted === "unknown") return Promise.resolve({ kind: "unknown" });
-        if (scripted !== undefined && scripted !== "done") seen.state = scripted as AgentSwitch["state"];
+        if (scripted !== undefined && scripted !== "done") seen.state = scripted;
         return Promise.resolve(answer(payload.switchId));
       }
       seen.writes.push(payload.step);
