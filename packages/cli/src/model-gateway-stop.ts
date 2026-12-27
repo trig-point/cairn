@@ -225,10 +225,11 @@ async function start(run: StopRun): Promise<number> {
   return silent.length + gone.length > 0 ? 1 : 0;
 }
 
+export const answers = (run: StopRun, server: Server) => (run.context.probe ?? answersOnPort)(server.kind, server.port, PORT_CHECK_MILLISECONDS);
+
 /** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
 export async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<readonly Server[]> {
-  const answers = (server: Server, limit: number) => (run.context.probe ?? answersOnPort)(server.kind, server.port, limit);
-  const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map((server) => answers(server, PORT_CHECK_MILLISECONDS))));
+  const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map((server) => answers(run, server))));
   const silent = up.filter((_server, index) => !answering[index]);
   if (silent.length === 0) return [];
   return installWait(run, `waiting for ${names(silent)} to close or answer`, run.clock, async () => {
@@ -238,7 +239,7 @@ export async function waitForClosing(run: StopRun, up: readonly Server[]): Promi
       while (true) {
         const state = await readState(run.adapter, server.state.id, true);
         if (typeof state === "object" && !isUp(state)) return true;
-        if (run.clock.now() >= deadline || await answers(server, PORT_CHECK_MILLISECONDS)) return false;
+        if (run.clock.now() >= deadline || await answers(run, server)) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
       }
     }));
