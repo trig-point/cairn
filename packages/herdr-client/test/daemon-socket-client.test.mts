@@ -524,9 +524,23 @@ void test("a connected input waits for its optional pre-write check and keeps ge
       finished = true;
       release.resolve();
       await (refusal ?? settled);
+      // The ping's connection, and the input's only when it is still wanted.
+      assert.equal(fixture.sockets.length, generationChanges ? 1 : 2);
       assert.deepEqual(fixture.requests.map(request => request.method), generationChanges ? ["ping"] : ["ping", "pane.send_input"]);
     } finally { release.resolve(); }
   }
+});
+
+void test("a request with a check and no writeWithConnect asks admission exactly once", async () => {
+  const fixture = createClient((request, socket) => {
+    if (!respondToPing(request, socket)) respond(socket, request.id, { type: "ok" });
+  });
+  let admits = 0;
+  await fixture.client.request("node-local", "pane.send_input", { pane_id: "pane-1" }, "ok", {
+    beforeWrite: () => Promise.resolve(),
+    admission: { admit: () => { admits += 1; return { kind: "ok" }; } },
+  });
+  assert.equal(admits, 1);
 });
 
 void test(

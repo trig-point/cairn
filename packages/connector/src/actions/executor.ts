@@ -759,7 +759,7 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
 /** The kind of a dropped failure, never its message: that can carry what was typed. */
 function failureTag(failure: unknown): string {
   if (failure instanceof HerdrDaemonClientError) return ` (${failure.kind})`;
-  return failure instanceof Error ? ` (${failure.name})` : "";
+  return failure instanceof Error ? ` (${safeErrorName(failure)})` : "";
 }
 
 class ActionRefusalError extends Error {

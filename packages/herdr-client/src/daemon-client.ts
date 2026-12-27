@@ -592,7 +592,8 @@ export class HerdrDaemonClient {
         listen(open);
       };
       if (!withConnect) {
-        // A refused check, a passed deadline or a cancelled call opens nothing.
+        // A refused check, a passed deadline or a changed feed generation opens nothing.
+        // `admit` runs only before the write, because it can use a start up.
         afterCheck(() => {
           if (settled) return;
           if (deadline.expired()) admitted();
