@@ -93,7 +93,7 @@ function invokeOwner(context: TestContext, options: string[], env: NodeJS.Proces
 }
 
 const environmentKeys = ["APPDATA", "ComSpec", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "LOGONSERVER", "PATH", "PATHEXT",
-  "ProgramData", "ProgramFiles", "SystemDrive", "SystemRoot", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"];
+  "ProgramData", "ProgramFiles", "PSModuleAnalysisCachePath", "SystemDrive", "SystemRoot", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"];
 
 void test("Windows owner refuses a token inherited through PATH before spawning the consumer", windows, async context => {
   const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token, PATH: token });
