@@ -1181,6 +1181,8 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "terminal.close" },
       requestId: requestIdField,
       id: terminalIdField,
+      // The operator's answer to the refusal of a close that would end a going update.
+      stopUpdate: { kind: "literal", value: true, optional: true },
     },
   },
   "terminal.list.subscribe": {
@@ -1480,6 +1482,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "machine.update.run" },
       requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // The build the page showed at the click; another one by now starts nothing.
+      build: nonEmptyStringField,
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
@@ -2902,6 +2906,10 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // The build that command installs.
+      updateBuild: { ...nonEmptyStringField, optional: true },
+      // Why the page has no Update for it now. Sent only beside updateCommand.
+      updateBlocked: { kind: "enum", values: ["mac-password", "no-terminal", "updating"], optional: true },
       // On the host's own status: the newest proven build newer than the one it runs.
       hostUpdate: {
         kind: "object", optional: true,

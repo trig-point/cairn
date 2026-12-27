@@ -109,7 +109,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
-  ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json"] }),
+  ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {
     state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", ".cairn-corpus-sync-*"], publisher: ["id_ed25519*", "bin"],
   }),

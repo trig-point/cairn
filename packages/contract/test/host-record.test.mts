@@ -118,7 +118,7 @@ void test("a home folder behind a link is read, and a linked state folder is not
   const linkedHome = `${environment.HOME}-link`;
   await symlink(environment.HOME, linkedHome, "junction");
   context.after(() => rm(linkedHome, { force: true }));
-  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1 });
+  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1, at: AT });
   const folder = join(environment.HOME, ".local", "state", "cairn");
   await rename(folder, `${folder}-moved`);
   await symlink(`${folder}-moved`, folder, "junction");
@@ -261,7 +261,7 @@ void test("the guide's steps end the refusal of a gateways move, whatever the ol
     assert.ok(said, `${end}: ${message}`);
 
     await save(recordPath, { version: 1, entries: followGuide(entries, "gateways", { number: Number(said), previousMachine }, machineNow) });
-    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: 1 }, end);
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: 1, at: AT }, end);
     assert.equal(await readMoveRefusal("gateways", statePath, environment), undefined, end);
     assert.deepEqual(await readAnnouncedRole("gateways", environment), { role: "gateways", number, machine: machineNow }, end);
     const next = await recordOpenMove({ ...MOVE, role: "gateways", machine: "next", previousMachine: machineNow }, environment);
@@ -277,7 +277,7 @@ void test("the guide's steps let a stopped host start again, whatever its record
     if (last.length > 0) await save(recordPath, { version: 1, entries });
     assert.notEqual((await readHostStanding(environment, "this")).kind, "host", end);
     await save(recordPath, { version: 1, entries: followGuide(entries, "host", { number: 5, previousMachine: "other" }, "this") });
-    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number }, end);
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number, at: AT }, end);
     assert.equal((await recordOpenMove(MOVE, environment)).number, number + 1, end);
   }
 });
