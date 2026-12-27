@@ -2530,7 +2530,6 @@ function listedTargets(machine: MachineState): readonly RosterTarget[] {
   }));
 }
 
-/** Only the first roster after a loss has a saved one to compare, so a routine list keeps the ids it carried. */
 /** Away for its switch is decided here only: an open switch names the terminal and no listed agent in it has a session. */
 function vacatedBySwitch(machine: MachineState, listed: ReadonlyMap<string, RawAgentSnapshot>): ReadonlySet<string> {
   return new Set([...switchTerminals(machine)].filter((terminalId) => {
@@ -2549,6 +2548,7 @@ function present(machine: MachineState, agentId: string): InternalAgentRecord | 
   return machine.away.has(agentId) ? undefined : machine.agents.get(agentId);
 }
 
+/** Only the first roster after a loss has a saved one to compare, so a routine list keeps the ids it carried. */
 function carriedOccurrences(machine: MachineState): ReadonlyMap<string, string> {
   if (machine.lastCompletedRoster === undefined) return machine.reconnectedOccurrences;
   const byTerminal = new Map(listedTargets(machine).map((target) => [target.terminalId, target]));
