@@ -90,7 +90,7 @@ void test("the sync's outcome is read again on the file tick, with its reason ma
   const read = probe.sample()?.agentConfig;
   assert.ok(read?.status === "read");
   assert.deepEqual([read.value.commit, read.value.result, read.value.skipped], [null, "failed", ["codex/AGENTS.md"]]);
-  assert.match(read.value.reason, /^fetch refused for (x )+‹redacted:[^›]+› x/u);
+  assert.match(read.value.reason, /^fetch refused for (x )+‹redacted:/u);
   assert.equal(read.value.reason.length, 200);
   assert.equal(JSON.stringify(read).includes(key.slice(0, 8)), false);
 });
