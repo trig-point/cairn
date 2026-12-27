@@ -1355,6 +1355,18 @@ export class SpawnHandler {
     return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
   }
 
+  private timedOutStartReply(message: AgentSpawnMessage, paneId: string, dispatch: string): ErrorMessage {
+    const reply = this.errorMessage(
+      message,
+      "spawn-failed",
+      withDispatchDetail(this.startTimeoutText(message, paneId, dispatch), dispatch),
+      dispatch,
+    );
+    return message.kind === "gemini" && dispatch !== NOT_DISPATCHED
+      ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
+      : reply;
+  }
+
   private async handleStartOutcome(
     message: AgentSpawnMessage,
     createdPane: CreatedPane,
@@ -1425,14 +1437,7 @@ export class SpawnHandler {
     }
 
     if (startOutcome.kind === "timed-out") {
-      const unconfirmedGemini = message.kind === "gemini" && startOutcome.dispatch !== NOT_DISPATCHED;
-      const reply = this.errorMessage(
-        message,
-        "spawn-failed",
-        withDispatchDetail(this.startTimeoutText(message, createdPane.paneId, startOutcome.dispatch), startOutcome.dispatch),
-        startOutcome.dispatch,
-      );
-      return unconfirmedGemini ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE } : reply;
+      return this.timedOutStartReply(message, createdPane.paneId, startOutcome.dispatch);
     }
 
     return await this.failureFromStart(
@@ -2012,15 +2017,7 @@ export class SpawnHandler {
       : "spawn-failed";
     const startMessage = `Could not start agent ${message.name} on machine ${message.nodeId} in pane ${createdPane.paneId}: ${failureMessage}`;
     if (failure.code !== "agent_name_taken" || failure.agentPresent !== undefined) {
-      const reply = await this.failureWithPaneCleanup(
-        message,
-        createdPane,
-        requester,
-        startMessage,
-        dispatch, failure.agentPresent,
-        errorCode,
-      );
-      return failure.code === GEMINI_UNCONFIRMED_FAILURE ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE } : reply;
+      return await this.finishStartFailure(message, createdPane, requester, failure, startMessage, dispatch, errorCode);
     }
 
     const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
@@ -2039,6 +2036,29 @@ export class SpawnHandler {
       errorCode,
       `${startMessage}. Pane ${createdPane.paneId} was left open because occupancy is ${describePaneOccupancy(occupancy)}.`, dispatch,
     );
+  }
+
+  private async finishStartFailure(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    failure: SpawnFailureDetails,
+    startMessage: string,
+    dispatch: string,
+    errorCode: ErrorMessage["code"],
+  ): Promise<ErrorMessage> {
+    const reply = await this.failureWithPaneCleanup(
+      message,
+      createdPane,
+      requester,
+      startMessage,
+      dispatch,
+      failure.agentPresent,
+      errorCode,
+    );
+    return failure.code === GEMINI_UNCONFIRMED_FAILURE
+      ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
+      : reply;
   }
 
   // A fence refusal says the refused write never happened, not that the start wrote nothing earlier, so read the pane first.
