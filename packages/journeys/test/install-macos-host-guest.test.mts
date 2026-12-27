@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -21,6 +21,7 @@ import { bundleInstallDrivers } from "../support/install-bundle.mts";
 import { macInventoryProbes } from "../support/install-inventory.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 import { harnessRoot } from "../support/driver-entry.mts";
+import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
 import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachineCheck, macHostInstallStages, runBrowserCases, writeRunEvidence } from "../support/install-macos.mts";
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
 import { createNightlyRepository, deleteNightlyRepository, githubKeys, previousAnswers, previousCommit, previousKeysRemoved, previousReceipt, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, requirePreviousArchive, savePreviousReceipt } from "../support/install-previous-release.mts";
@@ -1185,33 +1186,60 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
   for (const row of rows) for (const { file } of row.results) if (file) assert.equal(await readFile(join(folder, file), "utf8"), "sample");
 });
 
-void test("a guest gets Cairn's Codex over the one it was provisioned with, before the stand-in key is saved", async context => {
+type GuestCall = { command: string[]; input: unknown; timeoutMs: number | undefined };
+const GUEST_AGENTS = { codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
+const CODEX_INSTALL = ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`];
+
+/** Each command takes a minute; the one whose name holds `failing` ends as `ended` says. */
+function guestCommands(failing = "none", ended = () => Promise.resolve(1)) {
+  const calls: GuestCall[] = [];
+  let left = 14 * 60_000;
+  const run: typeof execute = async (program, args, options) => {
+    calls.push({ command: [program, ...args], input: options?.input, timeoutMs: options?.timeoutMs });
+    left -= 60_000;
+    const code = [program, ...args].join(" ").includes(failing) ? await ended() : 0;
+    return { code, exitCode: code, stdout: "", stderr: "" };
+  };
+  return { calls, run, left: () => left };
+}
+
+void test("a guest gets Cairn's Codex over the one it was provisioned with, then the stand-in key, all within one end time", async context => {
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  const calls: string[][] = [], limits: (number | undefined)[] = [];
-  await prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [["brew", "install", "jq"], ["npm", "install", "old-codex"]] }, 1, (program, args, options) => {
-    calls.push([program, ...args]);
-    limits.push(options?.timeoutMs);
-    return Promise.resolve({ code: 0, exitCode: 0, stdout: "", stderr: "" });
-  });
-  assert.deepEqual(calls, [["brew", "install", "jq"], ["npm", "install", "old-codex"],
-    ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`], ["/opt/agents/bin/codex", "login", "--with-api-key"]]);
-  assert.deepEqual(limits, [240_000, 240_000, 240_000, 60_000], "together they end before the controller's 15 minutes");
+  const { calls, run, left } = guestCommands();
+  await prepareGuestAgents({ home, ...GUEST_AGENTS }, 1, left, run);
+  assert.deepEqual(calls.slice(0, 4).map(({ command }) => command), [...GUEST_AGENTS.provision, CODEX_INSTALL, ["/opt/agents/bin/codex", "login", "--with-api-key"]]);
+  assert.deepEqual(calls.map(({ input }) => input), [undefined, undefined, undefined, `${STAND_IN_TOKEN}\n`, undefined]);
+  assert.deepEqual(calls.map(({ timeoutMs }) => timeoutMs), [14, 13, 12, 11, 10].map(minutes => minutes * 60_000));
+  assert.match(calls[4]!.command.join(" "), /^\/bin\/zsh -lc .*command -v codex.*codex --version/u);
 });
 
-void test("a guest whose Codex install fails, hangs or cannot start names that step and saves no key", async context => {
+void test("a guest step that fails, runs out of time or cannot start is named, and nothing runs after it", async context => {
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  for (const [ended, reason] of [
-    [() => Promise.resolve({ code: 1, exitCode: 1, stdout: "", stderr: "" }), "exit 1"],
-    [() => Promise.reject(new Error("The operation was aborted due to timeout")), "The operation was aborted due to timeout"],
-    [() => Promise.reject(new Error("spawn npm ENOENT")), "spawn npm ENOENT"],
+  const npm = `npm install @openai/codex@${MANAGED_CODEX_VERSION}`;
+  for (const [failing, ended, count, message] of [
+    ["brew", () => Promise.resolve(1), 1, "Provisioning command 1 (brew) failed in the guest: exit 1"],
+    [CODEX_INSTALL.at(-1)!, () => Promise.resolve(243), 3, `${npm} failed in the guest: exit 243`],
+    [CODEX_INSTALL.at(-1)!, () => execute(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 1 }).then(({ code }) => code), 3, `${npm} failed in the guest: timed out`],
+    [CODEX_INSTALL.at(-1)!, () => execute(join(home, "no-npm"), []).then(({ code }) => code), 3, `${npm} failed in the guest: spawn ${join(home, "no-npm")} ENOENT`],
+    ["login", () => Promise.resolve(1), 4, "Codex sign-in failed in the guest: exit 1"],
   ] as const) {
-    const programs: string[] = [];
-    await assert.rejects(prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [] }, 1, program => { programs.push(program); return ended(); }),
-      { message: `npm install @openai/codex@${MANAGED_CODEX_VERSION} failed in the guest: ${reason}` });
-    assert.deepEqual(programs, ["npm"]);
+    const { calls, run, left } = guestCommands(failing, ended);
+    await assert.rejects(prepareGuestAgents({ home, ...GUEST_AGENTS }, 1, left, run), { message });
+    assert.equal(calls.length, count, message);
   }
+});
+
+void test("a guest whose agents could not be prepared is not ready, and the controller reads which step failed", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-readiness-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { run } = guestCommands(CODEX_INSTALL.at(-1));
+  const ready = await macGuestReadiness({ ...config, home, ...GUEST_AGENTS, agent: "codex" }, home, 1, () => Promise.resolve(), "Mac member guest", () => "guest-preparation",
+    { desktop: () => Promise.resolve(), run });
+  assert.equal(ready, false);
+  assert.deepEqual(JSON.parse(await readFile(join(home, "ready.json"), "utf8")),
+    { ready: false, reason: `npm install @openai/codex@${MANAGED_CODEX_VERSION} failed in the guest: exit 1`, check: "guest-preparation" });
 });
 
 void test("missing capture preserves the original stage failure", async context => {

@@ -366,25 +366,36 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
 }
 
 /** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
-export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, run: typeof execute = execute): Promise<void> {
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
+  const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
+    const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
+      (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
+    if (failure !== undefined) throw new Error(`${name} failed in the guest: ${failure}`);
+  };
   await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
-  for (const command of config.provision) if ((await run(command[0]!, command.slice(1), { output, timeoutMs: CONFIGURED_COMMANDS_MS / config.provision.length })).code !== 0) throw new Error("Guest provisioning failed");
+  // Named by program only: a configured argument may hold a secret.
+  for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
   // Loaded here because the sweep runs this file before any workspace package is built.
   const { managedCodexInstall } = await import("./managed-codex.mts");
   const install = managedCodexInstall(dirname(dirname(config.codex)));
-  const failure = await run("npm", install, { output, timeoutMs: CODEX_INSTALL_MS }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
-    (error: unknown) => error instanceof Error ? error.message : String(error));
-  if (failure !== undefined) throw new Error(`npm install ${install.at(-1)!} failed in the guest: ${failure}`);
-  await pointAgentsAtStandIn(config.home, async () => (await run(config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n`, timeoutMs: 60_000 })).code === 0);
+  await step(`npm install ${install.at(-1)!}`, "npm", install);
+  await pointAgentsAtStandIn(config.home, () => step("Codex sign-in", config.codex, ["login", "--with-api-key"], { input: `${STAND_IN_TOKEN}\n` }).then(() => true));
+  await step("Login shell check", "/bin/zsh", ["-lc", 'printf "Codex in the login shell: %s, %s\\n" "$(command -v codex)" "$(codex --version)"']);
+}
+
+async function requireGuestDesktop(config: GuestConfig): Promise<void> {
+  if (process.platform !== "darwin") throw new Error("macOS guest required");
+  await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
 }
 
 export async function macGuestReadiness(config: GuestConfig, folder: string, output: number, before: () => Promise<void>, machine: string,
-  failedCheck?: () => ReadyCheck): Promise<boolean> {
+  failedCheck?: () => ReadyCheck, { desktop = requireGuestDesktop, run = execute } = {}): Promise<boolean> {
+  // A minute before the controller stops waiting, so a hung step can still be reported.
+  const endBy = Date.now() + GUEST_PROVISION_MS - 60_000;
   const ready = await machineReady(machine, async () => {
-    if (process.platform !== "darwin") throw new Error("macOS guest required");
-    await requireMacGuestDesktop(config.home, (program, args) => execute(program, [...args]));
+    await desktop(config);
     await before();
-    await prepareGuestAgents(config, output);
+    await prepareGuestAgents(config, output, () => Math.max(1, endBy - Date.now()), run);
     const { existingPaths, macRunning } = await import("./install-inventory.mts");
     const leftovers = [...await macRunning(config.home, checked), ...await existingPaths([join(config.home, ".local/bin/cairn")])];
     if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
@@ -415,9 +426,6 @@ async function typeInTerminal(config: GuestConfig, bootLog: string, keys: string
 /** How long a guest has, once booted, to finish its desktop and start the typed task. */
 export const GUEST_START_MS = 360_000;
 const GUEST_PROVISION_MS = 15 * 60_000;
-/** For all configured commands together. With CODEX_INSTALL_MS and the login it ends before GUEST_PROVISION_MS, so a hung step is still reported. */
-const CONFIGURED_COMMANDS_MS = 8 * 60_000;
-const CODEX_INSTALL_MS = 4 * 60_000;
 const GUEST_POLL_MS = 5000;
 
 /** Waits for the guest desktop to finish starting, bounded by the task start deadline, then opens and types the task. */
