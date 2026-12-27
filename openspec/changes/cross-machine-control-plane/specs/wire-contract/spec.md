@@ -113,7 +113,7 @@ lower than the host's. A machine whose order is unknown is never behind: an offl
 connected since the host started gets no command, after a failed update either. A newer machine never gets one.
 When a run changes whether the last update failed, the host sends the status again. Absence means there is nothing to run, and no reason is sent.
 
-A connector on a Mac whose Cairn runs as system services sends `systemServices: true` in its hello; the host keeps it with the
+A connector on a Mac whose Cairn runs as system services sends `updateNeedsPassword: true` in its hello; the host keeps it with the
 machine's build. The command for such a Mac starts with `sudo -v &&`, because the installer only runs `sudo -n`. Beside
 `updateCommand` the status MAY carry `updateBlocked`, why the machine has no Update now: `updating` (its run is going, or waits
 for a report), `no-terminal` (it cannot run a command in a terminal now) or `mac-password`. The host makes the same checks at the

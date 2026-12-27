@@ -2163,7 +2163,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
-      ...(runsAsSystemService() ? { systemServices: true as const } : {}),
+      ...(runsAsSystemService() ? { updateNeedsPassword: true as const } : {}),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

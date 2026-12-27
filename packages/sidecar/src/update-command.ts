@@ -58,12 +58,12 @@ export function updateCommands(options: MachineUpdateOptions): (nodeId: string) 
   };
   return (nodeId) => {
     if (nodeId === hostNodeId || bootstrapUrl === undefined || build === undefined || !FULL_COMMIT.test(build)) return undefined;
-    const { os, build: reported, systemServices } = options.reportFor(nodeId) ?? {};
+    const { os, build: reported, updateNeedsPassword } = options.reportFor(nodeId) ?? {};
     if (os !== "darwin" && os !== "win32") return undefined;
     if (!isOffered(nodeId, reported)) return undefined;
     const command = updateCommandText(os, bootstrapUrl);
     // The installer only runs `sudo -n`, so the password has to be given first in the same terminal.
-    return os === "darwin" && systemServices === true
+    return os === "darwin" && updateNeedsPassword === true
       ? { command: `sudo -v && ${command}`, build, needsPassword: true } : { command, build };
   };
 }

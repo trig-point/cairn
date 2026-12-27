@@ -32,7 +32,7 @@ type Machine = Readonly<{
   refusedAt?: number;
   failed?: boolean;
   release?: Pick<MachineUpdateOptions, "build" | "bootstrapUrl">;
-  systemServices?: true;
+  updateNeedsPassword?: true;
 }>;
 
 const behind = { drift: { state: "behind" } } as const;
@@ -42,7 +42,7 @@ const unordered = { drift: { state: "unknown", reason: "not-reported" } } as con
 function updateOf(machine: Machine) {
   const { nodeId = "member", savedBuild = OLD_BUILD, refusedAt } = machine;
   const os = "os" in machine ? machine.os : "win32";
-  const services = machine.systemServices === true ? { systemServices: true as const } : {};
+  const services = machine.updateNeedsPassword === true ? { updateNeedsPassword: true as const } : {};
   return updateCommands({
     hostNodeId: "host",
     build: BUILD,
@@ -91,7 +91,7 @@ void test("a machine gets a command only while it is behind or its update failed
 });
 
 void test("CAI-7312: a Mac with system services is told to give its password before the installer", () => {
-  assert.deepEqual(updateOf({ ...behind, os: "darwin", systemServices: true }),
+  assert.deepEqual(updateOf({ ...behind, os: "darwin", updateNeedsPassword: true }),
     { command: `sudo -v && ${updateCommandText("darwin", URL)}`, build: BUILD, needsPassword: true });
-  assert.deepEqual(updateOf({ ...behind, systemServices: true }), { command: updateCommandText("win32", URL), build: BUILD });
+  assert.deepEqual(updateOf({ ...behind, updateNeedsPassword: true }), { command: updateCommandText("win32", URL), build: BUILD });
 });
