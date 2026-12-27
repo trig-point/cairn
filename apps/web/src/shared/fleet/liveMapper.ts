@@ -341,7 +341,7 @@ function insertAtReclaimedSlot(
   agent: AgentRow,
 ): AgentRow[] {
   const agents = [...snapshot.agents];
-  const vacatedSlot = lastVacatedSlot(snapshot, machine, agentId);
+  const vacatedSlot = lastVacatedSlot(snapshot, machine, agentId, agent);
   if (vacatedSlot === undefined || vacatedSlot > agents.length) {
     agents.push(agent);
     return agents;
@@ -354,13 +354,13 @@ function lastVacatedSlot(
   snapshot: FleetSnapshot,
   machine: string,
   agentId: string,
+  agent: AgentRow,
 ): number | undefined {
   const slottedDepartures = snapshot.departures.filter(
     (departure) => departure.machine === machine
       && departure.agentId === agentId
       && departure.boardIndex !== undefined
-      // Without a successor link, a switched row's slot is nobody else's.
-      && (departure.switched !== true || departure.replacedBy !== undefined),
+      && (departure.switched !== true || isSuccessor(departure, agent)),
   );
   return slottedDepartures[slottedDepartures.length - 1]?.boardIndex;
 }
@@ -432,6 +432,11 @@ function buryAgent(
     departures: [...snapshot.departures, departure],
     transport: snapshot.transport,
   };
+}
+
+/** A switched row's slot is nobody else's: only the launch it names, or its own conversation, takes it. */
+function isSuccessor({ replacedBy, sessionId }: DepartedAgent, agent: AgentRow): boolean {
+  return replacedBy !== undefined && (agent.occurrenceId === replacedBy.occurrenceId || agent.sessionId === sessionId);
 }
 
 function switchedField(switched: boolean | undefined): Pick<DepartedAgent, "switched"> {

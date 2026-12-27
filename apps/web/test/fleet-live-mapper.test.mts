@@ -208,6 +208,24 @@ void test("another agent does not take the board slot a switch took from a row",
   assert.deepEqual(snapshot.agents.map(({ id }) => id), ["second", "first"]);
 });
 
+void test("a stranger in a second switch does not take the place the first switch left", () => {
+  const gone = (occurrenceId: string, successor?: string) => ({ type: "agent.gone", nodeId: "machine-a", agentId: "first", sessionId: "session-first",
+    paneId: "pane-first", occurrenceId, reason: "snapshot-absent", switched: true,
+    ...(successor === undefined ? {} : { replacedBy: { occurrenceId: successor, sessionId: "session-first" } }) }) as const;
+  let snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("machine-a", "feed-available"), firstObservedAt);
+  for (const agentId of ["first", "second"]) snapshot = reduceFleetMessage(snapshot, agentState("machine-a", agentId), firstObservedAt);
+  snapshot = reduceFleetMessage(snapshot, gone("occurrence-1", "occurrence-2"), secondObservedAt);
+  snapshot = reduceFleetMessage(snapshot, { ...agentState("machine-a", "first"), occurrenceId: "occurrence-2" }, secondObservedAt);
+  snapshot = reduceFleetMessage(snapshot, gone("occurrence-2"), secondObservedAt);
+  snapshot = reduceFleetMessage(snapshot, { ...agentState("machine-a", "first"), occurrenceId: "occurrence-3", sessionId: "stranger" }, secondObservedAt);
+  assert.deepEqual(snapshot.agents.map(({ id }) => id), ["second", "first"]);
+});
+
+void test("carries that an agent is away from the message to its row", () => {
+  const agentSwitch = { id: "switch-1", permissionMode: "bypass", state: "stopped" } as const;
+  assert.equal(mapAgentStateMessage({ ...agentState("machine-a", "lane"), agentSwitch, away: true }, "live").away, true);
+});
+
 void test("keeps native pane dimensions on the selected agent row", () => {
   const mappedAgent = mapAgentStateMessage({
     ...agentState("machine-a", "native-pane"),

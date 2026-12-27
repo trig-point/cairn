@@ -1400,8 +1400,8 @@ void test("a started agent keeps its place while another conversation is in its 
   settle("delivered");
   rig.emit({ event: "agent.list", agents: [started], open_switches: [] });
   rig.emit(switchList(away.terminal_id, rawAgent("away", { role: "orchestrator", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: "stranger" } })));
-  // Unread, not free: the place is still the started agent's.
-  assert.equal(occupancy(), null);
+  // Test contract corrected because: a place a switch keeps is one taken place, known.
+  assert.equal(occupancy(), 1);
 });
 
 void test("an away pane's screen is not read again for a question", async (context) => {
@@ -1414,6 +1414,68 @@ void test("an away pane's screen is not read again for a question", async (conte
   const before = reads.length;
   rig.consumer.noteQuestionStale(rig.source.nodeId, away.pane_id);
   assert.equal(reads.length, before);
+});
+
+void test("a stopped switch keeps one known place across a reconnect, and none without its pane", (context) => {
+  const rig = switchRig(context);
+  const started = rawAgent("away", { role: "orchestrator" });
+  const occupancy = () => readFleetOccupancy(rig.consumer.occupancyInventory(), [], performance.now(), Infinity, Infinity).nodes[rig.source.nodeId]?.slotOccupancy;
+  rig.consumer.beginManagedLaunch(rig.source.nodeId, "request", managedTarget(started))("delivered");
+  rig.emit({ event: "agent.list", agents: [started], open_switches: [] });
+  const open = switchList(away.terminal_id, { ...shell, pane_id: "pane-away" });
+  rig.emit(open);
+  rig.source.close("connector gone");
+  rig.source.open();
+  rig.source.inventorySession("feed");
+  rig.emit(open);
+  assert.equal(occupancy(), 1);
+  rig.emit(switchList(away.terminal_id));
+  assert.equal(occupancy(), 0);
+});
+
+void test("the first list after a replaced connection calls nobody away", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  const before = rig.listed()[0]!;
+  const settled: unknown[] = [];
+  rig.consumer.registerPendingKill(rig.source.nodeId, { agentId: away.terminal_id, terminalId: away.terminal_id, paneId: away.pane_id,
+    occurrenceId: before.occurrenceId, sessionId: before.sessionId!, generation: undefined, agentStatus: "idle" }, "member",
+  { onSettled: (settlement) => settled.push(settlement), onCancelled: () => undefined })?.markWriteAttempted();
+  rig.consumer.evictSessionlessRecords(rig.source.nodeId);
+  rig.emit(switchList(away.terminal_id));
+  assert.deepEqual([settled, rig.listed()[0]?.away], [[], undefined]);
+});
+
+void test("a status event leaves an away row as it is", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  rig.emit(switchList(away.terminal_id));
+  rig.source.emit(statusEvent(away.pane_id, "working"), { sessionId: "feed", sequence: 50 });
+  assert.equal(rig.listed()[0]?.away, true);
+});
+
+void test("the shell of a switching pane finishes no turn", (context) => {
+  const rig = switchRig(context);
+  const completed: boolean[] = [];
+  rig.consumer.onAuthoritativeList((list) => completed.push(...list.turns.map((turn) => turn.completed)));
+  rig.emit(switchList(away.terminal_id, { ...away, agent_status: "idle", state_change_seq: 1 }));
+  // A re-sent list moves the rows and reports no turns, so the turn state is still there when the shell speaks.
+  rig.source.emit(switchList(away.terminal_id), null);
+  assert.equal(rig.listed()[0]?.away, true);
+  rig.source.emit(statusEvent(away.pane_id, "working"), { sessionId: "feed", sequence: 50 });
+  rig.source.emit(statusEvent(away.pane_id, "done"), { sessionId: "feed", sequence: 51 });
+  completed.length = 0;
+  rig.source.emit(switchList(away.terminal_id, { ...away, agent_status: "done", state_change_seq: 2 }), { sessionId: "feed", sequence: 60 });
+  assert.deepEqual(completed, [false]);
+});
+
+void test("a complete list names the away agent, and counts it as listed", (context) => {
+  const rig = switchRig(context);
+  const lists: [number, string[]][] = [];
+  rig.consumer.onAuthoritativeList((list) => lists.push([list.listed.size, [...list.away ?? []]]));
+  rig.emit(switchList(away.terminal_id, away));
+  rig.emit(switchList(away.terminal_id));
+  assert.deepEqual(lists.at(-1), [1, [rig.listed()[0]!.occurrenceId]]);
 });
 
 void test("two open switches each hold their own agent", (context) => {
@@ -1435,9 +1497,28 @@ void test("an away agent does not hold up the inventory of a replaced connection
   rig.emit(switchList(away.terminal_id, away, other));
   rig.consumer.evictSessionlessRecords(rig.source.nodeId);
   rig.emit(switchList(away.terminal_id, other));
+  // Test contract corrected because: the first list after a replaced connection calls nobody away.
+  rig.emit(switchList(away.terminal_id, other));
   const inventory = rig.consumer.liveFleetInventory(rig.source.nodeId);
   assert.ok(typeof inventory === "object");
   assert.deepEqual(inventory.agents.map(({ agentId }) => agentId).sort(), [away.terminal_id, other.terminal_id]);
   rig.emit(switchList(away.terminal_id));
   assert.deepEqual(rig.gone().map(({ agentId }) => agentId), [other.terminal_id]);
 });
+
+for (const [moved, to] of [["terminal", { terminal_id: "terminal-moved" }], ["pane", { pane_id: "pane-moved" }]] as const) {
+  void test(`a started agent stays one counted place when its switch moves to a new ${moved}`, (context) => {
+    const rig = switchRig(context);
+    const started = rawAgent("away", { role: "orchestrator" });
+    const there = { ...started, ...to, agent_session: started.agent_session };
+    const occupancy = () => readFleetOccupancy(rig.consumer.occupancyInventory(), [], performance.now(), Infinity, Infinity).nodes[rig.source.nodeId]?.slotOccupancy;
+    rig.consumer.beginManagedLaunch(rig.source.nodeId, "request", managedTarget(started))("delivered");
+    rig.emit({ event: "agent.list", agents: [started], open_switches: [] });
+    rig.emit(switchList(away.terminal_id, started));
+    const moving = switchList(there.terminal_id, { ...shell, pane_id: there.pane_id, terminal_id: there.terminal_id }) as Extract<RawFeedEvent, { event: "agent.list" }>;
+    rig.emit({ ...moving, open_switches: moving.open_switches!.map((open) => ({ ...open, pane_id: there.pane_id })) });
+    const whileAway = occupancy();
+    rig.emit({ event: "agent.list", agents: [there], open_switches: [] });
+    assert.deepEqual([whileAway, occupancy()], [1, 1]);
+  });
+}

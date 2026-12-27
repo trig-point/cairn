@@ -58,7 +58,8 @@ function followReplacement(snapshot: FleetSnapshot, routeDeparture: DepartedAgen
   for (;;) {
     visited.add(current.occurrenceId);
     if (!usableLink(current)) {
-      return { kind: "departed", departure: current };
+      // A switch's return may arrive with no link; its conversation still names it.
+      return (current.switched === true ? returnedFromSwitch(snapshot, current) : undefined) ?? { kind: "departed", departure: current };
     }
     const target = linkTarget(snapshot, current);
     if (target === undefined) {
@@ -77,6 +78,12 @@ function followReplacement(snapshot: FleetSnapshot, routeDeparture: DepartedAgen
     }
     current = target.departure;
   }
+}
+
+function returnedFromSwitch(snapshot: FleetSnapshot, { machine, sessionId }: DepartedAgent): AgentRouteTarget | undefined {
+  const matches = snapshot.agents.filter((row): row is SessionAgentRow => row.machine === machine && row.sessionId === sessionId);
+  const [agent] = matches;
+  return agent !== undefined && matches.length === 1 ? { kind: "agent", agent, followed: true } : undefined;
 }
 
 type LinkTarget =

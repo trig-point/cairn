@@ -103,6 +103,11 @@ void test("a switched departure is followed to its successor under the same sess
   assert.equal(targetSummary(fleet([back], [switched])), "followed o-new");
 });
 
+void test("a switched departure with no link and its conversation listed again", () => {
+  const switched = departure("s-old", "o-old", { switched: true });
+  assert.equal(targetSummary(fleet([row("s-old", "o-new")], [switched])), "followed o-new");
+});
+
 void test("a departure with no link is departed", () => {
   assert.equal(targetSummary(fleet([row("s-new", "o-new")], [departure("s-old", "o-old")])), "departed o-old");
 });

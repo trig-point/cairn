@@ -872,7 +872,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   public occupancyInventory(): readonly OccupancyInventory[] {
     return this.laneCountInventory().map((inventory) => {
       const machine = this.machines.get(inventory.nodeId)!;
-      const launches = this.managedOccupancy.reading(inventory.nodeId, inventory.agents);
+      const launches = this.managedOccupancy.reading(inventory.nodeId, inventory.agents, switchPlaces(machine));
       const credits = this.reservations?.credits(inventory.nodeId);
       for (const [id, occurrenceId] of credits ?? []) {
         if (launches.credits.has(occurrenceId)) launches.incomplete = true;
@@ -1307,6 +1307,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     machine.inventoryActivity = activity;
     machine.inventoryPanes = new Set(snapshots.map(({ pane_id }) => pane_id));
+    this.managedOccupancy.follow(machine.source.nodeId, machine.openSwitches ?? []);
     this.managedOccupancy.observe(machine.source.nodeId, position, machine.inventoryAgents ?? [], unsettledTerminals(machine), machine.inventoryPanes);
     try {
       this.reservations?.observe(machine.source.nodeId, {
@@ -1372,9 +1373,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         return;
       case "pane.agent_status_changed":
         this.applyInventoryActivity(machine, event.data, inventory);
-        for (const [terminalId, record] of machine.agents) {
-          if (record.paneId === event.data.pane_id) this.turns.statusChanged(machine.source.nodeId, turnKey(record, terminalId), event.data.agent_status, record.sessionId != null);
-        }
+        this.noteTurnStatus(machine, event.data.pane_id, event.data.agent_status);
         this.applyStatusChanged(machine, event.data.pane_id, event.data.agent_status, receivedAt);
         return;
       case "pane.agent_detected":
@@ -1459,7 +1458,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         replacement?.missingAgentIds.delete(agentId);
         machine.agents.delete(agentId);
         this.discardQuestionPane(machine, record.paneId);
-        this.publishDeparture(machine, agentId, record, "snapshot-absent");
+        this.publishDeparture(machine, agentId, record, "snapshot-absent", undefined, droppedBySwitch(record, snapshotsByAgentId));
       }
     }
     const mappingContext = this.mappingContextFor(machine, snapshotsByAgentId);
@@ -1563,9 +1562,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
       // An agent away for its switch has left, whoever sits in its pane, and returns as another process.
       const occupantSeen = unsettledMembers.some((member) => {
-        const open = away.get(member.target.terminalId);
         // Only a switch that is there and names this conversation: a target may have none.
-        if (open !== undefined && open.session_id === member.target.sessionId) return false;
+        const left = [...away.values()].some((open) => open.session_id === member.target.sessionId)
+          && !listsConversation(roster, member.target.sessionId);
+        if (left) return false;
         return roster.get(member.target.terminalId) !== undefined
           || [...roster.values()].some((snapshot) => snapshot.pane_id === member.target.paneId);
       });
@@ -1633,6 +1633,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.settlePendingKillMembers(entry, { kind: "confirmed", departure }, false);
   }
 
+  private noteTurnStatus(machine: MachineState, paneId: string, status: RawAgentSnapshot["agent_status"]): void {
+    for (const [terminalId, record] of machine.agents) {
+      // The shell in an away agent's pane finishes no turn of its.
+      if (record.paneId === paneId && record.away !== true) {
+        this.turns.statusChanged(machine.source.nodeId, turnKey(record, terminalId), status, record.sessionId != null);
+      }
+    }
+  }
+
   private applyStatusChanged(
     machine: MachineState,
     paneId: string,
@@ -1669,7 +1678,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     // switch holds the agent is an agent of its own, and succeeds nothing.
     const returns = previousRecord?.away === true && incomingSessionId === previousRecord.sessionId;
     const takenOver = incomingSessionId !== previousRecord?.sessionId
-      && (previousRecord?.away === true || switchHolds(machine, agentId, previousRecord?.sessionId));
+      && (previousRecord?.away === true || switchHolds(machine, previousRecord?.sessionId));
     const freshOccurrenceId = randomUUID();
     // The seat of the frame this snapshot would publish, none when it publishes no frame.
     const nextSeat = frameSeat(machine, mapRawAgentSnapshot(snapshot, freshOccurrenceId));
@@ -2252,7 +2261,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     // never precedes it: a member must not be settled by a departure nobody was told about.
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, reason);
     // A switch keeps its conversation's lane until it closes, unless the pane itself closed.
-    if (reason !== "pane-closed" && (bySwitch.returns === true || switchHolds(machine, agentId, record.sessionId))) return;
+    if (reason !== "pane-closed" && (bySwitch.returns === true || switchHolds(machine, record.sessionId))) return;
     this.recordLaneClose(machine.source.nodeId, agentId, record);
   }
 
@@ -2286,12 +2295,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       // A row without a session is the shell. A stranger's first seconds look the same, so its row
       // comes once it has a conversation.
       if (row !== undefined && usableSessionId(row) === undefined) listed.delete(terminalId);
-      const record = machine.agents.get(terminalId);
-      if (listed.has(terminalId) || record?.sessionId !== open.session_id) continue;
-      machine.replacement?.graceAgentIds.delete(terminalId);
-      machine.replacement?.missingAgentIds.delete(terminalId);
-      this.holdAway(machine, terminalId, record, open);
-      held.add(terminalId);
+      // By conversation: the record may still sit under the terminal the pane had before.
+      for (const [agentId, record] of machine.agents) {
+        // The first list after a replaced connection may leave out an agent that runs, so it calls nobody away.
+        if (record.sessionId !== open.session_id || listed.has(agentId) || machine.replacement?.graceAgentIds.has(agentId)) continue;
+        machine.replacement?.missingAgentIds.delete(agentId);
+        this.holdAway(machine, agentId, record, open);
+        held.add(agentId);
+      }
     }
     return { away, held };
   }
@@ -2563,9 +2574,9 @@ function awayBy(switches: readonly OpenSwitch[] | undefined, listed: ReadonlyMap
   }));
 }
 
-/** Whether an open switch in this terminal is saved for this conversation. */
-function switchHolds(machine: MachineState, terminalId: string, sessionId: string | undefined): boolean {
-  return machine.openSwitches?.some((open) => open.terminal_id === terminalId && open.session_id === sessionId) === true;
+/** Whether an open switch is saved for this conversation, wherever its pane now is. */
+function switchHolds(machine: MachineState, sessionId: string | undefined): boolean {
+  return machine.openSwitches?.some((open) => open.session_id === sessionId) === true;
 }
 
 /** The record of an agent that is there now; an away one would send into a shell. */
@@ -2574,9 +2585,23 @@ function present(machine: MachineState, agentId: string): InternalAgentRecord | 
   return record?.away === true ? undefined : record;
 }
 
+function listsConversation(listed: ReadonlyMap<string, RawAgentSnapshot>, sessionId: string | undefined): boolean {
+  return sessionId !== undefined && [...listed.values()].some((row) => usableSessionId(row) === sessionId);
+}
+
+/** An away record left behind by a moved pane, or by a switch that ended, loses its row to the switch. */
+function droppedBySwitch(record: InternalAgentRecord, listed: ReadonlyMap<string, RawAgentSnapshot>): SwitchDeparture {
+  return record.away === true ? { switched: true, returns: listsConversation(listed, record.sessionId) } : {};
+}
+
+/** Terminals an open switch keeps a started agent's place in: only while the switch's pane is there. */
+function switchPlaces(machine: MachineState): ReadonlySet<string> {
+  return new Set((machine.openSwitches ?? []).filter((open) => machine.inventoryPanes.has(open.pane_id)).map((open) => open.terminal_id));
+}
+
 /** Terminals whose started agent keeps its place although the list may not show it. */
 function unsettledTerminals(machine: MachineState): ReadonlySet<string> {
-  return new Set([...machine.replacement?.missingAgentIds ?? [], ...(machine.openSwitches ?? []).map((open) => open.terminal_id)]);
+  return new Set([...machine.replacement?.missingAgentIds ?? [], ...switchPlaces(machine)]);
 }
 
 /** Only the first roster after a loss has a saved one to compare, so a routine list keeps the ids it carried. */

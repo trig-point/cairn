@@ -916,22 +916,32 @@ export class LaneReservations {
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       const row = this.#rows.get(requestId)!;
       if (row.switch === undefined || row.binding?.paneId !== paneId) continue;
-      const next: Row = { ...row, phase: "done", endedAt: row.endedAt ?? endedAt };
-      delete next.switch;
-      this.store(next);
+      // The switch stays on the row: its conversation may be listed again, in another pane.
+      this.store({ ...row, phase: "done", endedAt: row.endedAt ?? endedAt });
     }
   }
 
-  /** Saves which switch holds the lane; a machine that cannot tell changes nothing. */
-  private followSwitch(row: Row, { switches }: Observation): Row {
+  /**
+   * Saves which switch holds the lane and where that switch now has it: terminal and pane move, its ID
+   * does not. A switch without a home pane ends the lane. A machine that cannot tell changes nothing.
+   */
+  private followSwitch(row: Row, { switches, agents, observedAt }: Observation): Row {
     const { binding } = row;
     if (row.phase !== "live" || binding === undefined || switches === undefined) return row;
     const session = row.switch?.sessionId ?? rowSessionOf(row);
-    const open = switches.find((saved) => saved.terminal_id === binding.terminalId && saved.session_id.toLowerCase() === session);
-    if (open?.id === row.switch?.id) return row;
-    const next: Row = { ...row };
+    const open = switches.find((saved) => saved.id === row.switch?.id)
+      ?? switches.find((saved) => saved.terminal_id === binding.terminalId && saved.session_id.toLowerCase() === session);
+    let next: Row = { ...row };
     if (open === undefined) delete next.switch;
-    else next.switch = { id: open.id, sessionId: open.session_id.toLowerCase() };
+    else {
+      const sessionId = open.session_id.toLowerCase();
+      next.switch = { id: open.id, sessionId };
+      next.binding = { ...binding, paneId: open.pane_id, terminalId: open.terminal_id };
+      if (open.reason === "no-home-pane" && !agents.some((agent) => agent.away !== true && agent.sessionId?.toLowerCase() === sessionId)) {
+        next = { ...next, phase: "done", endedAt: row.endedAt ?? observedAt ?? new Date().toISOString() };
+      }
+    }
+    if (isDeepStrictEqual(next, row)) return row;
     this.store(next);
     return next;
   }
@@ -940,7 +950,7 @@ export class LaneReservations {
   private settleUnlisted(row: Row, observation: Observation, held: Row["switch"]): void {
     if (held !== undefined && row.switch === undefined) {
       // The switch ended without its conversation: the agent left, whether or not a list showed it go.
-      this.store({ ...row, phase: "done", endedAt: row.endedAt ?? observation.observedAt ?? new Date().toISOString() });
+      this.store({ ...row, phase: "done", endedAt: row.endedAt ?? observation.observedAt ?? new Date().toISOString(), switch: held });
     } else if (this.departed(row, observation)) {
       this.store({ ...row, phase: "done" });
     }
@@ -975,17 +985,21 @@ export class LaneReservations {
   private reopenResumedRows(nodeId: string, observation: Observation): void {
     for (const agent of observation.agents) {
       const session = agent.sessionId?.trim().toLowerCase();
-      if (session === undefined || session.length === 0) continue;
+      // A kept row of an away agent is no sign that it came back.
+      if (agent.away === true || session === undefined || session.length === 0) continue;
       const keys = this.#endedBySession.get(`${nodeId}\0${session}`);
       if (keys === undefined) continue;
       let matched: Row | undefined;
       for (const key of keys) {
         const row = this.#rows.get(key);
-        if (row?.binding !== undefined && row.binding.paneId === agent.paneId && row.binding.terminalId === agent.agentId
+        // A lane its switch closed comes back wherever that conversation does.
+        if (row?.binding !== undefined && (row.switch?.sessionId === session
+          || row.binding.paneId === agent.paneId && row.binding.terminalId === agent.agentId)
           && !this.occurrenceClaimed(row, agent)) matched = row;
       }
-      if (matched !== undefined) {
-        this.recordLive(matched, matched, agent, observation.position, false, undefined, matched.launchOccurrence === null);
+      if (matched?.binding !== undefined) {
+        const here = { ...matched, binding: { ...matched.binding, paneId: agent.paneId, terminalId: agent.agentId } };
+        this.recordLive(matched, here, agent, observation.position, false, undefined, matched.launchOccurrence === null);
       }
     }
   }
