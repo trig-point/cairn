@@ -26,6 +26,8 @@ export type HostStartOptions = Readonly<{
 
 export type HostStart = Readonly<{
   number: number;
+  /** When the operator's yes for this machine was recorded. */
+  since: string;
   /** Asks again until the first answer or shutdown; resolves to the fault if the answer is one. */
   untilAnswered: () => Promise<NotHostError | undefined>;
 }>;
@@ -59,15 +61,16 @@ async function askAddress(options: HostStartOptions, uplinkHostname: string, num
 export async function requireHostStart(options: HostStartOptions): Promise<HostStart> {
   const standing = await readHostStanding(options.environment, options.nodeId);
   if (standing.kind !== "host") throw new NotHostError(hostStandingProblem(standing));
-  const { number } = standing;
+  const { number, at: since } = standing;
   const { uplinkHostname } = options;
   // A move's open journal belongs in this condition: no question while it is open.
-  if (uplinkHostname === undefined) return { number, untilAnswered: () => Promise.resolve(undefined) };
+  if (uplinkHostname === undefined) return { number, since, untilAnswered: () => Promise.resolve(undefined) };
   let answer = await askAddress(options, uplinkHostname, number);
   if (answer instanceof NotHostError) throw answer;
   const clock = options.clock ?? systemRetryClock;
   return {
     number,
+    since,
     untilAnswered: async () => {
       let reported: string | undefined;
       for (let delay = FIRST_REPEAT_MILLISECONDS; ; delay = Math.min(delay * 2, LONGEST_REPEAT_MILLISECONDS)) {

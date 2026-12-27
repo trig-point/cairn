@@ -33,6 +33,7 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
+import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
@@ -261,6 +262,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This machine's number in the host record, served on the join page. */
   hostNumber?: number;
+  /** When the host record named this machine, for the notice about a machine that stopped as host. */
+  hostSince?: string;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
@@ -1084,6 +1087,7 @@ async function composeStartedSidecar(
   const profile = composeProfile(config, options, diagnostics);
   const { readSpawnProfile } = profile;
   const laneRoute: { serve?: (lane: UplinkLane) => void } = {};
+  const roleFaultAlerts: { current?: RoleFaultAlerts | undefined } = {};
   let shuttingDown = false;
   const uplink = configuredUplink === undefined || !fleetStateReadable
     ? undefined
@@ -1117,6 +1121,7 @@ async function composeStartedSidecar(
         },
         joinDestination: hostJoinDestination(config),
         hostNumber: options.hostNumber,
+        onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -1325,6 +1330,7 @@ async function composeStartedSidecar(
       gatewayKeys?.registryChanged();
       machineReports.keepAdmitted();
       machineUpdates.current?.keepAdmitted();
+      roleFaultAlerts.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {
@@ -1804,6 +1810,8 @@ async function composeStartedSidecar(
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
     { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
+  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince },
+    { asks, owner: currentAskOwner, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,

@@ -309,6 +309,7 @@ export {
   isFleetRelayUrl,
   isRefusalLastFolder,
 } from "./fleet/uplink-wire.ts";
+export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
   MEMBER_QUALIFICATION_PATH, MEMBER_QUALIFICATION_REPLY, memberQualificationUrl, readMemberQualificationTarget, type MemberLaunchExpectation,
 } from "./fleet/member-qualification.ts";

@@ -28,6 +28,8 @@ const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewOwner: askSchema.shape.machine.optional(),
+  /** The credential a stopped machine reported its fault with; only such an ask has one. */
+  roleFaultOwner: askSchema.shape.machine.optional(),
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -38,6 +40,8 @@ export type StartupAsk = Readonly<{ id: string }> & Readonly<NonNullable<Operato
 export type StartupAskWords = Readonly<{ id: string; title: string; machine: string; body: string; createdAt: string }>;
 export type StartupAskPost = Readonly<{ id: string; machine: string; owner: string | undefined; crew: string | undefined; title: string; body: string;
   startup: NonNullable<OperatorAsk["startup"]> }>;
+export type RoleFaultAsk = Readonly<{ id: string; machine: string; owner: string }>;
+export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string }>;
 export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
@@ -330,6 +334,9 @@ type AskDisposition = AskHandler & {
   postStartupAsk(post: StartupAskPost): string | undefined;
   /** An ask the host itself raises, with a command the operator can run. A refusal comes back as words. */
   postCommandAsk(post: CommandAskPost): string | undefined;
+  /** One ask for a case, whatever became of it: an ID already used changes nothing. A refusal comes back as words. */
+  postRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
+  openRoleFaultAsks(): RoleFaultAsk[];
   openAskIds(): string[];
   withdrawCommandAsk(id: string): void;
   withdrawStartupAsk(id: string): void;
@@ -620,7 +627,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   }
 
   function readStartupAskWords(): StartupAskWords[] | undefined {
-    return closed ? undefined : readOpenStartupRecords(store())
+    return closed ? undefined : readOpenRecords(store(), "$.startup", "$.roleFaultOwner")
       .map(({ id, title, machine, body, createdAt }) => ({ id, title, machine, body, createdAt }));
   }
 
@@ -631,6 +638,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   function postCommandAsk(post: CommandAskPost): string | undefined {
     if (closed) return "Operator asks unavailable";
     return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, post.command === undefined ? {} : { command: post.command });
+  }
+
+  function postRoleFaultAsk({ owner, ...post }: RoleFaultAskPost): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { roleFaultOwner: owner });
+  }
+
+  function openRoleFaultAsks(): RoleFaultAsk[] {
+    return closed ? [] : readOpenRecords(store(), "$.roleFaultOwner").map(({ id, machine, roleFaultOwner }) => ({ id, machine, owner: roleFaultOwner! }));
   }
 
   function openAskIds(): string[] {
@@ -662,7 +678,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -703,15 +719,16 @@ async function verifyReviewPost(operation: Extract<AskOperation, { action: "post
   return "error" in result ? { code: "validation-failed", message: result.error } : result;
 }
 
-// Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
-// Oldest first, so the watcher keeps the newer of two asks for one terminal.
-function readOpenStartupRecords(db: DatabaseSync): StoredAsk[] {
-  return db.prepare("SELECT record FROM asks WHERE position < 0 AND json_extract(record, '$.startup') IS NOT NULL ORDER BY position DESC").all()
+/** The open asks, oldest first, whose record has one of the two fields. */
+function readOpenRecords(db: DatabaseSync, field: string, otherField = field): StoredAsk[] {
+  return db.prepare("SELECT record FROM asks WHERE position < 0 AND coalesce(json_extract(record, ?), json_extract(record, ?)) IS NOT NULL ORDER BY position DESC").all(field, otherField)
     .map(row => readAsk(row.record));
 }
 
+// Only the sidecar creates, changes and withdraws start-up asks, so these have no caller to check.
+// Oldest first, so the watcher keeps the newer of two asks for one terminal.
 function readStartupAsks(db: DatabaseSync): StartupAsk[] {
-  return readOpenStartupRecords(db).map(ask => ({ id: ask.id, ...ask.startup! }));
+  return readOpenRecords(db, "$.startup").map(ask => ({ id: ask.id, ...ask.startup! }));
 }
 
 function insertStartupAsk(db: DatabaseSync, post: StartupAskPost): string | undefined {
@@ -729,7 +746,7 @@ function changeCommandAsk(db: DatabaseSync, id: string): void {
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();

@@ -90,7 +90,7 @@ void test("a home folder behind a link is read, and a linked state folder is not
   const linkedHome = `${environment.HOME}-link`;
   await symlink(environment.HOME, linkedHome, "junction");
   context.after(() => rm(linkedHome, { force: true }));
-  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1 });
+  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1, at: AT });
   const folder = join(environment.HOME, ".local", "state", "cairn");
   await rename(folder, `${folder}-moved`);
   await symlink(`${folder}-moved`, folder, "junction");

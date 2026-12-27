@@ -286,6 +286,11 @@ If the sidecar log says `Stopped: <machine> answers as host`, your public addres
 whose record is at least as new as this one's. This machine no longer runs as host or writes to the corpus, and
 a restart doesn't clear that.
 
+The stopped machine tells the host, and the host's page shows an operator ask, `<machine> stopped as host`. The ask clears
+when the stop is over or you remove the machine; if you close it, it stays closed. `cairn setup check` on the stopped
+machine says whether the host was told. If the host doesn't know the machine's credential, for example one restored from
+an old backup, it refuses the report and shows no ask; the stopped machine's connector log gives the reason.
+
 First find out which machine should be host. Look at both machines' records, and check in Cloudflare which
 machine's tunnel your connector address uses. This is your decision, so make the change yourself.
 

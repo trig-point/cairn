@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -6,16 +6,19 @@ import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } 
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
+import { MACHINE_ROLES } from "./fleet/role-fault.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
 export const HOST_FAULT_FILE_NAME = "host-fault.json";
+/** The last fault of this machine that the host took a report of. */
+export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
 const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
 const machineSchema = z.string().min(1);
 const numberSchema = z.int().positive();
 const entrySchema = z.strictObject({
-  role: z.enum(["host", "gateways"]),
+  role: z.enum(MACHINE_ROLES),
   number: numberSchema,
   machine: machineSchema,
   previousMachine: machineSchema.nullable(),
@@ -34,18 +37,19 @@ const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSche
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;
 type HostRecord = z.infer<typeof recordSchema>;
+export type HostFault = Readonly<z.infer<typeof faultSchema>>;
 
 export type HostStanding =
-  | Readonly<{ kind: "host"; number: number }>
+  | Readonly<{ kind: "host"; number: number; at: string }>
   | Readonly<{ kind: "no-entry" }>
   | Readonly<{ kind: "went-back" }>
   | Readonly<{ kind: "moving" | "other-machine"; machine: string; number: number }>
-  | Readonly<{ kind: "fault"; machine: string; number: number; path: string }>
+  | Readonly<{ kind: "fault"; machine: string; number: number; at: string; path: string }>
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
-export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string }> {
+export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string; reportedPath: string }> {
   const folder = dirname(resolveFleetStatePath(undefined, environment));
-  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME) };
+  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
 }
 
 class UnreadableHostFile extends Error {
@@ -97,7 +101,7 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
     const fault = await readHostFile(faultPath, faultSchema);
     if (fault === undefined && entries.length === 0) return { kind: "no-entry" };
     const deciding = entries.findLast(({ outcome }) => outcome !== "went-back");
-    const stopped = fault === undefined ? undefined : { kind: "fault", machine: fault.machine, number: fault.number, path: faultPath } as const;
+    const stopped = fault === undefined ? undefined : { kind: "fault", machine: fault.machine, number: fault.number, at: fault.at, path: faultPath } as const;
     // Only a newer yes for this machine ends a fault. The config is read last, so a damaged one can't hide the fault.
     if (stopped !== undefined && (deciding === undefined || deciding.outcome === "open" || deciding.number <= stopped.number)) return stopped;
     if (deciding === undefined) return { kind: "went-back" };
@@ -105,7 +109,7 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
     if (deciding.outcome === "open") return { kind: "moving", machine, number };
     const own = machine === (nodeId ?? await configuredNodeId(environment));
     if (!own && stopped !== undefined) return stopped;
-    return own ? { kind: "host", number } : { kind: "other-machine", machine, number };
+    return own ? { kind: "host", number, at: deciding.at } : { kind: "other-machine", machine, number };
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path: error.path, cause: error.reason };
@@ -147,7 +151,24 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
 
 export async function writeHostFault(machine: string, number: number, environment: ConfigEnvironment = process.env): Promise<HostStanding & { kind: "fault" }> {
   const { faultPath } = resolveHostRecordPaths(environment);
-  const fault: z.infer<typeof faultSchema> = { version: 1, machine, number, at: new Date().toISOString() };
+  const fault: HostFault = { version: 1, machine, number, at: new Date().toISOString() };
   await writeConfigFileAtomically(faultPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
-  return { kind: "fault", machine, number, path: faultPath };
+  return { kind: "fault", machine, number, at: fault.at, path: faultPath };
+}
+
+/** Throws for a file that exists and can't be read. */
+export async function readReportedFault(environment: ConfigEnvironment = process.env): Promise<HostFault | undefined> {
+  return readHostFile(resolveHostRecordPaths(environment).reportedPath, faultSchema);
+}
+
+/** Undefined once the host knows that the fault is over. */
+export async function saveReportedFault(fault: HostFault | undefined, environment: ConfigEnvironment = process.env): Promise<void> {
+  const { reportedPath } = resolveHostRecordPaths(environment);
+  if (fault === undefined) await rm(reportedPath, { force: true });
+  else await writeConfigFileAtomically(reportedPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
+}
+
+/** `at` is one per stop, so it tells two faults of this machine apart. */
+export function sameFault(fault: Pick<HostFault, "number" | "at">, reported: HostFault | undefined): boolean {
+  return reported?.at === fault.at && reported.number === fault.number;
 }
