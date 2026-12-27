@@ -30,6 +30,7 @@ import { acquireNodeLock, nodeLockPath, type NodeLock } from "../src/actions/nod
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import {
   ConnectorStartupError,
+  installedAgentKinds,
   buildConnector,
   gatewayOptions,
   createConnectorDirectoryListing,
@@ -316,6 +317,15 @@ void test("an absent connector section is refused by name, never defaulted", () 
       return true;
     },
   );
+});
+
+void test("the connector starts for every agent setup can install and refuses an unknown one by name", () => {
+  for (const kinds of ["claude", "codex", "gemini", "claude,codex,gemini"]) {
+    assert.deepEqual(installedAgentKinds({ CAIRN_INSTALLED_AGENT_KINDS: kinds }), kinds.split(","));
+  }
+  assert.equal(installedAgentKinds({}), undefined);
+  assert.throws(() => installedAgentKinds({ CAIRN_INSTALLED_AGENT_KINDS: "claude,muse" }),
+    new ConnectorStartupError("CAIRN_INSTALLED_AGENT_KINDS can only list claude, codex, gemini"));
 });
 
 function restartConfig(supervisor: NonNullable<CairnConfigInput["connector"]>["supervisor"]): Parameters<typeof restartConnector>[0] {

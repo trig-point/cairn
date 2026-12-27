@@ -277,7 +277,7 @@ function writeDiagnostic(message: string, error?: unknown): void {
   writeLine(process.stderr, error === undefined ? message : `${message}: ${describeError(error)}`);
 }
 
-function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly SetupAgentKind[] | undefined {
+export function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly SetupAgentKind[] | undefined {
   const value = environment.CAIRN_INSTALLED_AGENT_KINDS;
   if (value === undefined) return undefined;
   return value.split(",").map((name) => {
