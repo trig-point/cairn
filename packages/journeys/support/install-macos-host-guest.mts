@@ -365,10 +365,10 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
-/** Gives a guest its agents before Cairn's machine check. Its image and configuration may hold a Codex that is too old. */
+/** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
 export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, run: typeof execute = execute): Promise<void> {
   await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
-  for (const command of config.provision) if ((await run(command[0]!, command.slice(1), { output, timeoutMs: 10 * 60_000 })).code !== 0) throw new Error("Guest provisioning failed");
+  for (const command of config.provision) if ((await run(command[0]!, command.slice(1), { output, timeoutMs: CONFIGURED_COMMANDS_MS / config.provision.length })).code !== 0) throw new Error("Guest provisioning failed");
   // Loaded here because the sweep runs this file before any workspace package is built.
   const { managedCodexInstall } = await import("./managed-codex.mts");
   const install = managedCodexInstall(dirname(dirname(config.codex)));
@@ -415,7 +415,8 @@ async function typeInTerminal(config: GuestConfig, bootLog: string, keys: string
 /** How long a guest has, once booted, to finish its desktop and start the typed task. */
 export const GUEST_START_MS = 360_000;
 const GUEST_PROVISION_MS = 15 * 60_000;
-/** Leaves the guest time to report a hung npm before GUEST_PROVISION_MS ends. */
+/** For all configured commands together. With CODEX_INSTALL_MS and the login it ends before GUEST_PROVISION_MS, so a hung step is still reported. */
+const CONFIGURED_COMMANDS_MS = 8 * 60_000;
 const CODEX_INSTALL_MS = 4 * 60_000;
 const GUEST_POLL_MS = 5000;
 

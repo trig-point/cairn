@@ -1188,13 +1188,15 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
 void test("a guest gets Cairn's Codex over the one it was provisioned with, before the stand-in key is saved", async context => {
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  const calls: string[][] = [];
-  await prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [["brew", "install", "jq"], ["npm", "install", "old-codex"]] }, 1, (program, args) => {
+  const calls: string[][] = [], limits: (number | undefined)[] = [];
+  await prepareGuestAgents({ home, codex: "/opt/agents/bin/codex", provision: [["brew", "install", "jq"], ["npm", "install", "old-codex"]] }, 1, (program, args, options) => {
     calls.push([program, ...args]);
+    limits.push(options?.timeoutMs);
     return Promise.resolve({ code: 0, exitCode: 0, stdout: "", stderr: "" });
   });
   assert.deepEqual(calls, [["brew", "install", "jq"], ["npm", "install", "old-codex"],
     ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`], ["/opt/agents/bin/codex", "login", "--with-api-key"]]);
+  assert.deepEqual(limits, [240_000, 240_000, 240_000, 60_000], "together they end before the controller's 15 minutes");
 });
 
 void test("a guest whose Codex install fails, hangs or cannot start names that step and saves no key", async context => {
