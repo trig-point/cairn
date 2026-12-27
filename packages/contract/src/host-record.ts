@@ -183,6 +183,11 @@ export async function readMoveOutcome({ role, number }: Pick<HostRecordEntry, "r
   return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries.find((entry) => entry.role === role && entry.number === number)?.outcome;
 }
 
+/** The highest number this machine's record has for a role, whatever became of that move. A damaged record throws. */
+export async function readNewestNumber(role: HostRecordEntry["role"], environment: ConfigEnvironment = process.env): Promise<number | undefined> {
+  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries.findLast((entry) => entry.role === role)?.number;
+}
+
 export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>
   & Readonly<{ previousMachine: string; how: "button" | "terminal" }>;
 

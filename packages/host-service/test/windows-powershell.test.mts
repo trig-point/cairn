@@ -8,7 +8,7 @@ import { HARNESS_CLIS, harnessVersionIn } from "@cairn/contract/fleet";
 import * as scripts from "../dist/windows-powershell.js";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import * as powershell from "../src/windows-powershell.ts";
-import { readWindowsBootIdentity, runScript, runToolProcess, windowsUserData } from "../src/windows-powershell.ts";
+import { isTaskRunning, readWindowsBootIdentity, runScript, runToolProcess, windowsUserData } from "../src/windows-powershell.ts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
 
@@ -223,4 +223,11 @@ void test("a script loads Get-Acl when another PowerShell's security module come
   const run = await powershell.withPowerShellScript("$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:SystemRoot).GetType().Name",
     argumentList => runToolProcess("powershell.exe", argumentList, { ...environment, PSModulePath: `${modules};${inherited}` }));
   assert.deepEqual([run.exitCode, run.stdout.trim()], [0, "DirectorySecurity"], run.stderr);
+});
+
+void test("a task counts as running while it runs or is queued, not when it is absent, and an unclear answer throws", async () => {
+  const answer = (state: unknown) => () => Promise.resolve({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify({ state })}\n`, stderr: "" });
+  for (const [state, running] of [["Running", true], ["Queued", true], ["Ready", false], ["Disabled", false], ["Absent", false]] as const) assert.equal(await isTaskRunning("any", answer(state)), running, state);
+  for (const state of ["Unknown", "", null]) await assert.rejects(isTaskRunning("any", answer(state)), /Can't read the state of the task any/u);
+  await assert.rejects(isTaskRunning("any", () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "access denied" })), /Can't read the task any: /u);
 });

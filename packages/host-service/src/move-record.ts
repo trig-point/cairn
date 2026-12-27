@@ -1,6 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { readMoveOutcome, readRunningMove, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
-import type { ProgramStep } from "./program-run.ts";
+import { readMoveOutcome, readNewestNumber, readRunningMove, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
+import { programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { readRunningInstall } from "./running-install.ts";
 
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
 export type MoveReference = Pick<HostRecordEntry, "role" | "number">;
@@ -16,8 +18,12 @@ export type RecordCopy = Readonly<{
   settle(move: MoveReference, outcome: Exclude<Outcome, "open">): Promise<void>;
   /** What the move's entry says there, or undefined when there is none. */
   outcome(move: MoveReference): Promise<Outcome | undefined>;
+  /** The highest number there for the role, or undefined without an entry. */
+  newest(role: MoveReference["role"]): Promise<number | undefined>;
   /** The move whose entry is open or started there, whichever role it is for. */
   running(): Promise<MoveReference | undefined>;
+  /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
+  installing(): Promise<string | undefined>;
 }>;
 
 /** The copy on the machine the program runs on. */
@@ -27,7 +33,9 @@ export function localRecordCopy(machine: string, environment: ConfigEnvironment)
     open: async (entry) => { await recordOpenMove(entry, environment); },
     settle: (move, outcome) => recordMoveOutcome(move, outcome, environment),
     outcome: (move) => readMoveOutcome(move, environment),
+    newest: (role) => readNewestNumber(role, environment),
     running: () => readRunningMove(environment),
+    installing: () => readRunningInstall(environment),
   };
 }
 
@@ -94,6 +102,19 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     },
   };
 
+  /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
+  const nothingInstalls = (name: string): ProgramStep => {
+    let isChecked = false;
+    return { name, isDone: () => Promise.resolve(isChecked), undo: nothingToUndo, async run() {
+      for (const copy of once([host, copies.old, copies.new])) {
+        let running: string | undefined;
+        try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
+        if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
+      }
+      isChecked = true;
+    } };
+  };
+
   const started = (name: string, copy: RecordCopy): ProgramStep => ({
     name,
     isDone: async () => ["started", "done"].includes(await copy.outcome(reference) ?? ""),
@@ -107,10 +128,12 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
   };
 
   return [
+    nothingInstalls("check-installs"),
     ...prepare,
     // Before "open", so that on the way back its undo comes after every record says "went back".
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
     openEverywhere,
+    nothingInstalls("check-installs-again"),
     ...move,
     // Written before anything lets the new machine start, on the machine the program runs on.
     { ...started("started", host), noWayBack: true },
@@ -146,4 +169,38 @@ async function waitFor<Value>({ machine }: RecordCopy, work: () => Promise<Value
 function forgetPlanStep(forgetPlan: () => Promise<void>): ProgramStep {
   let isForgotten = false;
   return { name: "forget-plan", isDone: () => Promise.resolve(isForgotten), run: async () => { await forgetPlan(); isForgotten = true; }, undo: nothingToUndo };
+}
+
+/** Goes on with the open move. One that somebody else closed in the host's record ends here, and nothing starts or stops. */
+export async function continueRoleMove(parts: RoleMoveParts, options: Pick<ProgramRunOptions, "environment" | "operations" | "clock">): Promise<ProgramRunResult> {
+  const reading = await readProgramRun(ROLE_MOVE_RUN, options.environment);
+  let closed: Awaited<ReturnType<typeof closedByOthers>>;
+  if (reading.kind === "run" && reading.run.end === null) {
+    try { closed = await closedByOthers(reading.run, parts); } catch (error) {
+      const reason = text(error);
+      parts.report(`${reading.run.id} waits: ${reason}`);
+      const { step } = programRunProgress(reading.run);
+      const steps = reading.run.steps.map((one) => one.name === step ? { ...one, reason } : one);
+      await saveProgramRun({ ...reading.run, steps }, options.environment, options.operations);
+      return "again";
+    }
+  }
+  if (reading.kind !== "run" || closed === undefined) return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts), report: parts.report });
+  parts.report(`${reading.run.id} ends here: ${closed.reason}`);
+  await parts.forgetPlan();
+  await saveProgramRun({ ...reading.run, ...closed }, options.environment, options.operations);
+  return closed.end;
+}
+
+/**
+ * A host copy taken in the middle of a move brings its open journal back. The program itself closes the record before it
+ * is finished, so a closed record alone says nothing: the journal must show that the program had not come that far.
+ */
+async function closedByOthers({ direction, steps }: ProgramRun, { copies: { host }, reference }: RoleMoveParts): Promise<Readonly<{ end: "completed" | "went-back"; reason: string }> | undefined> {
+  const outcome = await host.outcome(reference);
+  const newest = await host.newest(reference.role) ?? 0;
+  const end = outcome === "started" || outcome === "done" ? "completed" : "went-back";
+  if (newest > reference.number) return { end, reason: `The record has a newer ${reference.role} entry (number ${String(newest)}).` };
+  const isOwn = outcome === "went-back" ? direction === "back" : outcome !== "done" || steps.some(({ name, state }) => name === "done" && state !== "waiting");
+  return isOwn ? undefined : { end, reason: `The record says ${end === "completed" ? "done" : "went back"}.` };
 }
