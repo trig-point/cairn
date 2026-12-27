@@ -24,6 +24,9 @@ void test("a hello without a system keeps the saved one, and the build follows t
   reports.record(NODE, 1, { build: "build-1" });
   assert.deepEqual(reports.read(NODE), { build: "build-1" }, "a machine that reports no system has none");
   reports.record(NODE, 1, { os: "linux", build: "build-1" });
+  reports.record(NODE, 1, { build: "build-1", updateNeedsPassword: true });
+  await reports.written();
+  assert.deepEqual(open().read(NODE), { os: "linux", build: "build-1", updateNeedsPassword: true });
   reports.record(NODE, 1, { build: "not-reported" });
   await reports.written();
   assert.deepEqual(open().read(NODE), { os: "linux", build: "not-reported" });

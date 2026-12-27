@@ -276,6 +276,8 @@ export interface MachineFeed {
   terminals?: boolean;
   /** The host's command that brings this machine to the host's build; absent when it offers none. */
   updateCommand?: string;
+  updateBuild?: string;
+  updateBlocked?: AgentFeedStatusMessage["updateBlocked"];
   /** On the host only: a proven build it can move to. */
   hostUpdate?: import("@cairn/contract").AgentFeedStatusMessage["hostUpdate"];
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */

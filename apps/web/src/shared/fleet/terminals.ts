@@ -13,7 +13,7 @@ export interface TerminalClient {
   subscribe: (listener: () => void) => () => void;
   view: () => TerminalView;
   open: (fields: TerminalOpenFields) => Promise<string | null>;
-  close: (id: string) => Promise<string | null>;
+  close: (id: string, stopUpdate?: true) => Promise<string | null>;
   /** A terminal's scrollback, kept apart from the agents' panes and keyed by its ID as the pane. */
   recent: PaneRecentTransportContextValue;
 }

@@ -98,17 +98,68 @@
   font-weight: 600;
 }
 
-.tracked-work-rail__initiative {
-  display: grid;
-  gap: var(--spacing-1);
-  border-left: 2px solid var(--color-border-strong);
-  padding-left: var(--spacing-2);
+/* An initiative's box stands clear of the rows around it and of the tier's border, as group boxes do in the fleet. */
+.tracked-work-rail__tier > .group-box__lanes > .fleet-rail__group {
+  margin-block: var(--spacing-3);
+  margin-inline-end: var(--spacing-3);
 }
 
-.tracked-work-rail__initiative-label {
+/* The fleet's head row, holding the name, the state and the attention line one under another. */
+.tracked-work-rail__initiative-head {
+  display: grid;
+  flex: 1;
+  gap: var(--spacing-1);
+}
+
+.tracked-work-initiative {
+  display: grid;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4);
+}
+
+.tracked-work-initiative p,
+.tracked-work-initiative__name,
+.tracked-work-initiative__title,
+.tracked-work-initiative ul {
   margin: 0;
+}
+
+.tracked-work-initiative ul {
+  padding: 0;
+  list-style: none;
+}
+
+/* The rail pads its Remove to the rows' text; here it lines up with the summary's. */
+.tracked-work-initiative .tracked-work-rail__remove {
+  padding-inline: 0;
+}
+
+.tracked-work-initiative__name,
+.tracked-work-initiative__link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tracked-work-initiative__name {
+  font-size: var(--step-2);
+  font-weight: 600;
+}
+
+.tracked-work-initiative__title {
   font-size: var(--step--1);
   font-weight: 600;
+}
+
+.tracked-work-initiative__link {
+  border: 0;
+  padding: var(--spacing-1) 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
 }
 
 .tracked-work-rail__project {
@@ -248,6 +299,12 @@
   padding: 0 var(--spacing-2) var(--spacing-1);
   color: var(--color-ink-2);
   font-size: var(--step--1);
+}
+
+/* A long name in the question wraps instead of widening a phone. */
+.tracked-work-rail__remove span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Track a Linear project: one field, one button and the outcome line, under the rail. */
