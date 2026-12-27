@@ -172,6 +172,7 @@ jobs:
     concurrency:
       group: clean-builds
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
     steps:
