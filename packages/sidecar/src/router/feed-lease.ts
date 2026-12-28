@@ -92,6 +92,7 @@ import {
   type OwnerIdentityScheduler,
 } from "../handshake/owner-identity.ts";
 import { isLaneTicketKey, isSessionCommandText } from "@cairn/contract/fleet";
+import { MODEL_SWITCH_WAYS, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import type { SessionInputHandler, TakeoverStep } from "../input/index.ts";
 import type { SenderIdentityStore } from "../sender-identity.ts";
 import type { DirectoryListingPort } from "../directory/index.ts";
@@ -1280,7 +1281,11 @@ export class FeedLeaseRouterController {
       refuse("not-found", "Agent session changed");
       return;
     }
-    if (target.agentKind !== "claude") {
+    const model = modelSwitchTarget(prompt);
+    const kind = supportedAgentKindFor(target.agentKind);
+    // Codex takes no other session command: only its model menu is verified.
+    const supported = model === undefined ? kind === "claude" : kind !== undefined && MODEL_SWITCH_WAYS[kind] !== undefined;
+    if (!supported) {
       refuse("validation-failed", "Not supported");
       return;
     }
