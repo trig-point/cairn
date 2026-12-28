@@ -2046,7 +2046,7 @@ async function composeStartedSidecar(
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
-        forgetPane: (nodeId, paneId) => paneSizing.forgetPane(nodeId, paneId) }),
+        sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
@@ -2480,7 +2480,7 @@ function composedPaneSizing(options: Readonly<{
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
   pinned: PinnedSizes;
-}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; removeSubscriptions: () => void }> {
+}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; sizeChanged: PaneSizeReconciler["sizeChanged"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
     options.uplink?.offeredCapabilitiesFor(nodeId) ?? [];
@@ -2492,10 +2492,12 @@ function composedPaneSizing(options: Readonly<{
     callDeadlineMs: options.callDeadlineMs,
     onDiagnostic: options.onDiagnostic,
     onResizeStarted: options.onResizeStarted,
+    sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked),
   });
   const removers = [
-    consumer.subscribe((message) => reconciler.observeFeed(message)),
+    // Ahead of the reconciler, so a reading is known to the setting before a size is decided from it.
     consumer.subscribe((message) => options.pinned.observeFeed(message)),
+    consumer.subscribe((message) => reconciler.observeFeed(message)),
     leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
         reconciler.leaseChanged(event.fromKey);
@@ -2506,8 +2508,8 @@ function composedPaneSizing(options: Readonly<{
     machineAuthority.onControlAdmitted((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
   ];
   return {
-    resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler,
-      sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked) }),
+    resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    sizeChanged: (nodeId, paneId) => reconciler.sizeChanged(nodeId, paneId),
     forgetPane: (nodeId, paneId) => reconciler.forgetPane(nodeId, paneId),
     removeSubscriptions: () => {
       for (const remove of removers) {

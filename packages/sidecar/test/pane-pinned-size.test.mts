@@ -12,6 +12,7 @@ import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { directorPaneSizeDisposition, PinnedSizes } from "../src/resize/index.ts";
 import { PINNED_SIZE_KEEP_MS, PINNED_SIZE_RETRY_MS } from "../src/resize/pinned.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
+import { NODE_ID, paneSizeWorld } from "./pane-size-harness.mts";
 
 const NODE = "member";
 const PANE = "w1:p1";
@@ -153,12 +154,12 @@ void test("only the named director reads or changes the setting, and only of an 
   const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
   closers.push(() => identities.close());
   const pinned = store();
-  const forgotten: string[] = [];
+  const released: string[] = [];
   const listed = (name: string, status: string) => ({ nodeId: NODE, message: { paneId: PANE, occurrenceId: `occurrence-${name}`, agentKind: "claude",
     sessionId: `session-${name}`, cairnAgentId: `cairn-${name}`, cairnAgentIdStatus: status } as unknown as AgentStateMessage });
   const roster = [{ ...listed("maple", "bound"), message: { ...listed("maple", "bound").message, paneId: "pane-maple" } },
     listed("one", "bound"), { ...listed("new", "unproven"), message: { ...listed("new", "unproven").message, paneId: "pane-new" } }];
-  const disposition = directorPaneSizeDisposition({ pinned, identities, forgetPane: (_nodeId, paneId) => { forgotten.push(paneId); },
+  const disposition = directorPaneSizeDisposition({ pinned, identities, sizeChanged: (_nodeId, paneId) => { released.push(paneId); },
     onError: () => undefined, feed: { getRoster: () => roster },
     asks: { readDirectorDesignation: () => ({ ref: { kind: "cairn", node: NODE, value: "cairn-maple" }, label: "maple", updatedAt: "2026-12-27T00:00:00.000Z" }) } });
   const send = async (from: string, action: "read" | "keep" | "release", to: string) => {
@@ -179,10 +180,10 @@ void test("only the named director reads or changes the setting, and only of an 
   assert.equal(await send("pane-new", "keep", "one"), "only the director named on the Operator asks page can do this");
   assert.equal(await send("pane-maple", "keep", "new"), "the agent has no confirmed Cairn ID");
   assert.equal(await send("pane-maple", "read", "one"), "off");
-  assert.deepEqual(forgotten, []);
   assert.equal(await send("pane-maple", "keep", "one"), "setting");
-  assert.deepEqual(forgotten, [PANE]);
+  assert.deepEqual(released, []);
   assert.equal(await send("pane-maple", "release", "one"), "off");
+  assert.deepEqual(released, [PANE]);
 });
 
 void test("a settings file that is broken or locked stops nothing and is reported as unavailable", async (context) => {
@@ -203,4 +204,73 @@ void test("a settings file that is broken or locked stops nothing and is reporte
   state(broken, PHONE);
   assert.equal(broken.sizeFor(NODE, PANE, PHONE), PHONE);
   assert.throws(() => broken.set(NODE, "cairn-one", true));
+});
+
+void test("a size asked before the agent's ID is known is not sent again once the pane keeps one, and off sends it once", async (context) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-pinned-reconciled-")));
+  let pinned: PinnedSizes | undefined;
+  context.after(async () => {
+    pinned?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const world = paneSizeWorld({ pinned: (authority) => {
+    pinned = new PinnedSizes({ path: join(directory, "pinned.sqlite"), authority, callDeadlineMs: 5_000,
+      onDiagnostic: () => undefined, timer: () => () => undefined });
+    return pinned;
+  } });
+  const sizes = () => world.sent.map(({ payload }) => `${payload.columns}x${payload.rows}`);
+  const kept = `${PINNED_PANE_SIZE.columns}x${PINNED_PANE_SIZE.rows}`;
+  const settleAll = async () => {
+    while (world.unsettled().length > 0) await world.settle(world.unsettled()[0]!, { kind: "applied" });
+  };
+  pinned!.set(NODE_ID, "cairn-one", true);
+  world.ready();
+  world.addAgent("one", { rows: 30, columns: 100 });
+  world.page("phone").resize(PHONE);
+
+  world.bind("one", "cairn-one");
+  await settleAll();
+  assert.deepEqual(sizes(), ["48x12", kept, kept]);
+  world.observe("one", PINNED_PANE_SIZE.rows, PINNED_PANE_SIZE.columns);
+  world.observe("one", 30, 100);
+  assert.deepEqual(sizes(), ["48x12", kept, kept], "a size that comes back is the setting's to answer, not the viewer's");
+
+  world.observe("one", PINNED_PANE_SIZE.rows, PINNED_PANE_SIZE.columns);
+  pinned!.set(NODE_ID, "cairn-one", false);
+  world.reconciler.sizeChanged(NODE_ID, PANE);
+  await settleAll();
+  assert.deepEqual(sizes(), ["48x12", kept, kept, "48x12"]);
+});
+
+void test("an agent that moved is judged by its new pane, and the old pane's end stops nothing", async (context) => {
+  const { admit, sent, store, state, elapse } = await world(context);
+  admit();
+  const pinned = store();
+  pinned.set(NODE, "cairn-one", true);
+  state(pinned, PHONE);
+  const moved = { paneId: "w1:p2", occurrenceId: "occurrence-2" };
+  state(pinned, PINNED, moved);
+  assert.equal(pinned.state(NODE, "cairn-one"), "kept");
+  assert.equal(pinned.sizeFor(NODE, PANE, PHONE), PHONE);
+  state(pinned, PHONE, moved);
+  pinned.observeFeed({ nodeId: NODE, message: { type: "agent.gone", nodeId: NODE, agentId: "terminal-1", paneId: PANE, occurrenceId: "occurrence-1", sessionId: "session-1", reason: "pane-closed" } });
+  elapse();
+  assert.deepEqual(sent.map(({ payload }) => (payload as { paneId: string }).paneId), [PANE, "w1:p2"]);
+});
+
+void test("tries are forgotten only once the size has held for the longest pause", async (context) => {
+  const { admit, sent, store, state, elapse, advance } = await world(context);
+  admit();
+  const pinned = store();
+  pinned.set(NODE, "cairn-one", true);
+  state(pinned, PHONE);
+  elapse();
+  state(pinned, PINNED);
+  state(pinned, PHONE);
+  assert.equal(elapse(), PINNED_SIZE_RETRY_MS[1], "back just after a pause counts on");
+  state(pinned, PINNED);
+  advance(PINNED_SIZE_RETRY_MS.at(-1)!);
+  state(pinned, PHONE);
+  assert.equal(sent.length, 4);
+  assert.equal(elapse(), PINNED_SIZE_RETRY_MS[0], "held long enough starts over");
 });

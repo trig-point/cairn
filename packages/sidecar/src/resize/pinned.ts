@@ -17,13 +17,13 @@ export const PINNED_SIZE_KEEP_MS = 90 * 24 * 60 * 60_000;
 const SEEN_LAG_MS = 60 * 60_000;
 
 type Geometry = Readonly<{ width: number; height: number }>;
-export type PinnedSizeTimer = (callback: () => void, delayMs: number) => () => void;
+type PinnedSizeTimer = (callback: () => void, delayMs: number) => () => void;
 
 type Listed = Readonly<{
   nodeId: string; paneId: string; occurrenceId: string; agentId: string; sessionId: string | null;
   cairnAgentId: string; rows: number | undefined; columns: number | undefined;
 }>;
-type Keeping = { tries: number; cancel: (() => void) | undefined };
+type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: number | undefined };
 
 export type PinnedSizesOptions = Readonly<{
   path: string;
@@ -135,6 +135,8 @@ export class PinnedSizes {
     }
     const listed: Listed = { nodeId, paneId: message.paneId, occurrenceId: message.occurrenceId, agentId: message.agentId,
       sessionId: message.sessionId ?? null, cairnAgentId, rows: message.nativeRows, columns: message.nativeColumns };
+    // An agent that moved is only where it was listed last.
+    for (const [pane, other] of this.#listed) if (other.nodeId === nodeId && other.cairnAgentId === cairnAgentId) this.#listed.delete(pane);
     this.#listed.set(paneKey(nodeId, message.paneId), listed);
     const key = agentKey(nodeId, listed.cairnAgentId);
     const seen = this.#pinned.get(key);
@@ -179,13 +181,21 @@ export class PinnedSizes {
     }
   }
 
-  // A size that drifts back within a try's pause counts against the same tries, so a herdr client is not fought for ever.
+  // A drift counts against the same tries until the size has held for the longest pause, so a herdr client is not fought for ever.
   #keep(listed: Listed): void {
     const key = agentKey(listed.nodeId, listed.cairnAgentId);
-    const keeping = this.#keeping.get(key);
+    let keeping = this.#keeping.get(key);
+    if (matches(listed)) {
+      if (keeping !== undefined) keeping.heldSince ??= this.#now();
+      return;
+    }
+    if (keeping?.heldSince !== undefined && this.#now() - keeping.heldSince >= PINNED_SIZE_RETRY_MS.at(-1)!) {
+      this.#stop(key);
+      keeping = undefined;
+    }
+    if (keeping !== undefined) keeping.heldSince = undefined;
     if (keeping?.cancel !== undefined) return;
-    if (matches(listed)) this.#keeping.delete(key);
-    else if (keeping === undefined || keeping.tries < PINNED_SIZE_RETRY_MS.length) this.#try(key, listed, keeping ?? { tries: 0, cancel: undefined });
+    if (keeping === undefined || keeping.tries < PINNED_SIZE_RETRY_MS.length) this.#try(key, listed, keeping ?? { tries: 0, cancel: undefined });
   }
 
   #try(key: string, listed: Listed, keeping: Keeping): void {
@@ -205,8 +215,8 @@ export class PinnedSizes {
     keeping.tries += 1;
     keeping.cancel = (this.#options.timer ?? defaultTimer)(() => {
       keeping.cancel = undefined;
-      const current = this.#listed.get(paneKey(nodeId, paneId));
-      if (current?.cairnAgentId === listed.cairnAgentId) this.#keep(current);
+      const current = [...this.#listed.values()].find((agent) => agentKey(agent.nodeId, agent.cairnAgentId) === key);
+      if (current !== undefined) this.#keep(current);
     }, delay);
     const settled = outcome.settled.then(({ settlement }) => trackedResizeOutcome(settlement));
     this.#options.onSent?.(nodeId, paneId, settled);
@@ -218,8 +228,8 @@ export class PinnedSizes {
 
 type DirectorOptions = Parameters<typeof checkNamedDirector>[2] & Readonly<{
   pinned: PinnedSizes;
-  /** Drops the size a page asked for earlier, which would otherwise be applied again. */
-  forgetPane: (nodeId: string, paneId: string) => void;
+  /** Gives a released pane the size its viewer asked for. */
+  sizeChanged: (nodeId: string, paneId: string) => void;
   onError: (error: Error) => void;
 }>;
 
@@ -240,8 +250,8 @@ export function directorPaneSizeDisposition(options: DirectorOptions): RouterDis
       const { cairnAgentId } = target;
       if (target.cairnAgentIdStatus !== "bound" || !cairnAgentId) return refuse("the agent has no confirmed Cairn ID");
       if (action !== "read") {
-        options.forgetPane(nodeId, target.paneId);
         options.pinned.set(nodeId, cairnAgentId, action === "keep");
+        if (action === "release") options.sizeChanged(nodeId, target.paneId);
       }
       context.send({ type: "director.pane-size.result", requestId, outcome: "done", state: options.pinned.state(nodeId, cairnAgentId) });
     } catch (error: unknown) {
