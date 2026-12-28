@@ -1,7 +1,7 @@
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { finished, type Duplex } from "node:stream";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { geminiPathAllowed } from "./gemini-ingress.ts";
+import { geminiPathAllowed, musePathAllowed } from "./gemini-ingress.ts";
 import { paidCodexMethod } from "./paid-codex-port.ts";
 
 /** Only this server's own refusals carry it. The balancer refuses management too, so its 403 proves no filter. */
@@ -13,7 +13,7 @@ const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "pro
 function allowed({ method, url = "" }: IncomingMessage): boolean {
   if (/[#\\]/u.test(url)) return false;
   const [path = ""] = url.split("?", 1);
-  return method === (path === "/v1/chat/completions" ? "POST" : paidCodexMethod(path)) || geminiPathAllowed(method, path);
+  return method === (path === "/v1/chat/completions" ? "POST" : paidCodexMethod(path)) || geminiPathAllowed(method, path) || musePathAllowed(method, path);
 }
 
 /** One request, read the same way by everything on its path. */
