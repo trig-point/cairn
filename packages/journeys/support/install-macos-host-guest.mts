@@ -11,6 +11,7 @@ import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from 
 import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
+import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { dayFile, oneComputerAccount, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
@@ -28,7 +29,7 @@ import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCa
 
 type Command = string[];
 export type GuestConfig = { root: string; image: string; namePrefix: string; home: string; workDirectory: string; stateDirectory: string;
-  agent: "claude" | "codex" | "both"; node: string; gh: string; codex: string; claude: string; store: string; vncModule: string; uvx: string; path: string; provision: Command[] };
+  agent: "claude" | "codex" | "both"; node: string; gh: string; codex: string; claude: string; store?: string; vncModule: string; uvx: string; path: string; provision: Command[] };
 type LocalCaptureConfig = GuestConfig & { localCapture?: true };
 type Identity = { run: string; attempt: string; sha: string };
 const evidenceSuffix = () => oneComputerAccount() ? "-one-computer-macos" : previousReleaseMode() ? "-macos-previous-release" : process.env.CAIRN_INSTALL_REINSTALL === "true" ? "-macos-reinstall"
@@ -68,9 +69,10 @@ export function required(name: string): string {
 export function guestConfig(value: unknown, protectedNames = PROTECTED_NAMES): GuestConfig {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Guest configuration is missing");
   const config = value as GuestConfig;
-  for (const key of ["root", "home", "workDirectory", "stateDirectory", "node", "gh", "codex", "claude", "store", "vncModule", "uvx"] as const) {
+  for (const key of ["root", "home", "workDirectory", "stateDirectory", "node", "gh", "codex", "claude", "vncModule", "uvx"] as const) {
     if (typeof config[key] !== "string" || !isAbsolute(config[key]) || resolve(config[key]) !== config[key]) throw new Error(`Invalid guest setting: ${key}`);
   }
+  if (config.store !== undefined && (typeof config.store !== "string" || !isAbsolute(config.store) || resolve(config.store) !== config.store)) throw new Error("Invalid guest setting: store");
   if (typeof config.image !== "string" || !config.image.trim()) throw new Error("Guest image is missing");
   if (typeof config.namePrefix !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{6,90}-$/u.test(config.namePrefix)) throw new Error("Guest name prefix is missing or invalid");
   for (const name of [...protectedNames, config.image]) if (name.startsWith(config.namePrefix) || config.namePrefix.startsWith(name)) throw new Error(`Guest name prefix overlaps ${name}`);
@@ -345,8 +347,21 @@ async function sweepLeg(config: GuestConfig, images: readonly string[], failures
   for (const name of targets.folders) await sweepFolder(join(config.stateDirectory, name), config.namePrefix);
 }
 
+/** Names only: the login files that earlier runs copied from are still saved until they are deleted by name. */
+export async function savedLoginLine(config: GuestConfig): Promise<string> {
+  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous"].map(async name => {
+    if (config.store === undefined) return `${name} unknown (no store in the settings)`;
+    try {
+      await lstat(config.store);
+      return await lstat(join(config.store, names(config).guest, name)).then(() => `${name} there`, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return `${name} not there`; throw error; });
+    } catch (error) { return `${name} unknown (${(error as NodeJS.ErrnoException).code ?? "no code"})`; }
+  }));
+  return `Saved GitHub login for ${names(config).guest}: ${found.join(", ")}`;
+}
+
 export async function sweep(config: GuestConfig, otherConfig?: GuestConfig): Promise<void> {
   const failures: unknown[] = [];
+  for (const each of otherConfig ? [config, otherConfig] : [config]) console.log(await savedLoginLine(each));
   const images = otherConfig ? [config.image, otherConfig.image] : [config.image];
   // Both jobs hold replica-machines for their full run, so the other job's guests are leftovers.
   await sweepLeg(config, images, failures);
@@ -556,8 +571,6 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
   phase("guest-preparation");
   await launchPhase(folder, "boot");
   await inGuest(config, '/bin/mkdir -p -m 700 "$1" && /bin/chmod 700 "$1"', [config.workDirectory]);
-  // Only gh is carried: the install-guests carry-in also copies a Codex sign-in, which the stand-in model replaces.
-  if (!oneComputerAccount()) await privateIn(config, join(config.home, ".config/gh/hosts.yml"), await privateFile(join(config.store, guest, "gh-hosts.yml")));
   await writeFile(join(folder, "carried"), "", { mode: 0o600 });
   const inputs = JSON.parse((await privateFile(required("CAIRN_REPLICA_INPUT"))).toString()) as { answersFile: string; cloudflareTokenFile?: string };
   const answers = JSON.parse((await privateFile(inputs.answersFile)).toString()) as { answers: { nodeId: string; agents: string[]; gatewayKinds: string[]; destination: { hostNodeId: string; modelGatewayMachine: unknown }; cloudflare?: { relayHostname?: string } } };
@@ -917,7 +930,7 @@ export function shouldExportFailureCaptures(report: Pick<GuestReport, "finished"
   return names.length > 0 || !report?.finished || Object.values(report.stages).some(code => code !== 0);
 }
 
-async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: string, staging: string, secrets: Map<string, string>, until: number, missing: string[], evidence: typeof import("./install-macos.mts").EVIDENCE): Promise<GuestReport | undefined> {
+async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: string, staging: string, secrets: Map<string, string>, until: number, missing: string[], failures: string[], evidence: typeof import("./install-macos.mts").EVIDENCE): Promise<GuestReport | undefined> {
   const remaining = () => Math.max(1000, Math.min(120_000, until - Date.now()));
   const step = async (name: string, work: () => Promise<void>) => {
     if (Date.now() >= until) { missing.push(`${name} (abandoned for destroy)`); return; }
@@ -933,6 +946,7 @@ async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: s
     await step(name, async () => {
       const bytes = await readGuest(config, source, remaining()) ?? (name === previousReceipt && previousReleaseMode() ? await readGuest(config, join(config.home, ".local/state/cairn-nightly-macos", previousReceipt), remaining()) : undefined);
       await writeFile(join(staging, bytes ? name : `${name}.absent`), bytes ?? "", { mode: 0o600 });
+      if (name === "summary.md") failures.push(...gitHubLoginProblems((bytes ?? "").toString().split("\n"), LOGIN_CHECKS.filter(moment => report?.stages[moment === "at the start" ? "inventory" : "verify"] === 0)));
     });
   }
   await step("run evidence", async () => { // The raw logs too: a hung install stops the guest task before it writes the named copies.
@@ -1091,7 +1105,6 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
     secrets.set("cloudflare", (await privateFile(inputs.cloudflareTokenFile ?? process.env.CAIRN_CLOUDFLARE_FILE ?? required("NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE"))).toString().trim());
     secrets.set("access", (JSON.parse((await privateFile(required("CAIRN_REPLICA_ACCESS_FILE"))).toString()) as { clientSecret?: string }).clientSecret ?? "");
   } catch { failures.push("Host secret values unreadable; evidence will not be published"); }
-  const carried = await carriedSecrets(config);
   let report: GuestReport | undefined, temp: string | undefined, signInTokens: string[] | undefined;
   try {
     temp = required("RUNNER_TEMP");
@@ -1108,7 +1121,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
       await teardownHostGuest(config, folder, failures, started + receiptElapsed);
     }
   }
-  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...carried, ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
+  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
   await publishEvidence(temp, id, report, values, missing, failures, deployedSignInEnabled() ? () => Promise.resolve(signInTokens ?? []) : undefined);
   if (completed) await appendFile(required("GITHUB_OUTPUT"), `receipt_completed=${id.run}-${id.attempt}\n`);
   if (missing.length > 0) failures.push(`Evidence missing: ${missing.join(", ")}`);
@@ -1156,17 +1169,9 @@ async function exportQuiet(config: GuestConfig, id: Identity, staging: string, s
     ? await guestSignInHistory(config, id, remaining).catch(() => undefined) : undefined;
   try {
     const harness = await import("./install-macos.mts");
-    const report = await exportEvidence(config, id, harness.replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), staging, secrets, destroyAt, missing, harness.EVIDENCE);
+    const report = await exportEvidence(config, id, harness.replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), staging, secrets, destroyAt, missing, failures, harness.EVIDENCE);
     return { report, signInTokens };
   } catch { missing.push("guest evidence"); return { report: undefined, signInTokens }; }
-}
-
-/** The gh token the run copies into the guest; an unreadable store yields an empty value, which refuses publication. */
-export async function carriedSecrets(config: GuestConfig): Promise<string[]> {
-  try {
-    const gh = [...(await privateFile(join(config.store, names(config).guest, "gh-hosts.yml"))).toString().matchAll(/oauth_token:\s*(\S+)/gu)].map(match => match[1]!);
-    return gh.length > 0 ? gh : [""];
-  } catch { return [""]; }
 }
 
 const DESTROY_WITHIN_MS = 13 * 60_000;
