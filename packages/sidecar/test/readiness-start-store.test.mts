@@ -11,19 +11,22 @@ const FACTS: StartFacts = { startId: "start", requestId: "request", attemptId: "
 
 async function world(context: TestContext, options: { lookup?: ResumeTicketLookup; limits?: typeof READINESS_START_LIMITS; proofs?: () => ReadonlyMap<string, "started" | "failed"> } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-starts-"));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  // One hook closes and then removes: Windows cannot delete an open SQLite file, also after a failed assertion.
+  const opened: { close(): void }[] = [];
+  context.after(async () => { for (const each of opened) each.close(); await rm(folder, { recursive: true, force: true }); });
   const path = join(folder, "starts.sqlite");
   let time = 1_000;
   const faults: string[] = [];
-  const open = () => new ReadinessStartStore({ path, lookup: options.lookup ?? (() => ({ kind: "none" })), now: () => time += 1,
+  const create = () => new ReadinessStartStore({ path, lookup: options.lookup ?? (() => ({ kind: "none" })), now: () => time += 1,
     // The test drains, so nothing is written behind its back.
     schedule: () => undefined, onDiagnostic: message => faults.push(message), ...(options.limits === undefined ? {} : { limits: options.limits }), proofs: options.proofs });
+  const open = () => { const store = create(); opened.push(store); return store; };
   const query = (sql: string) => {
     const database = new DatabaseSync(path);
     try { return database.prepare(sql).all().map(row => ({ ...row })); } finally { database.close(); }
   };
   const rows = (columns: string) => query(`SELECT ${columns} FROM readiness_starts ORDER BY started_ms`);
-  return { path, open, rows, query, faults };
+  return { path, open, opened, rows, query, faults };
 }
 
 void test("a start is recorded with its answer, and one queued on a store that cannot be opened is written later", async context => {
@@ -152,17 +155,17 @@ void test("a resume takes the session's old ticket, else an attempt's, and says 
   type Reading = { kind: "ticket"; key: string } | { kind: "none" | "unknown" };
   const history = (...readings: Reading[]) => () => ({ kind: "read" as const,
     rows: readings.map(reading => ({ nodeId: "a", agentKind: "claude", sessionId: "s", name: null, reading, firstSeenMs: 1, lastSeenMs: 1 })) });
-  const sessions: Record<string, ReturnType<typeof history> | (() => { kind: "unavailable" })> = {
+  const sessions = new Map<string, ReturnType<typeof history> | (() => { kind: "unavailable" })>(Object.entries({
     old: history({ kind: "ticket", key: "CAI-1" }, { kind: "ticket", key: "CAI-2" }, { kind: "none" }), bare: history({ kind: "none" }),
-    attempt: history(), unseen: history(), unclear: history({ kind: "unknown" }), broken: () => ({ kind: "unavailable" }), locked: history(),
-  };
+    attempt: history(), unseen: history(), unclear: history({ kind: "unknown" }), broken: () => ({ kind: "unavailable" as const }), locked: history(),
+  }));
   const attempts = { newestTicketOfSession: (session: string) => {
     if (session === "locked") throw new Error("storage unavailable");
     return session === "attempt" ? "CAI-3" : undefined;
   } };
-  const { open, rows } = await world(context, { lookup: resumeTicketLookup({ forSession: session => sessions[session]!() }, attempts) });
+  const { open, rows } = await world(context, { lookup: resumeTicketLookup({ forSession: session => sessions.get(session)!() }, attempts) });
   const store = open();
-  for (const session of Object.keys(sessions)) store.accepted({ ...FACTS, startId: session, resumeSessionId: session }).ended("started");
+  for (const session of sessions.keys()) store.accepted({ ...FACTS, startId: session, resumeSessionId: session }).ended("started");
   store.drain();
   assert.deepEqual(rows("start_id, ticket, ticket_from, answer, unread_causes").map(row => Object.values(row)), [
     ["old", "CAI-2", "session", "not-read", '[{"kind":"not-judged-yet"}]'],
@@ -192,11 +195,11 @@ void test("past the caps a lookup is left unread and a row is counted as lost", 
 });
 
 void test("the table takes every answer the next step can give and no other", async context => {
-  const { path, open, query } = await world(context);
+  const { path, open, opened, query } = await world(context);
   const store = open();
   store.drain();
   const database = new DatabaseSync(path);
-  context.after(() => database.close());
+  opened.push(database);
   const insert = database.prepare("INSERT INTO readiness_starts (start_id, started_ms, via, node_id, agent_name, agent_kind, resumed, answer, would_refuse) VALUES (?, 1, 'web', 'a', 'b', 'claude', 0, ?, ?)");
   const taken: string[] = [];
   for (const answer of [null, "no-ticket", "clear", "waits", "not-read"]) {

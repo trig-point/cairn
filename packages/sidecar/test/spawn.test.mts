@@ -930,9 +930,12 @@ void test("red condition: non-busy start failures are not retried", async () => 
 
 void test("every way out of a start is recorded, a repeat adds no row, and the store never stands in the way", async context => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-starts-"));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  // Hooks run in the order added, and Windows cannot delete an open SQLite file, so one hook closes and then removes.
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
   const path = join(folder, "starts.sqlite");
   const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
   const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
   context.after(() => pool.close());
   const port = new FakeSpawnPort();
@@ -952,7 +955,7 @@ void test("every way out of a start is recorded, a repeat adds no row, and the s
   await start("lost", "third-agent");
   starts.close();
   const database = new DatabaseSync(path);
-  context.after(() => database.close());
+  open.push(database);
   // Test contract corrected because: review round one, a start error that leaves the pane open proves no failure.
   assert.deepEqual(database.prepare("SELECT start_id, outcome, ticket, via FROM readiness_starts ORDER BY started_ms, rowid").all().map(row => Object.values(row)), [
     ["retried", "started", "CAI-1", "command"], ["broken", "unconfirmed", "CAI-1", "command"], ["lost", "unconfirmed", "CAI-1", "command"],
@@ -961,9 +964,12 @@ void test("every way out of a start is recorded, a repeat adds no row, and the s
 
 void test("after a pane exists a start reads failed or not sent only when that is proven, and a later proof of started wins", async context => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-proof-"));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  // Hooks run in the order added, and Windows cannot delete an open SQLite file, so one hook closes and then removes.
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
   const path = join(folder, "starts.sqlite");
   const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
   const fakeClock = new FakeSpawnClock();
   const port = new class extends FakeSpawnPort {
     public sent = Promise.withResolvers<void>();
@@ -990,7 +996,7 @@ void test("after a pane exists a start reads failed or not sent only when that i
   await start("never-sent");
   starts.drain();
   const database = new DatabaseSync(path);
-  context.after(() => database.close());
+  open.push(database);
   const outcomes = () => database.prepare("SELECT request_id, outcome FROM readiness_starts ORDER BY rowid").all().map(row => Object.values(row));
   assert.deepEqual(outcomes(), [["timed-out", "unconfirmed"], ["closed-again", "failed"], ["never-sent", "not-sent"]]);
   starts.close();

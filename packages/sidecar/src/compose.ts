@@ -1301,13 +1301,7 @@ async function composeStartedSidecar(
     path: `${statePath}.session-tickets.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  const starts = new ReadinessStartStore({
-    path: `${statePath}.readiness-starts.sqlite`,
-    lookup: resumeTicketLookup(sessionTickets, reservations),
-    proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
-    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
-  });
-  reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
+  const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -2929,6 +2923,18 @@ function parentCandidates(consumer: FeedConsumer, readParentRoles: () => Readonl
       ...(parentRole === undefined ? {} : { role: parentRole }),
     };
   });
+}
+
+function composeReadinessStarts(statePath: string, sessionTickets: SessionTicketStore, reservations: LaneReservations | undefined,
+  diagnostics: (message: string) => void): ReadinessStartStore {
+  const starts = new ReadinessStartStore({
+    path: `${statePath}.readiness-starts.sqlite`,
+    lookup: resumeTicketLookup(sessionTickets, reservations),
+    proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
+  return starts;
 }
 
 function composedSpawnHandler(options: Readonly<{

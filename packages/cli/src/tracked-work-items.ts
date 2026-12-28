@@ -242,6 +242,18 @@ async function showStarts(context: ItemsContext, filter: NonNullable<ReturnType<
   return list.state === "read" ? 0 : 1;
 }
 
+function commandFailed(context: ItemsContext, error: unknown): number {
+  context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);
+  return 1;
+}
+
+async function startsCommand(context: ItemsContext, rest: readonly string[]): Promise<number | undefined> {
+  const filter = startsFilter(rest);
+  if (filter === undefined) return undefined;
+  try { return await showStarts(context, filter, rest.includes("--json")); }
+  catch (error) { return commandFailed(context, error); }
+}
+
 async function readMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
   const signal = clock.deadline(MAY_START_DEADLINE_MS);
   const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
@@ -347,23 +359,20 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
   }
   const asked = verb === "board-setting" ? boardSettingChange(rest) : undefined;
   if (verb === "board-setting" && asked === undefined) return undefined;
-  const filter = verb === "starts" ? startsFilter(rest) : undefined;
-  if (verb === "starts" && filter === undefined) return undefined;
-  if (verb !== "starts" && verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
+  if (verb === "starts") return startsCommand(context, rest);
+  if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
-  if (asked === undefined && filter === undefined && (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-")))) return undefined;
+  if (asked === undefined && (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-")))) return undefined;
   if (verb === "may-start") {
     const key = normalizeTicketKey(operands[0]!);
     return key === undefined ? undefined : printMayStart(context, key, json, clock);
   }
   try {
     if (asked !== undefined) return await boardSetting(context, asked);
-    if (filter !== undefined) return await showStarts(context, filter, json);
     if (verb === "review-tokens") return await showReviewTokens(context, json);
     return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
   } catch (error) {
-    context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);
-    return 1;
+    return commandFailed(context, error);
   }
 }

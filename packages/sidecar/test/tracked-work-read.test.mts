@@ -312,9 +312,9 @@ void test("CAI-5279: access, setup and capacity each give their own refusal befo
 
 void test("recorded starts are read without Linear, filtered before the rows that do not fit are counted, and unreadable is not none", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "cairn-read-starts-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
   const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), schedule: () => undefined });
-  t.after(() => starts.close());
+  // One hook: Windows cannot delete an open SQLite file.
+  t.after(() => { starts.close(); rmSync(folder, { recursive: true, force: true }); });
   for (let index = 0; index < 105; index += 1) {
     starts.accepted({ startId: `start-${index}`, requestId: `request-${index}`, attemptId: undefined, via: "web", requesterNode: undefined, requesterName: undefined,
       nodeId: "a", agentName: "lane", agentKind: "claude", resumeSessionId: undefined, ticket: index < 2 ? "CAI-1" : undefined }).ended("started");

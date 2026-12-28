@@ -1527,7 +1527,11 @@ export class LaneReservations {
       ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
         : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
     // Said here and not read back from the row: only a managed attempt saves its failure.
-    if (failure !== undefined) this.#onProof?.(row.id, proofOfFailure(failure));
+    this.proveFailure(row.id, failure);
+  }
+
+  private proveFailure(attemptId: string, failure: StartFailure | undefined): void {
+    if (failure !== undefined) this.#onProof?.(attemptId, proofOfFailure(failure));
   }
 
   private reconcileOccurrence(row: Row, updated: Row, binding: WorkspaceCreateActionResult,

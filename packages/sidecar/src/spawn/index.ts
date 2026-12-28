@@ -1190,6 +1190,17 @@ export class SpawnHandler {
         requester.onPaneClosed?.(pane);
       } };
     }
+    return await this.startRecorded(message, parentResolution, spawnRequester, reservation, resolvedWorkingDirectory, progress);
+  }
+
+  private async startRecorded(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    spawnRequester: SpawnRequester,
+    reservation: LaneReservation | undefined,
+    resolvedWorkingDirectory: string,
+    progress: SpawnProgress | undefined,
+  ): Promise<ServerMessage> {
     // The one place every start passes, new or resumed; it only queues, so nothing here can hold the start up.
     const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
     let outcome: StartOutcomeName = "unconfirmed";
