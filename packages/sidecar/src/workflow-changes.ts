@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire, fleetParentRefKey, workflowChangeProblem,
-  type WorkflowChange, type WorkflowChangeRequestMessage, type WorkflowChangeResultMessage,
+  type StoredWorkflowChange, type WorkflowChange, type WorkflowChangeRequestMessage, type WorkflowChangeResultMessage,
 } from "@cairn/contract";
 import { inTransaction, openWalStore } from "./director-inbox.ts";
 import type { FeedConsumer } from "./feed/index.ts";
@@ -16,9 +16,6 @@ type Result = WorkflowChangeResultMessage["result"];
 type Summary = Extract<Result, { kind: "saved" }>["change"];
 type Refusal = Extract<Result, { kind: "error" }>;
 type Handler = Extract<RouterDispositionTable["workflow-change.request"], { kind: "handler" }>;
-export type StoredWorkflowChange = WorkflowChange & Readonly<{
-  id: string; version: number; state: "open" | "withdrawn"; updatedAt: string; ownerName?: string | undefined;
-}>;
 type Options = {
   path: string;
   hosted: boolean;

@@ -37,7 +37,9 @@ import {
   createTrustSeeder,
   requireConnectorConfig,
   closeOperationStore,
+  canonicalApprovalOptions,
 } from "../src/bin.ts";
+import { corpusApprovalHello } from "../src/connector.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import { readAgyAcpHelp, prepareGeminiAcpFolder } from "../src/gemini-acp-folder.ts";
@@ -1394,12 +1396,19 @@ void test("the connector finishes an unfinished move at start, follows the host'
   const port = await listenWebSocketServer(server);
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>(), heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
+  let socketSend: (modelGateway: ReturnType<typeof choice> & { gatewaysMoving?: true }) => void = () => undefined;
+  const heartbeats: Readonly<Record<string, unknown>>[] = [];
+  let echo: (moving: boolean) => void = () => undefined;
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
+    socketSend = ({ gatewaysMoving, ...modelGateway }) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway,
+      ...(gatewaysMoving === true ? { gatewaysMoving } : {}) })); };
     answered = () => { socket.ping(); return once(socket, "pong"); };
+    echo = (moving) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
+      ...(moving ? { gatewaysMoving: true as const } : {}) })); };
     if (frame.type === "connector.hello") hello.resolve(frame);
-    if (frame.type === "connector.heartbeat") heartbeat.resolve(frame);
+    if (frame.type === "connector.heartbeat") { heartbeat.resolve(frame); heartbeats.push(frame); }
   }));
   const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
   const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
@@ -1426,6 +1435,23 @@ void test("the connector finishes an unfinished move at start, follows the host'
   timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
   const [answer] = (await uplink.waitFor(heartbeat.promise)).roles as [{ refused?: unknown }];
   assert.deepEqual(answer, { role: "gateways", number: 4, machine: "gateway-a", refused: { number: 3, machine: "gateway-b", reason: "older" } });
+  // The host's word on a move under way reaches the connector, which says it heard on its next heartbeat.
+  const heard = async (moving: object) => {
+    socketSend({ ...choice("gateway-a", 4, caA), ...moving });
+    await uplink.waitFor(answered!());
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    return [connector.gatewaysMoving(), heartbeats.at(-1)!.gatewaysMovingHeard];
+  };
+  assert.deepEqual(await heard({ gatewaysMoving: true as const }), [true, true]);
+  assert.deepEqual(await heard({}), [false, undefined]);
+  // A machine connected before the move hears it on a heartbeat's echo, and starts again after it.
+  for (const moving of [true, false]) {
+    echo(moving);
+    await uplink.waitFor(answered!());
+    assert.equal(connector.gatewaysMoving(), moving);
+  }
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {
@@ -2691,6 +2717,33 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
   };
   assert.equal(await help("process.exit(0);"), "Usage of acp");
   await assert.rejects(help("process.exit(3);"), { code: 3 });
+});
+
+void test("the approval switch is offered and built on every host system", async () => {
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
+  assert.ok(options.corpusApproval !== undefined && options.corpusApprovalVerifier !== undefined);
+  assert.deepEqual(corpusApprovalHello(true, options as unknown as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
+});
+
+void test("on a Windows host the built approval service is given a rights check", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-host-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const build = () => canonicalApprovalOptions(config, true, "node-a", { HOME: home, USERPROFILE: home }, undefined, () => undefined);
+  await build();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  context.after(() => { Object.defineProperty(process, "platform", platform); });
+  const { corpusApproval } = await build();
+  const reading = await corpusApproval!.read({ accessIdentity: "person" }, () => undefined);
+  assert.notEqual(reading.outcome, "unsupported");
 });
 
 void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {

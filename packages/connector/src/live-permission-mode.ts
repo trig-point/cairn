@@ -81,6 +81,23 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
 }
 type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined };
 
+/** Moves the state's launch along the records, and returns the mode after the last one. */
+function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
+  let mode = before;
+  for (const line of lines) {
+    let record: unknown;
+    try { record = JSON.parse(line); } catch { mode = undefined; continue; }
+    if (isModelReply(record)) {
+      state.launch = state.pending ?? state.launch;
+      state.pending = undefined;
+    }
+    if (!isPermissionModeRecord("codex", record)) continue;
+    mode = permissionModeFromRecord("codex", record);
+    state.pending = turnLaunch(record);
+  }
+  return mode;
+}
+
 // What only the model writes. Codex records the turn's settings before it asks.
 function isModelReply(value: unknown): boolean {
   const record = object(value);
@@ -131,17 +148,7 @@ export class CodexPermissionModeReader {
       if (completeEnd >= 0) {
         const lines = buffer.subarray(0, completeEnd).toString("utf8").split("\n");
         if (boundedStart > start || (reset && boundedStart > 0)) lines.shift();
-        for (const line of lines) {
-          let record: unknown;
-          try { record = JSON.parse(line); } catch { mode = undefined; continue; }
-          if (isModelReply(record)) {
-            state.launch = state.pending ?? state.launch;
-            state.pending = undefined;
-          }
-          if (!isPermissionModeRecord("codex", record)) continue;
-          mode = permissionModeFromRecord("codex", record);
-          state.pending = turnLaunch(record);
-        }
+        mode = followRecords(state, lines, mode);
         state.offset = boundedStart + completeEnd + 1;
       } else if (reset || boundedStart > start) {
         state.offset = boundedStart;
