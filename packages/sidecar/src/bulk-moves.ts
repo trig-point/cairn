@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BulkMoveHoldResult, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
 import { RestartHolds } from "./restart/holds.ts";
 
@@ -170,19 +171,28 @@ export class BulkMoves {
     return store === undefined ? undefined : new BulkMoves(store, authority, connectorHold, deadlineMs);
   }
 
-  public restartAdmission() {
-    return { admitRestart: (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
-      const { leg, acknowledgedFence } = this.authority.controlReadiness(nodeId);
-      const { remoteGeneration } = this.authority.inspect(nodeId);
-      if (leg === undefined || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
-      const canWrite = () => this.store.active(nodeId) === undefined && typeof this.connectorHold(nodeId) !== "string"
-        && this.authority.controlReadiness(nodeId).leg === leg && this.authority.inspect(nodeId).remoteGeneration === remoteGeneration;
-      const holds = () => {
+  public restartAdmission({ deadlineMs, clock = () => performance.now(), timer = (callback, delayMs) => {
+    const handle = setTimeout(callback, delayMs);
+    return () => clearTimeout(handle);
+  } }: Readonly<{ deadlineMs: number; timer?: FenceReadinessTimer | undefined; clock?: (() => number) | undefined }>) {
+    return { admitRestart: async (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
+      const { leg } = this.authority.controlReadiness(nodeId);
+      // Synchronous, so every check describes the moment the pane is held.
+      const admit = () => {
+        const { leg: current, acknowledgedFence } = this.authority.controlReadiness(nodeId);
+        const { remoteGeneration } = this.authority.inspect(nodeId);
+        if (leg === undefined || current !== leg || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
+        const canWrite = () => this.store.active(nodeId) === undefined && typeof this.connectorHold(nodeId) !== "string"
+          && this.authority.controlReadiness(nodeId).leg === leg && this.authority.inspect(nodeId).remoteGeneration === remoteGeneration;
         const holder = this.authority.holderOf(nodeId, target.sessionId);
-        return holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch;
+        return this.connectorHold(nodeId) === null && canWrite() && holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch
+          ? this.store.restarts.start(nodeId, target, canWrite) : undefined;
       };
-      return this.connectorHold(nodeId) === null && canWrite() && holds()
-        ? this.store.restarts.start(nodeId, target, canWrite) : undefined;
+      // Control just granted has raised the fence, which the machine may not have acknowledged yet.
+      return await withCurrentFenceReadiness<ReturnType<typeof admit>>({ authority: this.authority, nodeId,
+        deadline: Deadline.after(deadlineMs, clock), timer, runReady: admit,
+        onTimedOut: () => undefined,
+        onWaitRejected: (error) => { throw error; } });
     } };
   }
 

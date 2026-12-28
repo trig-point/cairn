@@ -2976,7 +2976,7 @@ export type AgentStateMessage = {
   }) | undefined;
   modelObservation?: {
     value: string;
-    source: "live" | "at-start";
+    source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   effortObservation?: {
     value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";

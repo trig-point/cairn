@@ -55,6 +55,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
 	["review_risk_read", ["repo", "commit"]],
+	["review_risk_wrong", ["number"]],
 	["review_run_read", []],
 	["startup_asks_read", []],
 	["tracked_work_add_project", ["url"]],
@@ -87,6 +88,7 @@ const HIDDEN_FROM_LANES = [
 	"repository_renamed",
 	"review_report_read",
 	"review_risk_read",
+	"review_risk_wrong",
 	"review_run_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
@@ -135,7 +137,7 @@ try {
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
-				: name === "pull_request_agent" && field === "number" ? "integer" : "string";
+				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" ? "integer" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
