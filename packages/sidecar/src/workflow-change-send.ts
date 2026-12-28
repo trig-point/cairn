@@ -1,12 +1,12 @@
 /** Sends one approved workflow change to GitHub with a right that lasts for this one press. */
-import { createHash } from "node:crypto";
 import {
   GITHUB_WEB_ORIGIN, githubBranchRulesSchema, githubBranchSchema, githubCommitOnBranchSchema, githubMadeCommitSchema,
-  githubInstallationRepositoriesSchema, githubRefusedRightSchema, githubSendRepositorySchema, githubUserInstallationsSchema,
+  githubInstallationRepositoriesSchema, githubRefusedCommitSchema, githubRefusedRightSchema, githubSendRepositorySchema, githubUserInstallationsSchema,
   githubUserRightSchema, githubUserSchema, type WorkflowChangeFile,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import type { GitHubAppDependencies } from "./github-app.ts";
+import { gitBlobId } from "./workflow-change-view.ts";
 
 export const WORKFLOW_SEND_REQUEST_LIMIT_MS = 7000;
 const COMMIT_LIMIT_MS = 20_000;
@@ -21,11 +21,13 @@ export type WorkflowSendInput = Code & Readonly<{
   accountId: number; repository: string; repositoryNumber: number; branch: string; head: string;
   commitMessage: string; files: readonly WorkflowChangeFile[];
 }>;
-export type WorkflowSendResult = Readonly<{ sent: boolean; reason: string | null; commit: string | null; handedBack: boolean }>;
+export type WorkflowSendResult = Readonly<{ outcome: "sent" | "not-sent" | "unknown"; reason: string | null; commit: string | null; handedBack: boolean }>;
 type Outcome = Omit<WorkflowSendResult, "handedBack">;
 
 const UNREADABLE = "GitHub could not be read.";
 const NO_RIGHT = "GitHub gave no access.";
+const UNKNOWN_RIGHT = "Not known whether GitHub gave access.";
+const OTHER_ACCOUNT = "GitHub gave access for another account.";
 const NOT_MADE = "GitHub didn't make the commit.";
 const UNKNOWN = "Not known whether GitHub took the commit.";
 
@@ -36,12 +38,18 @@ const nativeDependencies: GitHubAppDependencies = {
   diagnostics: (message) => process.stderr.write(`${message}\n`),
 };
 
-const unsent = (reason: string): Outcome => ({ sent: false, reason, commit: null });
-const sent = (commit: string): Outcome => ({ sent: true, reason: null, commit });
+const unsent = (reason: string): Outcome => ({ outcome: "not-sent", reason, commit: null });
+const unknown: Outcome = { outcome: "unknown", reason: UNKNOWN, commit: null };
+const sent = (commit: string): Outcome => ({ outcome: "sent", reason: null, commit });
 
 /** The name only: a fetch or parse message can quote what it was given. */
 function report(dependencies: GitHubAppDependencies, step: string, error: unknown): void {
   dependencies.diagnostics(`Workflow change ${step} failed: ${error instanceof Error ? error.name : "unknown"}`);
+}
+
+/** The status only: a body can quote what was sent. */
+function reportRefusal(dependencies: GitHubAppDependencies, step: string, status: number): void {
+  dependencies.diagnostics(`Workflow change ${step} refused: ${String(status)}`);
 }
 
 const headers = (authorization: string) => ({
@@ -85,6 +93,7 @@ async function exchange({ code, codeVerifier, callback, app }: Code, repositoryN
     const body: unknown = await response.json();
     const right = githubUserRightSchema.safeParse(body);
     if (right.success) return { kind: "given", token: right.data.access_token, ends: right.data.expires_in !== undefined };
+    reportRefusal(dependencies, "code exchange", response.status);
     return { kind: githubRefusedRightSchema.safeParse(body).success ? "refused" : "unclear" };
   } catch (error) {
     report(dependencies, "code exchange", error);
@@ -102,19 +111,26 @@ async function handBack(app: App, token: string, dependencies: GitHubAppDependen
       const { status } = await call(dependencies, url, { method: "DELETE", headers: headers(authorization), body: JSON.stringify({ access_token: token }) });
       if (status === 204) return true;
       // Not found after a lost answer: the first deletion arrived.
-      if (status < 500) return status === 404 && answerLost;
+      if (status === 404 && answerLost) return true;
+      reportRefusal(dependencies, "handing back", status);
+      if (status < 500) return false;
     } catch (error) {
       report(dependencies, "handing back", error);
+      answerLost = true;
     }
-    answerLost = true;
   }
   return false;
 }
 
 /** Why the right must not be used, or undefined. GitHub drops `repository_id` silently, so the reach is read. */
-async function rightProblem({ accountId, repository, repositoryNumber }: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
+async function accountProblem(accountId: number, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
   const user = await read(dependencies, token, "/user", githubUserSchema);
-  if (user.body.id !== accountId) return "GitHub gave access for another account.";
+  return user.body.id === accountId ? undefined : OTHER_ACCOUNT;
+}
+
+async function rightProblem({ accountId, repository, repositoryNumber }: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
+  const other = await accountProblem(accountId, token, dependencies);
+  if (other !== undefined) return other;
   const installations = await readPages(dependencies, token, "/user/installations", githubUserInstallationsSchema, (body) => body.installations);
   let found = false;
   for (const { id } of installations) {
@@ -142,33 +158,28 @@ async function branchProblem({ repository, repositoryNumber, branch, head }: Wor
   return current.body.commit.sha === head ? undefined : "The branch has moved.";
 }
 
-const blobId = (text: string, length: number) => {
-  const bytes = Buffer.from(text, "utf8");
-  return createHash(length === 40 ? "sha1" : "sha256").update(`blob ${String(bytes.length)}\0`).update(bytes).digest("hex");
-};
-
-/** What the branch shows after a commit whose answer proves nothing. */
-async function lookAtBranch({ repository, branch, head, files }: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
+/** What the branch shows after a commit without an id. Unchanged proves nothing unless GitHub refused: it may still be at work. */
+async function lookAtBranch({ repository, branch, head, files }: WorkflowSendInput, refused: boolean, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
   try {
     const path = repositoryPath(repository);
     const tip = (await read(dependencies, token, `${path}/branches/${encodeURIComponent(branch)}`, githubBranchSchema)).body.commit.sha;
-    if (tip === head) return unsent(NOT_MADE);
+    if (tip === head) return refused ? unsent(NOT_MADE) : unknown;
     const { body: commit, more } = await read(dependencies, token, `${path}/commits/${tip}`, githubMadeCommitSchema);
-    if (more || commit.parents.length !== 1 || commit.parents[0]!.sha !== head) return unsent(UNKNOWN);
+    if (more || commit.parents.length !== 1 || commit.parents[0]!.sha !== head) return unknown;
     // GitHub can report a deletion and an addition of similar texts as one rename.
     const changed = new Map(commit.files.flatMap((file) => [
-      [file.filename, file.status === "removed" ? null : file.sha] as const,
+      [file.filename, file.status === "removed" ? null : file.sha ?? undefined] as const,
       ...(file.status === "renamed" && file.previous_filename !== undefined ? [[file.previous_filename, null] as const] : []),
     ]));
     const exact = changed.size === files.length && files.every((file) => {
       const id = changed.get(file.path);
       if (file.text === undefined) return id === null;
-      return typeof id === "string" && id === blobId(file.text, id.length);
+      return typeof id === "string" && id === gitBlobId(file.text, id.length === 40 ? "sha1" : "sha256");
     });
-    return exact ? sent(tip) : unsent(UNKNOWN);
+    return exact ? sent(tip) : unknown;
   } catch (error) {
     report(dependencies, "branch check", error);
-    return unsent(UNKNOWN);
+    return unknown;
   }
 }
 
@@ -185,6 +196,7 @@ async function commit(input: WorkflowSendInput, message: { headline: string; bod
     additions: files.flatMap(({ path, text }) => text === undefined ? [] : [{ path, contents: Buffer.from(text, "utf8").toString("base64") }]),
     deletions: files.flatMap(({ path, text }) => text === undefined ? [{ path }] : []),
   };
+  let refused = false;
   try {
     const response = await call(dependencies, new URL("/graphql", GITHUB_API_ORIGIN), {
       method: "POST", headers: headers(`Bearer ${token}`),
@@ -193,12 +205,19 @@ async function commit(input: WorkflowSendInput, message: { headline: string; bod
         variables: { input: { branch: { repositoryNameWithOwner: repository, branchName: branch }, expectedHeadOid: head, message, fileChanges } },
       }),
     }, COMMIT_LIMIT_MS);
-    const made = githubCommitOnBranchSchema.safeParse(await response.json());
+    if (!response.ok) reportRefusal(dependencies, "commit", response.status);
+    refused = response.status >= 400 && response.status < 500;
+    const body: unknown = await response.json();
+    const made = githubCommitOnBranchSchema.safeParse(body);
     if (made.success) return sent(made.data.data.createCommitOnBranch.commit.oid);
+    if (response.ok && githubRefusedCommitSchema.safeParse(body).success) {
+      refused = true;
+      reportRefusal(dependencies, "commit", response.status);
+    }
   } catch (error) {
     report(dependencies, "commit", error);
   }
-  return lookAtBranch(input, token, dependencies);
+  return lookAtBranch(input, refused, token, dependencies);
 }
 
 async function checkAndCommit(input: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
@@ -217,8 +236,8 @@ async function checkAndCommit(input: WorkflowSendInput, token: string, dependenc
 /** One commit or none, and the right is handed back either way. Never throws. */
 export async function sendWorkflowChange(input: WorkflowSendInput, dependencies: GitHubAppDependencies = nativeDependencies): Promise<WorkflowSendResult> {
   const right = await exchange(input, input.repositoryNumber, dependencies);
-  if (right.kind !== "given") return { ...unsent(NO_RIGHT), handedBack: right.kind === "refused" };
-  let outcome = unsent(UNKNOWN);
+  if (right.kind !== "given") return { ...unsent(right.kind === "refused" ? NO_RIGHT : UNKNOWN_RIGHT), handedBack: right.kind === "refused" };
+  let outcome = unknown;
   let handedBack = false;
   try {
     outcome = right.ends ? await checkAndCommit(input, right.token, dependencies) : unsent("The access would never end.");
@@ -228,8 +247,18 @@ export async function sendWorkflowChange(input: WorkflowSendInput, dependencies:
   return { ...outcome, handedBack };
 }
 
-/** For a press whose handing back was never proven: a fresh code in, the grant deleted, nothing sent. */
-export async function handBackWorkflowAccess(input: Code, dependencies: GitHubAppDependencies = nativeDependencies): Promise<Readonly<{ handedBack: boolean }>> {
+/** For a press whose handing back was never proven. Only the same account's right clears it; nothing is sent. */
+export async function handBackWorkflowAccess(input: Code & Readonly<{ accountId: number }>, dependencies: GitHubAppDependencies = nativeDependencies): Promise<Readonly<{ handedBack: boolean; reason: string | null }>> {
   const right = await exchange(input, undefined, dependencies);
-  return { handedBack: right.kind === "given" && await handBack(input.app, right.token, dependencies) };
+  if (right.kind !== "given") return { handedBack: false, reason: right.kind === "refused" ? NO_RIGHT : UNKNOWN_RIGHT };
+  let reason: string | null = UNREADABLE;
+  let deleted = false;
+  try {
+    reason = await accountProblem(input.accountId, right.token, dependencies) ?? null;
+  } catch (error) {
+    report(dependencies, "account check", error);
+  } finally {
+    deleted = await handBack(input.app, right.token, dependencies);
+  }
+  return { handedBack: deleted && reason === null, reason };
 }

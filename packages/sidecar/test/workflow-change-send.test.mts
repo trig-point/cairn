@@ -77,8 +77,9 @@ function github(plays: Plays = {}) {
   return { dependencies, of, said };
 }
 const lost = () => new TypeError(`fetch failed ${SECRETS.join(" ")}`);
-const refused = (reason: string) => ({ sent: false, reason, commit: null, handedBack: true });
-const SENT = { sent: true, reason: null, commit: MADE, handedBack: true };
+const refused = (reason: string) => ({ outcome: "not-sent", reason, commit: null, handedBack: true });
+const SENT = { outcome: "sent", reason: null, commit: MADE, handedBack: true };
+const UNPROVEN = { outcome: "unknown", reason: "Not known whether GitHub took the commit.", commit: null, handedBack: true };
 
 void test("an approved change becomes one commit with the exact bytes, and the grant is deleted", async () => {
   const played = github();
@@ -121,14 +122,20 @@ void test("a right that may not be used is handed back without a commit", async 
 });
 
 void test("an answer to the commit that proves nothing is settled by the branch, without a second try", async (context) => {
-  const unknown = "Not known whether GitHub took the commit.";
+  const moved = { [BRANCH]: [undefined, tip(MADE)] };
+  const listed = (...files: object[]) => ({ ...moved, [MADE_COMMIT]: json({ parents: [{ sha: HEAD }], files }) });
+  const added = { filename: PATH, status: "renamed", sha: blob(TEXT), previous_filename: GONE };
   const cases: [string, Answer, Plays, object][] = [
     ["refused, branch unchanged", json({ errors: [{ message: "no" }], data: { createCommitOnBranch: null } }), {}, refused("GitHub didn't make the commit.")],
-    ["lost, branch unchanged", lost(), {}, refused("GitHub didn't make the commit.")],
+    ["refused by status, branch unchanged", json({ message: "no" }, 422), {}, refused("GitHub didn't make the commit.")],
+    ["lost, branch unchanged", lost(), {}, UNPROVEN],
+    ["a server failure, branch unchanged", json({ message: "no" }, 502), {}, UNPROVEN],
+    ["lost, commit made as a rename", lost(), listed(added), SENT],
+    ["lost, a file without an id", lost(), listed({ filename: PATH, status: "modified", sha: blob(TEXT) }, { filename: GONE, status: "modified", sha: null }), UNPROVEN],
     ["lost, commit made", lost(), { [BRANCH]: [undefined, tip(MADE)], [MADE_COMMIT]: madeCommit() }, SENT],
-    ["lost, other content", lost(), { [BRANCH]: [undefined, tip(MADE)], [MADE_COMMIT]: madeCommit([HEAD], "other") }, refused(unknown)],
-    ["lost, other parent", lost(), { [BRANCH]: [undefined, tip(MADE)], [MADE_COMMIT]: madeCommit(["c".repeat(40)]) }, refused(unknown)],
-    ["lost, branch unreadable", lost(), { [BRANCH]: [undefined, lost()] }, refused(unknown)],
+    ["lost, other content", lost(), { [BRANCH]: [undefined, tip(MADE)], [MADE_COMMIT]: madeCommit([HEAD], "other") }, UNPROVEN],
+    ["lost, other parent", lost(), { [BRANCH]: [undefined, tip(MADE)], [MADE_COMMIT]: madeCommit(["c".repeat(40)]) }, UNPROVEN],
+    ["lost, branch unreadable", lost(), { [BRANCH]: [undefined, lost()] }, UNPROVEN],
   ];
   for (const [name, answer, plays, expected] of cases) {
     await context.test(name, async () => {
@@ -144,7 +151,9 @@ void test("handing back counts only when GitHub showed the grant is gone", async
     ["204", [empty(204)], true, 1],
     ["404 after a lost answer", [lost(), empty(404)], true, 2],
     ["404 at once", [empty(404)], false, 1],
-    ["two lost answers", [lost(), empty(502)], false, 2],
+    ["two lost answers", [lost(), lost()], false, 2],
+    ["404 after a server failure", [empty(502), empty(404)], false, 2],
+    ["204 after a server failure", [empty(502), empty(204)], true, 2],
   ];
   for (const [name, answers, handedBack, tries] of cases) {
     await context.test(name, async () => {
@@ -173,18 +182,41 @@ void test("handing back has a time limit that the work before it can't use up", 
 });
 
 void test("an exchange without a right says whether one may exist", async () => {
-  for (const [answer, handedBack] of [[json({ error: "bad_verification_code" }), true], [lost(), false]] as const) {
+  const cases = [[json({ error: "bad_verification_code" }), "GitHub gave no access.", true], [lost(), "Not known whether GitHub gave access.", false]] as const;
+  for (const [answer, reason, handedBack] of cases) {
     const played = github({ [TOKEN]: answer });
-    assert.deepEqual(await sendWorkflowChange(input, played.dependencies), { ...refused("GitHub gave no access."), handedBack });
+    assert.deepEqual(await sendWorkflowChange(input, played.dependencies), { ...refused(reason), handedBack });
     assert.equal(played.of("GET /user").length, 0);
   }
 });
 
-void test("a fresh code only hands access back", async () => {
-  const played = github();
-  assert.deepEqual(await handBackWorkflowAccess(input, played.dependencies), { handedBack: true });
-  assert.equal(played.of(DELETE).length, 1);
-  assert.equal(played.of(COMMIT).length + played.of("GET /user").length, 0);
+void test("a fresh code only hands access back, and proves it for the same account alone", async (context) => {
+  const cases: [string, Plays, object][] = [
+    ["the same account", {}, { handedBack: true, reason: null }],
+    ["another account", { "GET /user": json({ id: 7 }) }, { handedBack: false, reason: "GitHub gave access for another account." }],
+    ["an unreadable account", { "GET /user": lost() }, { handedBack: false, reason: "GitHub could not be read." }],
+  ];
+  for (const [name, plays, expected] of cases) {
+    await context.test(name, async () => {
+      const played = github(plays);
+      assert.deepEqual(await handBackWorkflowAccess(input, played.dependencies), expected);
+      assert.equal(played.of(DELETE).length, 1);
+      assert.equal(played.of(COMMIT).length, 0);
+    });
+  }
+});
+
+void test("a refusal by GitHub leaves one line with the step and status", async () => {
+  const cases: [string, Answer, string][] = [
+    [TOKEN, json({ error: "bad_verification_code" }), "code exchange refused: 200"],
+    [COMMIT, json({ message: SECRETS.join(" ") }, 422), "commit refused: 422"],
+    [DELETE, empty(403), "handing back refused: 403"],
+  ];
+  for (const [at, answer, line] of cases) {
+    const played = github({ [at]: answer });
+    await sendWorkflowChange(input, played.dependencies);
+    assert.deepEqual(played.said, [`Workflow change ${line}`]);
+  }
 });
 
 void test("the code, verifier, secret, right and renewal key appear in no answer or diagnostic", async () => {

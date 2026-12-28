@@ -169,6 +169,7 @@ void test("the host refuses paths, texts and sizes on its own", { timeout }, asy
     [{ files: Array.from({ length: 21 }, (_, index) => file(`${path}${index}`)) }, /At most 20 files/u],
     [{ files: [file(path, "é".repeat(WORKFLOW_CHANGE_MAX_TEXT_BYTES / 2)), file(`${path}2`)] }, /at most 256 KiB/u],
     [{ title: "t".repeat(201) }, /title of at most 200/u],
+    [{ title: "two\nlines" }, /title must be one line/u],
     [{ reason: "r".repeat(501) }, /reason can have at most 500/u],
   ];
   for (const [over, message] of rows) {
