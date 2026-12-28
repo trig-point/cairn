@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { RoleFaultReply, RoleFaultReport } from "@cairn/contract/fleet";
+import { roleFaultAskId } from "./host-ask-id.ts";
 import type { RoleFaultAsk, RoleFaultAskPost } from "./operator-asks.ts";
 
 type Options = Readonly<{
@@ -18,10 +18,9 @@ type Options = Readonly<{
   onError: (error: Error) => void;
 }>;
 
-/** The same ID for the same case, so a repeated report finds the ask that is already there. */
-export function roleFaultAskId(parts: readonly unknown[]): string {
-  const digest = createHash("sha256").update(JSON.stringify(["role-fault", ...parts])).digest("hex");
-  return [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join("-");
+/** A date as an ask's text names it; in the host's own zone without `timeZone`. */
+export function askDate(date: Date, timeZone: string | undefined): string {
+  return date.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
 }
 
 /** One operator ask for each machine that stopped as host because this one is. It decides and repairs nothing. */
@@ -42,8 +41,7 @@ export class RoleFaultAlerts {
     if (admitted === undefined || admitted === null) return { taken: false, reason: "not-saved" };
     // The host is part of the case, so a new host raises its own ask.
     const id = roleFaultAskId([sender, report.role, report.at, host.nodeId, host.number]);
-    const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
-      timeZoneName: "short", timeZone: this.options.timeZone });
+    const since = askDate(new Date(host.since), this.options.timeZone);
     const refusal = asks.postRoleFaultAsk({ id, role: "host", machine: sender, owner: admitted.owner, hostNumber: host.number, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
     if (refusal !== undefined) {

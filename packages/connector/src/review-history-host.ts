@@ -136,9 +136,10 @@ export function createReviewHistoryHost(
       process.emitWarning("Windows review clock unavailable", { code: "CAIRN_REVIEW_BOOT" });
     }
   }
-  // Opened for each call, like every other use of the store here.
+  // Opened for each call, like every other use of the store here. The one place that builds the store's options.
   const databaseOptions = () => ({
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
+    requiredCompanies: config.reviewHistory?.requiredCompanies,
   });
   let risk: ReturnType<typeof createReviewRisk> | undefined;
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
@@ -185,7 +186,11 @@ export function createReviewHistoryHost(
   };
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
     result: ReviewHistoryResult) => {
-    if (operation.name !== "review_record" || riskAccess === undefined) return;
+    if (riskAccess === undefined) return;
+    if (operation.name === "review_report" && result.outcome === "tool-result" && result.result.isError !== true) {
+      void riskService(store, riskAccess).then((risk) => risk.retryUnread()).catch((cause: unknown) => riskAccess.report("Risk answers were not retried", cause));
+    }
+    if (operation.name !== "review_record") return;
     startRiskAnswer(operation.arguments, result, () => riskService(store, riskAccess), riskAccess.report);
   };
   return {
@@ -209,7 +214,7 @@ export function createReviewHistoryHost(
       let preflightFailed = false;
       const options = () => {
         try {
-          return { databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites };
+          return databaseOptions();
         } catch (cause) {
           preflightFailed = true;
           throw cause;
@@ -262,6 +267,7 @@ export function createReviewHistoryHost(
         queryJudgeRoutingCounts: (roundKey) => read((reader) => reader.queryJudgeRoutingCounts(roundKey)),
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
+        queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         changeRepositoryLink: (change) => write(writer => writer.changeRepositoryLink(change)),
         write(request) {

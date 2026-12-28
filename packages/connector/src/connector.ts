@@ -55,7 +55,7 @@ import type { ProcessTableRead } from "./process-table.ts";
 import type { ProcessReadBounds } from "./agent-process-reader.ts";
 import type { ProcessIdentity } from "./agent-identities.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
-import { readWindowsCommandLines } from "./windows-command-lines.ts";
+import { readWindowsAgyProcesses, readWindowsCommandLines, type ProcessLine } from "./windows-command-lines.ts";
 import { RestoredWorkspaces } from "./restored-workspaces.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
@@ -77,7 +77,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -328,6 +328,8 @@ export type FleetConnectorOptions = Readonly<{
    */
   nodeLock?: NodeLock & Readonly<{ ownerId?: string }>;
   stopReviewGateway?: (() => void | Promise<void>) | undefined;
+  /** Ends what was started beside the connector and waits for nothing. */
+  onStop?: () => void;
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
@@ -436,6 +438,7 @@ export type FleetConnectorOptions = Readonly<{
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
   gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
+  gatewaysClosed?: ActionExecutorOptions["gatewaysClosed"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -463,8 +466,10 @@ export type FleetConnectorOptions = Readonly<{
   }>;
   /** This release's build, sent in every hello; absent sends the explicit unknown value. */
   releaseBuild?: string;
-  /** Said in the control hello; absent reports nothing. */
-  corpusTools?: CorpusToolsReport;
+  /** Read at every control hello and heartbeat; absent reports nothing. */
+  corpusTools?: () => CorpusToolsReport;
+  /** Reads an agent's default model around a model switch. */
+  defaultModel?: ActionExecutorOptions["defaultModel"];
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -538,7 +543,7 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 }
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
-  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId), failedTurns: reader };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -562,10 +567,11 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysClosed" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
+    ...(options.gatewaysClosed === undefined ? {} : { gatewaysClosed: options.gatewaysClosed }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.
@@ -830,11 +836,14 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          terminalReset: {},
           countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
+          defaultModel: options.defaultModel,
+          onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
@@ -848,6 +857,12 @@ export class FleetConnector {
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
+          switchGeminiRoute: () => options.managedRoutes?.().gemini,
+          agyProcesses: async () => await this.agyProcesses(),
+          switchGeminiConversation: async (pid: number) => {
+            const held = (await readHeldConversations([pid], this.geminiLockOptions())).get(pid);
+            return typeof held === "object" ? held.conversation : undefined;
+          },
           client: daemonClient,
           unroutedGemini: this.unroutedGemini,
           maxBudgetMilliseconds:
@@ -1008,6 +1023,7 @@ export class FleetConnector {
     let fail!: (error: unknown) => void;
     this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     this.stopped = true;
+    this.options.onStop?.();
     const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
     const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
     const judgeCancellation = this.reviewHistory.judgeCancellation;
@@ -1185,8 +1201,9 @@ export class FleetConnector {
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
-      agyCommandLines: async () => await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES,
-        this.localReviewStop.signal, message => this.onDiagnostic(message), "agy"),
+      listAgents: async () => parseHerdrAgentListResponse({ result: {
+        ...await daemonClient.request(nodeId, "agent.list", {}, "agent_list"), type: "agent_list" } }),
+      agyProcesses: async () => await this.agyProcesses(),
       commandLines: async () => process.platform === "win32"
         ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
           message => this.onDiagnostic(message))
@@ -1201,6 +1218,11 @@ export class FleetConnector {
       run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
+  }
+
+  /** When the agy holding that conversation started; undefined where it was not seen. */
+  public geminiStartedAt(conversation: string): number | undefined {
+    return this.geminiSessions?.startedAt(conversation);
   }
 
   private geminiHome(): string {
@@ -1711,7 +1733,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad() } : {}),
+          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1954,6 +1976,11 @@ export class FleetConnector {
     const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
       : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
+  }
+
+  private async agyProcesses(): Promise<readonly ProcessLine[] | undefined> {
+    return await readWindowsAgyProcesses(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
+      message => this.onDiagnostic(message));
   }
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
@@ -2211,7 +2238,7 @@ export class FleetConnector {
   }
 
   private corpusToolsField(): { corpusTools?: CorpusToolsReport } {
-    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools };
+    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
   private helloFrame(control = false): ConnectorToSidecarFrame {

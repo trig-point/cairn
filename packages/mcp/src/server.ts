@@ -10,6 +10,9 @@
  * in this process; use `console.error` / the stderr audit line.
  */
 import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract";
+import {agentInstructions} from "@cairn/contract/guides";
+import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
+import {withReaderMemory} from "./reader-memory.ts";
 import {canonicalBrowserOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -22,6 +25,7 @@ import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 import {armBundleStalenessWarning, createBundleStalenessCheck} from "./bundle-staleness.ts";
 import {warnOncePerProcess} from "./config-warning.ts";
 import {registerDirectorTools} from "./director-tools.ts";
+import {registerGuideTool} from "./guide-tool.ts";
 import {createForwardWrite} from "./forward/forward-write.ts";
 import {createForwardRead} from "./forward/forward-read.ts";
 import {createPublicationReader} from "./publication.ts";
@@ -49,7 +53,8 @@ const BUILD_TIME = typeof __BUILD_TIME__ === "string" ? __BUILD_TIME__ : "dev";
 const server = new McpServer({
 	name: "cairn-aidb",
 	version: `${SERVER_VERSION}+${BUILD_HASH}`,
-});
+// The child that publishes serves the connector, not an agent.
+}, process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined ? {instructions: agentInstructions()} : {});
 
 const registrar = createToolRegistrar(server, process.env);
 const checkBundleStaleness = createBundleStalenessCheck(BUILD_HASH);
@@ -77,12 +82,14 @@ registerCorpusTools(server, {
 		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined, refused) : undefined,
 	forwardRead: createForwardRead(),
 	readPublication: createPublicationReader(),
-	resolveReadRoot: () => resolveReadRoot(),
+	// The connector's reader answers members, who may read what they wrote a moment ago.
+	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
 	resolveDocumentUrl,
 	publisherEnvironment: process.env,
 });
 
 registerDirectorTools(registrar, {environment: process.env});
+registerGuideTool(registrar);
 
 // The SDK holds one handler, so the registrar's runs first from inside this one.
 const registrarInitialized = server.server.oninitialized;
@@ -100,6 +107,10 @@ server.server.oninitialized = () => {
 async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
+	const send: Transport["send"] = transport.send.bind(transport);
+	const sendWithMemory: Transport["send"] = (message, options) => send(server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME
+		? withReaderMemory(message, process.memoryUsage.rss()) : message, options);
+	transport.send = sendWithMemory;
 	// After connect, so the SDK's own onmessage is in place to delegate to.
 	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
 	console.error(

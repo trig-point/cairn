@@ -36,9 +36,12 @@ shows the departure page.
   (`Rewound here · messages above were abandoned`).
 - **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
   marker you can click. A clipped tool result offers **Show full output**.
+- **Fixed size** keeps the agent's terminal at 120 columns by 40 rows on every device; each view shrinks
+  the text to fit, then scrolls. It can't be kept while something on that machine, such as an attached
+  Herdr window, sets its own size, and the page then says so.
 - Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
-- Chat works for Claude Code, Codex and Gemini (`agy`) agents. The tab reads `Chat · unavailable`
-  for a Muse agent, when the machine's feed isn't live, or when the machine's connector is too old
+- Chat works for Claude Code, Codex, Gemini (`agy`) and Muse agents. The tab reads
+  `Chat · unavailable` when the machine's feed isn't live, or when the machine's connector is too old
   to serve conversations. It also appears when the agent kind is missing or a non-Codex pane has
   no reported session. Use Terminal in those cases (`apps/web/src/features/chat/availability.ts`).
 - The page remembers which view you picked and whether tool calls are shown.
@@ -53,14 +56,14 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
-Claude Code can have text standing in its input line, for example a message you stopped within a few
+Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
 seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
 text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
 slash command held back this way returns to the box too. On the Operator asks page the same notice
 names the agent, and **Retry delivery** sends the saved answer once the line is clear.
 
 Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
-Clear line yet, and for agents other than Claude Code.
+Clear line yet, and for agents other than Claude Code and Gemini.
 A starting agent's page shows the rows without **Clear line**.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
@@ -92,6 +95,9 @@ the oldest message go first.
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
   the message box. It is off whenever **Compact** is.
+- A Claude Code or Codex agent's page has a **Model** list on such a machine. A pick switches that
+  agent for this session only, and it is off whenever **Compact** is. An agent on a paid key has none.
+  Until the next answer the page shows the model and effort as `changing`: a switch can move both.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -124,10 +130,9 @@ and reports **Not delivered**.
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
   answer; **No orchestrators open** means the list is complete and empty. Until the
   list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
-  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  With `sidecar.readyTicketNotices` set to `send`, that notice also names
-  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  director gets a copy of each reply for those crews. With `sidecar.readyTicketNotices` set to `send`, it also gets the
+  notice about [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets), only
+  for their projects: a day after the crew was told, or when no orchestrator can take it.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
@@ -170,6 +175,13 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
@@ -205,14 +217,19 @@ Before you select **Run**:
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
 
-When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
-you omit `--pane`.
+When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses that pane as the
+reply target if Herdr confirms that the command runs in it. The command says whether the answer
+will be typed in.
+
+At the start of a session, Cairn's MCP server tells an agent when to ask you something.
+`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
     [--command-file <path> --machine <node> --folder <path>]
+cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
 cairn ask get <id> [--delivery]
@@ -221,7 +238,8 @@ cairn answer post --crew <crew> --title <title> --question <text> --body-file <p
 cairn answer get <id>
 ```
 
-`--command-file` holds the one command line, with LF line endings. `--machine` names the machine
+`--file` is a JSON file with `crew`, `title`, `options`, `body` and `id`, so no text of the question
+passes through a shell. `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
@@ -241,7 +259,8 @@ its status. Run it from the director's pane. A Claude background session is refu
 pane can be another session's. So is a session whose pane was moved to another workspace: resume it
 through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
-Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
+Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
+in it; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 
@@ -280,7 +299,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 ## Keel wave map
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
-earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+earlier task, blocker or outside event it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A click on a project in the list marks it at once. A project you already opened since you came to the
 page shows its last content at once, and `Read <time>` in the header says how old it is until the new
@@ -385,14 +404,22 @@ asks GitHub for both names with its access for the new owner, and records nothin
 the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
 review data host (`reviewHistory.dataHostNodeId`).
 
-Reviews are then found under every recorded name, and reports show the present one. A new review is
-filed under the name it was given. No stored review changes. Whoever takes the old name later shares
-the history of reviews that are written by name. Tracked work and the architecture pages do not yet
-follow the link, so wait before renaming a repository they use.
+Reviews are then found under every recorded name, and reports show the present one. The review store
+files a new review under the name it was given. No stored review changes. Whoever takes the old name
+later shares the history of reviews that are written by name.
+
+Tracked work follows the link on a host that has it: both names show one set of pull requests and
+reviews, with page links to the present name. The host files them under the first linked name. A newly
+linked pull request given by a former name joins only when GitHub gives the same repository under that
+name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
+Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
+
+The architecture pages show a renamed repository once, under its present name, with its map and layout.
+Cairn's own map stays under the name Cairn shipped with.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction
-stays.
+stays. Forgetting the last former name removes the link, on the host too.
 
 ## Managed lanes
 
@@ -416,6 +443,8 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
   `--resume`, don't. If a start is unconfirmed, retry the
   same command with the same brief to check that request. Reusing a name after a start has finished
   can start another lane.
+- A Muse lane runs through your gateway and needs no Muse sign-in on the machine. With no gateway,
+  or one that doesn't answer, the start is refused and says why.
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
@@ -423,6 +452,12 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
+
+## Design decisions
+
+When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
+
+`cairn receipt check --words <text> --message <id>` (or `--ask <id>`) says whether you wrote those words there, and changes nothing. It ends with 0 when they are found, 1 when they are not in it, 2 on wrong use, 3 when somebody else sent the message, 4 when it could not be read, 5 when it is not checked yet, 6 when the request is refused and 7 when the host cannot be reached.
 
 ## Handing in a workflow change
 
@@ -461,9 +496,27 @@ default branch, and the other differences under the workflow and action folders.
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
 
+## A lane's own copy
+
+A new lane with a ticket works in its own copy of the repository: a Git worktree on a new branch,
+made from the latest default branch on GitHub. This happens when the folder you name is in the main
+checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
+same subfolder. Resuming a conversation makes no copy.
+
+In the browser, give the key in the **ticket (optional)** field of the start form. When a start has no copy and
+the machine says why, the form shows that line with an **Open agent** button.
+
+`.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
+folder and branch, and the folders of other copies for the same ticket. To start in one of those,
+pass it as `--cwd`.
+
+When no copy can be made, for example because the fetch fails, nothing starts and the answer says
+why. A failed start removes its copy only while the copy holds no work.
+
 ## Spawning and reopening lanes
 
-**Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
+**Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
+shows the model and effort Muse itself recorded.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
@@ -481,6 +534,9 @@ host can send.
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
+  `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
+  of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
@@ -515,6 +571,33 @@ each with its reason and, where one can be given, the command that resumes it on
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
 until an install with this behaviour has run on it. The director session reads the same list
 with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
+
+## Lanes' own copies of the code
+
+A copy is a separate Git worktree that Cairn makes for one lane, on its own `agent/` branch, so the lane
+never edits your main checkout. It lies under `paths.spawnRoot` on that machine, in
+`cairn-copies/<owner>/<repository>/`.
+
+`cairn lane copies` lists the copies on every machine of the fleet, or on one with `--machine <node>`. Each
+copy shows its folder, agent, ticket, branch and why it is still there:
+
+- `Its agent runs.`
+- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `Half made: its start did not finish making it.`
+- `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+An agent that left while its terminal's shell stays open can still read as running.
+
+`Kept:` gives the reason from the last time Cairn tried to take the copy away and left it.
+
+Where no agent runs, `Push it with:` shows the command that pushes the copy's branch. Run it on that
+machine: it pushes from the main checkout, because Cairn refuses your own push inside a copy. It sends
+commits only, not uncommitted files.
+
+A machine that reads `Did not answer` was not read and may have copies; the command then exits 1.
+`None` means that the machine answered and has none. `The fleet could not be read` means that the host does
+not know its machines, so none is listed. The director session reads the same list with the
+`lane_copies_read` tool.
 
 ## Corpus and agent documents
 

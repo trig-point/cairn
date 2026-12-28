@@ -4,7 +4,7 @@ import { generalRiskEntries, matchesEntry, RISK_MAP_PATH, type RiskMap, type Ris
 
 /** Changing the numbers, the seats or a rule needs a new version. */
 export const RISK_RULES = {
-  version: 1,
+  version: 2,
   noneBelow: 0.05,
   fullFromDangerous: 0.3,
   fullFrom: 0.4,
@@ -37,10 +37,14 @@ export type ReviewDecision = Readonly<{
   rulesVersion: number;
 }>;
 
-const NEVER_HARMLESS = /(^|\/)(skills|commands|agents|hooks|rules|prompts)\/|(^|\/)(AGENTS|CLAUDE|GEMINI|MUSE|SKILL)(\.[^/]*)?\.md$/i;
+const NEVER_HARMLESS = /(^|\/)(skills|commands|agents|hooks|rules|prompts)\/|((^|\/)(AGENTS|CLAUDE|GEMINI|MUSE|SKILL)(\.[^/]*)?|-with-an-agent)\.md$/i;
 // Tools read their instructions from folders such as .github and .agents.
 const DOT_FOLDER = /(^|\/)\.[^/]*\//;
 const HARMLESS = /\.mdx?$|(^|\/)(docs|plans|openspec)\/.*\.txt$|(^|\/)(README|CHANGELOG|LICENSE|LICENCE|NOTICE|CONTRIBUTING|AUTHORS)(\.txt)?$/i;
+// Not .svg, which can carry a script.
+const PICTURE = /(^|\/)docs\/.*\.(png|jpe?g|gif|webp|avif)$/i;
+// A picture inside an app or a package ships with it.
+const SHIPPED = /(^|\/)(apps|packages)\//i;
 const CHANGE_MARKER = /^openspec\/changes\/(.*\/)?\.openspec\.yaml$/;
 
 // A helper or fixture in a test folder can be what CI runs, so only a test's own file name makes it one.
@@ -52,9 +56,13 @@ const isTest = (path: string) => TEST.test(path) || TEST_FILE.test(path);
 
 const pathsOf = (file: ReviewedFile) => [file.filename, ...(file.previousFilename === undefined ? [] : [file.previousFilename])];
 
-function harmlessPath(path: string, entries: readonly RiskMapEntry[]): boolean {
+/** A picture of the documentation: text to these rules, although GitHub counts no lines for it. */
+const isDocsPicture = (file: ReviewedFile) => !file.link && !file.submodule && !file.modeChanged &&
+  pathsOf(file).every((path) => PICTURE.test(path) && !SHIPPED.test(path));
+
+export function harmlessPath(path: string, entries: readonly RiskMapEntry[], pictures: ReadonlySet<string>): boolean {
   if (CHANGE_MARKER.test(path)) return true;
-  if (NEVER_HARMLESS.test(path) || DOT_FOLDER.test(path) || !HARMLESS.test(path)) return false;
+  if (NEVER_HARMLESS.test(path) || DOT_FOLDER.test(path) || !(HARMLESS.test(path) || pictures.has(path))) return false;
   // A build file inside a docs folder is still a build file.
   return !entries.some((entry) => entry.kind === "ci" && matchesEntry(path, entry));
 }
@@ -81,7 +89,8 @@ export function decideReview(input: DecideInput): ReviewDecision {
   const { files, score, map, unread = [] } = input;
   const entries = map?.hardFlags ?? generalRiskEntries;
   const paths = files.flatMap(pathsOf);
-  const harmlessPaths = new Set(paths.filter((path) => harmlessPath(path, entries)));
+  const pictures = new Set(files.filter(isDocsPicture).flatMap(pathsOf));
+  const harmlessPaths = new Set(paths.filter((path) => harmlessPath(path, entries, pictures)));
   const places = paths.flatMap((path) => {
     // Tests, harmless text and generated files hold no dangerous place; a build file counts even among them.
     const holdsPlaces = !harmlessPaths.has(path) && !TEST.test(path) && !GENERATED.test(path);
@@ -91,7 +100,7 @@ export function decideReview(input: DecideInput): ReviewDecision {
   });
   const has = (...kinds: RiskMapEntry["kind"][]) => places.some((place) => kinds.includes(place.kind));
   const workflow = input.workflows === undefined ? "unread" : prWorkflow(input.workflows);
-  const lineless = files.some((file) => file.submodule === true || changedLines(file) === 0);
+  const lineless = files.some((file) => file.submodule === true || (changedLines(file) === 0 && !isDocsPicture(file)));
   const link = files.some((file) => file.link === true);
   const modeChange = files.some((file) => file.modeChanged === true);
   const code = !paths.every((path) => harmlessPaths.has(path));

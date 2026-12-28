@@ -8,6 +8,7 @@ import {
   agentCliExecutableFor,
   type AgentCliPresence,
   type LaunchRoute,
+  type SetupAgentKind,
   type SupportedAgentKind,
   type LaunchModels,
 } from "@cairn/contract";
@@ -17,6 +18,7 @@ import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cai
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
 import type { UplinkTimer } from "./uplink/socket.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 
 /**
  * Result of running `codex debug models`. `missing` means no codex is installed, the only case
@@ -191,7 +193,7 @@ function runBounded(
     let settled = false;
     const child = context.spawnProbe?.(command, args) ?? spawn(command, args, {
       shell,
-      env: context.env,
+      env: withoutMuseKeys(context.env, context.platform),
       cwd: context.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -486,11 +488,10 @@ export async function probeAgentCliKindPresence(
 
 /** Only a clean status answer of signed out refuses a start; every failure to read it is unknown. */
 export async function readAgentSignIn(
-  kind: "claude" | "codex" | "muse",
+  kind: "claude" | "codex",
   options: CodexCatalogRunnerOptions = {},
 ): Promise<Readonly<{ reading: AgentSignIn; cause?: string }>> {
-  const args = kind === "claude" ? ["auth", "status", "--json"]
-    : kind === "codex" ? ["login", "status"] : ["usage", "--json"];
+  const args = kind === "claude" ? ["auth", "status", "--json"] : ["login", "status"];
   const run = await agentCommandRunner(kind, args, options)();
   if (run.kind !== "exited" || run.code === null) return { reading: "unknown", cause: run.kind === "exited" ? "killed" : run.kind };
   const reading = parseAgentSignIn(kind, { exitCode: run.code, stdout: run.stdout, stderr: run.stderr ?? "" });
@@ -509,7 +510,7 @@ export async function claudeStopsAtFirstStart(ownSignIn: boolean, neverOpened: (
 
 /** Only an agent's own login is read: a route, or a key the panes may hold, can sign it in without one. */
 export async function agentSignedOut(
-  kind: "claude" | "codex" | "muse",
+  kind: "claude" | "codex",
   waitMs: number,
   options: CodexCatalogRunnerOptions & Readonly<{
     ownSignIn: () => boolean;
@@ -518,7 +519,7 @@ export async function agentSignedOut(
     observeSignIn?: () => ((reading: AgentSignIn) => void) | undefined;
   }>,
 ): Promise<boolean> {
-  if (kind !== "muse" && (!options.ownSignIn() || options.route(kind) !== "none" || !options.paneKeyAbsent(kind))) return false;
+  if (!options.ownSignIn() || options.route(kind) !== "none" || !options.paneKeyAbsent(kind)) return false;
   const observe = options.observeSignIn?.();
   const signIn = await readAgentSignIn(kind, { ...options, deadlineMs: Math.min(waitMs, CODEX_CATALOG_DEADLINE_MS) })
     .catch((error: unknown) => ({ reading: "unknown" as const, cause: error instanceof Error ? error.message : String(error) }));
@@ -528,7 +529,7 @@ export async function agentSignedOut(
 }
 
 export type AgentCliPresenceOptions = CodexCatalogRunnerOptions & Readonly<{
-  installedAgentKinds?: readonly ("claude" | "codex")[];
+  installedAgentKinds?: readonly SetupAgentKind[];
 }>;
 
 export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {}): Promise<AgentCliPresence | undefined> {
@@ -539,7 +540,7 @@ export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {
 
 export class AgentCliPresenceProbe {
   readonly #options: AgentCliPresenceOptions;
-  readonly #installed: readonly ("claude" | "codex")[];
+  readonly #installed: readonly SetupAgentKind[];
   readonly #readings: Partial<Record<SupportedAgentKind, "present" | "missing">> = {};
   #inFlight: Promise<void> | undefined;
 
@@ -554,8 +555,9 @@ export class AgentCliPresenceProbe {
   }
 
   public reading(): AgentCliPresence | undefined {
+    const onlyGemini = this.#installed.length > 0 && this.#installed.every((kind) => kind === "gemini");
     const known = Object.entries(this.#readings)
-      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present");
+      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present" || kind === "gemini" && onlyGemini);
     return known.length === 0 && this.#installed.length > 0 ? undefined : Object.fromEntries(known);
   }
 
@@ -572,7 +574,7 @@ export class AgentCliPresenceProbe {
 
   public async refresh(): Promise<void> {
     const optional = ["muse", "gemini"] as const;
-    this.#inFlight ??= Promise.all([...this.#installed, ...optional]
+    this.#inFlight ??= Promise.all([...new Set([...this.#installed, ...optional])]
       .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
     await this.#inFlight;

@@ -1,3 +1,4 @@
+import type { EarlierStart, Worked } from "../start-earlier-work.ts";
 import { BulkMoveStore } from "../bulk-moves.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/connector";
@@ -33,11 +34,11 @@ type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
-type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
+type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; source?: Readonly<{ ticket?: string | undefined }>; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
-export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
-type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true };
+export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode" | "ownCopyLine">;
+type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true; answerOutstanding?: true };
 type Observation = Readonly<{
   position: InventoryPosition;
   agents: readonly AgentStateMessage[];
@@ -56,6 +57,11 @@ type Row = {
   request: Request;
   /** The lane's ticket, null when the start named none; absent on a row saved before tickets were. */
   ticket?: string | null;
+  /**
+   * The ticket the start named, a web start's too, null for none; absent on a row saved before. Kept only for a later
+   * resume: no start check or digest reads it.
+   */
+  namedTicket?: string | null;
   onboarding?: OnboardingClaim;
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
@@ -123,6 +129,14 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
   return typeof repository === "string" && normalizeRepositoryKey(repository) === repository
     && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
+
+/** Only such an attempt proves a start, knows its conversation and lends its ticket; asking to resume one proves nothing. */
+const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
+  row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
+
+export type AttemptProof = "started" | "failed" | "not-sent";
+/** "no-write" proves the agent start never reached the pane. */
+const proofOfFailure = ({ kind }: { kind: string }): AttemptProof => kind === "no-write" ? "not-sent" : "failed";
 
 type StartFailure = { kind: "no-write" | "exited" | "pane-gone"; reason: string; dispatch?: string };
 export const PANE_GONE_REASON = "Terminal closed before the start was confirmed";
@@ -220,6 +234,8 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 
 export type LaneReservation = Readonly<{
   id: string;
+  /** The ID the start came under, which stays when it is tried again. */
+  startId: string;
   dispatched(): boolean;
   beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
@@ -261,7 +277,6 @@ export class LaneReservations {
   readonly #endedBySession = new Map<string, Set<string>>();
   readonly #endedSessionKeyByRow = new Map<string, string>();
   readonly #pendingRecovery = new Set<string>();
-  readonly #restarting = new Set<string>();
   readonly #observations = new Map<string, Observation>();
   readonly #foregroundCredits = new Map<string, { observation: Observation; occurrenceId: string; isCurrent: () => boolean }>();
   #refreshRecovery: (() => void) | undefined;
@@ -469,6 +484,7 @@ export class LaneReservations {
     };
     const reservation: LaneReservation = {
       id: randomUUID(),
+      startId: requestId,
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
@@ -519,6 +535,7 @@ export class LaneReservations {
         if (current?.phase === "create") {
           failure = { kind: "no-write", reason: "Start stopped before launch" };
           transition({ phase: "done", ...(managed ? { failure } : {}) });
+          this.#onProof?.(current.id, proofOfFailure(failure));
         }
         if (current?.phase === "start" && proof?.isCurrent?.() === true) {
           this.reconcile(current, proof, undefined, undefined, verified => { failure = verified; });
@@ -574,7 +591,8 @@ export class LaneReservations {
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
-          ...(onboarding === undefined ? {} : { onboarding }) };
+          ...(onboarding === undefined ? {} : { onboarding }),
+          namedTicket: requester.ticket ?? requester.source?.ticket ?? null };
         this.store(row);
         return reservation;
       },
@@ -799,13 +817,75 @@ export class LaneReservations {
     return attemptIds;
   }
 
+  #onProof: ((attemptId: string, outcome: AttemptProof) => void) | undefined;
+
+  /** Hears when an attempt is confirmed or proved ended, whenever that proof comes. */
+  public onAttemptProof(listener: (attemptId: string, outcome: AttemptProof) => void): void {
+    this.#onProof = listener;
+  }
+
+  /** What the saved rows prove, for a proof that was heard but never written. */
+  public attemptProofs(): ReadonlyMap<string, AttemptProof> {
+    const proofs = new Map<string, AttemptProof>();
+    for (const row of this.#rows.values()) {
+      if (answeredOrSeen(row)) proofs.set(row.id, "started");
+      else if (row.failure !== undefined) proofs.set(row.id, proofOfFailure(row.failure));
+      else if (row.paneGone !== undefined && row.phase === "done") proofs.set(row.id, "failed");
+    }
+    return proofs;
+  }
+
+  /**
+   * The newest ticket of an attempt that knows this conversation. Else "silent" when such an attempt saved no word on
+   * its ticket, null when they named none, undefined when no attempt knows it.
+   */
+  public newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined {
+    this.requireStorage();
+    let newest: { ticket: string; at: number } | undefined;
+    let silent = false;
+    let none = false;
+    for (const row of this.#rows.values()) {
+      const at = Date.parse(row.createdAt ?? "");
+      if (!answeredOrSeen(row) || at >= beforeMs
+        || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      const ticket = row.namedTicket ?? row.ticket;
+      // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
+      if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) continue;
+      if (typeof ticket !== "string") {
+        if (row.namedTicket === null) none = true;
+        else silent = true;
+      } else if (newest === undefined || at > newest.at) newest = { ticket, at: Number.isNaN(at) ? 0 : at };
+    }
+    return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
+  }
+
+  /** Whether an attempt got an agent working on these tickets before a start. One never confirmed can't tell. */
+  public workedOn({ keys, beforeMs, attemptId }: EarlierStart): Worked {
+    this.requireStorage();
+    let unread = false;
+    for (const row of this.#rows.values()) {
+      const ticket = row.namedTicket ?? row.ticket;
+      if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
+      if (row.liveAt !== undefined) {
+        if (Date.parse(row.liveAt) < beforeMs) return "yes";
+        continue;
+      }
+      // A reply without a time it went live, or a start never answered, may or may not have been up by then.
+      unread ||= (row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row)) && Date.parse(row.createdAt ?? "") < beforeMs;
+    }
+    return unread ? "unread" : "no";
+  }
+
   private store(row: Row, saveLaunch?: () => void, required = false): void {
+    const before = this.#rows.get(keyOf(row));
+    const confirmed = before?.id === row.id && !answeredOrSeen(before) && answeredOrSeen(row);
     const save = () => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
       .run(row.request.requestId, JSON.stringify(row));
     if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
       saveLaunch(); save(); return true;
     })) !== true) this.write(save);
     this.index(row);
+    if (confirmed) this.#onProof?.(row.id, "started");
   }
 
   private requireStorage(): void {
@@ -822,7 +902,7 @@ export class LaneReservations {
   }
 
   // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, its pane proved gone, a matching fence, Release or Forget; the roster lists only agents.
-  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred or restarting.
+  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred.
   // Slots are also taken or freed by load, reserve, finish, closed, reconcileSettlement, settleAutoClose, reopenResumedRows, Release, Forget and the launches table.
   private index(row: Row): void {
     const { nodeId } = row.request;
@@ -958,7 +1038,7 @@ export class LaneReservations {
 
   private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
     const { binding } = row;
-    return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
+    return row.phase === "live" && binding !== undefined
       && deferred?.has(binding.terminalId) !== true && row.switch === undefined
       // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
       && provesManagedDeparture(agents, binding.paneId,
@@ -970,8 +1050,7 @@ export class LaneReservations {
   // A replaced control connection relists a sessionless lane under a new occurrence; counting follows it, the replay pin does not.
   private relistedSessionless(row: Row, { agents, position, deferred }: Observation): Row | undefined {
     const { binding, live, request } = row;
-    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || this.#restarting.has(row.id)
-      || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
+    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
       || !newerThan(position, row.position) || agents.some(agent => agent.occurrenceId === live.occurrenceId)) return undefined;
     const successors = agents.filter(agent => agent.paneId === binding.paneId && agent.agentId === binding.terminalId
       && agent.agentKind === request.kind && agent.agentName === request.name && agent.sessionId === null
@@ -1009,16 +1088,17 @@ export class LaneReservations {
     const reply = row.reply ?? (proved ? recoveredReply(updated, live) : undefined);
     const binding = updated.binding;
     const rebound = binding !== undefined && binding.paneId === live.paneId && binding.terminalId !== live.agentId;
-    if (row.phase === "live" && row.live?.occurrenceId === live.occurrenceId && row.live.sessionId === live.sessionId
+    // While the start's own answer is outstanding the answer decides; only a listing after it counts for the record.
+    const answerOutstanding = this.#active.has(keyOf(row)) && !answeredOrSeen(row);
+    if (row.phase === "live" && (answerOutstanding || row.live?.answerOutstanding !== true) && row.live?.occurrenceId === live.occurrenceId && row.live.sessionId === live.sessionId
       && row.live.cairnAgentId === live.cairnAgentId && row.position?.sessionId === position.sessionId
       && reply === row.reply && row === updated && row.endedAt === undefined && !rebound) return;
     if (reply !== undefined) onRecovered?.(reply);
-    if (row.live?.occurrenceId !== live.occurrenceId) this.#restarting.delete(row.id);
     const launchOccurrence = pinnedOccurrence(row) ?? (activeObservation ? null : live.occurrenceId);
     // A Herdr restart gives the same pane and agent session a new terminal; follow it so terminal-keyed checks still match.
     const next: Row = { ...updated, phase: "live", position, launchOccurrence, liveAt: updated.liveAt ?? new Date().toISOString(),
       ...(rebound ? { binding: { ...binding, terminalId: live.agentId } } : {}), ...(reply === undefined ? {} : { reply }), live: {
-      occurrenceId: live.occurrenceId, sessionId: live.sessionId, confirmed: true,
+      occurrenceId: live.occurrenceId, sessionId: live.sessionId, confirmed: true, ...(answerOutstanding ? { answerOutstanding } : {}),
       ...(live.cairnAgentId === undefined ? {} : { cairnAgentId: live.cairnAgentId }),
     } };
     delete next.endedAt;
@@ -1074,7 +1154,7 @@ export class LaneReservations {
     if (!this.isOneShot(nodeId, lane)) return { kind: "not-one-shot" } as const;
     if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
     const matches = charged.filter(row =>
-      row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
+      row.phase === "live" && row.endedAt === undefined
       && row.request.kind === lane.agentKind && rowSessionOf(row) === session
       && occurrenceOf(row) === lane.occurrenceId && sameLanePane(row, lane));
     const row = matches.length === 1 ? matches[0] : undefined;
@@ -1141,7 +1221,7 @@ export class LaneReservations {
     if (normalizedSession === undefined || normalizedSession.length === 0) return undefined;
     let best: { row: Row; score: number } | undefined;
     for (const row of this.#rows.values()) {
-      if (row.request.nodeId !== nodeId || row.endedAt !== undefined || this.#restarting.has(row.id)
+      if (row.request.nodeId !== nodeId || row.endedAt !== undefined
         || (row.phase !== "live" && row.phase !== "done")
         || row.failure !== undefined || row.refusal !== undefined) continue;
       const score = matchCloseScore(row, departure, normalizedSession);
@@ -1235,7 +1315,7 @@ export class LaneReservations {
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
     return !this.#active.has(key) && (row.phase === "create" || row.phase === "start"
-      || (row.phase === "live" && (this.#restarting.has(row.id) || this.observedUncredited(row))));
+      || (row.phase === "live" && (this.observedUncredited(row))));
   }
 
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
@@ -1351,15 +1431,6 @@ export class LaneReservations {
   private recordRelease(row: Row, operator: string, legacyCleanup?: true, endLaunch?: () => void, required = false): void {
     this.store({ ...row, phase: "done", operatorRelease: { by: operator, at: new Date().toISOString(), ...(legacyCleanup === true ? { legacyCleanup } : {}) },
       refusal: row.refusal ?? row.failure?.reason ?? START_RELEASED_REASON }, endLaunch, required);
-    this.#restarting.delete(row.id);
-  }
-
-  public holdRestart(nodeId: string, occurrenceId: string): (() => void) | undefined {
-    const row = [...this.#charged.get(nodeId) ?? []].map((requestId) => this.#rows.get(requestId)!).find((candidate) =>
-      candidate.phase === "live" && candidate.live?.occurrenceId === occurrenceId);
-    if (row === undefined) return undefined;
-    this.#restarting.add(row.id);
-    return () => { this.#restarting.delete(row.id); };
   }
 
   public async recover(read: (row: Readonly<Row>) => Promise<RecoveredAttempt | undefined>): Promise<void> {
@@ -1461,6 +1532,12 @@ export class LaneReservations {
       ...(refusal === undefined ? {} : { refusal }),
       ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
         : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+    // Said here and not read back from the row: only a managed attempt saves its failure.
+    this.proveFailure(row.id, failure);
+  }
+
+  private proveFailure(attemptId: string, failure: StartFailure | undefined): void {
+    if (failure !== undefined) this.#onProof?.(attemptId, proofOfFailure(failure));
   }
 
   private reconcileOccurrence(row: Row, updated: Row, binding: WorkspaceCreateActionResult,

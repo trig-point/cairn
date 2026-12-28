@@ -114,7 +114,9 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
-import { commandSender, type CommandActions } from "../../features/agent/commandRun.ts";
+import { modelMenuName, modelSwitchCommand, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
+import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
+import { commandSender, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -128,7 +130,7 @@ import {
   sendKeysForAgent,
   sendKeysForStartingAgent,
   namedSend,
-  sendPromptForAgent,
+  promptSubmitForAgent,
   cancelWaitingForAgent,
   clearLineForAgent,
   sendPromptForStartingAgent,
@@ -138,10 +140,12 @@ import type { TerminalDataSource } from "../../features/send/index.ts";
 function nativePaneDimensions(agent: AgentRow | null | undefined): {
   readonly nativeRows?: number;
   readonly nativeColumns?: number;
+  readonly paneSize?: AgentRow["paneSize"];
 } {
   return {
     ...(agent?.nativeRows === undefined ? {} : { nativeRows: agent.nativeRows }),
     ...(agent?.nativeColumns === undefined ? {} : { nativeColumns: agent.nativeColumns }),
+    ...(agent?.paneSize === undefined ? {} : { paneSize: agent.paneSize }),
   };
 }
 
@@ -286,6 +290,16 @@ function commandActions(
   return send === undefined ? undefined : { send, follow: () => followTranscript(agent.machine, sessionId) };
 }
 
+function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
+  const send = modelSwitchSender(agent, leaseState, sendTransport);
+  const kind = supportedAgentKindFor(agent.agentKind ?? "");
+  // A paid key is reached only under its own model names, which the agent's menu does not have.
+  if (send === undefined || kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
+  const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined
+    && modelSwitchTarget(modelSwitchCommand(model)) !== undefined);
+  return models.length === 0 ? undefined : { send, models };
+}
+
 type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CommandActions["follow"]>;
 
 /** The chat's own transcript of a Claude session, which an open chat shares. */
@@ -341,10 +355,7 @@ function createAgentSurfaceProps({
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
-    onSendPrompt: (prompt, attachments) => {
-      return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
-        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments));
-    },
+    onSendPrompt: promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, sendTransport),
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
     onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
     onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
@@ -352,6 +363,7 @@ function createAgentSurfaceProps({
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
     onCommand: commandActions(agent, leaseState, sendTransport, followTranscript),
+    modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
         return null;

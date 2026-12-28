@@ -152,7 +152,7 @@ const START = ["node-version", "setup-answers", "setup-parts-started"];
 // Test contract corrected because: setup now runs the check-only webhook route plan before the tunnel step.
 const CLOUDFLARE = ["cloudflare-token", "cloudflare-account", "cloudflare-zone", "cloudflare-organization", "cloudflare-identity-provider", "cloudflare-webhook-route", "cloudflare-tunnel",
   "cloudflare-dns-browserHostname", "cloudflare-dns-uplinkHostname", "cloudflare-access", "cloudflare-install-arguments"];
-const HOST_CORPUS = ["host-config", "corpus-init", "review-activation"];
+const HOST_CORPUS = ["review-history", "host-config", "corpus-init", "review-activation"];
 /** `cairn setup agents` after a finished install. Windows reads the parts record only with its own file rights, so there the full run covers the line. */
 async function checkAgentsPart(role: "host" | "member", file: string, options: Parameters<typeof runSetupCommand>[1] & { lines: string[] }, check: () => void): Promise<void> {
   if (options.platform !== "darwin" || process.platform === "win32") return;
@@ -712,7 +712,7 @@ await test("an update asks again and saves answers when the original answers are
       await chmod(path, mode);
     }
     if (contents !== undefined) await saveSetupSelection(selection, environment, process.platform);
-    const asked = adoptPrompt({ "Use these answers?": "y", "Host or member?": "member", "Node ID": updateMember.nodeId,
+    const asked = adoptPrompt({ "Use these answers?": "y", "Host or member?": "member", "Node ID": updateMember.nodeId, "Use Gemini": "n",
       "Host's uplink address": selection.join, [SCHEDULED_QUESTION]: "tester/review-runtime", "Continue with host": "y" });
     const lines: string[] = [];
     afterSteps = async (steps, setupContext) => {

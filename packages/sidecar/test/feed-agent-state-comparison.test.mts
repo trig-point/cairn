@@ -44,6 +44,7 @@ const baseMessage: AgentStateMessage = {
   cairnAgentIdStatus: "none",
   permissionMode: "default",
   livePermissionMode: "default",
+  lastTurn: { id: "turn-1", at: "2026-12-28T08:00:00.000Z" },
   agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" },
   away: true,
   geminiRoute: "gateway",
@@ -122,6 +123,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   // The Bypass mark follows the launch record; a change to it alone must reach the rail (CAI-2458).
   permissionMode: { compared: true, changed: "bypass" },
   livePermissionMode: { compared: true, changed: "bypass" },
+  // Test contract corrected because: CAI-7700 adds how the last turn ended, and a new error alone must reach the list.
+  lastTurn: { compared: true, changed: { id: "turn-2", at: "2026-12-28T08:01:00.000Z", error: { curable: true, code: "server_error", message: "API Error" } } },
   // Test contract corrected because: CAI-7066 adds the saved switch, and its state changing alone must reach the rail.
   agentSwitch: { compared: true, changed: { id: "switch-1", permissionMode: "bypass", state: "closed", reason: "not-stopped" } },
   // Test contract corrected because: CAI-7410 adds that the agent is away for its switch, and a return alone must reach the rail.
@@ -151,6 +154,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.
   oneShot: { compared: false, why: "added at delivery from the saved start, which is fixed before the lane appears", changed: true },
+  paneSize: { compared: false, why: "added at delivery from the host's kept sizes, which restates the row itself", changed: "kept" },
   state: { compared: true, changed: "waiting" },
 };
 

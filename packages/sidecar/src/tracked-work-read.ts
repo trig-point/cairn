@@ -1,3 +1,4 @@
+import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
@@ -5,7 +6,7 @@ import {
   decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
   encodeBoardList,
-  encodeReviewTokensList,
+  encodeReadinessStarts, encodeReviewTokensList,
   encodeTrackedWorkPage,
   encodeTrackedWorkSlice,
   encodeTrackedWorkSummary,
@@ -35,7 +36,9 @@ import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-vie
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
 import type { DirectorMachine } from "./director-machines.ts";
@@ -44,6 +47,8 @@ import type { DirectorMachine } from "./director-machines.ts";
 type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" | "unmatched" }>;
 
 export type TrackedWorkAccess = Readonly<{
+  /** Reads the repository links again, after a rename was recorded or removed. */
+  readRepositoryNames?: () => void;
   store: () => TrackedWorkStore | undefined;
   /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
@@ -67,6 +72,9 @@ export type TrackedWorkAccess = Readonly<{
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence,
     outside?: (connectionId: string) => OutsideEntries) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
+  /** For the judgment of recorded starts: every reason a ticket has now, and its pull requests opened before. */
+  startReasons?: ReadStartReasons;
+  startPulls?: EarlierWork["pulls"];
 }>;
 
 /**
@@ -107,6 +115,7 @@ const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => stor
 export const storedPullReads = (store: TrackedWorkStore, ready: ReadonlySet<string>) => ({
   openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
   prStatusOf: storedPrStatus(store),
+  reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
 });
 
 export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
@@ -116,7 +125,11 @@ export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: (
  * tracked on a connected workspace names it as its Keel source or in a completed ticket's current pull request link.
  */
 export function allowsRepository(repository: string, sources: RepositorySources): boolean {
-  const same = (other: string) => normalizeRepositoryKey(other) === repository;
+  const names = storedRepositoryNames(sources.tracked()?.store());
+  const same = (other: string) => {
+    const key = normalizeRepositoryKey(other);
+    return key !== undefined && names.first(key) === names.first(repository);
+  };
   if (sources.fleet().roster.some(({ message }) => message.githubRepo !== undefined && same(message.githubRepo))) return true;
   const access = sources.tracked();
   const store = access?.store();
@@ -312,7 +325,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -354,13 +367,17 @@ export function createTrackedWorkDispositions(
   };
 
   /** The checks every read shares, then one synchronous pass over the store: no refresh can commit between two reads. */
-  function read<Request>(requestId: string, decoded: PageCodecResult<Request>, context: RouterHandlerContext, answer: (store: TrackedWorkStore, request: Request) => Reply): Reply {
+  function read<Request>(requestId: string, decoded: PageCodecResult<Request>, context: RouterHandlerContext, answer: (store: TrackedWorkStore, request: Request) => Reply,
+    /** An answer of the host's own, which needs no Linear. */
+    own?: (request: Request) => Reply | undefined): Reply {
     if (!mayRead(context)) return denied(requestId);
     if (overLaneBudget(context)) return tooSoon(requestId);
     if (!decoded.ok) return refuse(requestId, "validation-failed", "Invalid tracked work request", "request");
     const store = access?.store();
-    if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
     try {
+      const ownReply = meterFor(context)(() => own?.(decoded.value));
+      if (ownReply !== undefined) return ownReply;
+      if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
       return meterFor(context)(() => answer(store, decoded.value));
     } catch (error) {
       diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -480,7 +497,6 @@ export function createTrackedWorkDispositions(
       buildTokens: store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
-      reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
       ...options.directorWait === undefined ? {} : { directorWait: options.directorWait() },
     };
@@ -522,13 +538,24 @@ export function createTrackedWorkDispositions(
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
       if (request.list === "review-tokens") return store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context)));
       if (request.list === "board") return readBoard(requestId, store, request.project);
+      if (request.list === "starts") throw new Error("starts are answered before the store is read");
       const item = store.item(request.project);
       const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
         reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
         prStatusOf: storedPrStatus(store), items: store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(store, tracked) })),
         outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) });
       return fitSlice(requestId, draft, encodeTrackedWorkSlice);
-    });
+    }, (request) => request.list === "starts" ? readStarts(requestId, request) : undefined);
+  }
+
+  function readStarts(requestId: string, filter: StartFilter): Reply {
+    const { matching, rows, ...rest } = options.starts?.read(filter)
+      ?? { state: "not-read" as const, rows: [], matching: 0, lost: 0, waiting: 0, recordingSince: [] };
+    const readAt = new Date(now()).toISOString();
+    return fitSlice(requestId, { available: rows.length, slice: (take: number) => {
+      const kept = rows.slice(0, take);
+      return { ...rest, readAt, rows: kept, leftOut: matching - kept.length };
+    } }, encodeReadinessStarts);
   }
 
   function readBoard(requestId: string, store: TrackedWorkStore, itemId: string | undefined): Reply {

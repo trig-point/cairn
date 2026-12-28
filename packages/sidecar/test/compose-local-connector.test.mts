@@ -36,6 +36,8 @@ import {
   HerdrSocketFeedSource,
 } from "@cairn/herdr-client";
 import {
+  LINEAR_TEAM_KEYS_PATH,
+  linearTeamKeysResponseSchema,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
   SIDECAR_AUTH_SUBPROTOCOL,
@@ -1940,22 +1942,49 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
   await assertRelayedParent("untrusted");
 });
 
-let linearTeamReads = 0;
+/** Asks the sidecar until its team list is complete. A list that holds teams can still be loading: the credential store answers on its own. */
+async function linearTeamsComplete(port: number): Promise<string[]> {
+  for (;;) {
+    const list = linearTeamKeysResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}${LINEAR_TEAM_KEYS_PATH}`,
+      { headers: { authorization: `Bearer ${LOCAL_SECRET}` } })).json());
+    if (list.incomplete === null) return list.teams.map(({ key }) => key);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/** Linear's answers to team reads. After `hold`, a read waits for `answer`, and `asked` resolves when one arrives. */
+function heldTeamReads() {
+  const asked = Promise.withResolvers<void>(), answered = Promise.withResolvers<void>();
+  let held = false;
+  return {
+    asked: asked.promise,
+    hold: () => { held = true; },
+    answer: () => { answered.resolve(); },
+    arrived: async () => {
+      if (!held) return;
+      asked.resolve();
+      await answered.promise;
+    },
+  };
+}
 
 void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
   const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
-  globalThis.fetch = (_url, init) => {
+  const teamReads = heldTeamReads();
+  globalThis.fetch = async (url, init) => {
+    if (typeof url === "string" && url.startsWith("http://127.0.0.1:")) return original(url, init);
     const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
-    if (asksTeams) linearTeamReads += 1;
-    return Promise.resolve(new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
-      { headers: { "content-type": "application/json" } }));
+    if (asksTeams) await teamReads.arrived();
+    return new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
+      { headers: { "content-type": "application/json" } });
   };
-  await assertRelayedParent("no-team");
+  await assertRelayedParent("no-team", undefined, teamReads);
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted" | "no-team", savedEffort?: "low"): Promise<void> {
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted" | "no-team", savedEffort?: "low",
+  teamReads = heldTeamReads()): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -2009,9 +2038,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const tokenPath = join(world.root, "linear.key");
       await writeFile(tokenPath, "lin_api_fixture", { mode: 0o600 });
       const linear = { connections: { work: { tokenPath, workspace: "work", reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
+      const token = new SecretValue(LOCAL_SECRET);
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
-        sidecar: { ...base.sidecar, ...(mode === "no-team" ? { linear } : {}), fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+        sidecar: { ...base.sidecar, ...(mode === "no-team" ? { linear, authToken: token } : {}), fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
       }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
         ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
@@ -2026,7 +2056,8 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       }, deliver => { savedLaunch = launchAtDispatch(world); deliver(); }, undefined, { agentIdentities, managedRoutes: () => ({ codex: route }),
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }) });
       register(async () => { await connector.stop(); await agentIdentities.hintWriter.idle(); });
-      const browser = await openBrowser(sidecar.address.port, "relay-proof", [SIDECAR_AUTH_SUBPROTOCOL], register);
+      const browser = await openBrowser(sidecar.address.port, "relay-proof",
+        [SIDECAR_AUTH_SUBPROTOCOL, ...(mode === "no-team" ? [credentialSubprotocol(token)] : [])], register);
       return { connector, sidecar, browser, daemon };
     }, async ({ connector, sidecar, browser, daemon }) => {
       connector.start();
@@ -2064,11 +2095,18 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         if (mode === "no-team") {
           const { resumeSessionId, model, ...fresh } = launch;
           void resumeSessionId; void model;
-          // A list never read rules nothing out, so the first read has to land before the one start.
-          await waitForCondition(() => linearTeamReads > 0, "the first team read");
-          assert.partialDeepStrictEqual(await send({ ...fresh, ticket: "ABC-1",
-            placement: { mode: "explicit", version: "1", startId: "4d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: LOCAL_NODE_ID } }),
-          { outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
+          // An incomplete list rules nothing out, so it has to be complete before the one start.
+          assert.deepEqual(await withTestDeadline(linearTeamsComplete(sidecar.address.port), "the complete team list"), ["OLD"]);
+          teamReads.hold();
+          const start = send({ ...fresh, ticket: "ABC-1",
+            placement: { mode: "explicit", version: "1", startId: "4d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: LOCAL_NODE_ID } });
+          try {
+            const first = await withTestDeadline(Promise.race([teamReads.asked.then(() => "second team read"), start]), "the second team read");
+            assert.equal(first, "second team read", `The start was answered without a second team read: ${JSON.stringify(first)}`);
+          } finally { teamReads.answer(); }
+          const answer = await start;
+          assert.ok(answer.outcome === "refused", JSON.stringify({ answer, diagnostics: world.diagnostics }));
+          assert.partialDeepStrictEqual(answer, { code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
           assert.equal(daemon.requestsFor("workspace.create").length, 0);
           return;
         }

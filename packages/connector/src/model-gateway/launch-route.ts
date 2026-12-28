@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { request } from "node:http";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
-import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
+import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
   type ManagedRoute } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,12 +15,14 @@ import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "
 import { hookCommand } from "../claude-profile-probe.ts";
 import { protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
+import { museLaunch } from "../muse-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { clientKeyIdentity, readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
 import { codexPaidProviderSettings, codexProviderSettings } from "./codex-default.ts";
+import { readGatewayRefusal } from "./record-gate.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, geminiVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
@@ -40,6 +42,9 @@ export type ReviewClaudeRoute =
 
 export type ReviewClaudeRouteOptions = Readonly<{
   platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; windowsPrivacy?: WindowsPrivacy;
+  environment?: NodeJS.ProcessEnv;
+  /** The connector's live gate, which knows a stop that couldn't be written. */
+  held?: () => string | undefined;
 }>;
 
 /** One Codex review seat's way to the pool: its launch flags, or why there is none. */
@@ -66,10 +71,12 @@ export async function openReviewCodexRoute(
 ): Promise<ReviewCodexRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.codex === undefined) return { refusal: "This machine's config has no Codex gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewCodexRoute(options);
 }
@@ -81,10 +88,12 @@ export async function openReviewGeminiRoute(
 ): Promise<ReviewGeminiRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiRoute(options);
 }
@@ -95,10 +104,12 @@ export async function openReviewGeminiKey(
 ): Promise<ReviewGeminiKey> {
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiKey(options);
 }
@@ -110,12 +121,19 @@ export async function openReviewClaudeRoute(
 ): Promise<ReviewClaudeRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.claude === undefined) return { refusal: "This machine's config has no Claude gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
+    ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openReviewClaudeRoute(options);
+}
+
+/** A seat on a gateway machine asks the operator's record first; a member's way goes through the relay. */
+async function seatRefusal(gateway: GatewayConfig, { environment, held }: ReviewClaudeRouteOptions): Promise<string | undefined> {
+  return held?.() ?? (gateway.mode === "gateway" ? await readGatewayRefusal(environment) : undefined);
 }
 
 const GEMINI_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "linux", "win32"]);
@@ -152,6 +170,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   now?: () => number;
   paidConversationsPath?: string;
   clock?: RelayClock;
+  /** Why no port to the gateway may open now, or undefined. Asked right before each port opens. */
+  held?: () => string | undefined | Promise<string | undefined>;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
   /** Other route directories where recovery retires keyed files; their key-free files belong to another process. */
@@ -196,7 +216,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   /** A paid Codex key is part of its route, so a start cannot take another account's. */
   private routeRevision(kind: SupportedAgentKind, credential: string, account: LaunchAccount = null): ManagedRoute {
     const paid = kind === "codex" ? account ?? undefined : undefined;
-    const gateway = kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL;
+    const gateway = kind === "gemini" ? "Gemini gateway" : kind === "muse" ? "Muse gateway" : GATEWAY_ROUTE_LABEL;
     return { label: paid === undefined ? gateway : `${PAID_KEY_PREFIX}${paid}`,
       revision: createHmac("sha256", this.revisionKey).update(JSON.stringify(paid === undefined ? [kind, credential] : [kind, credential, paid])).digest("hex") };
   }
@@ -284,6 +304,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   /** On Windows this reports the last ACL verdict for the key file as it is now, and rechecks a changed file. */
   public report(kind: SupportedAgentKind): LaunchRoute {
+    if (kind === "muse") {
+      const problem = this.museProblem();
+      return problem === undefined ? { route: "configured", label: "Muse gateway" } : { route: "unusable", reason: problem };
+    }
     const reason = this.unusable(kind) ?? this.cachedWindowsKeyReason()
       ?? (kind === "gemini" ? this.geminiRouteProblem() ?? this.geminiAgyProblem() ?? this.geminiRestoreProblem() : undefined);
     return reason === undefined ? { route: "configured", label: kind === "gemini" ? "Gemini gateway" : GATEWAY_ROUTE_LABEL } : { route: "unusable", reason };
@@ -295,6 +319,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs();
+    if (kind === "muse") return this.museLaunchArgs();
     // A paid Codex key is in the Gemini balancer, so that route carries it.
     const balancer = kind === "codex" && account !== null ? "gemini" : kind;
     const port = this.gatewayOptions.ports[balancer];
@@ -329,7 +354,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
-      return refuse("route-target-unreadable");
+      return error instanceof HeldPort ? { accepted: false, reason: error.message } : refuse("route-target-unreadable");
     }
     const settings = { ...mergeClaudeExtraSettings(profileSettings, extraSettings), ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
@@ -362,6 +387,33 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return this.geminiBaseUrl === undefined ? "route-target-unreadable" : undefined;
   }
 
+  /** Muse's paths go through this machine's Gemini port, with the same client key. */
+  private museProblem(): LaunchRouteUnusableReason | undefined {
+    return this.unusable("gemini") ?? this.cachedWindowsKeyReason() ?? this.geminiRouteProblem() ?? this.geminiRestoreProblem();
+  }
+
+  private async museLaunchArgs(): Promise<LaunchRouteOutcome> {
+    const local = await this.geminiLocalRefusal(undefined, "muse");
+    if (local !== undefined) return local;
+    const refuse = (reason: GeminiGatewayRefusalReason) => this.refuseGemini(reason, undefined, "muse");
+    const key = this.readKey(this.gatewayOptions.clientKeyPath);
+    if (key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity)) return refuse("gateway-key-unsafe");
+    const baseUrl = this.geminiBaseUrl;
+    const route = this.managedRoute("muse");
+    if (baseUrl === undefined) return refuse("port-not-ready");
+    if (route === undefined) return refuse("gateway-key-unsafe");
+    const muse = museLaunch(baseUrl);
+    return { accepted: true, flags: muse.flags, muse, managedRoute: route,
+      verify: async () => {
+        const restore = await this.geminiRestoreRefusal();
+        // The record can hold the gateways before their ports have closed.
+        const held = await this.gatewayOptions.held?.() === undefined ? undefined : "gateway-unreachable" as const;
+        const problem = held ?? restore ?? this.unusable("gemini") ?? (baseUrl !== this.geminiBaseUrl ? "port-not-ready" as const : undefined)
+          ?? (sameManagedRoute(this.managedRoute("muse"), route) ? undefined : "route-changed" as const);
+        return problem === undefined ? undefined : this.refusedAtLaunch(problem, "muse");
+      } };
+  }
+
   private geminiAgyProblem(): "agy-never-opened" | "agy-unregistered" | undefined {
     const agy = this.gatewayOptions.agyProblem?.();
     return agy === undefined ? undefined : agy === "never-opened" ? "agy-never-opened" : "agy-unregistered";
@@ -372,24 +424,32 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return gate === undefined ? "herdr-config-unverified" : gate.report();
   }
 
-  /** What this machine itself can refuse a Gemini start for; only the port check waits for the connector. */
-  public async geminiLocalRefusal(waitForPort?: () => Promise<void>): Promise<LaunchRouteOutcome | undefined> {
-    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return this.refuseGemini("gemini-marked-platform-unsupported");
-    const agy = this.geminiAgyProblem();
-    if (agy !== undefined) return this.refuseGemini(agy);
+  /** What this machine itself can refuse a Gemini or Muse start for; only the port check waits for the connector. */
+  public async geminiLocalRefusal(waitForPort?: () => Promise<void>, kind: "gemini" | "muse" = "gemini"): Promise<LaunchRouteOutcome | undefined> {
+    const refuse = (reason: GeminiGatewayRefusalReason) => this.refuseGemini(reason, undefined, kind);
+    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return refuse("gemini-marked-platform-unsupported");
+    const agy = kind === "gemini" ? this.geminiAgyProblem() : undefined;
+    if (agy !== undefined) return refuse(agy);
     const unusable = this.unusable("gemini");
-    if (unusable !== undefined) return this.refuseGemini(unusable);
-    const gate = this.gatewayOptions.geminiRestoreGate;
-    if (gate === undefined) return this.refuseGemini("herdr-config-unverified");
-    const restore = await gate.verify();
-    if (restore !== undefined) return this.refuseGemini(this.restoreRefusal(restore));
+    if (unusable !== undefined) return refuse(unusable);
+    // Herdr resumes agy and Muse by itself, and would do it without the gateway's settings.
+    const restore = await this.geminiRestoreRefusal();
+    if (restore !== undefined) return refuse(restore);
     await waitForPort?.();
-    return this.geminiBaseUrl === undefined ? this.refuseGemini("port-not-ready") : undefined;
+    return this.geminiBaseUrl === undefined ? refuse("port-not-ready") : undefined;
   }
 
-  public refuseGemini(reason: GeminiGatewayRefusalReason, detail?: string): LaunchRouteOutcome {
-    this.gatewayOptions.onDiagnostic?.(`Gemini gateway start refused: ${reason}${detail === undefined ? "" : ` (${detail})`}`);
-    return geminiRefusal(reason);
+  private async geminiRestoreRefusal(): Promise<GeminiGatewayRefusalReason | undefined> {
+    const gate = this.gatewayOptions.geminiRestoreGate;
+    if (gate === undefined) return "herdr-config-unverified";
+    const restore = await gate.verify();
+    return restore === undefined ? undefined : this.restoreRefusal(restore);
+  }
+
+  public refuseGemini(reason: GeminiGatewayRefusalReason, detail?: string, kind: "gemini" | "muse" = "gemini"): LaunchRouteOutcome {
+    const name = kind === "muse" ? "Muse" : "Gemini";
+    this.gatewayOptions.onDiagnostic?.(`${name} gateway start refused: ${reason}${detail === undefined ? "" : ` (${detail})`}`);
+    return geminiRefusal(reason, kind);
   }
 
   private async geminiLaunchArgs(): Promise<LaunchRouteOutcome> {
@@ -445,9 +505,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       ? "herdr-config-unverified" : reason;
   }
 
-  private refusedAtLaunch(reason: GeminiGatewayRefusalReason): (typeof GEMINI_GATEWAY_REFUSALS)[GeminiGatewayRefusalReason] {
-    this.gatewayOptions.onDiagnostic?.(`Gemini gateway start refused: ${reason}`);
-    return GEMINI_GATEWAY_REFUSALS[reason];
+  private refusedAtLaunch(reason: GeminiGatewayRefusalReason,
+    kind: "gemini" | "muse" = "gemini"): (typeof GEMINI_GATEWAY_REFUSALS | typeof MUSE_GATEWAY_REFUSALS)[GeminiGatewayRefusalReason] {
+    this.gatewayOptions.onDiagnostic?.(`${kind === "muse" ? "Muse" : "Gemini"} gateway start refused: ${reason}`);
+    return (kind === "muse" ? MUSE_GATEWAY_REFUSALS : GEMINI_GATEWAY_REFUSALS)[reason];
   }
 
   /** The key is read on every model request, so a replaced or unsafe key file takes effect at once. */
@@ -457,7 +518,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   };
 
   private async openIngress(upstreamPort: number, port?: number, onUnreachable?: () => void, paid?: PaidPort): Promise<LaneIngress> {
-    return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
+    return await this.openPort({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
       ...(paid === undefined ? {} : { row: `${PAID_KEY_PREFIX}${paid.key}`, marker: paid.marker }),
       ...(this.gatewayOptions.clock === undefined ? {} : { clock: this.gatewayOptions.clock }),
       ...(onUnreachable && { onUnreachable }) });
@@ -528,7 +589,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const accepted = await this.openLocalReviewGeminiKey(options);
     if ("refusal" in accepted) return accepted;
     try {
-      const ingress = await openLaneIngress({ upstreamPort: accepted.port, protocol: "gemini", readKey: this.ingressKey });
+      const ingress = await this.openPort({ upstreamPort: accepted.port, protocol: "gemini", readKey: this.ingressKey });
       return { env: geminiChildEnvironment(`http://127.0.0.1:${ingress.port}`).set, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
@@ -548,7 +609,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (options.signal?.aborted) return { refusal: CLAUDE_ROUTE_STOPPED };
     if (verdict === "rejected") return { refusal: "The Gemini gateway refused this machine's key" };
     if (verdict !== "accepted") return { refusal: "The Gemini gateway gave no usable answer on its configured port" };
-    return { port: upstreamPort, key };
+    // The seat calls the port itself, so this is the last step that can refuse it.
+    const held = await this.gatewayOptions.held?.();
+    return held === undefined ? { port: upstreamPort, key } : { refusal: held };
   }
 
   private codexReviewTarget(): Readonly<{ upstreamPort: number; key: string }> | Readonly<{ refusal: string }> {
@@ -563,7 +626,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
     try {
-      const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
+      const ingress = await this.openPort({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
       return { route: { flags: this.codexFlags(ingress.port) }, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
@@ -595,6 +658,13 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return identity !== undefined && !await this.windowsKeyIsPrivate(identity);
   }
 
+  /** Every port to the gateway opens here, so a start that lost the race with a closing is refused. */
+  private async openPort(options: LaneIngressOptions): Promise<LaneIngress> {
+    const held = await this.gatewayOptions.held?.();
+    if (held !== undefined) throw new HeldPort(held);
+    return await openLaneIngress(options);
+  }
+
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
   private async listenRemembered(
     name: "Claude" | "Codex" | "Gemini" | "paid Codex", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
@@ -606,11 +676,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     }
     let ingress: LaneIngress;
     try {
-      ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
+      ingress = await this.openPort({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
     } catch (error: unknown) {
       if (remembered === undefined || onlySaved) throw error;
       this.gatewayOptions.onDiagnostic?.(`${name} ingress could not reopen its saved port (${errorCode(error)})`);
-      ingress = await openLaneIngress(options);
+      ingress = await this.openPort(options);
     }
     if (portPath === undefined || ingress.port === remembered) return ingress;
     const saved = writeFileDurably(portPath, `${String(ingress.port)}\n`, 0o600);
@@ -736,7 +806,10 @@ function errorReason(error: unknown): string {
   return code === "unknown" && error instanceof Error ? error.message : code;
 }
 
+class HeldPort extends Error {}
+
 function listenerRefusal(error: unknown): string {
+  if (error instanceof HeldPort) return error.message;
   const code = errorCode(error);
   return `The pool listener could not open (${code})`;
 }

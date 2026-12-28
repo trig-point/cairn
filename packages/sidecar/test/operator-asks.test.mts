@@ -16,6 +16,7 @@ import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-up
 import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
 import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, ticketAskStates, type AskDelivery } from "../src/operator-asks.ts";
+import { repositoryNames } from "../src/repository-names.ts";
 import { memberReviewRoundPort, sendReviewReceipt } from "../src/operator-review-round.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -135,7 +136,8 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const browser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [`${origin}/`] }, { nodeId: "host", onConnection: attach });
   const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
     nodeId: "host", onConnection: connection => attach({ ...connection,
-      operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Date.now() + ceiling },
+      // No assertion, as a local sign-in has none.
+      operatorAccess: { email: "operator@example.invalid", expiresAt: Date.now() + ceiling },
     }),
   });
   const automationBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
@@ -1216,7 +1218,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
     if (request.pr === 18 || request.repository === "example/other") {
       return Promise.resolve({ ...target, round: scope.round, checkpoint: scope.checkpoint, scope });
     }
-    return Promise.resolve({ ...target, scope: request, ...((request.pr === scope.pr || request.pr === 19) && request.repository === scope.repository
+    return Promise.resolve({ ...target, scope: request, ...((request.pr === scope.pr || request.pr === 19) && [scope.repository, "example/renamed"].includes(request.repository)
       ? { checkpoint: scope.checkpoint, round: scope.round }
       : { checkpoint: 0, round: 1 }) });
   }, ceiling, () => undefined);
@@ -1237,7 +1239,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
       pending.resolve(payload);
       return ++writes === 1 ? firstDispatch.promise : writeState;
     },
-  });
+  }, () => false, `${path}.output`, { repositoryNames: () => repositoryNames([{ githubId: 7, present: "example/renamed", first: scope.repository, names: [scope.repository, "example/renamed"] }]) });
   let asks = open();
   context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
   const send = async (operation: AskOperation, nodeId = "member", laneOwner?: string) => {
@@ -1296,6 +1298,9 @@ void test("review asks pin a checkpoint and only option approval queues one dura
   assert.equal(accepted(await answer(compete!, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
   const secondMember = accepted(await post({ ...scope, checkpoint: scope.checkpoint + 1 }, "second-member"));
   assert.equal(accepted(await answer(secondMember, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
+  // The same round asked under the repository's other name is the approved one, and keeps the name the member gave.
+  const otherName = accepted(await answer(accepted(await post({ ...scope, repository: "example/renamed" })), APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND));
+  assert.deepEqual([otherName.reviewReceipt, otherName.reviewRound?.repository], ["already-approved", "example/renamed"]);
   refuse(await answer(approve, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND), "Ask is closed");
   assert.equal(writes, 1);
   asks.close();
@@ -1450,6 +1455,27 @@ void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a 
   assert.deepEqual(ticketAskStates(database, settledAt), [], "one settled before the time asked for is left out");
   await send(post(randomUUID(), { ticket: "CAI-8" }), lane(version));
   assert.deepEqual(ticketAskStates(database, "9999-01-01T00:00:00.000Z"), [{ ticket: "CAI-8", settledAt: null }], "an open ask is always there");
+});
+
+void test("a repeated post without its pane is the same ask and keeps the stored pane", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-repeat-"));
+  const delivery: AskDelivery = { copiesCrew: () => false, plan: () => assert.fail("Nothing is answered"), directorState: () => "unavailable",
+    directorCandidates: () => [], selectDirector: () => undefined, send: () => assert.fail("Nothing is sent"), onError: error => assert.fail(error.message),
+    resolve: (machine, pane) => ({ target: { paneId: pane, machine, sessionId: "session" } as never }) };
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true, delivery);
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { version, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent;
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? [reply.result.link, reply.result.ask.deliveryPane] : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const post = { action: "post" as const, id: randomUUID(), crew: "build", title: "Plan?", body: "Which plan?", options: [] };
+  const first = await send({ ...post, pane: "pane-poster" });
+  assert.deepEqual(first, [`https://127.0.0.1/operator-asks/${post.id}`, "pane-poster"]);
+  assert.deepEqual(await send(post), first);
+  assert.equal(await send({ ...post, body: "Another plan?" }), "Ask ID already used");
 });
 
 void test("CAI-5886: a member reads an ask posted on the host, but not another member's ask, and cannot change a host ask", async context => {

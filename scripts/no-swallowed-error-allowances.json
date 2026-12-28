@@ -547,10 +547,6 @@
     "count": 1,
     "reason": "readSharedRules: catch without a binding."
   },
-  "packages/cli/src/review-panel/ship-review.ts": {
-    "count": 1,
-    "reason": "runShipReviewCommand: caught error not rethrown, returned or recorded."
-  },
   "packages/cli/src/review-request.ts": {
     "count": 3,
     "reason": "readOperation: catch without a binding; runJudgeRequest: catch without a binding; runReviewRequest: catch without a binding."
@@ -973,7 +969,7 @@
   },
   "packages/connector/src/live-permission-mode.ts": {
     "count": 1,
-    "reason": "read: catch without a binding."
+    "reason": "followRecords: catch without a binding."
   },
   "packages/connector/src/local-resume.ts": {
     "count": 1,
@@ -1034,10 +1030,6 @@
   "packages/connector/src/model-gateway/launch-route.ts": {
     "count": 8,
     "reason": "recover: caught error not rethrown, returned or recorded; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
-  },
-  "packages/connector/src/model-gateway/probe.ts": {
-    "count": 1,
-    "reason": "geminiCatalogReading: catch without a binding."
   },
   "packages/connector/src/model-gateway/review-gateway.ts": {
     "count": 1,
@@ -1100,8 +1092,8 @@
     "reason": "listPage: catch without a binding; findCodexSession: caught error not rethrown, returned or recorded; findCodexSession: silent rejection handler."
   },
   "packages/connector/src/sessions/muse.ts": {
-    "count": 2,
-    "reason": "findMuseSession: caught error not rethrown, returned or recorded; findGeminiSession: catch without a binding."
+    "count": 1,
+    "reason": "findMuseSession: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/settings-reset.ts": {
     "count": 2,
@@ -1126,10 +1118,6 @@
   "packages/connector/src/transcript/claude/mapping.ts": {
     "count": 2,
     "reason": "parseClaudeRecord: catch without a binding; toolResultTextFor: catch without a binding."
-  },
-  "packages/connector/src/transcript/claude/tool-results.ts": {
-    "count": 3,
-    "reason": "confinedRealPath: catch without a binding; readConfined: catch without a binding (x2)."
   },
   "packages/connector/src/transcript/codex/app-server.ts": {
     "count": 7,
@@ -1158,6 +1146,10 @@
   "packages/connector/src/transcript/muse/serve-client.ts": {
     "count": 3,
     "reason": "stopAndWaitForExit: catch without a binding; module scope: catch without a binding (x2)."
+  },
+  "packages/connector/src/transcript/stored-output.ts": {
+    "count": 3,
+    "reason": "readStoredOutput: catch without a binding; readConfined: catch without a binding (x2)."
   },
   "packages/connector/src/trust/claude-trust.ts": {
     "count": 4,
@@ -1749,7 +1741,7 @@
   },
   "packages/mcp/src/forward/relay-client.ts": {
     "count": 1,
-    "reason": "exchangeRelay: catch without a binding."
+    "reason": "readReply: catch without a binding."
   },
   "packages/mcp/src/forward/route.ts": {
     "count": 3,
@@ -2108,8 +2100,8 @@
     "reason": "spawnEvidenceProblem: catch without a binding; apiList: catch without a binding; pollUntilDone: catch without a binding."
   },
   "scripts/host-deploy-runner.mts": {
-    "count": 9,
-    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; selfRollbackProblem: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding; readCanaryReply: catch without a binding."
+    "count": 8,
+    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding; readCanaryReply: catch without a binding."
   },
   "scripts/nightly-triage.mts": {
     "count": 2,

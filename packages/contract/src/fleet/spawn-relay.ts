@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_ROUTE_LABEL } from "./launch-route.ts";
 import { z as schema } from "zod";
 import { directorForLegacyPeer } from "../agent-role.ts";
 import { agentSpawnSchema, agentSpawnedSchema, agentSpawnManagedSchema, agentSpawnPlacementSchema } from "../generated/validators.ts";
@@ -50,20 +51,16 @@ const musePayloadSchema = payloadSchema.extend({ kind: schema.literal("muse"), p
 const geminiPayloadSchema = payloadSchema.extend({ kind: schema.literal("gemini"), profile: schema.null() });
 export const managedRouteSchema = agentSpawnPlacementSchema.shape.offer.unwrap().shape.route.strict();
 export type ManagedRoute = schema.infer<typeof managedRouteSchema>;
-const nativeMuseRouteSchema = managedRouteSchema.extend({ label: schema.literal("Own login"), native: schema.literal("muse") });
 const nativeGeminiRouteSchema = managedRouteSchema.extend({ label: schema.literal("Own login"), native: schema.literal("gemini") });
 const profiledRouteSchema = managedRouteSchema.omit({ native: true });
-const geminiGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal("Gemini gateway") });
+const geminiGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal(GEMINI_GATEWAY_ROUTE_LABEL) });
+const museGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal("Muse gateway") });
 export const managedRoutesSchema = schema.strictObject({
   claude: profiledRouteSchema.optional(), codex: profiledRouteSchema.optional(),
-  muse: nativeMuseRouteSchema.optional(), gemini: schema.union([nativeGeminiRouteSchema, geminiGatewayRouteSchema]).optional(),
+  muse: museGatewayRouteSchema.optional(), gemini: schema.union([nativeGeminiRouteSchema, geminiGatewayRouteSchema]).optional(),
 });
 export type ManagedRoutes = schema.infer<typeof managedRoutesSchema>;
-export type NativeMuseRoute = NonNullable<ManagedRoutes["muse"]>;
 export type NativeGeminiRoute = schema.infer<typeof nativeGeminiRouteSchema>;
-export function isNativeMuseRoute(route: ManagedRoute | undefined): route is NativeMuseRoute {
-  return route?.native === "muse" && route.label === "Own login";
-}
 export function isNativeGeminiRoute(route: ManagedRoute | undefined): route is NativeGeminiRoute {
   return route?.native === "gemini" && route.label === "Own login";
 }
@@ -73,7 +70,7 @@ export function sameManagedRoute(first: ManagedRoute | undefined, second: Manage
 const resumeOfferProof = schema.string().regex(/^[0-9a-f]{64}$/u);
 type ManagedOffer = NonNullable<schema.infer<typeof agentSpawnPlacementSchema>["offer"]>;
 function matchesRoute(kind: string, offer: ManagedOffer): boolean {
-  if (kind === "muse") return offer.kind === "muse" && isNativeMuseRoute(offer.route);
+  if (kind === "muse") return offer.kind === "muse" && museGatewayRouteSchema.safeParse(offer.route).success;
   if (kind === "gemini") return offer.kind === "gemini"
     && (isNativeGeminiRoute(offer.route) || geminiGatewayRouteSchema.safeParse(offer.route).success);
   return offer.kind !== "muse" && offer.kind !== "gemini" && offer.route.native === undefined;
@@ -124,6 +121,7 @@ const promptRelaySchema = schema.union([
 ]).refine(validLaunch);
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
 const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
+  ownCopy: agentSpawnedSchema.shape.ownCopy, ownCopyLine: agentSpawnedSchema.shape.ownCopyLine,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional(), orchestratorRole: schema.enum(["set", "not-set"]).optional() }).strict();
 const replySchema = schema.union([

@@ -207,6 +207,7 @@ export function mapAgentStateMessage(
     paneId: message.paneId,
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
+    ...(message.paneSize === undefined ? {} : { paneSize: message.paneSize }),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),
@@ -641,6 +642,7 @@ function reduceFeedStatus(
   const nextFeed: MachineFeed = {
     machine,
     ...(message.machineName === undefined ? {} : { machineName: message.machineName }),
+    ...(message.os === undefined ? {} : { os: message.os }),
     feed,
     since,
     ...rosterCompleteField(message),

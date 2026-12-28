@@ -18,13 +18,15 @@ const LEASE_STORIES: readonly LeaseStoryName[] = [
 ];
 
 let surfaceModule!: { AgentSurface: ComponentType<AgentSurfaceProps> };
+let inputLineModule!: { InputLineNotice: ComponentType<{ inputLine: { rows?: readonly string[]; clearable?: boolean }; onClear?: ((rows: readonly string[]) => Promise<unknown>) | undefined; onChange: () => void }> };
 let surfaceStories!: Record<StoryName, { args: AgentSurfaceProps }>;
 
 before(async function loadSurface() {
-  [surfaceModule, surfaceStories] = await loadWebSsrModules([
+  [surfaceModule, inputLineModule, surfaceStories] = await loadWebSsrModules([
     "/src/features/agent/components/AgentSurface.tsx",
+    "/src/features/agent/components/InputLineNotice.tsx",
     "/src/features/agent/components/AgentSurface.stories.tsx",
-  ]) as [typeof surfaceModule, typeof surfaceStories];
+  ]) as [typeof surfaceModule, typeof inputLineModule, typeof surfaceStories];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 // Test contract corrected because: CAI-2578 gives every range the phone's composer, whose button reads Send.
@@ -128,4 +130,119 @@ void test("Compact stands in the header for Claude and is on only while the agen
 
 void test("New conversation stands beside Compact and is on by the same rule", () => {
   assertHeaderCommandRule("New conversation");
+});
+
+const WORKING_DELIVERY_ROWS = [
+  ["claude", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
+  ["claude", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
+  ["claude", "working", "linux", false, false, ["Send"], "Send"],
+  ["claude", "working", undefined, false, false, ["Send"], "Send"],
+  ["claude", "working", "win32", true, false, ["Send"], "Send"],
+  ["claude", "working", "win32", false, true, ["Send"], "Send"],
+  ["claude", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["codex", "working", "win32", false, false, ["Queue", "Send now"], "Send now"],
+  ["codex", "working", "darwin", false, false, ["Queue", "Send now"], "Send now"],
+  ["codex", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["gemini", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
+  ["gemini", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
+  ["gemini", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["muse", "working", "win32", false, false, ["Send"], "Send"],
+  [undefined, "working", "win32", false, false, ["Send"], "Send"],
+] as const;
+
+function expectedQueueTooltip(agentKind: (typeof WORKING_DELIVERY_ROWS)[number][0]): string {
+  if (agentKind === "claude") return 'title="Queue for next step (Enter)"';
+  if (agentKind === "gemini") return 'title="Queue until turn ends (Enter)"';
+  return 'title="Queue until turn ends"';
+}
+
+function assertWorkingDeliveryRow(story: AgentSurfaceProps, row: (typeof WORKING_DELIVERY_ROWS)[number]): void {
+  const [agentKind, assignment, os, background, preSession, expectedButtons, primaryButton] = row;
+  const label = `${String(agentKind)}/${assignment}/${String(os)}/bg=${String(background)}/pre=${String(preSession)}`;
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story,
+    question: null,
+    agent: {
+      ...story.agent,
+      ...(agentKind === undefined ? {} : { agentKind }),
+      assignment,
+      liveness: assignment === "working" ? "live" : "idle",
+      questionId: null,
+      sessionId: preSession ? null : story.agent.sessionId,
+      ...(background ? { background: true as const } : {}),
+    },
+    machineFeed: { ...story.machineFeed, feed: "live", ...(os === undefined ? {} : { os }) },
+  }));
+  const buttonTexts = [...markup.matchAll(/<button[^>]*data-walk="agent-send[^"]*"[^>]*>(.*?)<\/button>/gu)].map((match) => match[1]);
+  assert.deepEqual(buttonTexts, [...expectedButtons], label);
+  if (expectedButtons.length !== 2) return;
+  assert.match(markup, new RegExp(`<button[^>]*data-delivery-default="true"[^>]*>${primaryButton}</button>`, "u"), `${String(agentKind)} default`);
+  assert.match(markup, /class="[^"]*flex-wrap[^"]*"[^>]*><button[^>]*data-walk="agent-send/u, `${String(agentKind)} flex-wrap`);
+  assert.match(markup, /pointer-coarse:min-h-\[44px\][^>]*pointer-coarse:min-w-\[44px\]/u, `${String(agentKind)} touch target`);
+  const nowTitle = agentKind === "codex" ? 'title="Send immediately (Enter)"' : 'title="Send immediately"';
+  const queueTitle = expectedQueueTooltip(agentKind);
+  assert.ok(markup.includes(nowTitle), `${String(agentKind)} now tooltip: ${nowTitle}`);
+  assert.ok(markup.includes(queueTitle), `${String(agentKind)} queue tooltip: ${queueTitle}`);
+}
+
+void test("Send now and Queue appear only while working on a proven system, with per-kind Enter default primary", () => {
+  const story = surfaceStories.LeaseYours.args;
+  for (const row of WORKING_DELIVERY_ROWS) {
+    assertWorkingDeliveryRow(story, row);
+  }
+});
+
+void test("InputLineNotice hides Clear line when clearable is false and shows it otherwise", () => {
+  const clearable = renderToStaticMarkup(createElement(inputLineModule.InputLineNotice, {
+    inputLine: { rows: ["draft text"] },
+    onClear: () => Promise.resolve({ rows: [] }),
+    onChange: () => undefined,
+  }));
+  assert.match(clearable, />Clear line</u);
+
+  const nonClearable = renderToStaticMarkup(createElement(inputLineModule.InputLineNotice, {
+    inputLine: { rows: ["draft text"], clearable: false },
+    onClear: () => Promise.resolve({ rows: [] }),
+    onChange: () => undefined,
+  }));
+  assert.doesNotMatch(nonClearable, />Clear line</u);
+  assert.match(nonClearable, />draft text</u);
+});
+
+void test("queued message renders Queued without Sent before transcript receipt, and held renders Send held", () => {
+  const story = surfaceStories.LeaseYours.args;
+  const queuedMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story,
+    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" },
+    machineFeed: { ...story.machineFeed, feed: "live", os: "win32" },
+    sends: [{
+      id: "q-1", requestId: "q-1", kind: "prompt", nodeId: story.agent.machine,
+      sessionId: story.agent.sessionId!, text: "queued item", sentAt: "2026-09-03T16:42:00Z", status: "delivered", delivery: "queue",
+    }],
+  }));
+  assert.match(queuedMarkup, /data-send-outcome-line=""[^>]*>Queued</u);
+  assert.doesNotMatch(queuedMarkup, /data-send-outcome-line=""[^>]*>Sent</u);
+
+  const seenMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story,
+    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" },
+    machineFeed: { ...story.machineFeed, feed: "live", os: "win32" },
+    sends: [{
+      id: "q-1", requestId: "q-1", kind: "prompt", nodeId: story.agent.machine,
+      sessionId: story.agent.sessionId!, text: "queued item", sentAt: "2026-09-03T16:42:00Z",
+      seenAt: new Date().toISOString(), status: "seen", delivery: "queue",
+    }],
+  }));
+  assert.match(seenMarkup, /data-send-outcome-line=""[^>]*>Sent</u);
+  assert.doesNotMatch(seenMarkup, /data-send-outcome-line=""[^>]*>Queued</u);
+
+  const heldMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story,
+    sends: [{
+      id: "h-1", requestId: "h-1", kind: "prompt", nodeId: story.agent.machine,
+      sessionId: story.agent.sessionId!, text: "held item", sentAt: "2026-09-03T16:42:00Z",
+      status: "not-seen", delivery: "queue", deliveryOutcome: "held", deliveryNote: "Prompt not submitted",
+    }],
+  }));
+  assert.match(heldMarkup, /data-send-outcome-line=""[^>]*>Send held</u);
 });

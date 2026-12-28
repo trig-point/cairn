@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, type ApproachRecord } from "@cairn/contract/review-history-tools";
+import { approachRecorded, type ApproachRecord, type PanelRunRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
+import type { PanelRunWriteResult } from "./panel-runs.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
+import type { recordWrongCallWithin } from "./risk/answers.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { ReviewRecordResult } from "./types.ts";
 import { isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
@@ -19,12 +21,17 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "round"; readonly input: ReviewRoundInput; readonly timestamp: string }
   | { readonly operation: "cluster-disposition"; readonly input: ClusterDispositionInput; readonly timestamp: string }
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
-  | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string };
+  | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
+  | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string }
+  | { readonly operation: "risk-wrong"; readonly input: RiskWrongInput; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
+  | PanelRunWriteResult
+  | ReturnType<typeof recordWrongCallWithin>
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
-type Operation = ReceiptedReviewOperation["operation"];
+/** A panel run is keyed by its own table, so it takes no receipt. */
+type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run">;
 type Success = Extract<ReceiptedReviewResult, { ok: true }>;
 
 const receiptTable = "review_operation_receipt";
@@ -106,6 +113,8 @@ function isSuccess(operation: Operation, result: unknown): result is Success {
         disposition(result.disposition) && result.repo === result.disposition.repo && result.clusterKey === result.disposition.clusterKey;
     case "approach-check":
       return approachRecorded.safeParse(result).success;
+    case "risk-wrong":
+      return (result.status === "recorded" || result.status === "taken-back") && integer(result.number, 1);
     case "legacy-reactivate":
       return result.status === "reactivated" && integer(result.fromBatchId, 1) && integer(result.activeBatchId, 1);
   }

@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rmdir, writeFile } from "nod
 import { dirname, join, relative, resolve } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
-import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE } from "@cairn/contract/fleet";
+import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE, type LaneCopyListed } from "@cairn/contract/fleet";
 import { githubRepositoryOwner } from "../github-git-relay.ts";
 import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
@@ -11,6 +11,7 @@ import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
+import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
 import type { LaneCopy, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
@@ -23,7 +24,7 @@ export class LaneCopyRefusal extends Error {}
 
 export type MakeCopyRequest = Readonly<{ attemptId: string; lane: string; ticket: string; folder: string }>;
 export type MakeCopyResult = Readonly<{ kind: "copy"; copy: LaneCopy } | { kind: "as-today"; line: string }>;
-export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string }>;
+export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string; root: string }>;
 /** Why a folder may not be taken away just now; asked right before it would be. */
 type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
@@ -76,6 +77,22 @@ export class LaneCopies {
     return await turn;
   }
 
+  /** Where the other copies made for this copy's ticket are started. */
+  public others({ attemptId, ticket }: LaneCopy): readonly string[] {
+    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined)).map(copy => copy.startFolder);
+  }
+
+  /** A checkout that already holds GitHub's branches is not what failed, and the person should know. */
+  private async fetchFailure(checkout: string, cause: unknown): Promise<LaneCopyRefusal> {
+    const plain = "Could not fetch the main branch from GitHub.";
+    try {
+      const held = await this.options.git(checkout, ["for-each-ref", "--count=1", "refs/remotes/origin"]);
+      return new LaneCopyRefusal(held.trim() === "" ? plain : "Could not fetch from GitHub; your checkout itself is fine.", { cause });
+    } catch (error) {
+      return new LaneCopyRefusal(plain, { cause: new AggregateError([cause, error]) });
+    }
+  }
+
   public async make(request: MakeCopyRequest, signal: AbortSignal, inUse: InUse): Promise<MakeCopyResult> {
     return await this.queued(`attempt ${request.attemptId}`, () => this.makeNow(request, signal, inUse));
   }
@@ -109,9 +126,9 @@ export class LaneCopies {
       // Derived from the attempt, so a repeat after a crash finds the ref the earlier try left.
       const id = digest(request.attemptId).slice(0, 32);
       try {
-      const { base, commit } = await this.options.fetchBase(mainCheckout, repository, fetchRef(id), signal).catch((error: unknown) => {
-        throw new LaneCopyRefusal(signal.aborted ? "Fetch ran out of time. Run git fetch there, then repeat."
-          : "Could not fetch the main branch from GitHub.", { cause: error });
+      const { base, commit } = await this.options.fetchBase(mainCheckout, repository, fetchRef(id), signal).catch(async (error: unknown) => {
+        throw signal.aborted ? new LaneCopyRefusal("Fetch ran out of time. Run git fetch there, then repeat.", { cause: error })
+          : await this.fetchFailure(mainCheckout, error);
       });
       const subfolder = relative(mainCheckout, folder);
       if (subfolder !== "") {
@@ -206,7 +223,7 @@ export class LaneCopies {
     }
     if (record.phase === "adding") {
       const discarded = await this.discard(record, inUse, this.limited(signal));
-      if (!discarded.removed) throw new LaneCopyRefusal("A half-made copy for this start cannot be taken away.");
+      if (!discarded.removed) throw new LaneCopyRefusal(`A half-made copy for this start cannot be taken away: ${discarded.kept} ${record.root}`);
     }
     const next: LaneCopy = { ...record, phase: "adding" };
     await this.requireFree(next);
@@ -233,9 +250,14 @@ export class LaneCopies {
     });
   }
 
+  /** Every copy this machine still has, and why each is there. Changes nothing. */
+  public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
+    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows });
+  }
+
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {
     this.options.store.write({ ...record, kept });
-    return { removed: false, kept };
+    return { removed: false, kept, root: record.root };
   }
 
   /**

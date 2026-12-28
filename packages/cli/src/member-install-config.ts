@@ -9,7 +9,7 @@ import { validMemberMetadata, validMemberApplication } from "./member-install-re
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { configSchema, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
 import { buildMemberInstallConfig, MEMBER_INSTALL_BUILT_FILES, resolveMemberInstallPaths, InstallInputError } from "@cairn/contract/install-config";
-import { resolveAgentCliInLoginShell, resolveDarwinExecutable, serviceName } from "@cairn/host-service";
+import { resolveAgentCliInLoginShell, resolveDarwinExecutable, serviceName, type AgentCliResolver } from "@cairn/host-service";
 import { applyReleaseDecisions, decideReleaseFields, movedLines, pathRulesFor, previousReleaseRoot, unmatchedDetail, type ReleaseFieldDecision } from "./release-paths.ts";
 import { readOptionalText } from "./host-install-config.ts";
 import { decodeConfigBytes, readOptionalBytes } from "./member-config-copy.ts";
@@ -21,7 +21,7 @@ import { checkMemberPaths, checkMemberPathAncestors, contained, type MemberPaths
 import type { MemberInstallRecord, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import { installStep } from "./install-progress.ts";
 import { setScheduledReviewRepository } from "./member-review-runtime.ts";
-import { NO_AGENT_CLI } from "./installed-agent-commands.ts";
+import { AGENT_COMMANDS, NO_AGENT_CLI } from "./installed-agent-commands.ts";
 
 export class MemberEndpointError extends Error {}
 export function canonicalMemberUplink(value: string): string {
@@ -268,24 +268,27 @@ export async function preflightMemberPrograms(request: MemberInstallRequest, con
   if (!isAbsolute(node) || !(await executable(node))) problems.push("member-node-program-invalid");
   await checkMemberBuiltFiles(context.repositoryRoot, problems);
   let herdr: string | undefined;
-  let agentPresent = false;
   const resolver = context.resolveCli ?? resolveAgentCliInLoginShell;
   const recorded = await keptMemberHerdr(request, context, problems);
   herdr = recorded?.state === "kept" ? recorded.program : undefined;
-  const commands = [...recorded === undefined ? ["herdr"] : [], "codex", "claude"];
-  for (const command of commands) {
-    if (command === "herdr" && request.herdr !== undefined) {
-      if (!isAbsolute(request.herdr) || !(await executable(request.herdr))) problems.push("member-herdr-program-invalid"); else herdr = request.herdr;
-    } else {
-      installStep(context, `checking ${command}`);
-      const reading = await resolver(command);
-      if (command !== "herdr") agentPresent ||= reading.found;
-      else if (!reading.found) problems.push(`member-program-unresolved: ${command}; this is a presence check, not sign-in`);
-      else if (command === "herdr") herdr = await resolvedHerdr(reading.directory, context.platform, problems);
-    }
+  if (recorded === undefined && request.herdr !== undefined) {
+    if (!isAbsolute(request.herdr) || !(await executable(request.herdr))) problems.push("member-herdr-program-invalid"); else herdr = request.herdr;
+  } else if (recorded === undefined) {
+    installStep(context, "checking herdr");
+    const reading = await resolver("herdr");
+    if (!reading.found) problems.push("member-program-unresolved: herdr; this is a presence check, not sign-in");
+    else herdr = await resolvedHerdr(reading.directory, context.platform, problems);
   }
-  if (!agentPresent) problems.push(NO_AGENT_CLI);
+  if (!await anyAgentPresent(context, resolver)) problems.push(NO_AGENT_CLI);
   return herdr;
+}
+
+async function anyAgentPresent(context: ResolvedMemberContext, resolver: AgentCliResolver): Promise<boolean> {
+  for (const command of AGENT_COMMANDS) {
+    installStep(context, `checking ${command}`);
+    if ((await resolver(command)).found) return true;
+  }
+  return false;
 }
 async function checkMemberBuiltFiles(repositoryRoot: string, problems: string[]): Promise<void> {
   for (const entry of MEMBER_INSTALL_BUILT_FILES) {

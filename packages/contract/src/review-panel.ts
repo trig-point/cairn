@@ -1,6 +1,10 @@
+import { extractMachineVerdict } from "./review-verdict.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
+/** The companies whose models review. */
+export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
+export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;
@@ -68,6 +72,13 @@ export function scoreBucket(outcome: SeatOutcome): ScoreSemantics {
 }
 
 export { extractMachineVerdict } from "./review-verdict.ts";
+
+/** The one place a reviewer's answer becomes a verdict, for the panel and for the host that stores it. */
+export function panelSeatVerdict(status: string, text: string): "SHIP" | "HOLD" | null {
+  if (status !== "reviewed") return null;
+  const { verdict } = extractMachineVerdict(text);
+  return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
+}
 
 const zonedDateTime = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 

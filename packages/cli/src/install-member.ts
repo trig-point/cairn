@@ -27,6 +27,7 @@ import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.t
 import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { addGeminiPage, installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, decideRecordedGateway, fleetModeFor, staleGatewayProblem, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
@@ -259,6 +260,9 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const decision = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, nodeId);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
+  // Asked again: the wait for the host's approval can be long, and only one machine may start the gateways.
+  const elsewhere = decision.kind === "gateway-machine" ? await readGatewayMoveRefusal(context.environment, nodeId) : undefined;
+  if (elsewhere !== undefined) return { status: "refused", reason: refusalWithRecord(elsewhere, admitted.modelGateway, recordPath) };
   // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
   const kindsProblem = namedKindsProblem(request, gateway);
   if (kindsProblem !== undefined) return { status: "refused", reason: refusalWithRecord(kindsProblem, admitted.modelGateway, recordPath) };
@@ -515,11 +519,19 @@ function validateRequest(request: MemberInstallRequest, context: ResolvedMemberC
 /** A retained admission keeps its services as they are, whatever the request says. */
 const replacesServices = (request: MemberInstallRequest, retainedAdmission: boolean): boolean => request.overwrite && !retainedAdmission;
 
+/** Asked before the first write. A retained admission gets no exception: the flag still asks to run the gateways. */
+async function refusedBeforeWriting(request: MemberInstallRequest, environment: NodeJS.ProcessEnv, nodeId: string): Promise<InstallOutcome | undefined> {
+  const closed = request.modelGateway === true ? await readGatewayMoveRefusal(environment, nodeId) : undefined;
+  return closed === undefined ? undefined : { status: "refused", reason: `${closed} Nothing was written.` };
+}
+
 async function installMemberUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, herdr: string, copies: string[], gateway: GatewayPass | undefined, corpusNode: string | undefined,
   folders: readonly (readonly [string, Ownership])[], settleFleetMode?: () => string | undefined): Promise<PreparedMember | InstallOutcome> {
   const problems: string[] = [];
   const planned = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
   if (planned === undefined || problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
+  const closed = await refusedBeforeWriting(request, context.environment, planned.nodeId);
+  if (closed !== undefined) return closed;
   const manager = context.manager;
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => inspectCheckedMaterials(planned.paths, planned.nodeId, context, problems), () => problems.length === 0);
   if (planned.record.member !== undefined && materials.credential === undefined) problems.push("credential-missing: a recorded member credential is never reminted or rotated; manually repair or reprovision with the original host");

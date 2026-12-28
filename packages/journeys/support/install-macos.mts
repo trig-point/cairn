@@ -15,11 +15,12 @@ import { InstallerDidNotStart, installStartMarker, launchInstaller, type Install
 import { pairRevokeConfirmed, ProductAgentCheckError, recordProductBrowser, recordProductStep } from "../../../ci/installed-product.mts";
 import { requireProductAgents } from "../../../ci/installed-product-agents.mts";
 import { LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, CAPTURE_STAGES, recoverCaptureDns } from "./install-macos-capture.mts";
+import { GITHUB_TOKEN_VARIABLES, requireNoGitHubLogin } from "./no-github-login.mts";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainInventory, keychainLabels, launchdInventory, macInventoryProbes, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
-import { dayFile, dayOutcome, dayParts } from "./one-computer.mts";
-import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
+import { DAY_KEY_FILE, dayFile, dayOutcome } from "./one-computer.mts";
+import { commandEnd, redactStageError, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
@@ -55,16 +56,12 @@ const guestRun = () => process.env.CAIRN_MACOS_GUEST === "1";
 export const installedAgents = (): ("claude" | "codex")[] => process.env.CAIRN_INSTALLED_AGENT === undefined ? ["claude", "codex"] : [process.env.CAIRN_INSTALLED_AGENT as "claude" | "codex"];
 
 async function command(program: string, args: string[], input?: string, cwd?: string, timeout = 3_600_000): Promise<{ code: number; stdout: string; output: string }> {
-  return new Promise((resolveResult, reject) => {
-    const child = spawn(program, args, { cwd, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(timeout), windowsHide: true });
-    const captured = captureCommandOutput(child.stdout, child.stderr);
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === null || signal !== null) reject(new Error(`${program} did not finish`));
-      else resolveResult({ code, ...captured() });
-    });
-    child.stdin.end(input);
-  });
+  const child = spawn(program, args, { cwd, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(timeout), windowsHide: true });
+  const ended = commandEnd(child);
+  child.stdin.end(input);
+  const { code, signal, stdout, output } = await ended;
+  if (code === null || signal !== null) throw new Error(`${program} did not finish`);
+  return { code, stdout, output };
 }
 
 async function checked(program: string, args: string[], input?: string, cwd?: string): Promise<string> {
@@ -107,7 +104,7 @@ export function bootstrapEnvironment(args: readonly string[], environment = proc
   const child = { ...environment };
   if (args.includes("--downloads")) {
     for (const name of Object.keys(child)) {
-      if (["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CAIRN_BOOTSTRAP_TOKEN"].includes(name.toUpperCase())) delete child[name];
+      if ([...GITHUB_TOKEN_VARIABLES, "CAIRN_BOOTSTRAP_TOKEN"].includes(name.toUpperCase())) delete child[name];
     }
   }
   return child;
@@ -281,8 +278,10 @@ async function readInputs(): Promise<Inputs> {
   return input;
 }
 
+const gitHubHostsFile = () => join(process.env.GH_CONFIG_DIR ?? join(home, ".config", "gh"), "hosts.yml");
+
 async function signIns(): Promise<SignIns> {
-  const files = await existingPaths([".codex/auth.json", ".config/gh/hosts.yml", ".cloudflared/cert.pem"].map(path => join(home, path)));
+  const files = await existingPaths([".codex/auth.json", ".cloudflared/cert.pem"].map(path => join(home, path)));
   return { files: Object.fromEntries(files.map(path => [relative(home, path), "present"])), keys: keychainInventory(await checked("/usr/bin/security", ["dump-keychain"]), /Claude Code-credentials/iu) };
 }
 
@@ -355,9 +354,10 @@ async function inventory(): Promise<void> {
   }
   if (guestRun()) await clearReplicaAccessPolicies("macos", inputs.answersFile, inputs.cloudflareTokenFile!);
   state.keysBefore = [...await existingPaths(cairnKeyPaths(join(runDirectory(state), "state"), home, answers.answers.nodeId)), ...keychainLabels(await checked("/usr/bin/security", ["dump-keychain"]))];
+  await requireNoGitHubLogin("at the start", gitHubHostsFile());
   state.signInsBefore = await signIns();
   state.planted = await plantOwnedFiles(home, basename(runDirectory(state)), join(home, ".zprofile"), state.keysBefore.filter(isAbsolute));
-  await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[state.planted.profile.path, ...state.planted.files.map(file => file.path)].join("; ")}\nSign-ins that must survive: Claude Code keychain item, Codex auth.json, gh hosts, cloudflared cert.\n`);
+  await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[state.planted.profile.path, ...state.planted.files.map(file => file.path)].join("; ")}\nSign-ins that must survive: Claude Code keychain item, Codex auth.json, cloudflared cert.\n`);
   await privateJson(statePath, state);
 }
 
@@ -741,8 +741,12 @@ export function verifyExcludedSignIns(before: SignIns, after: SignIns): void {
 }
 
 async function verify(state: State): Promise<void> {
-  if (!state.installStarted) return;
-  const errors: unknown[] = [], record = macStageReceipts();
+  const errors = await collectFailures([() => requireNoGitHubLogin("at the end", gitHubHostsFile())]);
+  if (!state.installStarted) {
+    if (errors.length > 0) throw errors[0];
+    return;
+  }
+  const record = macStageReceipts();
   await runUninstallChecks({
     "nothing-running": async () => {
       const remaining = await macRunning(home, checked);
@@ -851,6 +855,14 @@ async function recordSkippedBalancerStage(stage: string, state: State): Promise<
   await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage}: skipped: no gateway selected\n`);
 }
 
+async function oneComputerStage(state: State): Promise<string> {
+  const { runOneComputerDay } = await import("./one-computer-day.mts");
+  const { parts, failure } = await runOneComputerDay({ record: found => privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), found), keyFile: join(dirname(required("CAIRN_REPLICA_INPUT")), DAY_KEY_FILE),
+    configFile: join(required("XDG_CONFIG_HOME"), "cairn/config.json"), answersFile: state.inputs.answersFile, spawnDirectory: state.inputs.spawnDirectory, swap: swapOptions() });
+  if (failure !== undefined) throw failure;
+  return dayOutcome(parts);
+}
+
 async function run(stage: string, state: State): Promise<string | undefined> {
   if (["save", "signins", "restore"].includes(stage) && await balancerSkipped(state.inputs.answersFile)) {
     await recordSkippedBalancerStage(stage, state);
@@ -872,11 +884,7 @@ async function run(stage: string, state: State): Promise<string | undefined> {
     await appendFile(required("GITHUB_STEP_SUMMARY"), "Sidecar swap: forced kill recovered; service, config and ingress restored.\n");
     await runInstalledBrowserJourney(stateDirectory, "macos", join(required("XDG_CONFIG_HOME"), "cairn/config.json"), state.inputs.answersFile, state.inputs.spawnDirectory, harnessRoot, swapOptions());
   }
-  else if (stage === "one-computer") {
-    const parts = dayParts();
-    await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), parts);
-    return dayOutcome(parts);
-  }
+  else if (stage === "one-computer") return oneComputerStage(state);
   else if (stage === "member-join") await publishMemberJoin(state);
   else if (stage === "member-approve") await approveMacMember(state.run, home);
   else if (stage === "reinstall") await reinstallAndRestoreSignIns(state);
@@ -954,10 +962,6 @@ async function main(): Promise<void> {
   if (errors.length > 0) throw errors[0];
   if (process.env.CAIRN_MAC_CAPTURE === "1") await writeCaptureStage(stage, state.outcomes[stage]);
   console.log(`macOS install step ${stage}: ${state.outcomes[stage]}`);
-}
-
-export function redactStageError(message: string, token?: string): string {
-  return token ? message.replaceAll(token, "[REDACTED]") : message;
 }
 
 if (isEntry(import.meta.url, "install-macos")) {

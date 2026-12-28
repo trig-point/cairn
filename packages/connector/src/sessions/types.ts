@@ -1,4 +1,5 @@
 export const SESSION_LIST_LIMIT = 20;
+import type { MuseLaunch } from "../muse-launch-env.ts";
 const SESSION_TITLE_MAX_CHARACTERS = 80;
 
 import type { SupportedAgentKind } from "@cairn/contract";
@@ -38,6 +39,8 @@ export type SessionListRequest = Readonly<{
 export type SessionFindRequest = SessionListRequest & Readonly<{
   sessionId: string;
   gatewayRoute: GeminiGatewayLaunchRoute | undefined;
+  /** A Muse find runs `muse serve` with these; absent, it refuses as unreadable. */
+  muse?: MuseLaunch | undefined;
 }>;
 
 export type SessionLister = Readonly<{
@@ -53,8 +56,8 @@ export type SessionLister = Readonly<{
 export class SessionListRefusal extends Error {
   public readonly code = "reader-unavailable";
 
-  public constructor(message: string) {
-    super(message);
+  public constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "SessionListRefusal";
   }
 }

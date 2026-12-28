@@ -151,12 +151,14 @@ function openDatabase(path: string): DatabaseSync {
 
 const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
 
+// The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
+export const holdsKey = (text: string): boolean => SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(text)) || hasJwt(text);
+
 /** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
 function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
   if (!isFromWebPage(sender)) return [null, null, null];
   if (operatorText === undefined) return [null, null, "unconfirmed-sender"];
-  // The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
-  if (SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(operatorText)) || hasJwt(operatorText)) return [null, null, "key"];
+  if (holdsKey(operatorText)) return [null, null, "key"];
   return [operatorText, "sent", null];
 }
 
@@ -492,6 +494,12 @@ export class SenderIdentityStore {
       this.#logStoreFailure("read how long questions waited", error);
       return { state: "not-read" };
     }
+  }
+
+  /** The verified name of the one agent in a pane, or none. */
+  public agentNameInPane(nodeId: string, paneId: string | undefined, roster: readonly AttributedAgentStateMessage[]): string | undefined {
+    const found = paneId === undefined ? undefined : resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
+    return found === undefined ? undefined : displayNameOf(found.entry.message);
   }
 
   /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */

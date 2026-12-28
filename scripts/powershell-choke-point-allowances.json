@@ -676,7 +676,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runReviewPanelCommand: a parameter reaches runPanel"
+      "reason": "runReviewPanelCommand: a parameter reaches storeSavedRun"
     },
     "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
       "value": [
@@ -701,6 +701,30 @@
       "result": [],
       "arguments": "launch",
       "reason": "runShipReviewCommand: a parameter reaches runReview"
+    },
+    "packages/cli/src/review-panel/stored-run.ts#deliverPanelRuns": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "deliverPanelRuns: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/review-panel/stored-run.ts#storeSavedRun": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "storeSavedRun: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/review-request.ts#sendPanelRun": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sendPanelRun: a parameter reaches a PowerShell launch"
     },
     "packages/cli/src/revoke-cleanup.ts#waitForRevokeCleanup": {
       "value": [
@@ -1929,13 +1953,21 @@
       "arguments": "launch",
       "reason": "openTeamClaudeUsage: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/windows-command-lines.ts#readWindowsAgyProcesses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsAgyProcesses: a parameter reaches readWindowsProcessLines"
+    },
     "packages/connector/src/windows-command-lines.ts#readWindowsCommandLines": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "readWindowsCommandLines: a parameter reaches runScript"
+      "reason": "readWindowsCommandLines: a parameter reaches readWindowsProcessLines"
     },
     "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
       "value": [
@@ -2777,13 +2809,21 @@
       "arguments": "launch",
       "reason": "makePrivate: a parameter reaches powershell"
     },
+    "scripts/host-deploy-runner.mts#resumeRestore": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "resumeRestore: a parameter reaches startRestored; stores a PowerShell value callers can reach"
+    },
     "scripts/host-deploy-runner.mts#rollBack": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "rollBack: a parameter reaches checkHostInstall; stores a PowerShell value callers can reach"
+      "reason": "rollBack: a parameter reaches restoreForRollback; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#runDeployCanary": {
       "value": [
@@ -2815,7 +2855,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "unpack: a parameter reaches checkReleaseInstalls; stores a PowerShell value callers can reach"
+      "reason": "unpack: a parameter reaches checkTargetInstall; stores a PowerShell value callers can reach"
     },
     "scripts/test-process-guard.mts#countingSync": {
       "value": [
@@ -3022,6 +3062,9 @@
     },
     "packages/sidecar/src/credential-vault.ts#readSettingsKeyPresence": {
       "reason": "readSettingsKeyPresence starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
+      "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
     },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
@@ -3352,8 +3395,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 8,
-      "reason": "askRiskQuestion in runReservedPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+      "count": 10,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
       "count": 3,
@@ -3367,9 +3410,13 @@
       "count": 4,
       "reason": "readRecords in runShipReviewCommand; requestLocalReviewHistory in readRecords; runReview in runShipReviewCommand; runReviewPanelCommand in runReview"
     },
+    "packages/cli/src/review-panel/stored-run.ts": {
+      "count": 7,
+      "reason": "sendPanelRun in deliverPanelRuns (2); sendPanelRun in sendSaved; sendPanelRun in storeSavedRun (2); sendSaved in deliverPanelRuns; sendSaved in storeSavedRun"
+    },
     "packages/cli/src/review-request.ts": {
-      "count": 2,
-      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
+      "count": 3,
+      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge; requestLocalReviewHistory in sendPanelRun"
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
@@ -3588,8 +3635,8 @@
       "reason": "userEnvironmentValue in windowsUserEnvironment"
     },
     "packages/connector/src/actions/executor.ts": {
-      "count": 20,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); commandShell in constructor; commandShell in executeTerminalOpen; endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
+      "count": 21,
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); commandShell in constructor; commandShell in executeTerminalOpen; endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; shellPrompt in readShellState; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,
@@ -3621,7 +3668,7 @@
     },
     "packages/connector/src/connector.ts": {
       "count": 29,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsAgyProcesses in agyProcesses; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3740,8 +3787,8 @@
       "reason": "readPrivateClientKey in openTeamClaudeUsage (2)"
     },
     "packages/connector/src/windows-command-lines.ts": {
-      "count": 4,
-      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsCommandLines; runScript in readWindowsCommandLines"
+      "count": 6,
+      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsProcessLines; readWindowsProcessLines in readWindowsAgyProcesses; readWindowsProcessLines in readWindowsCommandLines; runScript in readWindowsProcessLines"
     },
     "packages/connector/src/windows-gh-launcher.ts": {
       "count": 1,
@@ -3828,8 +3875,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 5,
-      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
+      "count": 10,
+      "reason": "askReviewHistory in askRiskStore; askReviewHistory in readReviewReport; askReviewHistory in readStoredRuns; askRiskStore in readRiskAnswer; askRiskStore in writeRiskWrong; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; readStoredRuns in registerDirectorTools; requestLocalReviewHistory in askReviewHistory; writeRiskWrong in registerDirectorTools"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,
@@ -3924,8 +3971,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 107,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); ask in unpack (3); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (3); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (3); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 109,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); ask in unpack (2); checkHostInstall in checkTargetInstall; checkResumes in runGo; checkTargetInstall in unpack; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrBaseline in rollBack; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostState in restoreForRollback; hostState in saveStores; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in resumeRestore; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in herdrBaseline; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack; readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in resumeRestore; restoreForRollback in rollBack; resumeRestore in module scope; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkHostInstall; runChild in checkTargetInstall; runChild in deploy; runChild in herdrListing; runChild in hostState; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack (3); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startRestored in resumeRestore; startRestored in rollBack; stopCairnTasks in resumeRestore; stopCairnTasks in rollBack; stopCairnTasks in saveStores; stopCairnTasks in startRestored; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,

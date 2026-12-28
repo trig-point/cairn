@@ -6,6 +6,9 @@ import {
   type InputLineRows,
   type ErrorMessage,
   isSlashPrompt,
+  MODEL_SWITCH_DEADLINE_MILLISECONDS,
+  MODEL_SWITCH_NOTICES,
+  modelSwitchTarget,
 } from "@cairn/contract";
 import {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
@@ -34,7 +37,7 @@ import type {
   InputTimer,
 } from "./index.ts";
 import { STOP_REFUSAL_NOTICES, admissionErrorCode } from "./index.ts";
-import {
+import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT,
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
@@ -198,7 +201,7 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; delivery?: PromptDeliveryWay;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
@@ -221,8 +224,8 @@ export class RemoteInputPort implements DaemonInputPort {
     const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
-    const verify = options?.delivery !== "queue"
-      && (requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
+    const verify = (options?.delivery !== "queue" && (requireImageSubmission || options?.requireSubmissionProof === true))
+      || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
     try {
@@ -287,8 +290,11 @@ export class RemoteInputPort implements DaemonInputPort {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
       paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
       ...this.#inputLineCheck(nodeId, admission),
-    }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
+    }, admission, undefined, undefined, requestId,
+    modelSwitchTarget(text) === undefined ? undefined : MODEL_SWITCH_DEADLINE_MILLISECONDS) as PromptActionResult | undefined;
     if (receipt?.sessionCommand === "delivered") return;
+    const notice = Object.entries(MODEL_SWITCH_NOTICES).find(([receipted]) => receipted === receipt?.sessionCommand)?.[1];
+    if (notice !== undefined) throw new RemoteInputPortError(notice, "validation-failed");
     if (receipt?.sessionCommand === "menu-open") {
       throw new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open");
     }
@@ -697,6 +703,7 @@ const SESSION_COMMAND_REFUSALS = new Map([
   ["busy", "Agent is busy"],
   ["not-found", "Agent session changed"],
   ["unsupported-action", "Not supported"],
+  ["prompt-composer-unconfirmed", "Input line unreadable"],
 ]);
 
 /** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */
@@ -705,8 +712,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
-  ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
-  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
+  ["prompt-delivery-not-proven", DELIVERY_NOT_PROVEN_TEXT],
+  ["prompt-delivery-setting-changed", DELIVERY_SETTING_CHANGED_TEXT],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

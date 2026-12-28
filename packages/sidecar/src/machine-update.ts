@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { A_MOVE_IS_RUNNING, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
-import { createCommandRuns, type AskRunOptions } from "./ask-run.ts";
+import { createCommandRuns, SLOW_MS, unrefTimer, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
 import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput, removeUpdateOutput, removeUpdates,
   saveUpdate, saveUpdateOutput, terminalUpdate, unfinishedUpdates, updateOutputNodes, type UpdateRun } from "./machine-update-store.ts";
+import { uncertain, type MachineCheck } from "./machine-check.ts";
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
@@ -30,33 +31,49 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   runsCommands: (nodeId: string) => boolean;
   /** Each machine's build from the hellos that came before these updates were made. */
   reportedBuilds?: ReadonlyMap<string, string> | undefined;
+  /** The build this host runs; a check of any other build is dropped. */
+  hostBuild: string | undefined;
+  /** The agent kinds a machine has now, read at the click. */
+  installedKinds: (nodeId: string) => readonly string[];
+  /** The host's check of one machine. */
+  check: MachineCheck;
 }>;
 
 type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId?: string | undefined }>;
 
+/** Of a stopping host's 10 seconds, the drain takes up to 5 and closing the pages 2, which leaves one spare. */
+const STOP_WAIT_MS = 2_000;
+const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
 const MOVING: Failure = { code: "validation-failed", message: A_MOVE_IS_RUNNING };
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
+const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
 const view = (run: UpdateRun): MachineUpdateRun => ({ ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
-  ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) });
+  ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }),
+  ...(run.check === undefined ? {} : { check: run.check }) });
 
 export type MachineUpdates = ReturnType<typeof createMachineUpdates>;
 
 /** Updates one machine at a click, with the runner of the asks. Only a live operator starts, sees or reads an update. */
 export function createMachineUpdates(options: MachineUpdateOptions) {
-  const { diagnostics } = options;
+  const { diagnostics, timer = unrefTimer } = options;
   const listeners = new Set<() => void>();
   /** The machines whose `lastUpdateFailed` answer is yes, as last told. */
   const failed = new Set<string>();
   /** Machines with a run that was going or awaiting a report when last told. */
   const busy = new Set<string>();
   const isBusy = (run: UpdateRun | undefined): boolean =>
-    run !== undefined && ["unfinished", "waiting"].includes(machineUpdateOutcome(run));
+    run !== undefined && ["unfinished", "waiting", "checking"].includes(machineUpdateOutcome(run));
+  /** The checks that are going, one at most for each machine. */
+  const checks = new Map<string, Readonly<{ runId: string; controller: AbortController }>>();
+  /** Every check that has not answered yet, the aborted ones included: their helpers may still be cleaning up. */
+  const unanswered = new Set<Promise<void>>();
+  let stopping = false;
   const report = (error: unknown) => diagnostics(`Machine update failed: ${error instanceof Error ? error.message : String(error)}`);
 
   /** Only the output depends on this file, so a broken one stops nothing else. */
@@ -69,8 +86,76 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     }
   }
 
+  /** A run for another build than the host's that reached it without a pass. Its terminal is closed first. */
+  const isSuperseded = (run: UpdateRun): boolean => run.expectKinds !== undefined && run.wantedBuild !== options.hostBuild
+    && run.reportedBuild === run.wantedBuild && machineUpdateOutcome(run) !== "unfinished" && run.close !== "due"
+    && run.check?.state !== "passed";
+
+  /** Marks a run whose machine has reached the wanted build, and starts the check of a marked run. */
+  function advanceCheck(db: DatabaseSync, nodeId: string): UpdateRun | undefined {
+    let run = latestUpdate(db, nodeId);
+    // A host that was updated meanwhile offers its newer build, and a run with no pass must never read "Updated".
+    if (run !== undefined && isSuperseded(run)) {
+      removeUpdates(db, nodeId);
+      run = undefined;
+    }
+    if (run?.expectKinds !== undefined && run.check === undefined && machineUpdateOutcome(run) === "updated") {
+      run = { ...run, check: { state: "checking" } };
+      saveUpdate(db, run);
+    }
+    const going = checks.get(nodeId);
+    if (going !== undefined && (going.runId !== run?.runId || run.check === undefined)) {
+      going.controller.abort();
+      checks.delete(nodeId);
+    }
+    if (run?.check?.state === "checking" && run.wantedBuild === options.hostBuild && !checks.has(nodeId) && !stopping) startCheck(run);
+    return run;
+  }
+
+  function startCheck({ nodeId, runId, wantedBuild, expectKinds = [] }: UpdateRun): void {
+    const controller = new AbortController();
+    checks.set(nodeId, { runId, controller });
+    const finish = (verdict: NonNullable<UpdateRun["check"]>) => {
+      // After a close or for a run that is gone, the next host or nobody wants this answer.
+      if (controller.signal.aborted) return;
+      const saved = guarded(false, db => {
+        const run = latestUpdate(db, nodeId);
+        const wanted = run?.runId === runId && run.check?.state === "checking";
+        if (wanted) saveUpdate(db, { ...run, check: verdict });
+        checks.delete(nodeId);
+        if (wanted) changed(db, nodeId);
+        return true;
+      });
+      // Until it is saved the check counts as going, so no second one starts.
+      if (!saved) timer(() => finish(verdict), SLOW_MS);
+    };
+    const answered: Promise<void> = options.check({ nodeId, build: wantedBuild, kinds: expectKinds }, controller.signal)
+      .then(finish, (error: unknown) => {
+        report(error);
+        finish(uncertain("check-failed", "The check could not run."));
+      }).finally(() => { unanswered.delete(answered); });
+    unanswered.add(answered);
+  }
+
+  /**
+   * Ends the checks for a host that is stopping: nothing is saved from now on, so the next host starts them again.
+   * Resolves once their helpers have ended, or after a short wait. Undefined when there is nothing to wait for.
+   */
+  function stopChecks(): Promise<void> | undefined {
+    stopping = true;
+    for (const { controller } of checks.values()) controller.abort();
+    if (unanswered.size === 0) return undefined;
+    return new Promise(resolve => {
+      const cancel = timer(resolve, STOP_WAIT_MS);
+      void Promise.allSettled(unanswered).then(() => {
+        cancel();
+        resolve();
+      });
+    });
+  }
+
   function changed(db: DatabaseSync, nodeId: string): void {
-    const run = latestUpdate(db, nodeId);
+    const run = advanceCheck(db, nodeId);
     if (run === undefined || machineUpdateOutcome(run) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
     for (const listener of listeners) listener();
     if (mark(busy, nodeId, isBusy(run))) options.onBusyChange?.(nodeId);
@@ -142,7 +227,8 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       const update = check(nodeId, options.opensTerminals);
       if ("code" in update) return update;
       if (update.build !== build) return OTHER_BUILD;
-      const run: UpdateRun = { runId, terminalId: randomUUID(), nodeId, state: "opening", close: "later", wantedBuild: update.build };
+      const run: UpdateRun = { runId, terminalId: randomUUID(), nodeId, state: "opening", close: "later", wantedBuild: update.build,
+        expectKinds: options.installedKinds(nodeId) };
       insertUpdate(db, run);
       return { run, command: update.command };
     });
@@ -155,7 +241,18 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     onChange: push => { listeners.add(push); return () => { listeners.delete(push); }; },
   });
 
-  const dispositions: Pick<RouterDispositionTable, "machine.update.run" | "machine.update.output" | "machine.update.subscribe"> = {
+  /** The same run's check once more. */
+  function recheck(db: DatabaseSync, nodeId: string, runId: string): UpdateRun | Failure {
+    const run = latestUpdate(db, nodeId);
+    if (run?.runId !== runId || run.check === undefined) return NO_CHECK;
+    if (run.check.state !== "failed") return run;
+    const next: UpdateRun = { ...run, check: { state: "checking" } };
+    saveUpdate(db, next);
+    changed(db, nodeId);
+    return next;
+  }
+
+  const dispositions: Pick<RouterDispositionTable, "machine.update.check" | "machine.update.run" | "machine.update.output" | "machine.update.subscribe"> = {
     "machine.update.run": { kind: "handler", handle(message, context) {
       const { requestId, nodeId } = message;
       const fail = ({ code, message: text }: { code: ErrorMessage["code"]; message: string }) =>
@@ -169,6 +266,12 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
       guarded(undefined, db => changed(db, nodeId));
       start(begun.run, { nodeId, folder: ".", text: begun.command }, requestId, context);
+    } },
+    "machine.update.check": { kind: "handler", handle({ requestId, nodeId, runId }, context) {
+      if (!live(context)) return context.send({ type: "error", requestId, ...SIGN_IN });
+      const run = guarded<ReturnType<typeof recheck>>(UNAVAILABLE, db => recheck(db, nodeId, runId));
+      context.send("code" in run ? { type: "error", requestId, ...run }
+        : { type: "machine.update.result", requestId, result: { kind: "run", run: view(run) } });
     } },
     "machine.update.output": { kind: "handler", handle({ requestId, nodeId }, context) {
       if (!live(context)) return context.send({ type: "error", requestId, ...SIGN_IN });
@@ -190,8 +293,11 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function reported(nodeId: string, build: string): void {
     guarded(undefined, db => {
       const run = latestUpdate(db, nodeId);
-      if (run === undefined || run.reportedBuild === build || machineUpdateOutcome(run) === "updated") return;
-      saveUpdate(db, { ...run, reportedBuild: build });
+      if (run === undefined || run.reportedBuild === build) return;
+      // A check that has not passed goes with its build; the wanted build is then checked afresh.
+      const movedOn = run.check !== undefined && run.check.state !== "passed" && FULL_COMMIT.test(build);
+      if (!movedOn && (run.check !== undefined || machineUpdateOutcome(run) === "updated")) return;
+      saveUpdate(db, { ...run, reportedBuild: build, check: undefined });
       changed(db, nodeId);
     });
   }
@@ -217,6 +323,19 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     options.onMoveChange?.();
   }
 
+  /** The terminals first, then each check that a stopped host left going. */
+  function resume(): void {
+    runs.resume();
+    guarded(undefined, db => {
+      for (const { nodeId } of latestUpdates(db)) changed(db, nodeId);
+    });
+  }
+
+  function close(): void {
+    void stopChecks();
+    runs.close();
+  }
+
   guarded(undefined, db => {
     for (const run of latestUpdates(db)) {
       mark(failed, run.nodeId, machineUpdateOutcome(run) === "failed");
@@ -229,6 +348,9 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
 
   return {
     ...runs,
+    resume,
+    close,
+    stopChecks,
     dispositions,
     disconnect: list.disconnect,
     reported,

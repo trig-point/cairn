@@ -36,13 +36,18 @@ import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
+import { LANE_COPIES_USAGE, runLaneCopiesCommand } from "./lane-copies-command.ts";
+import { connectLanePlane } from "./lane-set-parent.ts";
 import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
+import { GUIDE_USAGE, runGuideCommand } from "./guide-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { DECISION_USAGE, runDecisionCommand } from "./decision-command.ts";
+import { RECEIPT_USAGE, runReceiptCommand } from "./receipt-command.ts";
 import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
@@ -76,14 +81,18 @@ const USAGE = [
   LANE_START_USAGE,
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
+  LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
+  GUIDE_USAGE,
   DIRECTOR_USAGE,
   REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
+  DECISION_USAGE,
+  RECEIPT_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -104,6 +113,7 @@ const USAGE = [
   PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
+  "  cairn open",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway open gemini",
@@ -334,6 +344,7 @@ async function runCli(): Promise<number> {
   switch (argumentList[0]) {
     case "ask": return runAskCommand(argumentList.slice(1), bindInstallProgress());
     case "answer": return runAskCommand(argumentList.slice(1), bindInstallProgress(), "answer");
+    case "guide": return runGuideCommand(argumentList.slice(1), line => { process.stdout.write(`${line}\n`); }, line => { process.stderr.write(`${line}\n`); });
     case "usage": return runUsageCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env,
@@ -374,6 +385,16 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "decision": return runDecisionCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "receipt": return runReceiptCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
@@ -386,6 +407,14 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "open": {
+      const { runOpenCommand } = await import("./open-command.ts");
+      return runOpenCommand(argumentList.slice(1), {
+        environment: process.env, signal: commandContext.signal,
+        browser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+        print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+      });
+    }
     case "review-report": {
       const { runReviewReport } = await import("./review-request.ts");
       return runReviewReport(argumentList.slice(1));
@@ -478,14 +507,16 @@ function runRecordCommand(command: "knowledge" | "repository", args: string[], s
 
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
   if (args[0] === "starts") return runLaneStartsCommand(args.slice(1), options);
+  if (args[0] === "copies") return runLaneCopiesCommand(args.slice(1), { ...options,
+    connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   if (!isLaneHelp(args)) return undefined;
-  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}` : LANE_START_USAGE);
+  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}\n${LANE_COPIES_USAGE}` : LANE_START_USAGE);
   return 0;
 }
 
 function isLaneHelp(args: readonly string[]): boolean {
   if (args[0] === "direct") return args.length === 1 || args.at(-1) === "--help";
-  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop" || args[0] === "not-back") && args[1] === "--help";
+  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop" || args[0] === "not-back" || args[0] === "pull-request") && args[1] === "--help";
 }
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {

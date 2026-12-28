@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -398,7 +398,8 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read",
+    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read", "review_risk_wrong",
+    "review_run_read", "review_run_record",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);
@@ -2202,6 +2203,13 @@ void test("the heartbeat pair round-trips its nonce and its monotonic stamp", ()
   );
 });
 
+void test("a heartbeat carries the tool report, and an unknown one is left out without costing the heartbeat", () => {
+  const heartbeat = { type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1 } as const;
+  const corpusTools = { claude: "registered", codex: "missing" } as const;
+  assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ nonce: "tools", sentAtMilliseconds: 1, corpusTools })), { ...heartbeat, corpusTools });
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, corpusTools: { claude: "maybe" } })), heartbeat);
+});
+
 void test("machine load preserves valid fields without invalidating a heartbeat", () => {
   const heartbeat = { type: "connector.heartbeat", nonce: "load", sentAtMilliseconds: 1 } as const;
   const memory = { freeBytes: 0, totalBytes: 100 };
@@ -2694,6 +2702,54 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
   });
 });
 
+void test("the Muse gateway refusal table holds exactly these reasons and sentences", () => {
+  assert.deepEqual(MUSE_GATEWAY_REFUSALS, {
+    "route-missing": "Gateway route missing.",
+    "choice-unknown": "Fleet gateway choice is not known.",
+    "kinds-unreadable": "Gateway agent kinds are unreadable.",
+    "route-mismatch": "Gateway route does not match fleet mode.",
+    "record-pending": "Fleet mode change pending.",
+    "record-unreadable": "Fleet mode record unreadable.",
+    "gateway-unreachable": "Model gateway unreachable.",
+    "port-not-ready": "Muse gateway port not ready.",
+    "balancer-missing": "Gateway lacks gemini; rerun the gateway install with gemini.",
+    "model-not-served": "Muse is not served by the gateway.",
+    "key-rejected": "Gateway rejected this machine's key.",
+    "start-refused": "Gateway refused the Muse start.",
+    "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+    "agy-option-unsupported": "Update Cairn to use this agy version.",
+    "agy-unregistered": "agy path is not registered.",
+    "agy-never-opened": "agy was never opened on this machine.",
+    "gateway-key-missing": "Gateway key missing.",
+    "gateway-key-unsafe": "Gateway key file is not private.",
+    "herdr-native-restore-unverified": "Herdr still restores agents itself.",
+    "herdr-config-unverified": "Herdr's restore setting could not be checked.",
+    "gemini-marked-platform-unsupported": "Muse gateway needs macOS, Linux or Windows.",
+    "pane-shell-unsupported": "This pane's shell can't take Muse's settings.",
+    "agy-location-unsupported": "Install Antigravity in its default folder.",
+    "missing-route-key": "Gateway route missing.",
+    "unknown-route-key": "Muse gateway start refused.",
+    "bad-label": "Muse gateway start refused.",
+    "bad-provider-name": "Muse gateway start refused.",
+    "route-target-not-absolute": "Muse gateway start refused.",
+    "route-target-missing": "Muse gateway start refused.",
+    "route-target-not-file": "Muse gateway start refused.",
+    "route-target-unreadable": "Muse gateway start refused.",
+    "route-target-invalid": "Muse gateway start refused.",
+    "resume-unavailable": "Gemini gateway resume unavailable",
+    "acp-unavailable": "Gemini gateway ACP unavailable",
+    "route-changed": "Muse gateway route changed.",
+    "receipt-unavailable": "Gemini gateway launch receipt unavailable",
+    "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
+    "agy-unavailable": "Gemini gateway agy executable unavailable",
+    "agy-script": "Gemini gateway agy resolved to a script",
+    "conversation-on-gateway": "Conversation runs on the gateway.",
+    "conversation-on-own-sign-in": "Conversation runs on its own sign-in.",
+    "conversation-unrecorded": "Gateway conversation was not recorded.",
+    "conversations-unreadable": "Conversation records cannot be read.",
+  });
+});
+
 void test("a connector's agent list keeps the shell's folder and the agent's own", () => {
   const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
   const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
@@ -2732,15 +2788,15 @@ void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
 void test("a lane copy request and its answers cross the wire, and a bad one is refused", () => {
   const frame = { type: "connector.action.request", requestId: "copy-1", nodeId: "node-a", budgetMs: 1000, fence: 1, daemonGeneration: 1, action: "lane.copy" };
   const make = { op: "make", attemptId: "start-1", lane: "lane-a", ticket: "ABC-1", kind: "claude", workingDirectory: "/work" };
-  for (const payload of [make, { op: "remove", attemptId: "start-1" }]) {
+  for (const payload of [make, { op: "remove", attemptId: "start-1" }, { op: "remove", attemptId: "copy-1", startId: "start-1" }]) {
     assert.deepEqual((parseSidecarFrame(JSON.stringify({ ...frame, payload })) as { payload: unknown }).payload, payload);
   }
   for (const payload of [{ ...make, ticket: "nope" }, { ...make, workingDirectory: "" }, { op: "list", attemptId: "start-1" }]) {
     assert.throws(() => parseSidecarFrame(JSON.stringify({ ...frame, payload })), UplinkWireError);
   }
   const reply = { type: "connector.action.reply", requestId: "copy-1", action: "lane.copy", outcome: "ok" };
-  for (const result of [{ kind: "removed" }, { kind: "kept", line: "It holds changes or files." },
-    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x" }]) {
+  for (const result of [{ kind: "removed" }, { kind: "kept", line: "It holds changes or files.", folder: "/r" },
+    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x", others: ["/r2/s"] }]) {
     assert.deepEqual((parseConnectorFrame(JSON.stringify({ ...reply, result })) as { result: unknown }).result, result);
   }
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { kind: "copy", root: "/r" } })), UplinkWireError);

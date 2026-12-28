@@ -47,7 +47,7 @@ Install these before you clone or run Cairn for development. For a standard inst
 - pnpm `11.2.2`, through Corepack.
 - Herdr `0.9.5`.
 - cloudflared `2026.12.2`.
-- Claude Code (`claude`), Codex (`codex`) or both, current release, on every machine that runs agents.
+- At least one of Claude Code (`claude`), Codex (`codex`) and Gemini (`agy`), current release, on every machine that runs agents.
 - Docker on the gateway machine, if you use one.
 
 ## Run it locally

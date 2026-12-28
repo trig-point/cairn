@@ -229,7 +229,7 @@ A person with one computer and only a Claude, a Codex or a Gemini account can do
 - [ ] 14.10 CAI-7468 The one-computer run shows the readiness ledger's answer as its last step (depends on: 14.5)
   - Waits for: CAI-7440 is merged.
 - [ ] 14.11 CAI-7543 The one-computer run goes from a wish to a merged change, as its last step (depends on: 14.6, 14.5)
-  - Waits for: CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged.
+  - Waits for: CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540, CAI-7542 are merged.
 - [ ] 14.12 CAI-7470 OPS (no PR): one whole day on one computer with a real Claude login, once on macOS and once on Windows, before 1.0.0 (depends on: 14.6, 14.9)
 - [ ] 14.14 CAI-7457 EPIC: One computer, one Claude login: a nightly run does a person's whole first day (depends on: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 14.10, 14.11, 14.12)
 - [ ] 14.15 CAI-7192 Setup accepts a machine whose only agent is Gemini, instead of refusing it with "Claude Code or Codex is required"
@@ -477,7 +477,7 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "14.8", "ticket": "CAI-7593", "noPr": null, "dependsOn": ["14.7", "14.3", "14.5"], "complexity": "standard", "gate": "none" },
     { "task": "14.9", "ticket": "CAI-7467", "noPr": null, "dependsOn": ["14.5"], "complexity": "judgment", "gate": "none" },
     { "task": "14.10", "ticket": "CAI-7468", "noPr": null, "dependsOn": ["14.5"], "waitsFor": "CAI-7440 is merged", "complexity": "standard", "gate": "none" },
-    { "task": "14.11", "ticket": "CAI-7543", "noPr": null, "dependsOn": ["14.6", "14.5"], "waitsFor": "CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged", "complexity": "standard", "gate": "none" },
+    { "task": "14.11", "ticket": "CAI-7543", "noPr": null, "dependsOn": ["14.6", "14.5"], "waitsFor": "CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540, CAI-7542 are merged", "complexity": "standard", "gate": "none" },
     { "task": "14.12", "ticket": "CAI-7470", "noPr": "OPS", "dependsOn": ["14.6", "14.9"], "complexity": "standard", "gate": "none" },
     { "task": "14.14", "ticket": "CAI-7457", "noPr": "OPS", "dependsOn": ["14.1", "14.2", "14.3", "14.4", "14.5", "14.6", "14.7", "14.8", "14.9", "14.10", "14.11", "14.12"], "complexity": null, "gate": "none" },
     { "task": "14.15", "ticket": "CAI-7192", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

@@ -18,6 +18,7 @@ import type { ReviewRoundInput } from "@cairn/review-store/round";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { CorpusReadRouter } from "../src/corpus-read/index.ts";
 import { readReviews } from "../src/host-review-reads.ts";
+import { boardStep } from "../src/tracked-work-board-step.ts";
 import { openUplinkSocket, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
@@ -146,7 +147,35 @@ void test("the host reads a report and last rounds and approach checks from the 
     assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
     const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests, tickets: ["CAI-1", "CAI-2"] }, () => new Date(timestamp));
     assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }],
-      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
+      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }], links: [] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
+  });
+});
+
+void test("a count without a result reaches the board's stop with the reviewers it lacks", async () => {
+  await withBoundedUplinkFixture(historyWorld, async (world) => {
+    await world.openHost(world.adapterHost);
+    const connector = await world.openMember();
+    const head = "a".repeat(40);
+    const stored = await connector.callReviewHistory({ name: "review_run_record", operationId: "panel", arguments: {
+      version: 1, runId: "run", repository: "owner/repo", commit: head, tree: "b".repeat(40), targetBranch: "main", targetCommit: "c".repeat(40),
+      mergeBase: "c".repeat(40), changedFiles: ["a.ts"], filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+      brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
+      seats: [{ seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "unavailable", text: "",
+        startedAt: timestamp, durationMs: 5 }] } });
+    assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true, JSON.stringify(stored));
+    const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation),
+      { pullRequests: [{ repository: "owner/repo", number: 7, head }], tickets: [] }, () => new Date(timestamp));
+    assert.ok(reviews.outcome === "read", JSON.stringify(reviews));
+    const round = reviews.snapshot.pullRequests[0]!.round!;
+    const at = timestamp;
+    const answer = boardStep({ now: Date.parse(timestamp), issue: "issue", key: "CAI-1",
+      ticket: { value: { category: "started", classLabels: ["standard"], blockedBy: [], descriptionWait: null }, readAt: at },
+      plan: { value: null, readAt: at }, unconfirmed: "none", lanes: { seen: [], doubt: null, lastSeenOn: [], silent: [] },
+      questions: { value: [], readAt: null }, delivery: { doubt: "pending" }, approach: { value: null, readAt: at }, requirements: "not-recorded", agents: [],
+      pullRequests: { closed: null, doubt: null, readAt: at, open: [{ id: "owner/repo#7", head, draft: false, checks: "passed", readAt: at,
+        review: { value: round, readAt: at } }] } }, { operatorFromRound: 4, operatorSteps: new Set(), clearedCauses: new Set() });
+    assert.ok(answer.kind === "stop", JSON.stringify(answer));
+    assert.deepEqual([answer.type, answer.facts.missing], ["review-no-result", ["two reviewers with two different models", "a report of what is set up from the 30 days before"]]);
   });
 });
 

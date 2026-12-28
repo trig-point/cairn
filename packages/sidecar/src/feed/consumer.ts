@@ -98,6 +98,7 @@ export type FeedConsumerOptions = Readonly<{
   launchEnvironmentFor?: (nodeId: string) => LaunchEnvironment | undefined;
   corpusHelperFor?: (nodeId: string) => CorpusHelperReading | undefined;
   machineNameFor?: (nodeId: string) => string | undefined;
+  osFor?: (nodeId: string) => ContractAgentFeedStatusMessage["os"];
   corpusHostFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusHost"];
   fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
   /** Absent leaves harness off the status. */
@@ -780,6 +781,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  private paneSizes: ((nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]) | undefined;
+
+  /** Sets where each row's kept size comes from. */
+  public setPaneSizes(read: (nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]): void {
+    this.paneSizes = read;
+  }
+
+  public restatePaneSize(nodeId: string, cairnAgentId: string, paneId: string | undefined): void {
+    const machine = this.machines.get(nodeId);
+    if (this.closed || machine?.available !== true) return;
+    for (const { message } of machine.agents.values()) {
+      if (message === undefined || (message.cairnAgentId ? message.cairnAgentId !== cairnAgentId : message.paneId !== paneId)) continue;
+      this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
+    }
+  }
+
   /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
   public setTicketStamps(next: TicketStamps): void {
     const previous = this.ticketStamps;
@@ -799,8 +816,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
+    const paneSize = this.paneSizes?.(nodeId, message);
     return attributedState(nodeId, { ...message,
-      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}) });
+      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}), ...(paneSize === undefined ? {} : { paneSize }) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -883,14 +901,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         this.managedOccupancy.observe(nodeId, position, machine.inventoryAgents, unsettledTerminals(machine), machine.inventoryPanes);
       }
     };
-  }
-
-  public switchHolds(nodeId: string, paneId: string): boolean {
-    return this.machines.get(nodeId)?.openSwitches?.some((open) => open.pane_id === paneId) === true;
-  }
-
-  public holdManagedRestart(nodeId: string, occurrenceId: string) {
-    return this.reservations?.holdRestart(nodeId, occurrenceId) ?? this.managedOccupancy.holdRestart(nodeId, occurrenceId);
   }
 
   public occupancyInventory(): readonly OccupancyInventory[] {
@@ -1681,6 +1691,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (record.snapshot.pane_id === paneId && record.away !== true) {
         const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
         if (record.sessionId !== undefined) delete snapshot.interactive_ready;
+        // A turn that began ends the old one, though no list may show the agent working.
+        if (agentStatus === "working") delete snapshot.last_turn;
         this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)), false, false);
         return;
       }
@@ -2483,7 +2495,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         };
     const corpusHost = machine.available ? this.options.corpusHostFor?.(machine.source.nodeId) : undefined;
     const machineName = this.options.machineNameFor?.(machine.source.nodeId);
-    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(corpusHost === undefined ? {} : { corpusHost }) });
+    const os = this.options.osFor?.(machine.source.nodeId);
+    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(os === undefined ? {} : { os }), ...(corpusHost === undefined ? {} : { corpusHost }) });
     if (parsedMessage.type !== "agent.feed.status") {
       throw new Error("Feed status mapping produced an unexpected server message");
     }
@@ -2776,6 +2789,7 @@ export function sameAgentState(
     && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && JSON.stringify(previousMessage.lastTurn) === JSON.stringify(currentMessage.lastTurn)
     && previousMessage.geminiRoute === currentMessage.geminiRoute
     && JSON.stringify(previousMessage.agentSwitch) === JSON.stringify(currentMessage.agentSwitch)
     && previousMessage.away === currentMessage.away

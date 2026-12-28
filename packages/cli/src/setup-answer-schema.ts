@@ -1,6 +1,8 @@
 import { validMemberId, canonicalMemberUplink } from "./member-install-config.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import { parseGithubRepository } from "./backup/git.ts";
 import { isAbsolute } from "node:path";
+import { SETUP_AGENT_KINDS } from "@cairn/contract";
 import { isOperatorEmail } from "@cairn/contract/config";
 import { machineNameSchema, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/fleet";
 import { scheduledReviewRepositorySchema } from "@cairn/contract/config";
@@ -34,7 +36,6 @@ type SetupNames = Pick<NonNullable<SetupAnswers["cloudflare"]>, "browserHostname
 export function setupHostnames(names: SetupNames): string[] {
   return [names.browserHostname, names.uplinkHostname, names.relayHostname, names.webhookHostname].filter((name) => name !== undefined);
 }
-export class SetupInputError extends Error {}
 export function requireSetup(condition: unknown, message: string): asserts condition {
   if (!condition) throw new SetupInputError(message);
 }
@@ -53,7 +54,7 @@ export function setupHostname(value: unknown): value is string {
   } catch { return false; }
 }
 function agents(value: unknown, empty: boolean): value is SetupAgent[] {
-  return Array.isArray(value) && (empty || value.length > 0) && value.every((kind) => kind === "claude" || kind === "codex") && new Set(value).size === value.length;
+  return Array.isArray(value) && (empty || value.length > 0) && value.every((kind) => SETUP_AGENT_KINDS.some((allowed) => kind === allowed)) && new Set(value).size === value.length;
 }
 function gatewayKinds(value: unknown, empty: boolean): value is ModelBalancerId[] {
   return Array.isArray(value) && (empty || value.length > 0) && value.every((kind) => MODEL_BALANCER_IDS.some((allowed) => kind === allowed)) && new Set(value).size === value.length;

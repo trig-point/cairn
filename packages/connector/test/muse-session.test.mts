@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { createMuseServeClient } from "../src/agent-session-clients.ts";
+import { readAgentVersion } from "../src/launch-models.ts";
+import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
+import { museLaunch } from "../src/muse-launch-env.ts";
 import {
   prepareLaunchIdentity,
   prepareResumeIdentity,
@@ -15,7 +22,7 @@ import {
   type ResumeIdentityRequest,
 } from "../src/launch-identity.ts";
 import { MuseSessionError, newMuseSessionId, openGeminiSession, openMuseSession, type MuseSessionServer } from "../src/muse-session.ts";
-import { findGeminiSession, findMuseSession } from "../src/sessions/muse.ts";
+import { findGeminiSession, findMuseSession, listGeminiSessions } from "../src/sessions/muse.ts";
 import { SessionListRefusal } from "../src/sessions/types.ts";
 import { MuseServeClient, MuseServeError, type MuseServeChild } from "../src/transcript/muse/serve-client.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -177,11 +184,25 @@ void test("session create initializes, starts with the minted id, and the child 
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
+  assert.equal(startParams.providerId, "meta");
   assert.match(String(startParams.commandId), /^[0-9a-f-]{36}$/u);
   child.exit();
   const opened = await opening;
   assert.equal(opened.sessionId, SESSION_ID);
   assert.deepEqual(events, ["child-exited", "create-returned"]);
+});
+
+void test("the muse serve that opens a conversation takes the gateway's port and the placeholder", async () => {
+  const child = new FakeServeChild("ok");
+  const started: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  const muse = museLaunch("http://127.0.0.1:18317");
+  await openMuseSession(openOptions(createMuseServeClient("/spawn/project", () => undefined, muse, {
+    startChild: (args, env) => { started.push({ args, env }); return child as unknown as MuseServeChild; },
+  })));
+  assert.equal(started[0]?.args[0], "serve");
+  assert.ok(started[0].args.includes(`endpoint_transport={"base_url":"http://127.0.0.1:18317/v1","auth":"bearer"}`));
+  assert.ok(started[0].args.includes("telemetry.enabled=false"));
+  assert.equal(started[0].env.META_API_KEY, "cairn-gateway-placeholder");
 });
 
 void test("a missing muse binary refuses the create as executable-missing", async () => {
@@ -484,4 +505,81 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
   assert.equal(await runFind(CAIRN_ID), false);
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});
+
+void test("a Gemini list reads every page, keeps the folder's own newest first and counts past the cap", async () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 9, 7, 0, minute)).toISOString();
+  const saved = Array.from({ length: 25 }, (_, minute) => ({ sessionId: `thread-${String(minute)}`, cwd: "/spawn/project", title: `Turn ${String(minute)}`, updatedAt: at(minute) }));
+  const others = [{ sessionId: "elsewhere", cwd: "/spawn/other", title: "Other", updatedAt: at(40) }, { sessionId: "undated", cwd: "/spawn/project" },
+    { sessionId: "untitled-thread", cwd: "/spawn/project", updatedAt: at(30) }];
+  const asked: unknown[] = [];
+  const stopped = { count: 0 };
+  const list = async (pages: readonly unknown[], endless = false) => await listGeminiSessions({
+    ...findOptions({
+      call: (request) => {
+        asked.push(request.params);
+        const page = asked.length - 1;
+        return Promise.resolve({ sessions: pages[page] ?? [], ...(endless || page + 1 < pages.length ? { nextCursor: `page-${String(page + 1)}` } : {}) });
+      },
+      stopAndWaitForExit: () => { stopped.count += 1; return Promise.resolve(true); },
+    }),
+  });
+
+  const result = await list([saved.slice(0, 10), [...saved.slice(10), ...others]]);
+  assert.deepEqual(asked, [{ cwd: "/spawn/project" }, { cwd: "/spawn/project", cursor: "page-1" }]);
+  assert.deepEqual(result.entries.slice(0, 2), [{ sessionId: "untitled-thread", title: "untitled", lastActiveAt: at(30) },
+    { sessionId: "thread-24", title: "Turn 24", lastActiveAt: at(24) }]);
+  assert.deepEqual([result.entries.length, result.olderCount, result.complete, result.unreadable], [20, 6, true, 1]);
+
+  asked.length = 0;
+  const cut = await list([], true);
+  assert.deepEqual([asked.length, cut.complete, cut.entries.length, stopped.count], [16, false, 0, 2]);
+});
+
+void test("a Gemini list that cannot ask agy is refused, never empty", async () => {
+  const stopped = { count: 0 };
+  const startFails = { ...findOptions(findServer({ sessions: [] }, stopped)), startServer: () => Promise.reject(new Error("no agy")) };
+  for (const options of [startFails, findOptions(findServer(new Error("refused"), stopped)), findOptions(findServer({}, stopped))]) {
+    await assert.rejects(listGeminiSessions(options), { name: "SessionListRefusal", message: "gemini conversations could not be read" });
+  }
+  assert.equal(stopped.count, 2);
+});
+
+void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-muse-env-"));
+  const names = ["META_API_KEY", "META_AI_KEY", "PATH"] as const;
+  const previous = names.map((name) => [name, process.env[name]] as const);
+  context.after(async () => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    await rm(folder, { recursive: true, force: true });
+  });
+  // The fake tells only which names it was given, never a value: as its version or in its reply.
+  await writeFile(join(folder, "muse"), `#!${process.execPath}
+const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
+if (process.argv[2] === "--version") { console.log("muse 1.0." + given.length); process.exit(0); }
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+    const request = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given, placeholder: process.env.META_API_KEY === "cairn-gateway-placeholder" } }) + "\\n");
+  }
+});
+`, { mode: 0o755 });
+  Object.assign(process.env, { META_API_KEY: "persons-own", META_AI_KEY: "persons-own", PATH: folder });
+  const client = createMuseServeClient(folder, () => undefined, museLaunch("http://127.0.0.1:1"));
+  const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
+    signal: new AbortController().signal });
+  assert.equal(await client.stopAndWaitForExit(), true);
+  assert.deepEqual(reply, { given: ["META_API_KEY"], placeholder: true });
+  assert.deepEqual(await readAgentVersion("muse"), { status: "read", value: { version: "1.0.0" } });
+});
+
+void test("a Muse pane's start unsets the person's Muse keys, and no other kind's does", () => {
+  const typed = (kind: string) => posixAgentStartEnvironment(agentStartEnvironment({ name: "lane", kind }));
+  assert.match(typed("muse"), /unset META_API_KEY; unset META_AI_KEY/u);
+  assert.doesNotMatch(typed("codex"), /META_/u);
 });

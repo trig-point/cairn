@@ -165,6 +165,7 @@ void test("tracked-work may-start prints each answer in words and as JSON, and o
     [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
     [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
     [{ kind: "waits-for-event", event: "a vendor reply" }, "waits for: a vendor reply"],
+    [{ kind: "waits-for-blocker", blockers: ["CAI-8", "CAI-9"] }, "waits for CAI-8, CAI-9"],
     [{ kind: "not-in-plan", repository: "acme/app", ref: null, file: "openspec/changes/plan/tasks.md" }, "not in the plan: acme/app openspec/changes/plan/tasks.md on the default branch"],
     [{ kind: "no-project" }, "has no project"], [{ kind: "project-not-on-board" }, "project is not on the board"], [{ kind: "project-has-no-plan" }, "project has no plan"],
     [{ kind: "not-read", reason: "Host ran out of time" }, "not read: Host ran out of time"],
@@ -561,4 +562,18 @@ void test("tracked-work show says that a listed project is over the limit, and t
   const database = new DatabaseSync(storePath);
   try { database.exec("ALTER TABLE board_settings RENAME TO gone"); } finally { database.close(); }
   assert.equal((await cairn("show", second)).out.at(-1), "Next steps and stops: not read (Board setting could not be read)");
+});
+
+// Purpose: a recorded start says what holds it and when the facts were read.
+void test("tracked-work starts prints what holds a start and the time of its facts", SOCKET, async context => {
+  const row = { startId: "start-1", requestId: null, startedAt: "2026-12-25T18:06:00.000Z", endedAt: null, via: "web", requesterNode: null, requesterName: null, nodeId: "box", agentName: "lane",
+    agentKind: "claude", resumed: false, ticket: "CAI-1", ticketFrom: "named", outcome: "started", answer: "waits", wouldRefuse: true, unreadCauses: [{ kind: "plan" }], factsAt: "2026-12-25T18:07:00.000Z",
+    reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }] };
+  const list = { readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [row], leftOut: 0, lost: 0, waiting: 0, recordingSince: [] };
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.slice.snapshot", requestId: message.requestId, slice: JSON.stringify(list) }] });
+  context.after(plane.close);
+  const { out } = await (await member(context, plane.endpoint.url, secret))("starts");
+  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  facts Dec 25, 1:07 PM ET  by web"]);
 });

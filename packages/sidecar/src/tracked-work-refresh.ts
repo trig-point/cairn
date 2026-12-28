@@ -2,7 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { readReviews, readReviewTokens, type HostReviewRead } from "./host-review-reads.ts";
@@ -11,6 +11,7 @@ import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
+import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
@@ -21,7 +22,8 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, encodeOutsideEntries, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
@@ -33,6 +35,8 @@ import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tra
 import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { reviewTokensDue, type MergedWindow } from "./tracked-work-review-tokens.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
+import { joinLinks } from "./repository-join.ts";
+import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
@@ -44,7 +48,7 @@ import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -71,6 +75,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   webhooks?: LinearWebhookRegistry | undefined;
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
+  /** Called once a review answer, with its repository links, is stored. */
+  onReviewsStored?: (() => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
   /** Reads the review store; unset where the host has none to read. */
   readReviewHistory?: HostReviewRead | undefined;
@@ -108,9 +114,14 @@ const describeCost = ({ requests, points }: ReadCost): string => `${requests} re
 
 /** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
 const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
+const requiredChecksRead = (connectionId: string): string => `required-checks:${connectionId}`;
 const requirementsRead = (connectionId: string): string => `ticket-requirements:${connectionId}`;
 
-const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+/** The owner whose key reads it: the present one, for a moved repository. */
+const ownerOf = (prRef: ExternalRef, names: RepositoryNames): string | undefined => {
+  const match = PULL_REQUEST_REF.exec(prRef.externalId);
+  return match === null ? undefined : names.present(`${match[1]!}/${match[2]!}`).split("/")[0]!.toLowerCase();
+};
 
 function statusSlotAt(scheduledAt: number, observedAt: number): number {
   return scheduledAt + Math.floor(Math.max(0, observedAt - scheduledAt) / PR_STATUS_INTERVAL_MS) * PR_STATUS_INTERVAL_MS;
@@ -174,12 +185,16 @@ export class TrackedWorkRefresher {
   /** Items whose link read for a tick has not ended; a later tick joins it. */
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
+  /** Settles when the last asked read of the review store has ended; unset while none runs. */
+  #reviewsRead: Promise<void> | undefined;
   /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
   #ready: Readonly<{ key: string; tickets: Readonly<{ members: ReadonlySet<string>; outside: ReadonlyMap<string, readonly ExternalRef[]> }> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
+  /** When each repository was last asked what its branches require. */
+  readonly #requiredChecksAt = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #waits: ReadyWaits | undefined;
   /** The items whose plan is being read after a read of their tickets alone. */
@@ -190,6 +205,7 @@ export class TrackedWorkRefresher {
   readonly #teamKeys: LinearTeamKeys | undefined;
   readonly #webhooks: LinearWebhookRegistry | undefined;
   readonly #onKeelSource: (repository: string) => void;
+  readonly #onReviewsStored: () => void;
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
   #signals: Pick<WebhookStore, "pending" | "settle"> | undefined;
@@ -215,10 +231,13 @@ export class TrackedWorkRefresher {
     this.#teamKeys = options.teamKeys;
     this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
+    this.#onReviewsStored = options.onReviewsStored ?? (() => {});
     this.#ticketReads = options.ticketReads;
     this.#readReviewHistory = options.readReviewHistory;
     this.#buildTokens = options.buildTokens;
     this.#board = options.board;
+    const store = options.store;
+    this.#merges?.followRepositoryNames(() => storedRepositoryNames(store));
   }
 
   start(): Promise<void> {
@@ -227,8 +246,10 @@ export class TrackedWorkRefresher {
     this.#armSweep();
     const [history, builds] = [this.#readReviewHistory, this.#buildTokens];
     if (history !== undefined) {
-      this.#armOwnRead("rounds", () => this.#refreshReviews(history));
+      this.#armOwnRead("rounds", () => this.#readReviewsInTurn(history));
       this.#armOwnRead("review-tokens", () => this.#refreshReviewTokens(history));
+      // A rename recorded before this start counts from the first read on, not after a whole interval.
+      this.readRepositoryNames(true);
     }
     if (builds !== undefined) this.#armOwnRead("build-tokens", () => this.#refreshBuildTokens(builds));
     this.#armBoardPass();
@@ -236,6 +257,24 @@ export class TrackedWorkRefresher {
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
     return pass;
+  }
+
+  /** Asks the review store now, so a rename that was just recorded or removed counts at once. */
+  readRepositoryNames(atStart = false): void {
+    const history = this.#readReviewHistory;
+    if (history !== undefined) void this.#readReviewsInTurn(history, atStart);
+  }
+
+  /** One at a time: a slow read begun before a rename must not land after the one made for it. */
+  #readReviewsInTurn(history: HostReviewRead, atStart = false): Promise<void> {
+    const run = () => this.#refreshReviews(history, atStart).catch(this.#diagnostics);
+    // With none running the read starts in the same turn, as a timer's read does.
+    const read = this.#reviewsRead === undefined ? run() : this.#reviewsRead.then(run);
+    this.#reviewsRead = read;
+    void read.then(() => {
+      if (this.#reviewsRead === read) this.#reviewsRead = undefined;
+    });
+    return read;
   }
 
   /** Reads the initiative's projects now, then each project it gained. A failed read changes nothing and goes to diagnostics. */
@@ -300,7 +339,7 @@ export class TrackedWorkRefresher {
     const tickets = this.#ticketReads?.forget(connectionId);
     const webhook = this.#webhooks?.forget(connectionId);
     const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
-    const reads = [...held, outsideRead(connectionId), requirementsRead(connectionId)].flatMap((key) => {
+    const reads = [...held, outsideRead(connectionId), requirementsRead(connectionId), requiredChecksRead(connectionId)].flatMap((key) => {
       this.#cancels.get(key)?.abort();
       const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
@@ -477,6 +516,7 @@ export class TrackedWorkRefresher {
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
       for (const connectionId of connectionIds) await this.#readPlanFacts(connectionId);
+      for (const connectionId of connectionIds) await this.#readRequiredChecks(connectionId);
       this.#logHourlyUse(connectionIds);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
@@ -599,10 +639,16 @@ export class TrackedWorkRefresher {
         this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    this.#tellRound("ready tickets", () => this.#notices?.tellTickets(round));
+    this.#tellRound("unreadable plans", () => this.#notices?.tellUnreadable(judged, round));
+  }
+
+  /** One failed message of a round must not cost the others. */
+  #tellRound(about: string, tell: () => void): void {
     try {
-      this.#notices?.tellUnreadable(judged, round);
+      tell();
     } catch (error) {
-      this.#diagnostics(`Tracked work: notice about unreadable plans failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.#diagnostics(`Tracked work: notice about ${about} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -900,6 +946,7 @@ export class TrackedWorkRefresher {
       .filter((member) => only === undefined ? this.#linkDue(member.issueRef, member.completion, driver.refreshIntervalMs)
         : only.ids.has(member.issueRef.externalId) && !this.#holds(member.issueRef, { role: "links", completion: member.completion }, only.refusal))
       .map((member) => member.issueRef.externalId);
+    let names: RepositoryNames | undefined;
     for (let start = 0; start < memberIds.length; start += LIGHT_BATCH) {
       const tickets: RefreshTicket<"links">[] = [];
       const completed = this.#completedMembers(projectRef);
@@ -917,10 +964,24 @@ export class TrackedWorkRefresher {
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
       for (const ticket of tickets) {
-        this.#commit(ticket, reads.get(ticket.subject.externalId) ?? { outcome: "failed", failure: "no-outcome", readAt: this.#now().toISOString() });
+        const read = await this.#joinNames(ticket.subject, names ??= storedRepositoryNames(this.#store), reads.get(ticket.subject.externalId) ?? { outcome: "failed", failure: "no-outcome", readAt: this.#now().toISOString() }, signal);
+        if (signal.aborted) return spent;
+        this.#commit(ticket, read);
       }
     }
     return spent;
+  }
+
+  /** The one place a tracker's addresses are filed under a renamed repository's first linked name. */
+  async #joinNames<Role extends "links" | "open-links">(issue: ExternalRef, names: RepositoryNames, result: RefreshResult<Role>, signal: AbortSignal): Promise<RefreshResult<Role>> {
+    if (result.outcome !== "read") return result;
+    // Only the newest read of either kind: an address removed since must not vouch.
+    const [newest] = [...this.#store.listObservations("links", issue), ...this.#store.listObservations("open-links", issue)]
+      .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : [])
+      .sort((left, right) => Date.parse(right.readAt) - Date.parse(left.readAt));
+    const links = await joinLinks(result.snapshot.links, newest?.snapshot.links ?? [], names,
+      async (repository, present) => this.#merges?.repositoryNumber(repository, present, signal));
+    return { ...result, snapshot: { ...result.snapshot, links } };
   }
 
   /**
@@ -967,9 +1028,10 @@ export class TrackedWorkRefresher {
     const reader = this.#merges;
     if (reader === undefined || signal.aborted) return;
     const groups = [...this.#mergeGroups(projectRef).values()].filter((group) => only === undefined || only.has(refKey(group.prRef)));
-    const refused = await this.#recordRefusals(reader, groups, itemId, signal);
+    const names = storedRepositoryNames(this.#store);
+    const refused = await this.#recordRefusals(reader, groups, itemId, signal, names);
     if (signal.aborted) return;
-    const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
+    const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef, names) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
       const rank = only === undefined ? this.#mergeRank(group, intervalMs) : 0;
       return rank === null ? [] : [{ group, rank }];
     }).sort((left, right) => left.rank - right.rank || right.group.completedAt - left.group.completedAt);
@@ -1024,13 +1086,13 @@ export class TrackedWorkRefresher {
    * attempt does not already hold it, due or not. A deferral writes nothing and is not asked again until the next tick.
    * Returns each owner's decision.
    */
-  async #recordRefusals(reader: MergePhase, groups: readonly MergeGroup[], itemId: string, signal: AbortSignal): Promise<Map<string, AccessDecision>> {
+  async #recordRefusals(reader: MergePhase, groups: readonly MergeGroup[], itemId: string, signal: AbortSignal, names: RepositoryNames): Promise<Map<string, AccessDecision>> {
     const refused = new Map<string, AccessDecision>();
-    for (const owner of new Set(groups.flatMap((group) => ownerOf(group.prRef) ?? []))) refused.set(owner, await reader.accessDecision(owner));
+    for (const owner of new Set(groups.flatMap((group) => ownerOf(group.prRef, names) ?? []))) refused.set(owner, await reader.accessDecision(owner));
     if (signal.aborted) return refused;
     const startedAt = this.#now().toISOString();
     for (const group of groups) {
-      const decision = refused.get(ownerOf(group.prRef) ?? "");
+      const decision = refused.get(ownerOf(group.prRef, names) ?? "");
       if (decision?.kind === "deferred") this.#suppress(itemId, group);
       if (decision?.kind !== "refused") continue;
       for (const scope of group.scopes) {
@@ -1238,6 +1300,30 @@ export class TrackedWorkRefresher {
     return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
+  #statusOf(): (ref: ExternalRef) => string | undefined {
+    return (ref) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
+  }
+
+  /**
+   * The pull requests the board has open for one project: an unfinished ticket's counts until it is read as merged or
+   * closed, a finished one's only when it was read as open.
+   */
+  #openPullRequests(item: TrackedItem, statusOf: (ref: ExternalRef) => string | undefined): ExternalRef[] {
+    const open: ExternalRef[] = [];
+    open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
+    for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
+      const states = scopes.flatMap((scope) => {
+        const row = this.#store.readObservation(prRef, scope);
+        if (!("latest" in row) || row.confirmed?.outcome !== "read") return [];
+        // Dropping an archived one would leave the older status, which still says open, to decide.
+        return [isClosedByArchive(row.confirmed.snapshot) ? "closed" : row.confirmed.snapshot.state];
+      });
+      // Until the first merge read, the status from when the ticket was unfinished still tells.
+      if (states.length === 0 ? statusOf(prRef) === "open" : states.includes("open")) open.push(prRef);
+    }
+    return open;
+  }
+
   /**
    * What the review store is asked for, read one project per turn of the event loop; nothing once the refresher stops.
    * Tickets are the open ones whose class was read as judgment. Pull requests are those the board has open: an
@@ -1245,7 +1331,7 @@ export class TrackedWorkRefresher {
    * What the board's recorded steps need comes last, so the limits cut it first.
    */
   async #reviewsToRead(): Promise<ReviewsInput> {
-    const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
+    const statusOf = this.#statusOf();
     const open: ExternalRef[] = [];
     const tickets = new Set<string>();
     for (const item of this.#store.listItems()) {
@@ -1255,21 +1341,12 @@ export class TrackedWorkRefresher {
       for (const member of "latest" in membership && membership.confirmed?.outcome === "read" ? membership.confirmed.snapshot.members : []) {
         if (member.presence === "present" && isOpen(member.category) && member.classLabels?.includes("judgment")) tickets.add(member.identifier);
       }
-      open.push(...[...this.#linkedPrs([item]).values()].map(({ ref }) => ref).filter((ref) => (statusOf(ref) ?? "open") === "open"));
-      for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
-        const states = scopes.flatMap((scope) => {
-          const row = this.#store.readObservation(prRef, scope);
-          if (!("latest" in row) || row.confirmed?.outcome !== "read") return [];
-          // Dropping an archived one would leave the older status, which still says open, to decide.
-          return [isClosedByArchive(row.confirmed.snapshot) ? "closed" : row.confirmed.snapshot.state];
-        });
-        // Until the first merge read, the status from when the ticket was unfinished still tells.
-        if (states.length === 0 ? statusOf(prRef) === "open" : states.includes("open")) open.push(prRef);
-      }
+      open.push(...this.#openPullRequests(item, statusOf));
     }
     const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
     const more = this.#boardReviewsToRead();
-    const pullsOf = (matches: Iterable<RegExpExecArray | null>) => [...matches].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
+    const names = storedRepositoryNames(this.#store);
+    const pullsOf = (matches: Iterable<RegExpExecArray | null>) => [...matches].flatMap((match) => match === null ? [] : [{ repository: names.first(`${match[1]}/${match[2]}`), number: Number(match[3]) }]);
     return { tickets: withinLimit([...tickets], more.tickets.filter((key) => !tickets.has(key)), MAX_REVIEWS_TICKETS),
       pullRequests: withinLimit(pullsOf(asked.values()), pullsOf(more.pullRequests.filter((id) => !asked.has(id.toLowerCase())).map((id) => PULL_REQUEST_REF.exec(id))), MAX_REVIEWS_PULL_REQUESTS) };
   }
@@ -1344,7 +1421,8 @@ export class TrackedWorkRefresher {
     const stored = this.#store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" });
     if (!reviewTokensDue(stored, merged, evaluatedAt)) return;
     const asked = { pullRequests: merged.map(({ repository, number }) => ({ repository, number })), since: new Date(start).toISOString() };
-    const result = await readReviewTokens(read, asked, "latest" in stored ? stored.confirmed?.snapshot ?? null : null, this.#shutdown.signal, this.#now);
+    const result = await readReviewTokens(read, asked, "latest" in stored ? stored.confirmed?.snapshot ?? null : null, this.#shutdown.signal, this.#now,
+      storedRepositoryNames(this.#store).first);
     if (this.#shutdown.signal.aborted) return;
     const failure = result.outcome === "failed" ? result.failure : result.outcome === "read" ? result.snapshot.failure : undefined;
     if (failure !== undefined) this.#diagnostics(`Tracked work: review tokens of merged pull requests: ${failure}.`);
@@ -1353,17 +1431,56 @@ export class TrackedWorkRefresher {
   }
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
-  async #refreshReviews(read: HostReviewRead): Promise<void> {
+  async #refreshReviews(read: HostReviewRead, atStart: boolean): Promise<void> {
+    // A read that waited its turn may start after the stop has closed the store.
+    if (this.#shutdown.signal.aborted) return;
+    // Asked even with nothing to ask for: the answer carries the repository links, and an empty list removes them.
     const asked = await this.#reviewsToRead();
-    if (asked.pullRequests.length === 0 && asked.tickets.length === 0) return;
+    if (this.#shutdown.signal.aborted) return;
+    const linksBefore = this.#storedLinks();
     const startedAt = this.#now().toISOString();
     const result = await readReviews(read, asked, this.#now);
     if (this.#shutdown.signal.aborted) return;
-    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
+    if (result.outcome === "failed") {
+      this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
+      // At start the data host is usually not connected yet, so the last answer stands.
+      if (atStart) return;
+    }
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
+    this.#onReviewsStored();
+    this.#forgetNameFailures(linksBefore, this.#storedLinks());
     // Queued behind the connection's pass, so one connection never has two of these reads at once.
     for (const [connectionId] of this.#registry.connections()) void this.#enqueue(connectionId, () => this.#readTicketRequirements(connectionId));
+  }
+
+  #storedLinks(): readonly RepositoryLink[] {
+    const row = this.#store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+    return "latest" in row && row.confirmed?.outcome === "read" ? row.confirmed.snapshot.links ?? [] : [];
+  }
+
+  /** A read that failed because of a repository's old name does not keep waiting once the links change. */
+  #forgetNameFailures(before: readonly RepositoryLink[], after: readonly RepositoryLink[]): void {
+    if (isDeepStrictEqual(before, after)) return;
+    const lower = ({ names }: RepositoryLink) => names.map((name) => name.toLowerCase());
+    const named = new Set([...before, ...after].flatMap(lower));
+    // Whoever has a removed name now must not get a status read for the link, and a merged one is never read again.
+    const kept = new Set(after.flatMap(lower));
+    const lost = new Set(before.flatMap(lower).filter((name) => !kept.has(name)));
+    if (lost.size > 0) this.#dropFiledUnder(lost);
+    for (const failures of [this.#mergeFailures, this.#statusTicks]) {
+      for (const key of failures.keys()) {
+        const [, externalId] = JSON.parse(key) as [string, string];
+        if (named.has(externalId.split("#")[0]!.toLowerCase())) failures.delete(key);
+      }
+    }
+  }
+
+  #dropFiledUnder(repositories: ReadonlySet<string>): void {
+    const dropped = this.#store.dropFiledUnder(repositories);
+    if (dropped.kind === "busy") return this.#diagnostics("Tracked work: what a removed repository name was stored under was not dropped: the store was busy.");
+    // The links are due again at once, before any status is asked.
+    for (const ticket of dropped.tickets) this.#linkTicks.delete(refKey(ticket));
   }
 
   #latestTick(): number {
@@ -1443,7 +1560,8 @@ export class TrackedWorkRefresher {
       return state !== "merged" && state !== "closed" && this.#statusDue(key, tickAt) && (found === undefined || found.has(key));
     }).sort(([left], [right]) => failures(left) - failures(right));
     const startedAt = this.#now().toISOString();
-    await Promise.all([...Map.groupBy(due, ([, { ref }]) => ownerOf(ref))].map(async ([, asked]) => {
+    const names = storedRepositoryNames(this.#store);
+    await Promise.all([...Map.groupBy(due, ([, { ref }]) => ownerOf(ref, names))].map(async ([, asked]) => {
       const { reads } = await reader.readPrStatuses(asked.map(([, { ref }]) => ref), signal);
       if (signal.aborted) return;
       // An item can end or drop the link while the read waits, so each answer goes under an item that links it now.
@@ -1471,6 +1589,7 @@ export class TrackedWorkRefresher {
     const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
     const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
       && (sweep || this.#linksNeverRead(issue))));
+    let names: RepositoryNames | undefined;
     for (let index = 0; index < due.length; index += LIGHT_BATCH) {
       if (signal.aborted) return spent;
       const batch = due.slice(index, index + LIGHT_BATCH);
@@ -1480,7 +1599,12 @@ export class TrackedWorkRefresher {
       const reads = refusal === null ? await driver.readLinks(asked, signal, true) : await yieldToEventLoop(refusedLinks(asked, refusal, startedAt));
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
-      for (const issue of batch) this.#storeOpenLinks(issue, reads.get(issue.externalId), { startedAt, itemId: item.itemId, tickAt, sent: reads.cost.requests > 0 });
+      for (const issue of batch) {
+        const read = reads.get(issue.externalId);
+        const joined = read === undefined ? undefined : await this.#joinNames(issue, names ??= storedRepositoryNames(this.#store), read, signal);
+        if (signal.aborted) return spent;
+        this.#storeOpenLinks(issue, joined, { startedAt, itemId: item.itemId, tickAt, sent: reads.cost.requests > 0 });
+      }
     }
     return spent;
   }
@@ -1543,6 +1667,51 @@ export class TrackedWorkRefresher {
       // A reopened pull request joins the grid, so the next tick reads it.
       const reopened = read.result.outcome === "read" && read.result.snapshot.state === "open";
       this.#storeStatus(ref, read, { startedAt, itemId: item.itemId, tickAt: reopened ? this.#latestTick() : passAt });
+    }
+  }
+
+  /**
+   * Reads what the target branches of one connection's open pull requests require, hourly per repository. Tracked
+   * under its own key, so a hold or a stop ends it and no other connection's requests delay one.
+   */
+  #readRequiredChecks(connectionId: string): Promise<void> {
+    const reader = this.#merges;
+    if (reader === undefined || this.#held.has(connectionId) || this.#shutdown.signal.aborted) return Promise.resolve();
+    return this.#track(requiredChecksRead(connectionId), true, (signal) => this.#askRequiredChecks(connectionId, reader, signal));
+  }
+
+  async #openNumbersByRepository(connectionId: string): Promise<Map<string, Set<number>>> {
+    const open = new Map<string, Set<number>>();
+    const statusOf = this.#statusOf();
+    for (const item of this.#store.listItems().filter((each) => each.projectRef.connectionId === connectionId)) {
+      await yieldToEventLoop();
+      for (const ref of this.#openPullRequests(item, statusOf)) {
+        const parsed = PULL_REQUEST_REF.exec(ref.externalId);
+        if (parsed === null) continue;
+        const repository = `${parsed[1]}/${parsed[2]}`.toLowerCase();
+        open.set(repository, (open.get(repository) ?? new Set<number>()).add(Number(parsed[3])));
+      }
+    }
+    return open;
+  }
+
+  async #askRequiredChecks(connectionId: string, reader: MergePhase, signal: AbortSignal): Promise<void> {
+    const open = await this.#openNumbersByRepository(connectionId);
+    for (const [repository, numbers] of open) {
+      if (signal.aborted) return;
+      const now = this.#now().getTime();
+      const mark = `${connectionId} ${repository}`;
+      if (!dueOnTick(now, this.#requiredChecksAt.get(mark), REQUIRED_CHECKS_INTERVAL_MS)) continue;
+      // Set before the read, so an overlapping pass does not ask meanwhile.
+      this.#requiredChecksAt.set(mark, now);
+      // GitHub answers under a renamed repository's present name; the list stays under the name the links carry.
+      const asked = storedRepositoryNames(this.#store).present(repository).toLowerCase();
+      const read = await readRequiredChecks(reader, asked, [...numbers], signal);
+      if (signal.aborted) return void this.#requiredChecksAt.delete(mark);
+      const saved = read === null ? null : this.#store.saveRequiredChecks(repository, read, this.#now().toISOString());
+      if (saved?.kind === "busy") this.#diagnostics(`Tracked work: the required checks of ${repository} were not stored: the store was busy.`);
+      if (saved === null || saved.kind === "busy") this.#requiredChecksAt.delete(mark);
+      else for (const change of saved.changes) this.#diagnostics(`Tracked work: required checks of ${repository}${change}.`);
     }
   }
 
@@ -1632,6 +1801,8 @@ export async function startTrackedWork(options: Readonly<{
   /** The fleet, director, questions and pane transport for the notices about tickets; without them none is sent. */
   keelNotices?: KeelNoticeReaders & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
+  /** Called once a review answer, with its repository links, is stored. */
+  onReviewsStored?: (() => void) | undefined;
   readReviewHistory?: HostReviewRead | undefined;
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
@@ -1718,7 +1889,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();
@@ -1787,13 +1958,19 @@ export async function startTrackedWork(options: Readonly<{
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      readRepositoryNames: () => refresher?.readRepositoryNames(),
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
       // A removed connection reads no team; while the vault has not answered, a connection may still arrive.
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
-        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
+        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
+        startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics }),
+        startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
+          const driver = snapshot.registry.driverFor(connectionId);
+          return "readLinks" in driver ? driver : undefined;
+        }) },
     },
     stop: async () => {
       open = false;

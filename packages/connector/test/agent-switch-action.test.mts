@@ -54,6 +54,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
     newAgentId: () => "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d",
     allowBypass: true,
     readMode: () => Promise.resolve("default"),
+    geminiRoute: () => undefined,
     refuse: (code, words) => new Error(`${code}: ${words}`),
     ...over,
   };
@@ -114,7 +115,7 @@ void test("end reads back its reservation before sending and a lost reply never 
     writes: new Map(),
   } };
   await runAgentSwitch(save, deps);
-  await assert.rejects(runAgentSwitch(end, ending), /Could not confirm Claude ended/u);
+  await assert.rejects(runAgentSwitch(end, ending), /Could not confirm the agent ended/u);
   const settle = { ...listsOf(), identities: deps.identities, processExists: () => false, nowMs: deps.nowMs, readBirth: deps.readBirth };
   await settleAgentSwitches(settle);
   await settleAgentSwitches({ ...settle, list: 2 });
@@ -144,7 +145,7 @@ void test("a lost Windows end reply lets a fresh live read free Cancel after the
     } };
     await runAgentSwitch(save, ending);
     const request = runAgentSwitch(end, ending);
-    const failed = assert.rejects(request, /Could not confirm Claude ended/u);
+    const failed = assert.rejects(request, /Could not confirm the agent ended/u);
     await Promise.race([sent.promise, request]);
     if (lost) {
       reply.reject(new Error("lost reply"));
@@ -723,7 +724,7 @@ void test("a save through the connector takes a hand-started agent's mode from i
   const path = join(directory, "agent-identities.json");
   const argv = ["claude", "--dangerously-skip-permissions"];
   const made = connectorLists(path, { allowBypass: true,
-    livePermissionMode: new LivePermissionModeReader({ readClaude: () => Promise.resolve("auto"), codex: undefined, onDiagnostic: () => undefined }),
+    livePermissionMode: new LivePermissionModeReader({ readClaude: () => Promise.resolve({ permissionMode: "auto" }), codex: undefined, onDiagnostic: () => undefined }),
     daemonClient: { request: (_node: string, method: string) => Promise.resolve(method === "agent.list"
       ? { type: "agent_list", agents: [{ ...listedOn("session-1"), pane_id: "w1:p1" }] }
       : { type: "pane_process_info", process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] } }) } as unknown as NonNullable<FleetConnectorOptions["daemonClient"]> });
@@ -776,4 +777,35 @@ void test("a Claude that leaves while its start is read is proved gone, and the 
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
   assert.equal((await identities.port.cancelSwitch!(SAVED.id, () => undefined)).kind, "in-effect");
+});
+
+const agy = { ...agent, agent: "agy",
+  agent_session: { agent: "agy", source: "herdr:agy", kind: "id", value: "session-1" } } as unknown as RawAgentSnapshot;
+const GEMINI_ROUTE = { label: "Gemini gateway", revision: "e".repeat(64) } as const;
+
+/** A Gemini agent whose arguments hold these, on the route the machine recorded for its conversation. */
+const geminiScratch = async (t: test.TestContext, args: readonly string[], route: AgentSwitchDependencies["geminiRoute"]) =>
+  await scratch(t, {
+    listAgents: () => Promise.resolve([agy]),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+      foreground_processes: [{ pid: 11, argv: ["agy", ...args] }] }),
+    geminiRoute: route,
+  });
+
+void test("a Gemini save keeps the mode its arguments say and the route the machine recorded, not the host's", async (t) => {
+  for (const [args, mode] of [[[], "default"], [["--dangerously-skip-permissions"], "bypass"]] as const) {
+    const { path, deps } = await geminiScratch(t, args, () => GEMINI_ROUTE);
+    await runAgentSwitch({ ...save, expectedRoute: { label: "model gateway", revision: "host" } }, deps);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    const [record] = read.records;
+    assert.deepEqual([record?.agentKind, record?.launchSettings, record?.switch?.expectedRoute],
+      ["gemini", { permissionMode: mode }, GEMINI_ROUTE]);
+  }
+});
+
+void test("a Gemini save whose conversation route cannot be read saves nothing", async (t) => {
+  const { path, deps } = await geminiScratch(t, [], () => { throw new Error("unrecorded"); });
+  await assert.rejects(runAgentSwitch(save, deps), /Conversation unreadable/u);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
 });

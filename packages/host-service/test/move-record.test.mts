@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, programRunProgress, readProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import type { ProgramStep } from "../src/program-run.ts";
 
@@ -409,4 +409,18 @@ void test("another move that still runs in the host's record opens nothing", asy
   assert.equal(await start(), "went-back");
   assert.deepEqual(log, ["prepare", "undo prepare"]);
   assert.equal((await waitsFor())?.reason, "Moving host to new (number 2).");
+});
+
+void test("a move ended while a retry waits for a machine stays ended, and was shown alive before the first question", async (context) => {
+  const made = await move(await machines(context), THREE);
+  await utimes(resolveProgramRunPath("role-move", made.environment), new Date(0), new Date(0));
+  let seen: number | undefined;
+  const silent: RecordCopy = { ...made.parts.copies.new, read: async () => {
+    seen = await programRunSeenAt("role-move", made.environment);
+    await removeProgramRun("role-move", made.environment);
+    throw new MachineNotReached("new not reached");
+  } };
+  assert.equal(await continueRoleMove({ ...made.parts, copies: { ...made.parts.copies, new: silent } }, { environment: made.environment, clock: quietClock }), "again");
+  assert.ok(seen !== undefined && seen > 0);
+  assert.equal((await readProgramRun("role-move", made.environment)).kind, "none");
 });

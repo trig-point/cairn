@@ -264,8 +264,9 @@ export const completionObservationSchema = zod.object({
 }).strict();
 export type CompletionObservation = zod.output<typeof completionObservationSchema>;
 
-const linkInputSchema = zod.object({ prRef: externalRefSchema }).strict();
-const storedLinkSchema = zod.object({ prRef: externalRefSchema, linkGeneration: sequence }).strict();
+/** `addresses` are the ones a renamed repository's pull request was joined or refused under, as the tracker gave them. */
+const linkInputSchema = zod.object({ prRef: externalRefSchema, addresses: zod.array(zod.string().min(1)).optional() }).strict();
+const storedLinkSchema = zod.object({ prRef: externalRefSchema, linkGeneration: sequence, addresses: zod.array(zod.string().min(1)).optional() }).strict();
 
 const unmergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.enum(["open", "closed-unmerged", "superseded-unmerged"]) }).strict();
 const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.literal("merged"), deliveredRevision: label(200) }).strict();
@@ -344,19 +345,30 @@ const prStatusSnapshotSchema = prStatusFields.extend({
 export const REVIEW_TOUCHES = ["security", "keys", "money", "concurrency", "data-migration"] as const;
 export type ReviewTouch = (typeof REVIEW_TOUCHES)[number];
 const NOT_RECORDED = "not-recorded";
+/** What the host's count of a commit's stored reviews can say. */
+export const REVIEW_COUNT_RESULTS = ["passed", "held", "no-result", "findings-not-recorded", "not-recorded", "not-read"] as const;
+export type ReviewCountResult = (typeof REVIEW_COUNT_RESULTS)[number];
+/** How a round says each answer of the count. "not-read" is a failed read and never the result of a round. */
+export const COUNTED_ROUND_RESULTS = { passed: "SHIP", held: "HOLD", "no-result": "no-result",
+  "findings-not-recorded": "findings-not-recorded", "not-recorded": NOT_RECORDED } as const satisfies Readonly<Record<Exclude<ReviewCountResult, "not-read">, string>>;
+/** How much of what a count is missing a round carries. */
+export const REVIEW_MISSING_LIMITS = { entries: 20, characters: 200 } as const;
 /**
  * `at` is when the round's first seat started, or when the round was recorded if no start is known; a correction without
  * a start takes it from the rounds it replaced. `worst` and `touches` describe the open findings of this one round at its
- * commit and clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
+ * commit. A round counted from stored reviews carries its newest run's time and the findings of every round of its commit.
+ * They clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
  * recorded result never clears an earlier one.
  */
 const reviewRoundSchema = zod.object({
   number: sequence,
-  result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
+  result: zod.enum(COUNTED_ROUND_RESULTS),
   commit: zod.string().min(1),
   at: timestamp,
   worst: zod.enum(["critical", "high", "medium", "low", "none", NOT_RECORDED]),
   touches: zod.array(zod.enum([...REVIEW_TOUCHES, NOT_RECORDED])),
+  /** The reviewers or runs a count without a result still lacks. */
+  missing: zod.array(zod.string().min(1).max(REVIEW_MISSING_LIMITS.characters)).max(REVIEW_MISSING_LIMITS.entries).optional(),
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
 /** A row stored before the open findings were read says so for both. */
@@ -379,10 +391,15 @@ const approachCheckSchema = zod.object({
 export type ApproachCheck = zod.output<typeof approachCheckSchema>;
 const reviewedPullRequest = <Round extends zod.ZodType>(round: Round) =>
   zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable() }).strict();
+/** A repository under the names it has had: GitHub's number and name now, and the first linked name, under which the host files. */
+const repositoryLinkSchema = zod.object({ githubId: sequence, present: zod.string().min(1), first: zod.string().min(1), names: zod.array(zod.string().min(1)) }).strict();
+export type RepositoryLink = zod.output<typeof repositoryLinkSchema>;
 /** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
 const reviewsSnapshotSchema = zod.object({
   pullRequests: zod.array(reviewedPullRequest(reviewRoundSchema)),
   tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
+  /** Sent also when there are none; absent on answers stored before links were sent. */
+  links: zod.array(repositoryLinkSchema).optional(),
 }).strict();
 /**
  * What the seats of one pull request's review rounds took. `rounds` is null when the store does not know the repository.

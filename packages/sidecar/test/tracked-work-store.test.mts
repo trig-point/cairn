@@ -1776,7 +1776,8 @@ void test("CAI-7358: a project is one project by its slug ID, its UUID or its st
 });
 
 void test("CAI-7358: an update from the store version before marks the projects outside an initiative as tracked on their own, and no others", (context) => {
-  const path = versionOneCopy(context, MIGRATIONS.length);
+  // The version before the step that added the mark, not before the newest step.
+  const path = versionOneCopy(context, MIGRATIONS.findIndex((step) => step.includes("ADD COLUMN on_own")) + 1);
   const raw = new DatabaseSync(path);
   raw.exec("INSERT INTO tracked_initiatives VALUES ('initiative-1', 'linear-work', 'a1b2c3d4e5f6', 'Launch 1.0', 'now', '2026-12-05T10:00:00.000Z'); UPDATE tracked_items SET initiative_id = 'initiative-1' WHERE item_id = 'item-1'");
   raw.close();
@@ -1832,4 +1833,62 @@ void test("CAI-7358: an unreadable board setting keeps the projects that leave, 
     assert.deepEqual(sync(store, initiativeId), { kind: "synced", added: [], removed: [] }, damage);
     store.close();
   }
+});
+
+void test("CAI-7434: a changed list keeps the earlier one, and a failed read keeps the last list and its time", (context) => {
+  const store = openStore(scratch(context));
+  const build = [{ name: "build", app: 15368, sources: ["rule"] }] as const;
+  const save = (hour: number, read: Parameters<TrackedWorkStore["saveRequiredChecks"]>[1]) =>
+    assert.equal(store.saveRequiredChecks("trig-point/cairn", read, `2026-12-08T0${hour}:00:00.000Z`).kind, "saved");
+  const list = (checks: typeof build | [], first: number, last = first) => ({ checks: [...checks], firstReadAt: `2026-12-08T0${first}:00:00.000Z`, readAt: `2026-12-08T0${last}:00:00.000Z` });
+  const main = () => store.requiredChecks("trig-point/cairn", "main");
+
+  assert.deepEqual(main(), { answer: "not-read", failure: "never-read", failedAt: null, current: null, earlier: [] });
+  save(0, { failure: "unreachable", branches: new Map() });
+  assert.deepEqual(main(), { answer: "not-read", failure: "unreachable", failedAt: "2026-12-08T00:00:00.000Z", current: null, earlier: [] });
+  save(1, { branches: new Map([["main", { checks: build }]]) });
+  save(2, { branches: new Map([["main", { checks: build }]]) });
+  assert.deepEqual(main(), { answer: "listed", current: list(build, 1, 2), earlier: [] });
+  save(3, { failure: "http-403", branches: new Map() });
+  assert.deepEqual(main(), { answer: "not-read", failure: "http-403", failedAt: "2026-12-08T03:00:00.000Z", current: list(build, 1, 2), earlier: [] });
+  save(4, { branches: new Map([["main", { checks: [] }]]) });
+  assert.deepEqual(main(), { answer: "nothing-required", current: list([], 4), earlier: [list(build, 1, 2)] });
+  // A branch with no open pull request is no longer returned.
+  save(5, { branches: new Map([["release", { checks: build }]]) });
+  assert.deepEqual(main(), { answer: "nothing-required", current: list([], 4), earlier: [list(build, 1, 2)] });
+  store.close();
+});
+
+void test("CAI-7434: a branch that was read is not first marked not read by another part's failure", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  const save = (hour: number, failure: string | undefined, checks: readonly { name: string; app: null; sources: ["rule"] }[]) => {
+    const saved = store.saveRequiredChecks("trig-point/cairn", { ...failure === undefined ? {} : { failure }, branches: new Map([["main", { checks }]]) }, `2026-12-08T0${hour}:00:00.000Z`);
+    assert.ok(saved.kind === "saved");
+    return saved.changes;
+  };
+  save(0, undefined, [{ name: "build", app: null, sources: ["rule"] }]);
+  assert.deepEqual(save(1, "read-error", []), [": not read (read-error)", " at main: nothing is required"]);
+  store.close();
+  const raw = new DatabaseSync(path);
+  assert.deepEqual(raw.prepare("SELECT failure FROM required_checks WHERE branch = 'main' ORDER BY sequence").all().map((row) => row.failure), [null, null]);
+  raw.close();
+});
+
+void test("CAI-7434: a part's failure is kept for a branch without a list, until a read without one", (context) => {
+  const store = openStore(scratch(context));
+  const save = (failure?: string) => {
+    const saved = store.saveRequiredChecks("trig-point/cairn", { ...failure === undefined ? {} : { failure }, branches: new Map([["main", { checks: [] }]]) }, "2026-12-08T00:00:00.000Z");
+    assert.ok(saved.kind === "saved");
+    return saved.changes;
+  };
+  const release = () => {
+    const found = store.requiredChecks("trig-point/cairn", "release");
+    return found.answer === "not-read" ? found.failure : found.answer;
+  };
+  assert.deepEqual(save("read-error"), [": not read (read-error)", " at main: nothing is required"]);
+  assert.equal(release(), "read-error");
+  save();
+  assert.equal(release(), "never-read");
+  store.close();
 });

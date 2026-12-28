@@ -152,6 +152,8 @@ export interface AgentRow {
   paneId: string;
   nativeRows?: number;
   nativeColumns?: number;
+  /** Whether the host keeps this pane at one size; absent from an older host or an agent with no Cairn ID. */
+  paneSize?: AgentStateMessage["paneSize"];
   questionId: string | null;
   questionAcceptsText?: boolean;
   questionNeedsOpen?: boolean;
@@ -264,6 +266,7 @@ export type SaveMachineName = (nodeId: string, name: string, settled?: (saved: b
 export interface MachineFeed {
   machineName?: string;
   machine: string;
+  os?: AgentFeedStatusMessage["os"];
   isHost?: true;
   feed: FeedState;
   since: string | null;

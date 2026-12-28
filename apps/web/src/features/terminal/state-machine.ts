@@ -1,3 +1,4 @@
+import { PINNED_PANE_SIZE } from "@cairn/contract";
 import type {
   ErrorMessage,
   PaneAttachMessage,
@@ -88,9 +89,15 @@ export interface PaneConnectionConfig {
   readonly occurrenceId?: string;
   readonly maxReconnectAttempts?: number;
   readonly reconnect?: boolean;
+  /** The host keeps the pane at one size, so this page sends none. */
+  readonly fixedSize?: boolean;
+  /** The grid a kept pane is drawn at, which an attach names too. */
+  readonly fixedGrid?: PaneGeometry | undefined;
+  /** False while the view is switched off. Omitted reads as on. */
+  readonly enabled?: boolean | undefined;
 }
 
-type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
+export type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
 
 /** What a page knows about its own lease: the fields the pane needs out of LeaseState. */
 export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null | undefined }>;
@@ -201,6 +208,8 @@ export interface PaneMachineState extends PaneConnectionConfig {
    * fits measured under it are ignored, so the pane keeps its size until the cover clears. CAI-4035.
    */
   readonly layoutHeld: boolean;
+  /** The host keeps the pane at one size, so this page sends none. */
+  readonly fixedSize: boolean;
 }
 
 type PaneMachineCommandType = "attach" | "detach" | "resize";
@@ -243,6 +252,7 @@ export type PaneMachineEvent =
       readonly resizeTarget?: PaneGeometry;
       readonly ownFit?: PaneGeometry;
     }
+  | { readonly type: "fixed-size-changed"; readonly fixed: boolean; readonly grid?: PaneGeometry | undefined }
   | { readonly type: "terminal-creation-failed" };
 
 export type PaneMachineCommand =
@@ -282,7 +292,8 @@ function noChange(
 }
 
 function attachCommand(state: PaneMachineState, requestId: string): PaneMachineCommand {
-  const geometry = state.geometry;
+  // A kept pane is never attached at an older fit of this page.
+  const geometry = state.fixedSize ? state.fixedGrid ?? { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows } : state.geometry;
   return {
     type: "attach",
     message: state.occurrenceId === undefined
@@ -357,7 +368,7 @@ function holderResize(
   state: PaneMachineState,
 ): Readonly<{ state: PaneMachineState; command: PaneMachineCommand }> | undefined {
   const geometry = state.resizeTarget ?? (state.resizeRecovery ? undefined : state.geometry);
-  if (state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
+  if (paneOff(state) || state.fixedSize || state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
     return undefined;
   }
   if (geometryMatches(state.sentResizeGeometry, geometry)) {
@@ -374,7 +385,9 @@ function flushPendingView(result: PaneMachineTransition): PaneMachineTransition 
   const { state } = result;
   if (
     !state.viewPending
+    || paneOff(state)
     || state.layoutHeld
+    || state.fixedSize
     || state.connectionState !== "attached"
     || state.ownFit === undefined
     || !mayViewPane(state.resizeAuthority)
@@ -497,6 +510,11 @@ function configMatches(
     && state.occurrenceId === config.occurrenceId;
 }
 
+/** A switched-off view, or one with no pane, attaches to nothing and sizes nothing. */
+function paneOff(state: PaneConnectionConfig): boolean {
+  return state.enabled === false || state.paneId === "";
+}
+
 function attachRetryCap(state: PaneMachineState): number {
   const configuredCap = state.maxReconnectAttempts ?? DEFAULT_MAX_ATTACH_RETRIES;
   return Number.isFinite(configuredCap)
@@ -597,6 +615,7 @@ function attachTransition(
   state: PaneMachineState,
   connectionState: Extract<PaneConnectionState, "connecting" | "resyncing">,
 ): PaneMachineTransition {
+  if (paneOff(state)) return transition(state);
   const attachCount = state.attachCount + 1;
   const requestId = `${state.paneId}-attach-${attachCount}`;
   const nextState: PaneMachineState = {
@@ -1075,12 +1094,27 @@ function reduceLayoutHold(
     : transition(resize.state, [...measured.commands, resize.command], measured.frame);
 }
 
+// The same pane, switched off or on: its screen stays, and only the stream ends or starts.
+function reduceSwitch(state: PaneMachineState, on: boolean): PaneMachineTransition {
+  if (on === (state.enabled !== false)) return noChange(state);
+  if (on) {
+    const switched = { ...state, enabled: true };
+    return state.socketStatus === "authenticated" ? attachTransition(switched, "connecting") : transition(switched);
+  }
+  const detach = nextDetachRequest(state, state);
+  const switched = { ...state, enabled: false, detachCount: detach.count, activeAttachRequestId: undefined, latestResizeSend: undefined };
+  return transition(switched, paneOff(state) ? [] : [detachCommand(state, detach.requestId)]);
+}
+
 function reduceConfigChange(
   state: PaneMachineState,
   config: PaneConnectionConfig,
 ): PaneMachineTransition {
   if (configMatches(state, config)) {
-    return noChange(state);
+    // The switch can arrive with a changed size setting, which no later event would bring.
+    // The setting goes first, so the attach that switching on sends names the right grid.
+    const sized = reduceFixedSize(state, config.fixedSize ?? false, config.fixedGrid);
+    return reduceSwitch(sized.state, config.enabled !== false);
   }
 
   const detachRequest = nextDetachRequest(state, state);
@@ -1118,7 +1152,7 @@ function reduceConfigChange(
     viewPending: false,
   };
   const commands: PaneMachineCommand[] = [
-    detachCommand(state, detachRequest.requestId),
+    ...(paneOff(state) ? [] : [detachCommand(state, detachRequest.requestId)]),
     resetTerminalCommand(),
   ];
 
@@ -1156,6 +1190,7 @@ export function createPaneMachineState(config: PaneConnectionConfig): PaneMachin
     viewFocused: undefined,
     ownFit: undefined,
     layoutHeld: false,
+    fixedSize: config.fixedSize ?? false,
   };
 }
 
@@ -1258,8 +1293,29 @@ export function reducePaneMachine(
     ? reduceAttachRetry(state)
     : event.type === "retry"
       ? reduceRetry(state)
-      : reducePaneMachineEvent(state, event);
+      : event.type === "fixed-size-changed"
+        ? reduceFixedSize(state, event.fixed, event.grid)
+        : reducePaneMachineEvent(state, event);
   return flushPendingView(forgetPaneSizeOutOfSight(result));
+}
+
+// Turning it off counts as a new view, so the pane gets this page's size again.
+function reduceFixedSize(state: PaneMachineState, fixed: boolean, grid: PaneGeometry | undefined): PaneMachineTransition {
+  if (state.fixedSize === fixed) {
+    return geometryMatches(state.fixedGrid, grid) || (state.fixedGrid === undefined && grid === undefined)
+      ? noChange(state) : transition({ ...state, fixedGrid: grid });
+  }
+  return transition(fixed
+    ? { ...state, fixedSize: true, fixedGrid: grid, resizeRecovery: false, resizeReverted: false, latestResizeSend: undefined }
+    : { ...state, fixedSize: false, fixedGrid: undefined, sentResizeGeometry: undefined, viewPending: true });
+}
+
+/** The pane and its setting change in one event, so a new pane's setting never reaches the old pane. */
+export function paneSizeEvent(state: PaneMachineState, config: PaneConnectionConfig & Readonly<{ fixedSize: boolean }>): PaneMachineEvent {
+  return state.nodeId === config.nodeId && state.sessionId === config.sessionId && state.paneId === config.paneId
+    && state.occurrenceId === config.occurrenceId && (state.enabled !== false) === (config.enabled !== false)
+    ? { type: "fixed-size-changed", fixed: config.fixedSize, grid: config.fixedGrid }
+    : { type: "config-changed", config };
 }
 
 function reduceViewFocus(state: PaneMachineState, focused: boolean): PaneMachineTransition {
@@ -1312,7 +1368,7 @@ function reduceStreamStalled(state: PaneMachineState, requestId: string | undefi
 
 function reducePaneMachineEvent(
   state: PaneMachineState,
-  event: Exclude<PaneMachineEvent, { readonly type: "attach-retry-ready" | "retry" | "resize-timed-out" }>,
+  event: Exclude<PaneMachineEvent, { readonly type: "attach-retry-ready" | "retry" | "resize-timed-out" | "fixed-size-changed" }>,
 ): PaneMachineTransition {
   if (event.type === "stream-stalled") {
     return reduceStreamStalled(state, event.requestId);

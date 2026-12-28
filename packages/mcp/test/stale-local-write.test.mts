@@ -5,7 +5,7 @@ import {copyFile, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, s
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 
-import {CORPUS_READER_MCP_CLIENT_NAME, typedCorpusDocumentSchema} from "@cairn/contract";
+import {CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, typedCorpusDocumentSchema} from "@cairn/contract";
 import type {CairnConfigInput} from "@cairn/contract/config";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -214,6 +214,8 @@ void test("MCP omits corpus URLs for HTML and when the HTTPS origin is missing, 
 			const read = await get(SEED_PATH);
 			assert.notEqual(read.isError, true, JSON.stringify(read));
 			assert.equal(Object.hasOwn(read, "url"), false, JSON.stringify({hostname, allowedOrigins, read}));
+			// Only the connector's reader is told the memory size.
+			assert.equal(read._meta?.[CORPUS_READER_MEMORY_META_KEY], undefined);
 		}
 	} finally {
 		await host.close();
@@ -228,6 +230,13 @@ void test("the connector reader receives one text block even with a configured b
 		assert.deepEqual(result.content, [{type: "text", text: "Document read\n\nread root: canonical-authoring (AIDB_ROOT)"}]);
 		assert.partialDeepStrictEqual(result.structuredContent, {path: SEED_PATH, content: SEED_BODY});
 		assert.equal(Object.hasOwn(result, "url"), false);
+		assert.equal(typeof result._meta?.[CORPUS_READER_MEMORY_META_KEY], "number", JSON.stringify(result._meta));
+		// Backlinks come from the kept copy of the corpus, so a page written now shows only if this read compares the files.
+		const linking = "_global/personal/fixture/2026-10-14-written-a-moment-ago-notes.md";
+		const links = () => host.client.callTool({name: "aidb_backlinks", arguments: {relative_path: SEED_PATH}});
+		assert.doesNotMatch(JSON.stringify((await links()).content), /written-a-moment-ago/u);
+		await writeFile(join(host.publisher.authoringRoot, linking), `# Linking\n\n[[${SEED_PATH}]]\n`);
+		assert.match(JSON.stringify((await links()).content), /written-a-moment-ago/u);
 	} finally {
 		await host.close();
 	}

@@ -8,8 +8,17 @@ const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
 export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path> --request-id <id> [options]
        cairn review-panel --mode approach --help
        cairn review-panel activate
+       cairn review-panel store <run-id>
        cairn review-panel calibrate --help
        cairn review-panel ship --help
+
+First review, on macOS or Windows with Claude signed in:
+
+  cairn review-panel activate
+  cairn review-panel --prompt-file brief.md --request-id my-first-review
+
+Run activate once on each computer. End brief.md with this line:
+  End with one line, VERDICT: SHIP or VERDICT: HOLD.
 
   --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
                                     8 to 128 characters. A retry with the same ID returns that run.
@@ -30,22 +39,29 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
                                     and --surviving-requirements <text>
   --harness-path, --harness-runner   Accepted for callers using the previous runtime
 
+Where one company alone is set up, a second model of it joins and votes:
+Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
+
+For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
+Muse also runs on Windows when named: --include musewonder-1.0.
+
+Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
+enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
+A seat that isn't set up on this machine is marked notSetUp and isn't counted.
+The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.
+
+Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:
   cairn-review-credential-owner --gateway --google <approved-google-base-url> -- cairn review-panel ...
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
 On Windows, use ${windowsCredentialOwner} --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
-For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
-Muse also runs on Windows when named: --include musewonder-1.0.
-Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.
-
-Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD.
-A seat that isn't set up on this machine is marked notSetUp and isn't counted.
-The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.`;
+Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
-const defaultSeats = process.platform === "win32"
-  ? defaultReviewPanelSeats.filter(seat => seat.kind === "direct" || (seat.transport === "cli" && seat.kind !== "muse"))
-  : defaultReviewPanelSeats;
+const runsByDefaultHere = (seat: ReviewPanelSeat) => process.platform !== "win32" || seat.kind === "direct" ||
+  (seat.transport === "cli" && seat.kind !== "muse");
+const defaultSeats = defaultReviewPanelSeats.filter(runsByDefaultHere);
+const aloneSeats = reviewPanelRoster.filter(seat => seat.whenAlone && runsByDefaultHere(seat));
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
@@ -72,6 +88,10 @@ interface PanelOptions {
   readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
   readonly seats: readonly ReviewPanelSeat[];
+  /** Join `seats` where their company is the only one set up; absent when --include chose. */
+  readonly aloneSeats?: readonly ReviewPanelSeat[];
+  /** Second models that --exclude took out, so that such a request has a name of its own. */
+  readonly excludedSecondSeats?: readonly string[];
   readonly toolCapability: PanelEnvelope["toolCapability"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
@@ -93,6 +113,12 @@ function optionalReviewHead(value: string | undefined): { expectedHead?: string 
 function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
   const candidates = include.size === 0 ? defaultSeats : reviewPanelRoster.filter(seat => include.has(seat.callerId));
   return candidates.filter(seat => !exclude.has(seat.callerId));
+}
+
+function secondSeatOptions(include: ReadonlySet<string>, exclude: ReadonlySet<string>) {
+  if (include.size > 0) return {};
+  const excluded = aloneSeats.filter(seat => exclude.has(seat.callerId)).map(seat => seat.id);
+  return { aloneSeats: aloneSeats.filter(seat => !exclude.has(seat.callerId)), ...(excluded.length > 0 && { excludedSecondSeats: excluded }) };
 }
 
 function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: readonly string[] } {
@@ -156,6 +182,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
     promptFile: resolve(promptFile), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...secondSeatOptions(include, exclude),
     targetBranch, baseRemote,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),

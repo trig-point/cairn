@@ -1,5 +1,6 @@
 export {
   createUnclaimedLeaseState,
+  inputEpoch,
   isLeaseMessage,
   LeaseStateStore,
   occurrenceLeaseKey,

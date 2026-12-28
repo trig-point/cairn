@@ -372,10 +372,9 @@ export class JourneyHarness {
       try {
         await this.client.wait((message) => message.type === "agent.feed.status" && message.nodeId === member && message.status === "feed-available" && message.actionCapabilities?.includes("directory.resolve") === true, `Missing admitted member ${member}`);
       } catch (error) { throw new Error(`Missing admitted member ${member}`, { cause: error }); }
-      let attempt = 0;
       while (true) {
         const observed = this.client.messages.length;
-        const requestId = `ready-${member}-${++attempt}`;
+        const requestId = `ready-${member}-${randomUUID()}`;
         this.client.send({ type: "directory.resolve", requestId, nodeId: member, path: "." });
         const response = await this.client.wait((message) => "requestId" in message && message.requestId === requestId, `Member ${member} did not answer its directory probe`);
         if (response.type === "directory.resolved" && "relativePath" in response) break;

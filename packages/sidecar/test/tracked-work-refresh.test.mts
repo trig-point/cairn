@@ -20,6 +20,9 @@ import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { storedRepositoryNames } from "../src/repository-names.ts";
+import { readReviewTokens } from "../src/host-review-reads.ts";
+import { REVIEW_TOKENS_BATCH } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
@@ -558,7 +561,7 @@ function githubReply(variables: Record<string, unknown>, aliases: readonly strin
   for (const alias of aliases) {
     const [number, repository, owner] = [Number(variables[`number${alias}`]), String(variables[`name${alias}`]), String(variables.owner)];
     const pullRequest = pullRequestOf(number, states.get(`${owner}/${repository}#${number}`) ?? "open");
-    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, isArchived: states.get(`${owner}/${repository}#${number}`) === "archived", pullRequest }]);
+    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, databaseId: RENAMED_LINK.githubId, isArchived: states.get(`${owner}/${repository}#${number}`) === "archived", pullRequest }]);
     if (pullRequest === null) errors.push({ type: "NOT_FOUND", path: [`pr${alias}`, "pullRequest"], message: "Could not resolve to a PullRequest" });
   }
   return Response.json({ data: Object.fromEntries(entries), ...errors.length === 0 ? {} : { errors } });
@@ -588,7 +591,7 @@ const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...cl
   blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -661,7 +664,8 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
+    fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
+      : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
@@ -703,7 +707,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const state = () => deriveTrackedWork({ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!), evaluatedAt: clock.getTime(), policy: derive });
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
-    policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) });
+    policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId), reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }) });
   return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
@@ -753,21 +757,24 @@ void test("the review store is asked every five minutes, one request at a time, 
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
   await run.refresher.start();
   const fire = async (minutes: number) => { run.fireDue(minutes); await nextTick(); };
+  await nextTick();
+  await reviews.answer(reviews.rounds());
   await fire(5);
-  assert.deepEqual(reviews.asked, [], "no pull request on the board");
+  await reviews.answer(reviews.rounds());
+  assert.deepEqual(reviews.asked, [[], []], "read at start and on the timer, for the repository links, with nothing on the board");
   run.link("done", [cairnPr(1), cairnPr(2)]);
   run.states.set(cairnPr(2), "merged");
   await run.poll(6);
   assert.ok(!run.pending.some(({ delayMs }) => delayMs === 2 * MINUTE), "no active project, so the status timer is off");
   await fire(9);
-  assert.deepEqual(reviews.asked, []);
+  assert.deepEqual(reviews.asked, [[], []]);
   await fire(10);
   await fire(15);
-  assert.deepEqual(reviews.asked, [[1]], "the second request waits for the first one's answer");
+  assert.deepEqual(reviews.asked, [[], [], [1]], "the second request waits for the first one's answer");
   await reviews.answer(reviews.rounds(1));
   await fire(19);
   await fire(20);
-  assert.deepEqual(reviews.asked, [[1], [1]]);
+  assert.deepEqual(reviews.asked, [[], [], [1], [1]]);
   const before = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   await run.refresher.stop();
   await reviews.answer(reviews.rounds(1, 2));
@@ -887,9 +894,9 @@ void test("a stop while the pull requests to ask for are listed sends no request
   const reviews = heldReviews();
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
   run.link("done", [cairnPr(1)]);
-  await run.refresher.start();
-  run.fireDue(5);
+  const started = run.refresher.start();
   await run.refresher.stop();
+  await started;
   await nextTick();
   assert.deepEqual([reviews.asked, run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" })], [[], { outcome: "unread" }]);
 });
@@ -920,6 +927,8 @@ void test("an open pull request of an archived repository leaves the review read
   const reviews = heldReviews();
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
   await run.refresher.start();
+  await nextTick();
+  await reviews.answer(reviews.rounds());
   // A status read from while it was open, and before the archiving.
   const stored = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }, NOW.toISOString());
   assert.ok(stored.kind === "begun");
@@ -930,7 +939,7 @@ void test("an open pull request of an archived repository leaves the review read
   await run.poll(6);
   run.fireDue(10);
   await nextTick();
-  assert.deepEqual(reviews.asked, [[2]]);
+  assert.deepEqual(reviews.asked, [[], [2]]);
   await run.refresher.stop();
   await reviews.answer(reviews.rounds(2));
 });
@@ -3895,8 +3904,6 @@ void test("only an unstarted judgment ticket approved with requirements is descr
   }
   run.descriptions.texts.set("1", "## Approach requirements, run run-1\n- codex 1");
   await run.refresher.start();
-  assert.deepEqual(run.descriptions.asked, [], "no check is known yet");
-  run.fireDue(5);
   await until(() => run.store.ticketRequirements("linear-work").size > 0);
   const outcome = () => run.store.ticketRequirements("linear-work").get("1")?.answer?.verdict.outcome;
   assert.deepEqual([run.descriptions.asked, outcome()], [[["1"]], "in-ticket"]);
@@ -3938,13 +3945,240 @@ void test("one failed description read leaves the other answers and is asked aga
   }
   run.descriptions.texts.set("2", { reason: "unreachable" });
   await run.refresher.start();
-  run.fireDue(5);
   await until(() => run.store.ticketRequirements("linear-work").size === 2);
   assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 ticket descriptions: 1 answered, 1 failed, 1 requests, 11 points."));
+  await run.refresher.idle();
+  assert.deepEqual(run.descriptions.asked[0], ["1", "2"]);
+  const before = run.descriptions.asked.length;
   await run.pass(6);
-  assert.deepEqual(run.descriptions.asked, [["1", "2"], ["2"]]);
+  assert.deepEqual(run.descriptions.asked.slice(before), [["2"]]);
   assert.deepEqual([...run.store.ticketRequirements("linear-work")].map(([id, { answer, failure }]) => [id, answer?.verdict.outcome ?? null, failure?.reason ?? null]), [["1", "not-in-ticket", null], ["2", null, "unreachable"]]);
   run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
   assert.equal(run.store.ticketRequirements("linear-work").size, 0, "a removed connection's answers go");
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a pass reads what an open pull request's target branch requires, once an hour", async () => {
+  let asked = 0, branchAsked = 0;
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (url) => {
+      if (!(url as string).includes("/branches/")) { asked++; return Promise.resolve(Response.json({ data: required })); }
+      branchAsked++;
+      return Promise.resolve(Response.json({ protection: { enabled: false } }));
+    } });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  await run.pass(3);
+  await run.pass(62);
+  assert.equal(asked, 1);
+  await run.pass(63);
+  assert.deepEqual([asked, branchAsked], [2, 2]);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.deepEqual(run.diagnostics.filter((line) => String(line).includes("required checks")), ["Tracked work: required checks of trig-point/cairn at main: nothing is required."]);
+  await run.refresher.stop();
+});
+
+const RENAMED_LINK = { githubId: 7, present: "new-owner/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "new-owner/engine"] };
+/** A review store that answers each read with the next reply; a read past the last one fails. */
+function linkedReviews(...replies: (readonly (typeof RENAMED_LINK)[])[]) {
+  const answered: number[] = [];
+  const read: HostReviewRead = () => {
+    const links = replies[answered.length];
+    answered.push(answered.length);
+    return Promise.resolve(links === undefined ? { outcome: "data-host-unreachable" } as unknown as Awaited<ReturnType<HostReviewRead>>
+      : { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [], tickets: [], links }) }] } });
+  };
+  return { read, answered };
+}
+
+void test("the repository links are read at start, kept without the data host after a restart, and cleared with the last one, with nothing to ask for", async () => {
+  const path = storePath();
+  /** One host run over the same store file: starts, lets the first read end, stops and says which name the host then uses. */
+  const run = async (reviews: ReturnType<typeof linkedReviews>) => {
+    const store = openStore(path);
+    const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), now: () => NOW, schedule: steppedSchedule().schedule, readReviewHistory: reviews.read, diagnostics: () => {} });
+    await refresher.start();
+    await nextTick();
+    const present = storedRepositoryNames(store).present("trig-point/cairn");
+    await refresher.stop();
+    return [reviews.answered.length, present];
+  };
+  assert.deepEqual(await run(linkedReviews([RENAMED_LINK])), [1, "new-owner/engine"]);
+  assert.deepEqual(await run(linkedReviews()), [1, "new-owner/engine"]);
+  assert.deepEqual(await run(linkedReviews([])), [1, "trig-point/cairn"]);
+});
+
+void test("a reviews row stored before links were sent still reads, with no names", () => {
+  const store = openStore();
+  const begun = store.beginRefresh(REVIEWS_SUBJECT, { role: "reviews" }, NOW.toISOString());
+  assert.ok(begun.kind === "begun");
+  store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { pullRequests: [], tickets: [] }, readAt: NOW.toISOString(), sourceChangedAt: null });
+  const row = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+  assert.ok("latest" in row && row.confirmed?.outcome === "read");
+  assert.equal(storedRepositoryNames(store).present("trig-point/cairn"), "trig-point/cairn");
+});
+
+/** Stores a reviews answer as an earlier read left it. */
+function storeReviews(store: TrackedWorkStore, links: readonly (typeof RENAMED_LINK)[]): void {
+  const begun = store.beginRefresh(REVIEWS_SUBJECT, { role: "reviews" }, NOW.toISOString());
+  assert.ok(begun.kind === "begun");
+  store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { pullRequests: [], tickets: [], links: [...links] }, readAt: NOW.toISOString(), sourceChangedAt: null });
+}
+
+for (const [title, refused, expected] of [
+  ["a repository moved to another owner is read with no access for the old owner", "trig-point", ["read", ["new-owner"]]],
+  ["no access for a moved repository's new owner is recorded and named as that owner's", "new-owner", ["no-access", []]],
+] as const) {
+  void test(title, async () => {
+    const run = mergeSetup();
+    storeReviews(run.store, [RENAMED_LINK]);
+    run.owners.set(refused, { kind: "none" } as never);
+    run.link("done", ["new-owner/engine#1"]);
+    await run.refresher.refreshItem(run.itemId);
+    const [row] = run.rows("trig-point/cairn#1");
+    assert.deepEqual([row?.latest.outcome === "read" ? "read" : row?.latest.failure, run.calls.map(({ owner }) => owner)], expected);
+    const { selection } = run.page();
+    assert.deepEqual(selection.kind === "project" ? selection.detail.noAccess : selection.kind, refused === "new-owner" ? ["new-owner"] : undefined);
+    await run.refresher.stop();
+  });
+}
+
+/** One refresher over `store` with no connection, after the read at start has ended. */
+async function startedWith(store: TrackedWorkStore, reviews: ReturnType<typeof linkedReviews>): Promise<void> {
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), now: () => NOW, schedule: steppedSchedule().schedule, readReviewHistory: reviews.read, diagnostics: () => {} });
+  await refresher.start();
+  await nextTick();
+  await refresher.stop();
+}
+
+void test("the maps are told of each stored review answer, with its links already readable", async () => {
+  const store = openStore();
+  const seen: string[] = [];
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), now: () => NOW, schedule: steppedSchedule().schedule,
+    readReviewHistory: linkedReviews([RENAMED_LINK]).read, diagnostics: () => {}, onReviewsStored: () => seen.push(storedRepositoryNames(store).present("trig-point/cairn")) });
+  await refresher.start();
+  await nextTick();
+  await refresher.stop();
+  assert.deepEqual(seen, ["new-owner/engine"]);
+});
+
+void test("a failed read at start is not stored, so the last answer stands", async () => {
+  const store = openStore();
+  storeReviews(store, [RENAMED_LINK]);
+  const before = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+  const offline = linkedReviews();
+  await startedWith(store, offline);
+  assert.deepEqual([offline.answered.length, store.readObservation(REVIEWS_SUBJECT, { role: "reviews" })], [1, before]);
+});
+
+void test("a name that leaves the links takes the pull request statuses filed under that link with it", async () => {
+  const store = openStore();
+  const chain = { ...RENAMED_LINK, names: [...RENAMED_LINK.names, "mid/app"] };
+  storeReviews(store, [chain]);
+  const prs = ["trig-point/cairn#1", "mid/app#2", "other/app#3"].map((externalId) => ({ connectionId: "github-work", externalId }));
+  const put = <Scope extends Parameters<TrackedWorkStore["beginRefresh"]>[1]>(subject: ExternalRef, scope: Scope, snapshot: unknown) => {
+    const begun = store.beginRefresh(subject, scope, NOW.toISOString());
+    assert.ok(begun.kind === "begun");
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null, snapshot } as never).kind, "accepted");
+  };
+  for (const prRef of prs) {
+    put(prRef, { role: "pr-status" }, { repositoryRef: { connectionId: "github-work", externalId: prRef.externalId.split("#")[0]! }, state: "merged", draft: false, checks: "passed", headOid: "a".repeat(40) });
+  }
+  const [mine, other] = ["1", "2"].map((externalId) => ({ connectionId: "linear-work", externalId }));
+  put(mine!, { role: "open-links" }, { links: [{ prRef: prs[0]!, addresses: ["new-owner/engine#1"] }] });
+  put(other!, { role: "open-links" }, { links: [{ prRef: prs[2]! }] });
+  put(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { pullRequests: [], unnamedRounds: [] });
+  const stored = () => [...prs.map((prRef) => "latest" in store.readObservation(prRef, { role: "pr-status" })),
+    ...[mine!, other!].map((ticket) => "latest" in store.readObservation(ticket, { role: "open-links" })),
+    "latest" in store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })];
+  await startedWith(store, linkedReviews([chain]));
+  assert.deepEqual(stored(), [true, true, true, true, true, true]);
+  await startedWith(store, linkedReviews([RENAMED_LINK]));
+  assert.deepEqual(stored(), [true, false, true, true, true, false], "only the name that left the chain");
+  put(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { pullRequests: [], unnamedRounds: [] });
+  await startedWith(store, linkedReviews([]));
+  assert.deepEqual(stored(), [false, false, true, false, true, false]);
+});
+
+void test("a kept token count of a renamed repository is returned under the name that was asked", async () => {
+  const counts = (repository: string, number: number) => ({ repository, number, rounds: 1, counted: 0, uncounted: 1, withoutPool: 0, newInput: null, cachedInput: null, output: null });
+  let batch = 0;
+  const read: HostReviewRead = () => Promise.resolve(batch++ === 0
+    ? { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tokens: { pullRequests: [], unnamedRounds: [] } }) }] } }
+    : { outcome: "data-host-unreachable" } as unknown as Awaited<ReturnType<HostReviewRead>>);
+  const asked = { pullRequests: Array.from({ length: REVIEW_TOKENS_BATCH + 1 }, (_, index) => ({ repository: "trig-point/cairn", number: index + 1 })), since: NOW.toISOString() };
+  const result = await readReviewTokens(read, asked, { pullRequests: [counts("new-owner/engine", REVIEW_TOKENS_BATCH + 1)], unnamedRounds: [] }, new AbortController().signal, () => NOW,
+    (repository) => repository === "new-owner/engine" ? "trig-point/cairn" : repository);
+  assert.deepEqual(result.outcome === "read" ? result.snapshot.pullRequests.map(({ repository }) => repository) : result.outcome, ["trig-point/cairn"]);
+});
+
+void test("an address removed before the ticket was completed again does not vouch for itself", async () => {
+  const run = mergeSetup();
+  const address = "trig-point/cairn#1";
+  const read = async (minutes: number, prs: string[]) => {
+    Object.assign(run.members[0]!, { prs, completedAt: new Date(NOW.getTime() + minutes * MINUTE).toISOString() });
+    await run.pass(minutes);
+    const links = run.store.listObservations("links", { connectionId: "linear-work", externalId: "done" })
+      .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : []).sort((left, right) => Date.parse(right.readAt) - Date.parse(left.readAt));
+    return links[0]!.snapshot.links.map(({ prRef }) => prRef.externalId);
+  };
+  run.link("done", [address]);
+  assert.deepEqual(await read(1, [address]), [address]);
+  // The reopened ticket's open links no longer hold the address, and that read is the newest.
+  const issue = { connectionId: "linear-work", externalId: "done" };
+  const begun = run.store.beginRefresh(issue, { role: "open-links" }, new Date(NOW.getTime() + 2 * MINUTE).toISOString());
+  assert.ok(begun.kind === "begun");
+  run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: new Date(NOW.getTime() + 2 * MINUTE).toISOString(), sourceChangedAt: null, snapshot: { links: [] } });
+  storeReviews(run.store, [RENAMED_LINK]);
+  assert.deepEqual(await read(3, [address]), ["trig-point/cairn~waiting#1"]);
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a renamed repository's required checks are asked under its present name and stored under the linked one", async () => {
+  const urls: string[] = [];
+  const required = { repository: { nameWithOwner: "new-owner/engine", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
+    required: (url) => {
+      urls.push(url as string);
+      return Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required }));
+    } });
+  storeReviews(run.store, [RENAMED_LINK]);
+  run.states.set("new-owner/engine#1", "open");
+  run.link("done", ["new-owner/engine#1"]);
+  await run.pass(1);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.match(urls.at(-1)!, /\/repos\/new-owner\/engine\/branches\/main$/u);
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: an open pull request of a finished ticket has its target branch read", async () => {
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
+    required: (url) => Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required })) });
+  run.states.set(cairnPr(1), "open");
+  run.link("done", [cairnPr(1)]);
+  await run.pass(1);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a hold aborts the connection's required checks read", async () => {
+  const asked = Promise.withResolvers<AbortSignal>();
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason as Error));
+      asked.resolve(signal);
+    }) });
+  run.link("active", [cairnPr(1)], X, "started");
+  const passing = run.pass(1);
+  const signal = await asked.promise;
+  await run.refresher.hold("linear-work");
+  // The request's own time limit would end it too, under another name.
+  assert.equal((signal.reason as Error).name, "AbortError");
+  await passing;
   await run.refresher.stop();
 });

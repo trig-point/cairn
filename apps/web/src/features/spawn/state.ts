@@ -275,6 +275,8 @@ export interface SpawnDraft {
   readonly resumeSessionId?: string;
   /** The paid Claude key, by its name in Settings. Never stored; absent means the subscriptions. */
   readonly paidKey?: string;
+  /** The start's Linear ticket. Never stored, so a reload always starts without one. */
+  readonly ticket?: string;
 }
 
 export const emptySpawnDraft: SpawnDraft = {
@@ -397,7 +399,8 @@ export type SpawnDraftField =
   | "model"
   | "effort"
   | "resume"
-  | "paidKey";
+  | "paidKey"
+  | "ticket";
 
 /** The kinds that can run on a paid key, each with its own list in Settings. */
 export type PaidKeyKind = "claude" | "codex";
@@ -431,8 +434,12 @@ export function updateSpawnDraft(
       // dropped here rather than left in a picker that no longer offers it.
       const keepsEffort = currentDraft.effort === ""
         || kindAcceptsEffort(nextKind, currentDraft.effort);
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, effort: keepsEffort ? currentDraft.effort : "" };
+      // A model belongs to the kind it was picked for.
+      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
     }
+    case "ticket":
+      return { ...currentDraft, ticket: fieldValue ?? "" };
     case "model":
       return { ...currentDraft, model: fieldValue ?? "" };
     case "effort":
@@ -503,7 +510,9 @@ export function writeSpawnDraft(
   draft: SpawnDraft,
   storage: SpawnDraftStorage | undefined = browserSessionStorage(),
 ): void {
-  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutPaidKey(draftWithoutBypass(draft))));
+  const { ticket, ...kept } = draftWithoutPaidKey(draftWithoutBypass(draft));
+  void ticket;
+  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(kept));
 }
 
 function draftWithoutPaidKey(draft: SpawnDraft): SpawnDraft {
@@ -537,6 +546,7 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     model: draft.model,
     effort: draft.effort,
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
+    ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
   };
 }
 
@@ -560,6 +570,7 @@ export function agentSpawnMessage(
     ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
+    ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
   if (draft.kind === "gemini" && draft.machine !== "") {

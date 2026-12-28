@@ -1,4 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import type { ReviewCompany } from "@cairn/contract/review-panel";
+import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,8 @@ export interface ReviewHistoryOptions {
   readonly databasePath?: string;
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly homeDirectory?: string;
+  /** Companies the config says must have read every file for a review to count. */
+  readonly requiredCompanies?: readonly ReviewCompany[] | undefined;
 }
 
 export interface JudgeClock { wallMs: number; elapsedMs: number; bootId: string }
@@ -82,6 +85,11 @@ export function inspectReviewHistory(options: ReviewHistoryOptions) {
 
   if (header[18] === 2 || header[19] === 2) requireWalSidecars(path);
   return { path, identity };
+}
+
+export function requireWritableHistory(path: string, mode = statSync(path).mode): void {
+  if ((mode & 0o222) === 0) throw new ReviewHistoryError("unreadable", "Review history file is not writable");
+  accessSync(path, constants.W_OK);
 }
 
 function requireWalSidecars(path: string): void {

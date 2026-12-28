@@ -285,6 +285,10 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+const ROUND_RESULT_WORDS: Readonly<Record<Extract<PullRequestReview, { state: "round" }>["round"]["result"], string>> = {
+  SHIP: "SHIP", HOLD: "HOLD", "no-result": "no result", "findings-not-recorded": "findings not recorded", "not-recorded": "result not recorded",
+};
+
 /** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
 export function reviewRoundText(review: PullRequestReview): string {
   switch (review.state) {
@@ -294,7 +298,7 @@ export function reviewRoundText(review: PullRequestReview): string {
     case "round": {
       const { number, result } = review.round;
       const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
-      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+      return `Round ${number}: ${ROUND_RESULT_WORDS[result]}${judged}`;
     }
   }
 }
@@ -540,6 +544,43 @@ const reviewTokensListSchema = zod.object({
 export type ReviewTokensList = zod.output<typeof reviewTokensListSchema>;
 export type ReviewTokenRow = ReviewTokensList["rows"][number];
 
+export const READINESS_STARTS_MAX_ROWS = 100;
+/** Asks for the recorded agent starts, newest first. It goes the way of a project's longer lists. */
+export const readinessStartsRequestSchema = zod.object({
+  list: zod.literal("starts"),
+  /** The host's start ID or the request's own, which a pending start still has. */
+  startId: label(200).optional(),
+  ticket: label(40).optional(),
+  wouldRefuse: zod.literal(true).optional(),
+}).strict();
+const readinessStartSchema = zod.object({
+  startId: zod.string(), requestId: zod.string().nullable(), startedAt: timestamp, endedAt: timestamp.nullable(),
+  via: zod.enum(["web", "command", "host", "service", "setup", "unknown"]),
+  requesterNode: zod.string().nullable(), requesterName: zod.string().nullable(),
+  nodeId: zod.string(), agentName: zod.string(), agentKind: zod.string(), resumed: zod.boolean(),
+  ticket: zod.string().nullable(), ticketFrom: zod.enum(["named", "session", "attempt"]).nullable(),
+  /** Null while the start is still open. */
+  outcome: zod.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(),
+  answer: zod.enum(["no-ticket", "clear", "waits", "not-read"]).nullable(),
+  wouldRefuse: zod.boolean().nullable(),
+  reasons: zod.array(zod.object({ kind: zod.string() }).catchall(zod.string())),
+  unreadCauses: zod.array(zod.object({ kind: zod.string() }).catchall(zod.string())),
+  factsAt: timestamp.nullable(),
+}).strict();
+export type ReadinessStart = zod.output<typeof readinessStartSchema>;
+export const readinessStartsSchema = zod.object({
+  readAt: timestamp,
+  /** "not-read" says nothing about whether any start was recorded. */
+  state: zod.enum(["read", "not-read"]),
+  rows: zod.array(readinessStartSchema).max(READINESS_STARTS_MAX_ROWS),
+  leftOut: count,
+  /** Starts counted as never written, and writes still waiting for the file. */
+  lost: count, waiting: count,
+  /** When each host start began to record, newest first, so a crash shows as a gap. */
+  recordingSince: zod.array(timestamp),
+}).strict();
+export type ReadinessStarts = zod.output<typeof readinessStartsSchema>;
+
 export const BOARD_WINDOW_DAYS = 7;
 /** A project the setting lists but the limit cuts, in the words the setting and the answer share. */
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
@@ -600,6 +641,7 @@ export const BOARD_STOP_WORDS = {
   "review-result-not-recorded": "Review result not recorded",
   "review-worst-not-recorded": "Worst finding not recorded",
   "review-touches-not-recorded": "What the findings touch is not recorded",
+  "review-findings-not-recorded": "Findings not recorded",
   "class-not-read": "Ticket class not read",
   "approach-not-read": "Approach check not read",
   "requirements-not-recorded": "Check requirements not looked for",
@@ -618,6 +660,7 @@ export const BOARD_STOP_WORDS = {
   "lane-without-pull-request": "Lane has no pull request",
   "started-without-work": "Started, but nobody is working",
   "pull-request-closed": "Pull request closed without merge",
+  "no-lane": "No lane",
   "findings-without-lane": "Findings open and no lane",
   "failed-checks-without-lane": "Checks failed and no lane",
   "no-checks": "No checks ran",
@@ -626,6 +669,7 @@ export const BOARD_STOP_WORDS = {
   "round-needs-operator": "Next review round needs the operator",
   "step-needs-operator": "Next step needs the operator",
   "draft": "Pull request is a draft",
+  "review-no-result": "Review has no result",
   "not-in-plan": "Not in the plan",
   "no-pull-request-task": "Task needs no pull request",
   "no-class": "No ticket class",
@@ -648,6 +692,7 @@ export const BOARD_ACTION_WORDS = {
   "read-checks": "Get the checks read again",
   "read-reviews": "Get the reviews read again",
   "record-round": "Record the review round in full",
+  "run-reviewers": "Run the missing reviewers",
   "look-for-requirements": "Look for the check's requirements",
   "read-merge": "Get the merge read again",
   "confirm-or-end-start": "Confirm the start or end it",
@@ -662,7 +707,7 @@ export const BOARD_ACTION_WORDS = {
   "answer-lane": "Answer the lane",
   "unblock-lane": "Unblock the lane",
   "look-at-ticket": "Look at the ticket",
-  "start-fix-lane": "Start a lane to fix it",
+  "start-fix-lane": "Name or start an agent",
   "start-checks": "Start the checks",
   "decide-on-hold": "Decide on the hold",
   "decide-on-new-commits": "Decide whether to review the new commits",
@@ -680,11 +725,18 @@ export const BOARD_ACTION_WORDS = {
 
 /** Asks for the board's next steps and stops, for every project the board setting names or for one. */
 export const boardListRequestSchema = zod.object({ list: zod.literal("board"), project: itemIdSchema.optional() }).strict();
+/** Who works on one open pull request. `state` is plain text for the same reason as the names below. */
+export const boardPullRequestSchema = zod.object({
+  pullRequest: label(500), state: label(200),
+  agents: zod.array(zod.object({ name: label(500), node: label(500), ticket: label(200).optional() }).strict()),
+  reason: label(1000).optional(),
+}).strict();
 /** Names are plain text: an old entry may hold one that this version no longer has. `ticket` is null for a whole project. */
 const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
   /** The step stands although commits after the last review round were not reviewed. */
   laterCommits: zod.literal(true).optional(),
+  pullRequests: zod.array(boardPullRequestSchema).optional(),
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
 /** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
@@ -739,6 +791,18 @@ const boardStepName = (name: string, laterCommits: true | undefined): string =>
 export const boardEntryText = ({ kind, name, laterCommits }: BoardEntryRow): string =>
   kind === "step" ? `Step: ${boardStepName(name, laterCommits)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
 export const boardClearText = ({ action }: BoardEntryRow): string | null => action === null ? null : `To clear: ${boardWords(BOARD_ACTION_WORDS, action)}`;
+function workersText({ state, agents }: NonNullable<BoardEntryRow["pullRequests"]>[number]): string {
+  const names = agents.map(({ name, ticket }) => ticket === undefined ? name : `${name} (${ticket})`).join(", ");
+  if (state === "worker") return `Lane ${names}`;
+  if (state === "orchestrator") return `Orchestrator ${names}`;
+  return state === "nobody" ? "No lane" : "Lane not known";
+}
+/** One line for each open pull request, named by its number when the ticket has more than one. */
+export const boardWorkerLines = ({ action, pullRequests = [] }: BoardEntryRow): string[] => {
+  // That action already says that there is no lane.
+  if (pullRequests.length === 1 && pullRequests[0]!.state === "nobody" && action === "start-fix-lane") return [];
+  return pullRequests.map((each) => pullRequests.length === 1 ? workersText(each) : `${each.pullRequest.slice(each.pullRequest.lastIndexOf("#"))}: ${workersText(each)}`);
+};
 export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
   `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
 export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest, laterCommits }: BoardStepRow, formatTime: FormatTime): string =>
@@ -762,9 +826,10 @@ export const boardAfterRestLines = ({ leftOut, damaged, damagedCommits }: BoardA
 function boardProjectLines(project: BoardList["projects"][number], formatTime: FormatTime): string[] {
   const title = `${project.name} (${project.itemId})`;
   if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS}`];
-  const rows = project.entries.map((entry) => {
+  const rows = project.entries.flatMap((entry) => {
     const clear = boardClearText(entry);
-    return `  ${entry.ticket ?? BOARD_WHOLE_PROJECT_WORDS}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`;
+    return [`  ${entry.ticket ?? BOARD_WHOLE_PROJECT_WORDS}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`,
+      ...boardWorkerLines(entry).map((line) => `    ${line}`)];
   });
   return [
     title,
@@ -1287,7 +1352,7 @@ export const decodeTrackedWorkSummaryTolerant = (json: string) => decodeWith(tra
 export const decodeTrackedWorkSliceTolerant = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
 export const encodeTrackedWorkSlice = (slice: unknown) => encodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, slice);
 export const decodeTrackedWorkSlice = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json);
-const anySliceRequestSchema = zod.union([trackedWorkSliceRequestSchema, reviewTokensListRequestSchema, boardListRequestSchema]);
+const anySliceRequestSchema = zod.union([trackedWorkSliceRequestSchema, reviewTokensListRequestSchema, boardListRequestSchema, readinessStartsRequestSchema]);
 export const encodeTrackedWorkSliceRequest = (request: unknown) =>
   encodeWith(anySliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
 export const decodeTrackedWorkSliceRequest = (json: string) =>
@@ -1295,5 +1360,7 @@ export const decodeTrackedWorkSliceRequest = (json: string) =>
 /** The answer to the list request, in the slice's frame and under its caps. */
 export const encodeReviewTokensList = (list: unknown) => encodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
 export const decodeReviewTokensListTolerant = (json: string) => decodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
+export const encodeReadinessStarts = (list: unknown) => encodeWith(readinessStartsSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
+export const decodeReadinessStartsTolerant = (json: string) => decodeWith(readinessStartsSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
 export const encodeBoardList = (list: unknown) => encodeWith(boardListSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
 export const decodeBoardListTolerant = (json: string) => decodeWith(boardListSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);

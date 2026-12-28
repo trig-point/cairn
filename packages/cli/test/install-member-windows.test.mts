@@ -84,22 +84,23 @@ void test("a Windows member admitted by a host with a corpus writes the host's c
   assert.ok(windows.commits.filter((target) => target === fixture.paths.configPath).length >= 2, "the corpus pass did not commit the config through the Windows write operations");
 }));
 
-for (const present of ["claude", "codex", "neither"]) void test(`Windows member installs with ${present} agent CLI`, async () => sandbox(async (fixture) => {
+for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows member installs with ${present} agent CLI`, async () => sandbox(async (fixture) => {
   fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
   const missing = ["claude", "codex"].filter((kind) => kind !== present);
-  const windows = await windowsMember(fixture, { missing });
+  const windows = await windowsMember(fixture, { missing, agy: present === "agy" });
+  const kind = present === "agy" ? "gemini" : present;
   const before = await treeBytes(fixture.root);
   const result = await runMemberInstall(memberRequest, windows.context);
   if (present === "neither") {
     assert.equal(result.status, "refused");
-    if (result.status === "refused") assert.match(result.reason, /Claude Code or Codex is required/u);
+    if (result.status === "refused") assert.match(result.reason, /Claude Code, Codex or Gemini is required/u);
     assert.deepEqual(await treeBytes(fixture.root), before);
     assert.deepEqual(windows.scheduler.operations, []);
   } else {
     assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
-    assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds, [present]);
+    assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds, [kind]);
     for (const name of ["cairn.herdr", "cairn.connector"]) assert.deepEqual(windows.scheduler.specs.get(name)!.agentCommands, [present]);
-    assert.equal(windows.scheduler.specs.get("cairn.connector")!.environment.CAIRN_INSTALLED_AGENT_KINDS, present);
+    assert.equal(windows.scheduler.specs.get("cairn.connector")!.environment.CAIRN_INSTALLED_AGENT_KINDS, kind);
     missing.length = 0;
     await writeFile(join(fixture.root, "tools", "codex.exe"), "");
     // Test contract corrected because: a new agent CLI changes Herdr's definition, which now needs --restart-herdr consent (CAI-5864).
@@ -111,6 +112,22 @@ for (const present of ["claude", "codex", "neither"]) void test(`Windows member 
     for (const name of ["cairn.herdr", "cairn.connector"]) assert.deepEqual(windows.scheduler.specs.get(name)!.agentCommands, ["codex", "claude"]);
     assert.deepEqual(windows.scheduler.operations, ["register cairn.herdr", "register cairn.connector", "replace cairn.herdr", "replace cairn.connector"]);
   }
+}));
+
+void test("a Windows member keeps its services when agy goes away beside Claude Code", async () => sandbox(async (fixture) => {
+  fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
+  const windows = await windowsMember(fixture, { missing: ["codex"], agy: true });
+  const install = async (context: typeof windows.context, request: Parameters<typeof runMemberInstall>[0]) => {
+    const outcome = await runMemberInstall(request, context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    return (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds;
+  };
+  assert.deepEqual(await install(windows.context, memberRequest), ["claude"]);
+  const operations = [...windows.scheduler.operations];
+  const resolveCli: NonNullable<NonNullable<typeof windows.context.member>["resolveCli"]> = (command) => command === "agy"
+    ? Promise.resolve({ found: false, command, absent: true, detail: "not installed" }) : windows.context.member!.resolveCli!(command);
+  assert.deepEqual(await install({ ...windows.context, member: { ...windows.context.member, resolveCli } }, { role: "member", overwrite: false }), ["claude"]);
+  assert.deepEqual(windows.scheduler.operations, operations);
 }));
 
 for (const missing of ["herdr.exe"]) void test(`a Windows member missing ${missing} refuses before any write and names it`, async () => sandbox(async (fixture) => {

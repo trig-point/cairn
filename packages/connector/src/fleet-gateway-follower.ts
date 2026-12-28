@@ -42,6 +42,8 @@ export type FleetGatewayFollowerOptions = Readonly<{
   writeCa?: (path: string, stored: StoredGatewayCa) => DurableWrite;
   /** This machine's own record says the gateways move; absent where it reads none. */
   recordedMove?: () => boolean;
+  /** What of the gateways this machine holds itself, from its last look. */
+  runs?: () => RoleReport["runs"];
 }>;
 
 
@@ -152,6 +154,8 @@ export class FleetGatewayFollower {
 
   /** The Gemini entry says what a new start does now. */
   public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined): LaunchRoutes {
+    const museReason = this.#geminiRefusalReason();
+    if (museReason !== undefined) routes = { ...routes, muse: { route: "unusable", reason: museReason } };
     const start = this.newGeminiStart();
     if (start.route === "own-sign-in") return { ...routes, gemini: { route: "none" } };
     // The wire takes the table's key; who shows it looks the sentence up.
@@ -171,9 +175,12 @@ export class FleetGatewayFollower {
     if (reading.kind === "invalid") return undefined;
     const known = this.#gatewaysHere(reading);
     const refused = answer ? this.#refused : undefined;
-    if (known === undefined || known.number === undefined && refused === undefined) return [];
-    return [{ role: "gateways", machine: known.machine, ...(known.number === undefined ? {} : { number: known.number }),
-      ...(refused === undefined ? {} : { refused }) }];
+    const runs = this.#options.runs?.();
+    // A report names a machine; one that knows none and holds something of the gateways names itself.
+    const machine = known?.machine ?? this.#options.nodeId;
+    if (machine === undefined || runs === undefined && (known?.number === undefined && refused === undefined)) return [];
+    return [{ role: "gateways", machine, ...(known?.number === undefined ? {} : { number: known.number }),
+      ...(refused === undefined ? {} : { refused }), ...(runs === undefined ? {} : { runs }) }];
   }
 
   /** The machine and number this one has taken; without a number yet, the machine its route names. */
@@ -190,12 +197,12 @@ export class FleetGatewayFollower {
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
     return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
       const model = kind === "claude" || kind === "codex";
-      if (kind === "gemini" && requireGateway === true) {
+      if (kind === "muse" || kind === "gemini" && requireGateway === true) {
         if (this.gatewaysMoving()) return movingRefusal();
         const reason = this.#geminiRefusalReason();
         if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings);
-        this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
-        return geminiRefusal(reason);
+        this.#options.onDiagnostic(`${kind === "muse" ? "Muse" : "Gemini"} gateway start refused: ${reason}`);
+        return geminiRefusal(reason, kind);
       }
       // A paid Codex key needs the Gemini balancer and nothing of Codex's own route.
       const paidCodex = account !== null && kind === "codex";

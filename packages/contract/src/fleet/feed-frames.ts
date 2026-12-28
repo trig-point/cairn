@@ -166,6 +166,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parsePermissionMode(record),
     ...(record.agent_switch === undefined ? {} : { agent_switch: parseAgentSwitch(record.agent_switch) }),
     ...parseLivePermissionMode(record),
+    ...parseLastTurn(record.last_turn),
     ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
@@ -222,17 +223,25 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
   return { live_permission_mode: value as LivePermissionMode };
 }
 
+// A bad turn reads as not known.
+function parseLastTurn(value: unknown): Pick<RawAgentSnapshot, "last_turn"> {
+  const turn = agentStateSchema.shape.lastTurn.safeParse(value);
+  return turn.success && turn.data !== undefined ? { last_turn: turn.data } : {};
+}
+
 const liveModelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
 
 // A bad value only costs the reading, so it is dropped rather than refusing the whole list.
 function parseLiveLaunch(value: unknown): Pick<RawAgentSnapshot, "live_launch"> {
   if (typeof value !== "object" || value === null) return {};
-  const { model, effort, unconfirmed } = value as Record<string, unknown>;
+  const { model, effort, effortUnnamed, unconfirmed, switching } = value as Record<string, unknown>;
   const level = AGENT_EFFORT_LEVELS.find((known) => known === effort);
   return { live_launch: {
     ...(typeof model === "string" && liveModelPattern.test(model) ? { model } : {}),
     ...(level === undefined ? {} : { effort: level }),
+    ...(effortUnnamed === true ? { effortUnnamed: true as const } : {}),
     ...(unconfirmed === true ? { unconfirmed: true as const } : {}),
+    ...(switching === true ? { switching: true as const } : {}),
   } };
 }
 

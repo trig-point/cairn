@@ -20,7 +20,7 @@ export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentia
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";
 export { GATEWAY_HEALTH_TTL_MS, type GatewayHealth } from "./fleet/gateway-health.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
-export { isNativeGeminiRoute, isNativeMuseRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
+export { isNativeGeminiRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
 export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPeer, type ProfileSpawnRefusal, type SpawnProfile } from "./fleet/spawn-relay.ts";
 export { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
@@ -53,7 +53,7 @@ export type {
   RawPaneLifecycleEvent,
 } from "./fleet/feed-types.ts";
 export type { LaunchEnvironment, LaunchRoutes } from "./fleet/launch-route.ts";
-export { GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
+export { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
 export {
   ACTIVE_RUN_LABEL_MAX,
   CLAUDE_SESSION_STATUSES,
@@ -124,8 +124,11 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  isMayBeOpenCause,
+  mayBeOpenCause,
   GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
+  MUSE_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
   GIT_LONG_PATHS_OFF_CAUSE,
@@ -205,6 +208,7 @@ export {
   CORPUS_RELAY_LOCAL_VERSION,
   MAX_CORPUS_RELAY_REQUEST_BYTES,
   CORPUS_RELAY_READINESS_WAIT_MS,
+  CORPUS_MEMBER_READ_DEADLINE_MS,
   CORPUS_RELAY_REPLY_MARGIN_MS,
   parseCorpusRelayLocalReply,
   parseCorpusRelayLocalRequest,
@@ -305,6 +309,8 @@ export {
   type ManagedStartSettlement,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
+  type LaneCopyListed,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,
@@ -362,7 +368,7 @@ export {
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
-export { compareRoleNumber, machineRoleSchema, recordedRolesOf, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
+export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,

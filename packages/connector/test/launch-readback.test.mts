@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, appendFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
 import { claudeProjectDirectoryName, readClaudeSessionLaunch, readClaudeSessionVersion } from "../src/claude-session-launch.ts";
 import { findClaudeSessionPath } from "../src/transcript/claude/file-reader.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
+import { museLaunchFold, museSessionLaunchReader, readMuseSessionVersion } from "../src/muse-session-launch.ts";
 
 // Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
 // web-spawned panes. The socket fixture records the same call over the daemon socket the connector uses.
@@ -334,7 +335,7 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
       transcript: { claudeHome: join(root, "claude") } as Parameters<typeof createPaneReaders>[0]["transcript"],
       stateRoot: join(root, "state"), nodeId: "node", spawnRoot: spawnRoot.path,
       agentRoutes: { claude: { label: "Route", settingsFile: operatorFile } },
-      claudeReader: { readPermissionMode: () => Promise.resolve(undefined) }, codexServer: undefined, claudeProcesses: undefined,
+      claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, codexServer: undefined, claudeProcesses: undefined,
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
         foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
       onDiagnostic: () => undefined,
@@ -608,6 +609,170 @@ void test("separators at the end of a process folder are dropped, and a root kee
   }
 });
 
+void test("parseLaunchArgv reads muse model and effort in muse's own spellings", () => {
+  assert.deepEqual(
+    parseLaunchArgv("muse", ["muse", "resume", "01a2ba9b-b6cf-7682-b4fe-ded777171e6e", "--model", "muse-spark-1.3", "--reasoning-effort", "low"]),
+    { model: "muse-spark-1.3", effort: "low" },
+  );
+  assert.deepEqual(parseLaunchArgv("muse", ["muse", "--model=muse-wonder-full-1.0", "--effort", "ultra"]),
+    { model: "muse-wonder-full-1.0", effort: "ultra" });
+  assert.deepEqual(parseLaunchArgv("muse", ["muse", "--reasoning-effort", "ludicrous"]), {});
+});
+
+const MUSE_SESSION = "01a2ba9b-b6cf-7682-b4fe-ded777171e6e";
+
+// Record shapes measured from a `muse serve --provider echo` session log on 1.5.5, text removed.
+function museLogLine(payloadType: string, record: Record<string, unknown>): string {
+  return JSON.stringify({ payload_type: payloadType, payload: { kind: "fixture", record } });
+}
+
+function newestMuseLaunch(lines: readonly string[]) {
+  const fold = museLaunchFold();
+  for (const line of [...lines].reverse()) if (fold.take(JSON.parse(line) as Record<string, unknown>)) break;
+  return fold.launch();
+}
+
+void test("the muse session log's newest metadata and effort records name the launch", () => {
+  const lines = [
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-spark-1.3" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "low" }),
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-wonder-full-1.0" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "x_high" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "refused", effective: "max" }),
+  ];
+  assert.deepEqual(newestMuseLaunch(lines), { model: "muse-wonder-full-1.0", effort: "xhigh" });
+  assert.deepEqual(newestMuseLaunch([museLogLine("runtime.session.metadata", { provider_id: "echo" })]), {});
+  assert.deepEqual(newestMuseLaunch([
+    JSON.stringify({ retained_frame: "session_permission_transaction", children: [
+      { child_index: 0, record_json: museLogLine("runtime.session.metadata", { model_id: "muse-spark-1.3" }) }] }),
+  ]), { model: "muse-spark-1.3" });
+});
+
+void test("a muse session file under its start day reads back, and a missing one reads nothing", async (context) => {
+  const museHome = await mkdtemp(join(tmpdir(), "cairn-muse-launch-"));
+  context.after(() => rm(museHome, { recursive: true, force: true }));
+  const folder = join(museHome, "sessions", "2026", "12", "27", MUSE_SESSION);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "session.jsonl"), [
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-spark-1.3" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "x_high" }),
+    "",
+  ].join("\n"));
+  const read = museSessionLaunchReader({ museHome, limit: () => new AbortController().signal });
+  assert.deepEqual(await read({ sessionId: MUSE_SESSION }), { model: "muse-spark-1.3", effort: "xhigh" });
+  assert.match(await readMuseSessionVersion({ sessionId: MUSE_SESSION }, { museHome }) ?? "", /^\d+:\d/u);
+  assert.deepEqual(await read({ sessionId: "00000000-0000-4000-8000-000000000000" }), {});
+  assert.equal(await readMuseSessionVersion({ sessionId: "../escape" }, { museHome }), "no-session-file");
+});
+
+void test("a muse reading keeps each value however far back the log recorded it, and reads on after a cut", async (context) => {
+  const museHome = await mkdtemp(join(tmpdir(), "cairn-muse-far-"));
+  context.after(() => rm(museHome, { recursive: true, force: true }));
+  const folder = join(museHome, "sessions", "2026", "12", "27", MUSE_SESSION);
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, "session.jsonl");
+  // More than 256 KB, and more records than one page.
+  const other = `${museLogLine("runtime.session.task", { text: "x".repeat(1_000) })}\n`.repeat(400);
+  const effort = (effective: string) => `${museLogLine("runtime.reasoning_effort_reconfigure", { effective })}\n`;
+  const model = (id: string) => `${museLogLine("runtime.session.metadata", { model_id: id })}\n`;
+  await writeFile(file, effort("none") + other);
+  const read = museSessionLaunchReader({ museHome, limit: () => new AbortController().signal });
+  assert.deepEqual(await read({ sessionId: MUSE_SESSION }), { effortUnnamed: true });
+  await appendFile(file, other + model("muse-spark-1.3"));
+  const both = { model: "muse-spark-1.3", effortUnnamed: true as const };
+  assert.deepEqual(await read({ sessionId: MUSE_SESSION }), both, "the model alone is new");
+  await appendFile(file, effort("low"));
+  assert.deepEqual(await read({ sessionId: MUSE_SESSION }), { model: "muse-spark-1.3", effort: "low" }, "a named effort replaces the unnamed one");
+  await appendFile(file, effort("none"));
+  assert.deepEqual(await read({ sessionId: MUSE_SESSION }), both);
+  const fresh = museSessionLaunchReader({ museHome, limit: () => new AbortController().signal });
+  assert.deepEqual(await fresh({ sessionId: MUSE_SESSION }), both, "a fresh connector");
+
+  // A limit already spent lets each reading take one page.
+  await writeFile(file, effort("max") + other + model("muse-spark-1.3"));
+  const slow = museSessionLaunchReader({ museHome, limit: () => AbortSignal.abort() });
+  assert.deepEqual(await slow({ sessionId: MUSE_SESSION }), { model: "muse-spark-1.3", cutOff: true });
+  await appendFile(file, model("muse-wonder-full-1.0"));
+  let reading = await slow({ sessionId: MUSE_SESSION });
+  for (let readings = 0; reading.cutOff === true && readings < 10; readings += 1) reading = await slow({ sessionId: MUSE_SESSION });
+  assert.deepEqual(reading, { model: "muse-wonder-full-1.0", effort: "max" });
+});
+
+void test("a muse reading that was cut off goes on at the next list, though the log has not changed", async () => {
+  const answers = [{ model: "muse-spark-1.3", cutOff: true as const }, { model: "muse-spark-1.3", effort: "max" as const }];
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse", argv: ["muse"], cwd: "/work" }] }),
+    readMuseSessionLaunch: () => Promise.resolve(answers.shift() ?? assert.fail("read after it was complete")),
+    readMuseSessionVersion: () => Promise.resolve("unchanged"),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({
+    agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION },
+  })] };
+  for (let lists = 0; lists < 3; lists += 1) {
+    readback.apply(list);
+    await settle();
+    await settle();
+  }
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.live_launch, { model: "muse-spark-1.3", effort: "max" });
+});
+
+void test("a muse row shows the session log's model and effort over its launch flags", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      pane_id: "w1WC:p1",
+      shell_pid: 1,
+      foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse",
+        argv: ["muse", "resume", MUSE_SESSION, "--model", "muse-spark-1.3", "--reasoning-effort", "low"], cwd: "/work" }],
+    }),
+    readMuseSessionLaunch: () => Promise.resolve({ model: "muse-wonder-full-1.0", effort: "xhigh" }),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({
+    agent: "muse",
+    agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION },
+  })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  const row = agentsOf(readback.apply(list))[0];
+  assert.deepEqual(row?.observed_launch, { source: "observed", model: "muse-wonder-full-1.0", effort: "xhigh" });
+  assert.deepEqual(row?.live_launch, { model: "muse-wonder-full-1.0", effort: "xhigh" });
+});
+
+void test("a muse row as Herdr lists it today has no session, shows its flags and reads no log", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse", argv: ["muse", "--model", "muse-spark-1.3"], cwd: "/work" }] }),
+    readMuseSessionLaunch: () => assert.fail("no session to read"),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "muse" })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+});
+
+void test("a muse effort no launch can carry clears the older one instead of leaving it on the row", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse", argv: ["muse", "--reasoning-effort", "low"], cwd: "/work" }] }),
+    readMuseSessionLaunch: () => Promise.resolve(newestMuseLaunch([
+      museLogLine("runtime.session.metadata", { model_id: "muse-spark-1.3" }),
+      museLogLine("runtime.reasoning_effort_reconfigure", { effective: "minimal" }),
+    ])),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({
+    agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION },
+  })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  const row = agentsOf(readback.apply(list))[0];
+  assert.deepEqual(row?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+  assert.deepEqual(row?.live_launch, { model: "muse-spark-1.3", effortUnnamed: true });
+});
+
 void test("a paid Codex launch reads back without the key's prefix", () => {
   for (const argv of [["-m", "paid-work/gpt-5.5"], ["-c", "model='paid-work/gpt-5.5'"]]) {
     assert.deepEqual(parseLaunchArgv("codex", ["codex", ...argv]), { model: "gpt-5.5" });
@@ -722,6 +887,53 @@ void test("an effort key leaves the value unconfirmed until a request started af
   await session.write(prompted(3_000), answered("next", "high"));
   const row = await session.until((shown) => shown.live_launch?.unconfirmed === undefined);
   assert.equal(row.live_launch?.effort, "high");
+});
+
+void test("the first answer after a switch settles the model, whatever model it names", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  // An unchanged session file is not read again, so each step writes before it waits.
+  const keyed = session.reads();
+  await session.write(prompted(1_200), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(keyed + 1)).live_launch?.switching, undefined);
+  const sessionId = resumedOrchestrator().agent_session!.value;
+  session.readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  const before = session.reads();
+  await session.write(prompted(1_500), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(before + 2)).live_launch?.switching, true);
+  await session.write(prompted(3_000), answered("next", "high").replace("claude-opus-5-5", "claude-haiku-5-5"));
+  const row = await session.until((shown) => shown.live_launch?.switching === undefined);
+  assert.equal(row.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch settles on a record that has no version to watch", async () => {
+  let answered = false;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve({ model: "claude-opus-5-5", ...(answered && since !== undefined ? { answeredSince: true as const } : {}) }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  answered = true;
+  while (row().live_launch?.switching === true) await settle();
+});
+
+void test("a Codex switch holds until an answer to a turn asked after it", () => {
+  let asked: number | undefined = 1_000;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readCodexAsked: () => asked, now: () => 2_000 });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list",
+    agents: [resumedOrchestrator({ agent: "codex" })] }))[0]!;
+  const sessionId = row().agent_session!.value;
+  readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  asked = 3_000;
+  assert.equal(row().live_launch?.switching, undefined);
+  // A new conversation in the pane starts without the mark.
+  readback.modelSwitched("wM4:pC4", "an earlier conversation", 4_000);
+  assert.equal(row().live_launch?.switching, undefined);
 });
 
 void test("a prompt queued while Claude works counts as a request start", async (context) => {

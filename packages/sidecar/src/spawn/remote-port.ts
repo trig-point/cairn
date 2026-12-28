@@ -1,7 +1,8 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
-import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { LaneCopyAnswer } from "./own-copy.ts";
+import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
@@ -62,6 +63,12 @@ const REQUIRED_CAPABILITIES = [
   "pane.close",
 ] as const satisfies readonly UplinkActionName[];
 const MAX_TRACKED_WORKSPACES = 256;
+type GatewayStartName = "Gemini" | "Muse";
+
+function gatewayStartName(kind: string): GatewayStartName {
+  return kind === "muse" ? "Muse" : "Gemini";
+}
+
 /** How soon a start reads the connector's ready settlement again after a miss. */
 export const READY_SETTLEMENT_RETRY_MS = 250;
 
@@ -205,6 +212,19 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     this.#markerFactory = options.markerFactory
       ?? (() => `cairn-spawn ${randomBytes(16).toString("hex")}`);
     this.#onDiagnostic = options.onDiagnostic;
+  }
+
+  public async laneCopy(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester,
+    budgetMs: number): Promise<LaneCopyAnswer> {
+    // What the machine offered: a pending fence hides the action, and that start must wait for it.
+    if (!this.#offeredCapabilitiesFor(nodeId).includes("lane.copy")) return "unoffered";
+    const deadline = Deadline.after(Math.min(budgetMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS), this.#clock);
+    const outcome = await this.whenFenceReady(nodeId, deadline,
+      () => this.#authority.dispatch(nodeId, spawnCaller(nodeId, requester), "lane.copy", payload, { deadline, mutation: true }));
+    // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
+    if (outcome === undefined || outcome.kind === "refused") return { kind: "unsent", line: "The machine could not be asked for the lane's own copy." };
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" ? settlement.result : { kind: "refused", line: unmadeCopyLine(settlement) };
   }
 
   public async createPane(
@@ -456,7 +476,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
-      const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
+      const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"]
+        : expected.route.label === "Muse gateway" ? MUSE_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
     }
   }
@@ -498,7 +519,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
       // Read before the send: a machine whose link drops can no longer say which route it was on.
       const onGateway = this.startsOnGateway(entry.nodeId, requester, options);
-      const answer = { sent: false, onGateway };
+      const answer = { sent: false, onGateway, name: gatewayStartName(options.kind) };
       const result = await this.dispatch(
         entry,
         "agent.start",
@@ -618,7 +639,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
    * resume keeps its conversation's own route, which no report of the machine says.
    */
   private startsOnGateway(nodeId: string, requester: SpawnRequester, options: StartAgentOptions): boolean {
-    if (requester.expectedRoute?.route.label === "Gemini gateway") return true;
+    if (requester.expectedRoute?.route.label === "Gemini gateway" || options.kind === "muse") return true;
     if (options.kind !== "gemini") return false;
     if (options.resumeSessionId !== undefined) return true;
     const reported = this.#geminiRouteFor?.(nodeId);
@@ -630,20 +651,20 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   }
 
   /** A dropped link throws after the send, so its answer is as lost as a missing one. */
-  private async droppedStart(error: unknown, answer: Readonly<{ sent: boolean; onGateway: boolean }>,
+  private async droppedStart(error: unknown, answer: Readonly<{ sent: boolean; onGateway: boolean; name: GatewayStartName }>,
     entry: RemoteEntry, requester: SpawnRequester): Promise<never> {
     if (!answer.sent || !answer.onGateway || !(error instanceof SpawnAdapterFailure)) throw error;
-    throw await this.lostGeminiStart(entry, requester, error.dispatch, error);
+    throw await this.lostGeminiStart(entry, requester, answer.name, error.dispatch, error);
   }
 
   private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     options: StartAgentOptions, forbidden: ReadonlySet<string>, onGateway: boolean): Promise<SpawnAdapterFailure> {
-    if (result.outcome === "unknown" && onGateway) return await this.lostGeminiStart(entry, requester, result.dispatch);
-    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini");
+    if (result.outcome === "unknown" && onGateway) return await this.lostGeminiStart(entry, requester, gatewayStartName(options.kind), result.dispatch);
+    return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini" || options.kind === "muse");
   }
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
-  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, dispatch: string | undefined,
+  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, name: GatewayStartName, dispatch: string | undefined,
     cause?: Error): Promise<SpawnAdapterFailure> {
     const attemptId = requester.reservation?.id;
     // Its own time: the start's may be all gone by now.
@@ -651,15 +672,15 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       : await this.recoverAttempt(entry.nodeId, attemptId, true, this.callDeadline())
         .catch((error: unknown) => {
           this.retainOrphan(entry.nodeId, entry.marker, entry.paneId,
-            `Lost Gemini start could not be read: ${String(error)}${cause === undefined ? "" : ` (${cause.message})`}`);
+            `Lost ${name} start could not be read: ${String(error)}${cause === undefined ? "" : ` (${cause.message})`}`);
           return undefined;
         });
     const outcome = proof?.outcome;
     const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
     return untyped
-      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
-      : new SpawnAdapterFailure("Gemini start is unconfirmed", { code: GEMINI_UNCONFIRMED_FAILURE, ...(dispatch === undefined ? {} : { dispatch }) });
+      ? new SpawnAdapterFailure(`${name} start was not sent.`, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
+      : new SpawnAdapterFailure(`${name} start is unconfirmed`, { code: GEMINI_UNCONFIRMED_FAILURE, ...(dispatch === undefined ? {} : { dispatch }) });
   }
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
@@ -1307,7 +1328,8 @@ function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: Dispatc
 
 function geminiGatewayCause(reason: unknown): string | undefined {
   const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
-  return Object.values(GEMINI_GATEWAY_REFUSALS).find(candidate => candidate === cause);
+  if (typeof cause === "string" && isMayBeOpenCause(cause)) return cause;
+  return [...Object.values(GEMINI_GATEWAY_REFUSALS), ...Object.values(MUSE_GATEWAY_REFUSALS)].find(candidate => candidate === cause);
 }
 
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
@@ -1429,6 +1451,15 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.resumeRoles === undefined ? {} : { resumeRoles: options.resumeRoles }),
     ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };
+}
+
+/** Why a copy call got no result. A machine can refuse while its make runs, so none of these says nothing was made. */
+function unmadeCopyLine(settlement: Readonly<{ cause: string; reason?: unknown }>): string {
+  if (settlement.cause === "deadline" || actionRefusalCode(settlement.reason) === "budget-expired") {
+    return "Making the lane's own copy took too long. Repeat the start.";
+  }
+  if (["leg-closed", "replaced", "revoked", "shutdown"].includes(settlement.cause)) return "No answer from the machine. Repeat the start.";
+  return "The machine did not finish the lane's own copy. Repeat the start.";
 }
 
 function settlementReason(settlement: Readonly<{

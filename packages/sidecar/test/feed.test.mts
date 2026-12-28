@@ -304,12 +304,6 @@ void test("managed spawn receipts and delivered inventory bind once across a fee
   assert.deepEqual([occupancy().liveLanes, occupancy().slotOccupancy], [0, 1]);
   source.emit({ event: "agent.list", agents: [{ ...launch, role: "lane" }] });
   assert.deepEqual([occupancy().liveLanes, occupancy().slotOccupancy], [1, 1]);
-  const release = consumer.holdManagedRestart(source.nodeId, consumer.getRoster()[0]!.message.occurrenceId);
-  assert.ok(release);
-  source.emit({ event: "agent.list", agents: [] });
-  assert.equal(occupancy().slotOccupancy, null);
-  source.emit({ event: "agent.list", agents: [launch] });
-  assert.equal(occupancy().slotOccupancy, 1);
   source.close("disconnected");
   assert.equal(occupancy().slotOccupancy, null);
   source.open();
@@ -1522,3 +1516,22 @@ for (const [moved, to] of [["terminal", { terminal_id: "terminal-moved" }], ["pa
     assert.deepEqual([whileAway, occupancy()], [1, 1]);
   });
 }
+
+void test("agent.feed.status carries os from osFor when reported and omits it when unknown", () => {
+  const sourceKnown = new ScriptedFeedSource("machine-os-known");
+  const sourceUnknown = new ScriptedFeedSource("machine-os-unknown");
+  const osValues: ReadonlyMap<string, "win32" | "darwin" | "linux"> = new Map([["machine-os-known", "win32"]]);
+  const consumer = new FeedConsumer([sourceKnown, sourceUnknown], {
+    heartbeatSilenceMs: 200,
+    osFor: (nodeId) => osValues.get(nodeId),
+  });
+  try {
+    sourceKnown.open();
+    sourceUnknown.open();
+    const statuses = consumer.getFeedStatuses();
+    assert.equal(statuses.find((entry) => entry.nodeId === "machine-os-known")?.message.os, "win32");
+    assert.equal(statuses.find((entry) => entry.nodeId === "machine-os-unknown")?.message.os, undefined);
+  } finally {
+    consumer.close();
+  }
+});

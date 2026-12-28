@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
-import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -64,6 +64,8 @@ const outcome = z.discriminatedUnion("status", [
     text: z.string().optional(), ...provider, usageError: text.optional() }),
 ]);
 
+const storedRun = { machine: text, runId: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u) };
+
 export const roundInput = z.strictObject({
   version: z.number().int().min(1).max(currentEnvelopeVersion).optional(),
   correlationId: text,
@@ -79,6 +81,7 @@ export const roundInput = z.strictObject({
     seatId: text, outcome, inspected: z.array(text),
     startedAt: dateTime.optional(), durationMs: count.optional(),
     durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
+    voteWeight: z.union([z.literal(0), z.literal(1)]).optional(),
     costUsd: price.nullable().optional(),
   })).min(1),
   findings: z.array(z.strictObject({
@@ -94,6 +97,9 @@ export const roundInput = z.strictObject({
   dispositionReason: trimmedText.optional(),
   survivingRequirements: trimmedText.optional(),
   roundVerdict: z.enum(["SHIP", "HOLD"]).optional(),
+  /** The stored panel runs this round judged; left out, a correction keeps them, and an empty list clears them. */
+  runs: z.array(z.strictObject(storedRun)).max(40).optional(),
+  declinedHolds: z.array(z.strictObject({ ...storedRun, reviewer: text, reason: trimmedText })).max(200).optional(),
 });
 
 /** The fields of a stored round's findings that carry no text of a review. */
@@ -111,6 +117,16 @@ export const riskReadInput = z.strictObject({
   baseCommit: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
+
+/** The operator's word that a risk decision was wrong, or taking it back. */
+export const riskWrongInput = z.strictObject({
+  number: z.number().int().positive().describe("The change's number in the daily report."),
+  level: z.enum(["none", "quick", "full"]).optional().describe("What it should have been."),
+  words: text.optional().describe("The operator's words."),
+  takeBack: z.literal(true).optional(),
+}).refine((call) => call.takeBack ? call.level === undefined && call.words === undefined : call.level !== undefined && call.words !== undefined,
+  { message: "pass level and words, or takeBack alone" });
+export type RiskWrongInput = z.output<typeof riskWrongInput>;
 
 export const queryInput = z.strictObject({
   repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
@@ -195,12 +211,56 @@ export const approachRecorded = z.strictObject({
 });
 export type ApproachRecorded = z.output<typeof approachRecorded>;
 
+const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
+const storedRunId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u);
+const repositoryName = z.string().regex(/^[a-z0-9-]+\/[a-z0-9_.-]+$/u);
+/** Why a run is not complete; a complete run has none. */
+export const panelStopCodes = ["stopped", "time-limit", "checkout-unverified", "checkout-changed", "results-not-written", "failed"] as const;
+export type PanelStopCode = (typeof panelStopCodes)[number];
+
+/** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
+const storedSeat = z.object({
+  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  status: text, text: z.string(), startedAt: dateTime, durationMs: count,
+}).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
+
+export const panelRunInput = z.strictObject({
+  version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
+  targetBranch: text, targetCommit: commitId, mergeBase: commitId,
+  changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
+  cleanBefore: z.boolean(), cleanAfter: z.boolean(),
+  complete: z.boolean(), stopCode: z.enum(panelStopCodes).nullable(),
+  brief: z.strictObject({ text: z.string(), bytes: count, sha256: z.string().regex(/^[a-f0-9]{64}$/u) }),
+  seats: z.array(storedSeat).min(1).max(40)
+    .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
+  /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
+  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+}).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
+export type PanelRunRecord = z.output<typeof panelRunInput>;
+export type PanelRunWrite = z.input<typeof panelRunInput>;
+export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+export const panelRunReadInput = z.union([
+  // Stored names and commits are lower case, so a caller's capitals are folded on the way in.
+  z.strictObject({ repository: z.string().toLowerCase().pipe(repositoryName), commit: z.string().toLowerCase().pipe(commitId), targetBranch: text.optional(), page: z.number().int().min(1).optional() }),
+  z.strictObject({ machine: text, runId: storedRunId }),
+]);
+/** The same two questions as one object, the shape an MCP tool can declare. */
+export const panelRunReadToolInput = z.strictObject({
+  repository: z.string().optional().describe("owner/name"), commit: z.string().optional().describe("Full commit ID."),
+  targetBranch: z.string().optional().describe("Count the runs against this branch; the newest run's by default."),
+  page: z.number().int().min(1).optional(), machine: z.string().optional(), runId: z.string().optional(),
+});
+export type PanelRunRead = z.output<typeof panelRunReadInput>;
+
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
 /** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
-  pullRequests: z.array(reviewedPullRequest),
+  /** With a `head`, the answer is the count of that commit's stored reviews; no host sends one yet. */
+  pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
+    mergeBase: commitId.exactOptional() })),
   tickets: z.array(trimmedText),
   /** Also asks for the seat tokens of these pull requests, and for the rounds since then that name no pull request. The host sends these in batches, so a longer list is refused as invalid input. */
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),

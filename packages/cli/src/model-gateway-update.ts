@@ -125,7 +125,7 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
   }
 }
 
-type OpenedRecord = Readonly<{ record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; clock: AdmissionClock; progress: InstallProgress }>;
+export type OpenedRecord = Readonly<{ record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; clock: AdmissionClock; progress: InstallProgress }>;
 
 /** Holds the run lock while `operation` works on the record. Every refusal is thrown, before anything is touched. */
 export async function withGatewayRecord<Result>(context: Pick<GatewayUpdateContext, "environment" | "clock" | "progress">, command: string,

@@ -87,6 +87,10 @@ export class OnboardingStarts implements OnboardingView {
 
   public lastFailure(repository: string): StartFailure | undefined { return this.#failures.get(repository); }
 
+  public forgetFailures(isFormer: (repository: string) => boolean): void {
+    for (const repository of this.#failures.keys()) if (isFormer(repository)) this.#failures.delete(repository);
+  }
+
   public laneStep(names: readonly string[], newestPullRequest: number | null): string | undefined {
     const attempt = this.#attempt(names, newestPullRequest);
     if (attempt === undefined) return undefined;

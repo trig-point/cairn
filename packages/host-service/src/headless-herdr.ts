@@ -3,7 +3,7 @@ import type { AgentCliName } from "@cairn/agent-environment";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { ServiceSpec, ServiceTarget } from "./service.ts";
 
-/** Every agent CLI the headless server's panes launch; registration resolves each onto PATH. */
+/** The agent CLIs registration resolves onto the panes' PATH. withInstalledAgentCommands in the CLI decides about agy. */
 export const HEADLESS_HERDR_AGENT_COMMANDS: readonly AgentCliName[] = ["codex", "claude"];
 
 export type HeadlessHerdrServiceOptions = Readonly<{

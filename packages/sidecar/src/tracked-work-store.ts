@@ -140,6 +140,19 @@ export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | nul
  */
 export type KeelNoticeRow = Readonly<{ kind?: "ready" | "plan"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
 
+export type RequiredCheckSource = "rule" | "protection";
+/** `app` is the GitHub App the check must come from; null means any app. */
+export type RequiredCheck = Readonly<{ name: string; app: number | null; sources: readonly RequiredCheckSource[] }>;
+export type BranchChecks = Readonly<{ checks: readonly RequiredCheck[] }> | Readonly<{ failure: string }>;
+/** `failure` stands for the branches the read could not name; an empty `checks` is GitHub saying nothing is required. */
+export type RequiredChecksRead = Readonly<{ failure?: string; branches: ReadonlyMap<string, BranchChecks> }>;
+
+type RequiredChecksList = Readonly<{ checks: readonly RequiredCheck[]; firstReadAt: string; readAt: string }>;
+/** `earlier` is oldest first. `not-read` keeps the last list read, if there was one. */
+export type StoredRequiredChecks = Readonly<{ earlier: readonly RequiredChecksList[] }> & (
+  | Readonly<{ answer: "listed" | "nothing-required"; current: RequiredChecksList }>
+  | Readonly<{ answer: "not-read"; failure: string; failedAt: string | null; current: RequiredChecksList | null }>);
+
 /** The retained rows that name a repository: a project's keel link, completed members' PR links and PR merge reads. */
 export const REPOSITORY_SOURCES = ["keel", "links", "merge"] as const;
 type RepositorySource = (typeof REPOSITORY_SOURCES)[number];
@@ -229,6 +242,11 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_items ADD COLUMN on_own INTEGER NOT NULL DEFAULT 0;
     UPDATE tracked_items SET on_own = 1 WHERE initiative_id IS NULL;
     ALTER TABLE tracked_initiatives ADD COLUMN added_by TEXT`,
+  // Kept apart from the ticket rows, which go away or change crews while the hour still runs.
+  "CREATE TABLE notice_hours (listener TEXT PRIMARY KEY, told_at TEXT NOT NULL) STRICT",
+  // One row for each list a branch has had. An empty branch holds only why a repository with no list was not read.
+  `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
+    first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -590,6 +608,19 @@ export class TrackedWorkStore {
     });
   }
 
+  /** When a notice was last typed, or may have been, to one listener. */
+  public noticeToldAt(listener: string): string | undefined {
+    const row = this.#database.prepare("SELECT told_at FROM notice_hours WHERE listener = ?").get(listener);
+    return row === undefined ? undefined : timestamp.parse(row.told_at);
+  }
+
+  public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
+      return { kind: "saved" } as const;
+    });
+  }
+
   /** The project's ready tickets, each with the time it was first seen with nobody on it. */
   public readyWaits(itemId: string): readonly ReadyWaitRow[] {
     return this.#database.prepare("SELECT * FROM ready_waits WHERE item_id = ? ORDER BY connection_id, issue_id").all(itemId).map(readWaitRow);
@@ -876,6 +907,32 @@ export class TrackedWorkStore {
       });
   }
 
+  /**
+   * Drops what a removed repository name could still be read by: the statuses filed under it, the open links that hold an
+   * address under it, and the review token counts. Answers the tickets whose links went.
+   */
+  public dropFiledUnder(repositories: ReadonlySet<string>): Busy | Readonly<{ kind: "dropped"; tickets: readonly ExternalRef[] }> {
+    const { "pr-status": status, "open-links": openLinks, "review-tokens": tokens } = evidenceRoleSchema.enum;
+    const under = (address: string) => repositories.has(address.split("#")[0]!.split("~")[0]!.toLowerCase());
+    return writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
+      const rows = this.#database.prepare("SELECT role, connection_id, external_id, confirmed_snapshot FROM observations WHERE role IN (?, ?, ?)").all(status, openLinks, tokens);
+      const tickets: ExternalRef[] = [];
+      for (const row of rows) {
+        const [role, connectionId, externalId] = [text(row.role), text(row.connection_id), text(row.external_id)];
+        if (role === status && !under(externalId)) continue;
+        if (role === openLinks) {
+          if (row.confirmed_snapshot === null) continue;
+          const { links } = storedSnapshotSchemas["open-links"].parse(JSON.parse(text(row.confirmed_snapshot)));
+          if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
+          tickets.push({ connectionId, externalId });
+        }
+        drop.run(role, connectionId, externalId);
+      }
+      return { kind: "dropped", tickets } as const;
+    });
+  }
+
   /** Shares each role's rows for one synchronous read. */
   public withObservationRows<Value>(read: () => Value): Value {
     const previous = this.#observationRead;
@@ -991,6 +1048,55 @@ export class TrackedWorkStore {
       this.#database.prepare("UPDATE mirrors SET withdrawn_at = COALESCE(withdrawn_at, ?), step = step + 1 WHERE item_id = ?").run(this.#now().toISOString(), itemId);
       return { kind: "withdrawn" } as const;
     });
+  }
+
+  /**
+   * Stores one repository's read. A failure keeps each branch's last list and its time, and a new list leaves the one
+   * before it in place. `changes` names each branch whose list or failure is new.
+   */
+  public saveRequiredChecks(repository: string, read: RequiredChecksRead, at: string): Busy | Readonly<{ kind: "saved"; changes: readonly string[] }> {
+    return writeTransaction(this.#database, () => {
+      const changes: string[] = [];
+      const known = this.#database.prepare("SELECT DISTINCT branch FROM required_checks WHERE repository = ? AND branch <> ''").all(repository).map((row) => text(row.branch));
+      // The empty branch keeps the failure for a branch that has no row of its own.
+      const answers = new Map(read.failure === undefined ? [] : ["", ...known].map((branch) => [branch, { failure: read.failure! }]));
+      for (const [branch, answer] of new Map([...answers, ...read.branches])) this.#saveBranchChecks(repository, branch, answer, at, changes);
+      if (read.failure === undefined) this.#database.prepare("DELETE FROM required_checks WHERE repository = ? AND branch = ''").run(repository);
+      return { kind: "saved", changes } as const;
+    });
+  }
+
+  #saveBranchChecks(repository: string, branch: string, answer: BranchChecks, at: string, changes: string[]): void {
+    const latest = this.#database.prepare("SELECT * FROM required_checks WHERE repository = ? AND branch = ? ORDER BY sequence DESC LIMIT 1").get(repository, branch);
+    const insert = this.#database.prepare("INSERT INTO required_checks (repository, branch, checks, first_read_at, read_at, failure, failed_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    const where = branch === "" ? "" : ` at ${branch}`;
+    if ("failure" in answer) {
+      if (latest?.failure !== answer.failure) changes.push(`${where}: not read (${answer.failure})`);
+      if (latest === undefined) insert.run(repository, branch, null, null, null, answer.failure, at);
+      else this.#database.prepare("UPDATE required_checks SET failure = ?, failed_at = ? WHERE sequence = ?").run(answer.failure, at, latest.sequence!);
+      return;
+    }
+    const checks = JSON.stringify(answer.checks);
+    if (latest?.checks === checks) {
+      this.#database.prepare("UPDATE required_checks SET read_at = ?, failure = NULL, failed_at = NULL WHERE sequence = ?").run(at, latest.sequence!);
+      return;
+    }
+    changes.push(`${where}: ${answer.checks.length === 0 ? "nothing is required" : answer.checks.map(({ name, app, sources }) => `${name} (${app === null ? "any app" : `app ${app}`}, ${sources.join(" and ")})`).join(", ")}`);
+    if (latest !== undefined && latest.checks === null) this.#database.prepare("DELETE FROM required_checks WHERE sequence = ?").run(latest.sequence!);
+    insert.run(repository, branch, checks, at, at, null, null);
+  }
+
+  /** A branch never asked about reads as not read, with the repository's own failure if it has one. */
+  public requiredChecks(repository: string, branch: string): StoredRequiredChecks {
+    const select = this.#database.prepare("SELECT * FROM required_checks WHERE repository = ? AND branch = ? ORDER BY sequence");
+    const rows = select.all(repository, branch);
+    const lists = rows.filter((row) => row.checks !== null).map((row): RequiredChecksList =>
+      ({ checks: JSON.parse(text(row.checks)) as RequiredCheck[], firstReadAt: text(row.first_read_at), readAt: text(row.read_at) }));
+    const latest = rows.at(-1) ?? select.all(repository, "").at(-1);
+    const current = lists.at(-1) ?? null;
+    const earlier = lists.slice(0, -1);
+    if (current !== null && latest?.failure === null) return { answer: current.checks.length === 0 ? "nothing-required" : "listed", current, earlier };
+    return { answer: "not-read", failure: latest === undefined ? "never-read" : text(latest.failure), failedAt: latest === undefined ? null : text(latest.failed_at), current, earlier };
   }
 
   /** Every mirror row, withdrawn ones included. */
@@ -1115,7 +1221,7 @@ function stamp(
     const generations = new Map((previous as StoredSnapshot<"links"> | null)?.links.map((link) => [refKey(link.prRef), link.linkGeneration]));
     return {
       links: (snapshot as SourceSnapshot<"links">).links.map((link) => ({
-        prRef: link.prRef,
+        ...link,
         linkGeneration: generations.get(refKey(link.prRef)) ?? ticket.sequence,
       })),
     };

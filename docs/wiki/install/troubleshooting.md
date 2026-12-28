@@ -49,16 +49,16 @@ The command should print all three tool paths and exit 0. If you can't find Git'
 
 ## Service PATH
 
-Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
+Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex, agy | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
 
 ```bash
-"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex'
+"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex agy'
 ```
 
 It should print an absolute path for each tool you installed. Run the Cairn install from
-a shell where Claude Code, Codex, or both resolve, because macOS launchd doesn't read your shell profile. If the
-connector's service environment doesn't say which CLIs are installed, it reports both. Once the services
-start, the installer checks that the connector reports every installed CLI as present. If the service's PATH
+a shell where the agents you use resolve, because macOS launchd doesn't read your shell profile. If the
+connector's service environment doesn't say which CLIs are installed, it reports Claude Code and Codex. Once the services
+start, the installer checks that the connector reports installed Claude Code and Codex as present, or Gemini if it's the only one. If the service's PATH
 is missing one of them, readiness fails even though the service is running:
 
 ```text
@@ -189,7 +189,7 @@ from the member. Keep the reusable credential out of messages and shared files. 
 
 ## Cloudflare checks
 
-Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
+Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means the Access settings are missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
 
 ## Fleet and service checks
 
@@ -322,6 +322,23 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 `Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
 
+## This machine doesn't run the gateways
+
+A gateway machine stops serving when your record names another machine for the gateways. Agents
+and review seats on it then refuse to start with `<machine> runs the gateways.`,
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. You get an
+ask that names it, another if a gateway container still runs there, and machines that only use the gateways aren't affected.
+
+The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
+names another gateway machine at a contact, and keeps that in `gateway-fault.json` beside the record,
+so it stays stopped after a restart. It serves again once the record has that move or a newer one.
+
+An old disk that was put back and can't reach the host is noticed only at its next contact with the
+host.
+
+If the record can't be read when the connector starts, nothing of the gateways opens until it can.
+After you repair the file, the gateways open within five minutes, without a restart.
+
 ## No move can start
 
 The sidecar log has a line such as:
@@ -357,19 +374,20 @@ clears the stopped move away.
    [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
    If it says that the move still goes back, waits or finishes, and the machine it waits for won't come back, give the
    move up with the command it prints. It then says what you have to start yourself.
-6. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
+6. If you stopped gateways in step 2, run `cairn model-gateway stop` again. It starts nothing, and because the record
+   now names another machine, the gateways stay stopped after a restart of the computer. Do this before step 8, which
+   drops a saved Docker address.
+7. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
    `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if set). Note the address in `connector.modelGateway.relayUrl`
    without `wss://`: that is the relay hostname. The host's own copy can be too old.
-7. On the host, run this with the machine from step 1. The host node is `daemon.nodeId` in the host's `config.json`. The
+8. On the host, run this with the machine from step 1. The host node is `daemon.nodeId` in the host's `config.json`. The
    install keeps the other settings. If it asks for agent kinds, choose the ones the fleet has.
 
    ```text
    cairn install --role host --node-id <host node> --model-gateway-machine <machine from step 1> --relay-hostname <relay hostname> --overwrite
    ```
 
-8. Restart the computer.
-9. If you stopped gateways in step 2, run `cairn model-gateway stop` again, now and after every later restart: they
-   start with the computer.
+9. Restart the computer.
 10. Wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder. On
     Windows, look for the same lines in the two files.
 

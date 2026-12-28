@@ -91,9 +91,9 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Follows 3.32, which puts the projects under their initiative.
 - [x] 3.34 The board calls a pull request failed only when the newest run of a check failed, not an old run that was replaced (CAI-7366) (merged: #1145)
   The board and the hover card of a pull request link read the newest run of each check.
-- [ ] 3.35 The project page names what stops it: the ticket or project it can't judge, and no line about things nobody uses (CAI-7425)
+- [x] 3.35 The project page names what stops it: the ticket or project it can't judge, and no line about things nobody uses (CAI-7425)
   Split from 10.11. Today a ticket in a project that isn't on the board hides the next step without a word, every page says that the mirror is not set up, and pull requests of an archived repository stand as open work. Tests: the stopping ticket or project is named with its reason; a certain next step stays; a configured mirror that fails is still shown.
-- [ ] 3.36 The board says "In CI" while checks run again, instead of "CI failed", also in private repositories (CAI-7633)
+- [x] 3.36 The board says "In CI" while checks run again, instead of "CI failed", also in private repositories (CAI-7633)
   A replaced run doesn't count already, except in repositories where single checks can't be read. Tests: a canceled run that a newer one replaced; a newer run still going; no readable run says "not read".
 - [x] 3.37 A click on a project selects it at once, and its last content shows while the page reads again (CAI-7088)
   Today the old project stays on screen until the answer arrives, about three seconds. Tests: a second click before the first answer; a late answer of the first click; a failed read; a project opened before; the way back to a link's ticket.
@@ -277,7 +277,7 @@ The first stage of the design from 9.42. The board only shows what it would do: 
   Tests: an open blocker, a leading wait and unread blockers on the row and as the next step; an old read of the plan.
 - [x] 10.11 A ticket without a row in the plan is judged from Linear and shown as ready, in projects with and without a plan (CAI-7292) (merged: #1172)
   Follows 10.9 and 10.10: a ticket with no row gets the same readiness rule.
-- [ ] 10.12 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
+- [x] 10.12 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
   The check before a lane start follows the board's readiness rule.
 
 ## 11. Notices to orchestrators and the director
@@ -305,7 +305,7 @@ The first stage of the design from 9.42. The board only shows what it would do: 
 - [x] 11.15 agent-config: the notice about ready tickets reaches today's orchestrators, on any machine (CAI-6620) (merged: agent-config #679, #687)
 - [x] 11.16 A notice about a tracked project of a crew the director does not direct never goes to the director (CAI-6819) (merged: #576)
   The setting that names the crews whose questions are copied to the director decides these notices too. The notice waits for the project's own orchestrator, and the recipient is checked again when it is typed. Task 11.1 follows the same rule.
-- [ ] 11.17 The notices about ready tickets cover tickets without a row, and a crew gets one short message for all of them (CAI-7294)
+- [x] 11.17 The notices about ready tickets cover tickets without a row, and a crew gets one short message for all of them (CAI-7294)
   Comes before 11.6, the switch to the host's notices.
 
 ## 12. Each ticket shows the lane that works on it
@@ -315,9 +315,9 @@ The first stage of the design from 9.42. The board only shows what it would do: 
 - [x] 12.2 OPS (no PR): after the protocol 55 deploy, one real managed lane start shows its ticket, connection and start time on the fleet feed (CAI-5436)
 - [x] 12.3 A lane that goes on with a second ticket shows on that ticket, not on the finished one it was started for (CAI-6677)
   A new command changes the ticket on the lane's record. The lane's parent, the director or the operator may use it, a lane never: the rule of `cairn lane stop`. Today the ticket is written once for each launch, so the board shows the lane idle on a Done ticket and no lane on the open one. An approach review comes before the build. Tests: the new ticket shows and the old one no longer claims the lane; a ticket that is not approved, or a lane of another orchestrator, is refused with nothing changed; a restart of the host keeps the new ticket.
-- [ ] 12.4 agent-config: an order to a lane names its ticket, and sending it sets that ticket on the board (CAI-7635)
+- [x] 12.4 agent-config: an order to a lane names its ticket, and sending it sets that ticket on the board (CAI-7635)
   A try on the real lanes of Dec 27, 2026 showed that a lane's branch names wrong tickets, so nothing is guessed. A message to a lane on a finished ticket is refused without the next ticket or the word that it is no new work. Tests: set, then sent; set refused, nothing sent; a finished ticket without the flag; a state that can't be read.
-- [ ] 12.5 The list of agents says whether a lane's ticket is finished (CAI-7664)
+- [x] 12.5 The list of agents says whether a lane's ticket is finished (CAI-7664)
   12.4 needs it, so that a message asks Linear nothing. It comes from what the board already stores; too old, or outside the board, reads as not known. Tests: done, canceled, open, too old, outside the board, a changed ticket.
 
 ## 13. Who runs a project, and who may change the board

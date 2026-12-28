@@ -104,6 +104,7 @@
         "src/review-tool-input.ts",
         "src/review-report.ts",
         "src/architecture.ts", // The host and the web app import the model check by this subpath.
+        "src/guides.ts", // The CLI and the MCP server import it by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
@@ -186,7 +187,6 @@
       "entry": [
         "src/index.ts",
         "src/bin.ts",
-        "src/workflow-change-send.ts", // CAI-7570, the press routes, calls it.
         "test/**/*.test.mts",
         "smoke/**/*.mts"
       ],
@@ -213,6 +213,7 @@
         "src/cliproxy-paid-keys.ts", // The connector loads it on first use, through the package export.
         "src/cliproxy-page-asset.ts", // The CLI loads it through the package export.
         "src/workflow-change-checkout.ts", // The CLI and the MCP server load it through the package export.
+        "src/pull-request-agent-client.ts", // The CLI, the connector and the MCP server load it through the package export.
         "scripts/**/*.mts",
         "test/**/*.test.mts",
         "smoke/**/*.mts"

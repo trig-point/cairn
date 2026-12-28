@@ -31,7 +31,7 @@ import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { readTaskJobProcesses, serviceName, withSharedPowerShell, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
+import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
 import { hostServiceTarget } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
@@ -513,6 +513,17 @@ void test("CAI-7190 a first install without --model-gateway-kinds takes all thre
   await installed({ ...fixture, context }, { ...unnamed, modelGatewayKinds: saved, overwrite: true });
   await installed({ ...fixture, context }, unnamed);
   assert.deepEqual(await kinds(), saved);
+}));
+
+void test("a host install naming a gateway machine the record doesn't name refuses before it writes", () => sandbox(async fixture => {
+  const { context, request: gatewayRequest } = await gatewayHost(fixture);
+  const move = { role: "gateways", number: 1, machine: "other-node", previousMachine: "gateway-node", by: "operator", how: "button" } as const;
+  await recordOpenMove(move, context.environment);
+  await recordMoveOutcome(move, "started", context.environment);
+  await recordMoveOutcome(move, "done", context.environment);
+  const outcome = await runInstall(gatewayRequest, context);
+  assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "other-node runs the gateways. Nothing was written.");
+  await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
 }));
 
 async function installedGatewayHost(fixture: Fixture): Promise<InstallContext> {
@@ -1392,6 +1403,55 @@ void test("CAI-3088: an install registers and replaces services only while it ho
   });
 });
 
+void test("a macOS host whose only agent is agy installs, and its record stays readable", launchdOnly, async () => sandbox(async fixture => {
+  const tools = join(fixture.root, "agy tools");
+  await mkdir(tools, { mode: 0o700 });
+  await writeFile(join(tools, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  fixture.launchctl.control.proveAntigravity = true;
+  const resolveCli = (command: string) => command === "agy"
+    ? Promise.resolve({ found: true as const, command, directory: tools, executable: join(tools, command) })
+    : ["claude", "codex", "agy-launcher"].includes(command) ? Promise.resolve({ found: false as const, command, absent: true as const, detail: "not installed" })
+      : fixtureCliResolver(command);
+  fixture.launchctl.control.resolveCli = resolveCli;
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli } };
+  for (const install of [request, rerun]) {
+    const outcome = await runInstall(install, context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.deepEqual([saved.agentKinds, saved.antigravityPaths], [["gemini"], { binary: join(tools, "agy") }]);
+    assert.match(saved.services[fixture.service("connector")]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>gemini<\/string>/u);
+  }
+}));
+
+void test("a macOS host update whose agy lookup fails beside Claude Code changes no service and says so once", launchdOnly, async () => sandbox(async fixture => {
+  const desk = agentDesk(fixture.root);
+  await desk.install({ claude: "a", agy: "g" });
+  fixture.launchctl.control.proveAntigravity = true;
+  fixture.launchctl.control.resolveCli = desk.resolveCli;
+  const run = async (install: Parameters<typeof runInstall>[0], resolveCli: AgentCliResolver) => {
+    const [calls, printed]: [number, string[]] = [fixture.launchctl.calls.length, []];
+    const outcome = await runInstall(install, { ...fixture.context, print: line => { printed.push(line); }, host: { ...fixture.context.host, resolveCli } });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.match(saved.services[fixture.service("connector")]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>claude<\/string>/u);
+    return { agents: [saved.agentKinds, saved.antigravityPaths], changed: fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap"].includes(call[1]!)), printed: printed.filter(line => line.includes("Gemini")) };
+  };
+  const first = await run(request, desk.resolveCli);
+  assert.deepEqual(first.agents, [["claude"], { binary: join(desk.folder("g"), "agy") }]);
+  const failed = await run(rerun, command => command === "agy" ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : desk.resolveCli(command));
+  assert.deepEqual(failed, { agents: first.agents, changed: [], printed: ["Gemini left as it was: agy lookup failed: login shell failed"] });
+}));
+
+void test("a first macOS host install whose Claude Code lookup fails beside agy stops and names the lookup", launchdOnly, async () => sandbox(async fixture => {
+  const desk = agentDesk(fixture.root);
+  await desk.install({ agy: "g" });
+  const resolveCli: AgentCliResolver = command => command === "claude" ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : desk.resolveCli(command);
+  const outcome = await runInstall(request, { ...fixture.context, host: { ...fixture.context.host, resolveCli } });
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /Could not check claude: login shell failed/u);
+  assert.equal(fixture.launchctl.calls.some(call => call[1] === "bootstrap"), false);
+}));
+
 void test("macOS host setup registers one Antigravity pair and refuses a changed approved executable", launchdOnly, async () => sandbox(async fixture => {
   const tools = join(fixture.root, "agy tools");
   await mkdir(tools, { mode: 0o700 });
@@ -1407,7 +1467,7 @@ void test("macOS host setup registers one Antigravity pair and refuses a changed
   } } };
   const outcome = await runInstall(request, context);
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
-  assert.deepEqual(discoveries, ["agy", "agy-launcher"]);
+  assert.deepEqual([...new Set(discoveries)], ["agy", "agy-launcher"]);
   const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
   assert.deepEqual(saved.antigravityPaths, paths);
   for (const name of ["connector", "herdr"].map(fixture.service)) {

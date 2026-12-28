@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
-import { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 import { readRunningInstall } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
@@ -186,17 +186,24 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
   const reading = await readProgramRun(ROLE_MOVE_RUN, options.environment);
   if (reading.kind === "run" && reading.run.end === null) {
     const { run } = reading;
+    /** A person can end the move while a machine is asked, and an ended move must not come back. */
+    const saveIfStillThere = async (next: ProgramRun) => {
+      const now = await readProgramRun(ROLE_MOVE_RUN, options.environment);
+      if (now.kind === "run" && now.run.id === run.id) await saveProgramRun(next, options.environment, options.operations);
+    };
     let wereAsked: boolean;
-    try { wereAsked = await checkJournal(run, parts); } catch (error) {
+    try {
+      wereAsked = await whileShowingAlive({ ...options, run: ROLE_MOVE_RUN, report: parts.report }, () => checkJournal(run, parts));
+    } catch (error) {
       const reason = text(error);
       parts.report(`${run.id} waits: ${reason}`);
       const { step } = programRunProgress(run);
       // A machine that is ahead stays so while it, or another one, gives no answer.
-      await saveProgramRun({ ...run, steps: run.steps.map((one) => one.name === step ? { ...one, reason, ahead: aheadIn(error) ?? one.ahead } : one) }, options.environment, options.operations);
+      await saveIfStillThere({ ...run, steps: run.steps.map((one) => one.name === step ? { ...one, reason, ahead: aheadIn(error) ?? one.ahead } : one) });
       return "again";
     }
     if (wereAsked && run.steps.some(({ ahead }) => ahead !== undefined)) {
-      await saveProgramRun({ ...run, steps: run.steps.map((one) => ({ ...one, ahead: undefined })) }, options.environment, options.operations);
+      await saveIfStillThere({ ...run, steps: run.steps.map((one) => ({ ...one, ahead: undefined })) });
     }
   }
   return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts), report: parts.report });

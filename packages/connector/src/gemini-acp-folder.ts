@@ -83,9 +83,9 @@ export async function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv, onD
 }
 
 /** `agy acp --help`. A run that failed or was cut off rejects even when it printed, because its text says nothing about the options. */
-export async function readAgyAcpHelp(executable: string, environment: NodeJS.ProcessEnv): Promise<string> {
+export async function readAgyAcpHelp(executable: string, environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
   return await new Promise((resolve, reject) => {
-    execFile(executable, ["acp", "--help"], { env: environment, timeout: HELP_DEADLINE_MS, killSignal: "SIGKILL", windowsHide: true }, (error, stdout, stderr) => {
+    execFile(executable, ["acp", "--help"], { env: environment, timeout: HELP_DEADLINE_MS, killSignal: "SIGKILL", ...(signal === undefined ? {} : { signal }), windowsHide: true }, (error, stdout, stderr) => {
       const text = `${stdout}${stderr}`;
       if (error === null && text !== "") resolve(text);
       else reject(error ?? new Error("agy acp --help printed nothing"));
