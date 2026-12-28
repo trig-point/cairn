@@ -187,6 +187,12 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
   return `Session ${record.sessionId}`;
 }
 
+function withoutError(record: RestartRecord): RestartRecord {
+  const answered = { ...record };
+  delete answered.errorCode;
+  return answered;
+}
+
 export function restartInFlight(record: RestartRecord | undefined): boolean {
   return record?.status === "claiming" || record?.status === "sending";
 }
@@ -275,9 +281,8 @@ export class RestartStateStore {
       this.set({ ...record, status: "failed", errorCode: message.code, errorMessage: message.message });
       return true;
     }
-    const { errorCode: _lost, ...answered } = record;
     this.set({
-      ...answered,
+      ...withoutError(record),
       status: message.outcome === "restarted" || message.outcome === "switching" ? message.outcome : "refused",
       outcome: message.outcome,
       ...(message.switchId === undefined ? {} : { switchId: message.switchId }),

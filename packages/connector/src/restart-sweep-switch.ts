@@ -129,11 +129,7 @@ export class SwitchStarts {
       else await this.outlast(saved, progress, "start-refused", "Pane unread");
       return;
     }
-    if (restored && !await this.sweep.restoreOff(lists.generation)) {
-      return await this.outlast(saved, progress, "start-refused", "Herdr restores agents itself");
-    }
-    if (this.sweep.now() < (progress.until ?? 0)) return;
-    if (!this.sweep.ready()) return await this.outlast(saved, progress, "start-refused", "Machine not ready");
+    if (!await this.mayStart(saved, restored, lists, progress)) return;
     if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
     const launched = await this.sweep.launch(record.cairnAgentId,
@@ -142,6 +138,17 @@ export class SwitchStarts {
   }
 
   /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
+  private async mayStart(saved: SavedSwitch, restored: boolean, lists: RestartLists, progress: Progress): Promise<boolean> {
+    if (restored && !await this.sweep.restoreOff(lists.generation)) {
+      await this.outlast(saved, progress, "start-refused", "Herdr restores agents itself");
+      return false;
+    }
+    if (this.sweep.now() < (progress.until ?? 0)) return false;
+    if (this.sweep.ready()) return true;
+    await this.outlast(saved, progress, "start-refused", "Machine not ready");
+    return false;
+  }
+
   private async atPrompt(saved: SavedSwitch, paneId: string, progress: Progress, epoch: number): Promise<boolean> {
     const shell = await this.sweep.shellState(paneId);
     if (shell === "not proved empty") this.pause(progress);
