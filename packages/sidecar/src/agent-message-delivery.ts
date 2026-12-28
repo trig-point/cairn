@@ -304,7 +304,7 @@ export class AgentMessageDelivery {
     if (looked !== undefined && looked.where === where && this.#now() < looked.until) return false;
     this.#looked.set(message.targetKey, { where, until: this.#now() + OCCUPIED_LINE_RETRY_MS });
     // Reading takes no lease, so waiting never takes the agent from anybody.
-    if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true }) !== undefined) return false;
+    if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true, atRest: idleOnly }) !== undefined) return false;
     // What held before the read may not now. From here to the claim nothing is awaited.
     const still = this.#find(message);
     if (typeof still !== "object" || "gone" in still || still.nodeId !== nodeId || still.occurrenceId !== occurrenceId
@@ -327,7 +327,14 @@ export class AgentMessageDelivery {
       let nothingTyped = false;
       const late = () => {
         if (this.#closing.signal.aborted || !store.move(message.id, "proven")) return;
+        // Told "not confirmed" already, so listeners hear it again, or a lane that sent its DONE stays open.
+        this.#announce(message, found);
         this.#settle(message, "written", occurrenceId);
+      };
+      // Asked at the write: a turn may have begun since the claim.
+      const rests = () => {
+        const now = this.#find(message);
+        return typeof now === "object" && !("gone" in now) && now.occurrenceId === occurrenceId && !now.working;
       };
       const answer = await input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: this.#dated(message),
@@ -337,7 +344,7 @@ export class AgentMessageDelivery {
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
-          ...way },
+          ...(idleOnly ? { canDispatch: rests } : {}), ...way },
       );
       if (this.#closing.signal.aborted) return false;
       if (answer.type !== "error") {
@@ -388,6 +395,7 @@ export class AgentMessageDelivery {
   #settle(message: SavedAgentMessage, outcome: ReportOutcome, occurrenceId?: string): void {
     this.#absentSince.delete(message.id);
     this.#idleOnly.delete(message.id);
+    if (!this.#options.store.open().some(other => other.targetKey === message.targetKey)) this.#looked.delete(message.targetKey);
     if (!this.#announced.delete(message.id)) return;
     if (outcome === "written") this.#tell(listener => { listener.written?.(message.id, occurrenceId!); });
     this.#tell(listener => { listener.settled(message.id, outcome, false); });

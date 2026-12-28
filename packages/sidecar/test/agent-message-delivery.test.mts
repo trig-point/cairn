@@ -13,6 +13,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "../src/input/prompt-attachment-refusal.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
+import { readPromptFixture } from "./feed-question-harness.mts";
 import { drainMicrotasks } from "./spawn-stages-harness.mts";
 
 type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string | null; name: string; kind: string; state: string; identity?: string };
@@ -25,7 +26,7 @@ function host(context: TestContext) {
   const path = join(folder, "messages.sqlite");
   const world = {
     now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, screen: undefined as string | undefined,
-    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], targets: [] as unknown[],
+    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, targets: [] as unknown[],
   };
   let ticks: (() => void)[] = [];
   let wake = () => undefined as void;
@@ -56,10 +57,13 @@ function host(context: TestContext) {
       holdsOperatorView: (owner) => owner === "view", machines: () => ["m5", "jetragon", "um870"],
       input: {
         occupiedLine: () => { world.reads += 1; world.duringRead(); return Promise.resolve(world.screen); },
-        handleClientMessage: async (message, _owner, _late, _delivered, _signal, _origin, _takeover, _issued, notTyped, options) => {
+        handleClientMessage: async (message, _owner, late, _delivered, _signal, _origin, _takeover, _issued, notTyped, options) => {
           assert.ok(message.type === "session.prompt");
           world.typed.push({ node: message.nodeId, sessionId: message.sessionId, prompt: message.prompt, delivery: message.delivery,
             terminal: options?.expectedTerminalId, answerNeeded: options?.senderLine?.answerNeeded, checked: options?.idleEmpty !== undefined });
+          world.late = () => { late?.({} as never); };
+          world.beforeWrite();
+          if (options?.canDispatch?.() === false) return { type: "error", requestId: message.requestId, code: "operator-session-required", message: "not typed" } as never;
           const answer = await (world.answers.shift() ?? "typed");
           if (answer === "throws") throw new Error("the port broke");
           if (answer === "hangs") return new Promise<never>(() => undefined);
@@ -391,13 +395,37 @@ void test("a Gemini whose queue setting refuses gets the message once it rests",
   assert.deepEqual(world.typed.map((typed) => typed.delivery), ["queue", undefined]);
 });
 
+void test("a turn that begins between the claim and the write keeps a resting-only message waiting", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  const muse = agent({ kind: "muse", state: "idle" });
+  const { delivery, store } = start();
+  world.beforeWrite = () => { muse.state = "running"; };
+  assert.deepEqual(await delivery.submit(message("a", {}, { agentKind: "muse" })), { state: "pending" });
+  assert.deepEqual(store.open().map((each) => each.state), ["held"]);
+  world.beforeWrite = () => undefined;
+  muse.state = "idle";
+  await tick();
+  assert.equal(store.open().length, 0);
+});
+
+void test("a proof that arrives after \"not confirmed\" still tells the listeners it was written", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  agent(lane);
+  const { delivery } = start();
+  world.answers = ["unknown"];
+  await delivery.submit(message("a", { text: DONE_TEXT }));
+  world.late();
+  assert.deepEqual(world.events, ["queued a lane-o rest", "settled a possibly-written", "queued a lane-o rest", "written a", "settled a written"]);
+});
+
 void test("notices to one agent share its row", () => {
   const agent = { node: "m5", agentKind: "claude", sessionId: "s" };
   assert.deepEqual([agentMessageTargetKey({ ...agent, cairnAgentId: "c" }), agentMessageTargetKey(agent)], ["c", "m5:s"]);
 });
 
 /** The real input handler, so the sender line and the screen reads are its own. */
-function input(recorded: boolean, screen: string, status: string) {
+function input(recorded: boolean, screen: string, status: string, port?: RemoteInputPort) {
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
   const lease = leases.claim({ nodeId: "n", sessionId: "s" }, "owner", "claim");
   assert.equal(lease.type, "lease.granted");
@@ -408,7 +436,7 @@ function input(recorded: boolean, screen: string, status: string) {
     occurrenceLocator: { locateOccurrence: () => ({ paneId: "p", agentId: "a", sessionId: "s", agentKind: "claude", agentStatus: status }) },
     readScreen: () => Promise.resolve(screen), occupiedLineReason,
     promptSender: { mintDeliveryId: () => "0123456789ab", recordDelivery: () => recorded ? "recorded" : "failed", deleteDelivery: () => true },
-    port: { submitPrompt: (_node: string, _pane: string, text: string) => { prompts.push(text); return Promise.resolve(); } },
+    port: port ?? { submitPrompt: (_node: string, _pane: string, text: string) => { prompts.push(text); return Promise.resolve(); } },
     observer: { readRecent: () => Promise.resolve("") },
   } as never);
   const send = () => handler.handleClientMessage(
@@ -454,4 +482,25 @@ void test("a resting agent on a machine without queued delivery is asked to prov
     admit: () => ({ kind: "ok" }) } as never;
   await remote.submitPrompt("n", "p", "text", admission, undefined, undefined, { requireSubmissionProof: true });
   assert.equal(payloads[0]?.verifySubmission, true);
+});
+
+void test("a write refused at the last moment reaches the host as nothing typed", async () => {
+  const payloads: unknown[] = [];
+  const remote = new RemoteInputPort({
+    authority: { dispatch: (_node, _caller, _action, payload) => { payloads.push(payload); throw new Error("typed"); } },
+    capabilitiesFor: () => ["agent.prompt"], callDeadlineMs: 2_000, clock: () => 1_000,
+  });
+  const { handler } = input(true, "", "idle", remote);
+  handler.occupiedLine = () => Promise.resolve(undefined);
+  const answer = await handler.handleClientMessage(
+    { type: "session.prompt", requestId: "r", nodeId: "n", sessionId: "s", occurrenceId: "o", epoch: 1, prompt: "text" } as never,
+    "owner", undefined, undefined, undefined, "automation", undefined, undefined, undefined,
+    { receiptOnly: true, canDispatch: () => false, senderLine: { answerNeeded: false }, sender: { kind: "lane" } });
+  assert.deepEqual([answer.type === "error" && answer.code, payloads], ["operator-session-required", []]);
+});
+
+void test("a Gemini turn that shows an empty line is occupied only for what waits for rest", () => {
+  const working = readPromptFixture("agy-queued-turn-plain.txt");
+  assert.equal(occupiedLineReason(working, "gemini"), undefined);
+  assert.equal(typeof occupiedLineReason(working, "gemini", false, true), "string");
 });

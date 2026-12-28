@@ -501,7 +501,7 @@ export interface SessionInputHandlerOptions {
    * input line when a menu refuses one that is; absent means neither look.
    */
   readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
-  readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined, working?: boolean) => string | undefined;
+  readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined, working?: boolean, atRest?: boolean) => string | undefined;
   readonly deliveryTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly observationLines: number;
@@ -1160,7 +1160,7 @@ export class SessionInputHandler {
    */
   public async occupiedLine(
     { nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>,
-    { whileWorking = false }: Readonly<{ whileWorking?: boolean }> = {},
+    { whileWorking = false, atRest = false }: Readonly<{ whileWorking?: boolean; atRest?: boolean }> = {},
   ): Promise<string | undefined> {
     const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
     if (this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
@@ -1169,7 +1169,7 @@ export class SessionInputHandler {
     const working = agent?.agentStatus === "working";
     if (working && !whileWorking) return undefined;
     try {
-      return this.#occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind), working);
+      return this.#occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind), working, atRest);
     } catch (failure: unknown) {
       return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
     }
