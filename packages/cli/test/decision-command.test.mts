@@ -67,7 +67,7 @@ void test("add says what is missing before it contacts the host, and no option s
 });
 
 void test("list reads without a pane and prints a page as JSON, and build names the decision and its tickets", { timeout }, async context => {
-  const { run, requests, environment } = await member(context, { kind: "list", decisions: [entry] });
+  const { run, requests, environment } = await member(context, { kind: "list", decisions: [entry], total: 1 });
   const listed = await run(["list", "--json"], { ...environment, HERDR_PANE_ID: undefined });
   assert.equal(listed.code, 0, listed.warned);
   assert.deepEqual(JSON.parse(listed.printed), { decisions: [entry], nextOffset: null });
@@ -76,7 +76,7 @@ void test("list reads without a pane and prints a page as JSON, and build names 
 });
 
 void test("help says that no agent can change an entry, and no command removes or edits one", { timeout }, async context => {
-  const { run, requests } = await member(context, { kind: "list", decisions: [] });
+  const { run, requests } = await member(context, { kind: "list", decisions: [], total: 0 });
   assert.match((await run(["--help"])).printed, /An agent cannot change or remove an entry/u);
   for (const action of ["remove", "delete", "edit", "change", "end"]) {
     assert.equal((await run([action, entry.id])).warned, `cairn decision: usage:\n${DECISION_USAGE}`);

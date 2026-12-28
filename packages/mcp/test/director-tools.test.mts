@@ -764,7 +764,7 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 });
 
 void test("design_decision lists without a pane on a Mac host's shared process, names the command for a write and refuses an extra field", async context => {
-	const sidecar = await host(context, () => ({type: ["design-decision", "result"].join("."), result: {kind: "list", decisions: []}}));
+	const sidecar = await host(context, () => ({type: ["design-decision", "result"].join("."), result: {kind: "list", decisions: [], total: 0}}));
 	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call({name: "design_decision", arguments: {action: "list"}}), {text: "No design decisions.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", action: "list", offset: 0});
@@ -776,6 +776,17 @@ void test("design_decision lists without a pane on a Mac host's shared process, 
 	const own = await machine(context, sidecar.port);
 	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const broken = await host(context, () => ({type: "error", code: "internal", message: "broke"}));
+	const {call} = await machine(context, broken.port);
+	const id = "ABCDEF11-1111-4111-8111-111111111111";
+	assert.match((await call({name: "design_decision", arguments: {action: "build", id}})).text, /^\[unconfirmed\]/u);
+	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", id: id.toLowerCase()});
+	const different = await call({name: "design_decision", arguments: JSON.parse('{"action":"add","different":true}') as Record<string, string>});
+	assert.match(different.text, /^\[change-unconfirmed\]/u);
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

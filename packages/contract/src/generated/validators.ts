@@ -528,6 +528,7 @@ export const designDecisionResultSchema = zod.object({
       "node": zod.string().min(1),
       "writtenAt": zod.string().min(1),
     }).strip()),
+    "total": zod.number().int().min(0),
     "nextOffset": zod.number().int().min(1).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("error"),

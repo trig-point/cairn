@@ -1,10 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE, designDecisionTickets, readDesignDecisionDraft,
+  DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE, DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, readDesignDecisionDraft,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { addDesignDecision, addDesignDecisionTickets, readDesignDecisionsInForce, type CheckedDesignDecision } from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { LeaseScheduler } from "./lease/index.ts";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -18,8 +19,9 @@ type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster">;
   identities: SenderIdentityStore;
   lookUp: LookUpTicket;
-  /** The teams of the connected Linear workspaces. */
-  teamKeys: () => Readonly<{ teams: readonly unknown[] }>;
+  /** Whether no connected workspace has the team, after reading the teams again. */
+  lacksTeam: (teamKey: string) => Promise<boolean>;
+  schedule?: LeaseScheduler;
   onError(error: unknown): void;
   now?: () => Date;
 }>;
@@ -32,6 +34,11 @@ const UNREADABLE = refuse("unreadable", "The design decisions could not be read"
 export function designDecisionDisposition(options: Options): Handler {
   const now = options.now ?? (() => new Date());
 
+  const schedule: LeaseScheduler = options.schedule ?? ((delayMs, callback) => {
+    const timer = setTimeout(callback, delayMs);
+    return () => clearTimeout(timer);
+  });
+
   async function ticket(key: string): Promise<Ticket> {
     try {
       const answer = (await options.lookUp(key))();
@@ -40,8 +47,7 @@ export function designDecisionDisposition(options: Options): Handler {
         return { state: category === "completed" ? "done" : category === "canceled" ? "canceled" : "open" };
       }
       if (answer.reason === "not-found") return { state: "not-found", refusal: `Linear has no ticket ${key}` };
-      // With no workspace connected at all, Linear cannot be read, so the key is taken.
-      return answer.reason === "not-connected" && options.teamKeys().teams.length > 0
+      return answer.reason === "not-connected" && await options.lacksTeam(key.slice(0, key.lastIndexOf("-")))
         ? { state: "unread", refusal: `No connected workspace has the team of ${key}` }
         : { state: "unread" };
     } catch (error) {
@@ -50,25 +56,37 @@ export function designDecisionDisposition(options: Options): Handler {
     }
   }
 
-  const readTickets = async (keys: readonly string[]) =>
-    new Map(await Promise.all([...new Set(keys)].map(async (key) => [key, await ticket(key)] as const)));
+  /** One limit for a whole request; a ticket is asked once and is "unread" if Linear has not answered by then. */
+  function ticketReader() {
+    const limit = Promise.withResolvers<Ticket>();
+    const cancel = schedule(DESIGN_DECISION_TICKET_LIMIT_MS, () => limit.resolve({ state: "unread" }));
+    const asked = new Map<string, Promise<Ticket>>();
+    const read = async (keys: readonly string[]) => new Map(await Promise.all(keys.map(async (key) => {
+      const answer = asked.get(key) ?? Promise.race([ticket(key), limit.promise]);
+      asked.set(key, answer);
+      return [key, await answer] as const;
+    })));
+    return { read, cancel };
+  }
+  type ReadTickets = ReturnType<typeof ticketReader>["read"];
 
   function view({ entry, check }: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
     const tickets = entry.tickets.map((key) => ({ key, state: read.get(key)?.state ?? "unread" }));
     return { ...entry, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
   }
 
-  async function list(offset: number): Promise<Result> {
+  async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
     const inForce = readDesignDecisionsInForce(options.database, options.onError);
     if (inForce.kind === "unreadable") return UNREADABLE;
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
     const next = offset + DESIGN_DECISION_PAGE_SIZE;
-    return { kind: "list", decisions: page.map((decision) => view(decision, read)),
+    return { kind: "list", decisions: page.map((decision) => view(decision, read)), total: inForce.decisions.length,
       ...(next < inForce.decisions.length ? { nextOffset: next } : {}) };
   }
 
-  async function write(request: DesignDecisionRequestMessage, node: string, context: RouterHandlerContext): Promise<Result> {
+  async function write(request: DesignDecisionRequestMessage, node: string, context: RouterHandlerContext,
+    readTickets: ReadTickets): Promise<Result> {
     const roster = options.feed.getRoster({ completedOnly: true });
     // The machine is proven by its credential; the pane is only stated by the caller.
     const paneId = request.paneId;
@@ -89,12 +107,15 @@ export function designDecisionDisposition(options: Options): Handler {
     if (request.action === "build") {
       const asked = designDecisionTickets(request.tickets ?? []);
       if ("problem" in asked) return refuse("invalid", asked.problem);
-      if (request.id === undefined || asked.keys.length === 0) return refuse("invalid", "Give the decision's ID and its tickets");
+      const { type: _type, requestId: _requestId, action: _action, paneId: _paneId, id, tickets: _tickets, ...others } = request;
+      if (id === undefined || asked.keys.length === 0 || Object.values(others).some((value) => value !== undefined)) {
+        return refuse("invalid", "build takes only the decision's ID and its tickets");
+      }
       const read = await readChecked(asked.keys);
       if ("kind" in read) return read;
       const db = options.database();
       if (db === undefined) return UNREADABLE;
-      const built = addDesignDecisionTickets(db, request.id, asked.keys);
+      const built = addDesignDecisionTickets(db, id, asked.keys);
       if (built === "not-found") return refuse("not-found", "No design decision has that ID");
       if (built === "too-many") return refuse("invalid", `At most ${DESIGN_DECISION_MAX_TICKETS} tickets`);
       const all = await readTickets(built.entry.tickets);
@@ -115,14 +136,16 @@ export function designDecisionDisposition(options: Options): Handler {
     kind: "handler",
     async handle(request, context: RouterHandlerContext) {
       let result: Result;
+      const tickets = ticketReader();
       try {
         result = context.laneNodeId === undefined || !isCurrentLane(context) ? refuse("unauthenticated", "Current lane credential required")
-          : request.action === "list" ? await list(request.offset ?? 0)
-          : await write(request, context.laneNodeId, context);
+          : request.action === "list" ? await list(request.offset ?? 0, tickets.read)
+          : await write(request, context.laneNodeId, context, tickets.read);
       } catch (error) {
         options.onError(error);
         result = refuse("unavailable", "Design decisions unavailable");
       }
+      tickets.cancel();
       context.send({ type: "design-decision.result", requestId: request.requestId, result });
     },
   };

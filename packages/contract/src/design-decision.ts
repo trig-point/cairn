@@ -8,6 +8,8 @@ export const DESIGN_DECISION_MAX_SENTENCE_CHARS = 300;
 export const DESIGN_DECISION_MAX_NAME_CHARS = 200;
 export const DESIGN_DECISION_MAX_TICKETS = 20;
 export const DESIGN_DECISION_PAGE_SIZE = 10;
+/** How long the host reads Linear for one request; under every caller's own wait, so its answer still arrives. */
+export const DESIGN_DECISION_TICKET_LIMIT_MS = 5_000;
 
 export const DESIGN_DECISION_CHECKS = ["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"] as const;
 export type DesignDecisionCheck = (typeof DESIGN_DECISION_CHECKS)[number];
@@ -54,6 +56,8 @@ export function designDecisionTickets(given: readonly string[]): Readonly<{ keys
 }
 
 const missing = (value: string | undefined, longest: number) => value === undefined || value.trim() === "" || value.length > longest;
+// A line break in a printed field could add a line that reads like the host's own.
+const LINE_BREAKERS = /[\p{Cc}\u2028\u2029]/u;
 
 function receiptOf({ message, machine, ask, noMessageReason, conversation }: DesignDecisionFields): DesignDecisionReceipt | string {
   const given = [message, ask, noMessageReason].filter((value) => value !== undefined).length;
@@ -80,6 +84,8 @@ export function readDesignDecisionDraft(fields: DesignDecisionFields): Readonly<
   if (!z.iso.datetime({ offset: true }).safeParse(saidAt).success) return { problem: "Give when it was said, as 2027-01-15T18:30:00Z or with an offset" };
   if (missing(covers, DESIGN_DECISION_MAX_SENTENCE_CHARS)) return { problem: `Say what it covers, at most ${DESIGN_DECISION_MAX_SENTENCE_CHARS} characters` };
   if (missing(proof, DESIGN_DECISION_MAX_SENTENCE_CHARS)) return { problem: `Say what proves it, at most ${DESIGN_DECISION_MAX_SENTENCE_CHARS} characters` };
+  const oneLine = [covers, proof, fields.machine, fields.noMessageReason, fields.conversation];
+  if (oneLine.some((value) => value !== undefined && LINE_BREAKERS.test(value))) return { problem: "Only the words can have line breaks" };
   const receipt = receiptOf(fields);
   if (typeof receipt === "string") return { problem: receipt };
   const tickets = designDecisionTickets(fields.tickets ?? []);
@@ -106,7 +112,8 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
   const checkedAt = entry.check.at === undefined ? "" : ` at ${entry.check.at}`;
   return [
     entry.id,
-    `  Words: ${JSON.stringify(entry.words)}`,
+    // Quoted on one line, so no line of the words can pass for one of the host's.
+    `  Words: ${JSON.stringify(entry.words).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`)}`,
     `  Said: ${entry.saidAt}`,
     `  Receipt: ${receiptWords(entry.receipt)}: ${CHECK_WORDS[entry.check.result]}${checkedAt}`,
     `  Covers: ${entry.covers}`,
@@ -120,7 +127,7 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
 type Reply = Readonly<
   | { kind: "saved"; decision: DesignDecisionView }
   | { kind: "same"; decision: DesignDecisionView }
-  | { kind: "list"; decisions: readonly DesignDecisionView[]; nextOffset?: number | undefined }
+  | { kind: "list"; decisions: readonly DesignDecisionView[]; total: number; nextOffset?: number | undefined }
 >;
 
 export function designDecisionResultLines(result: Reply): string[] {
@@ -128,7 +135,9 @@ export function designDecisionResultLines(result: Reply): string[] {
   if (result.kind === "same") {
     return ["These words are already recorded; nothing was added. For another decision, add it as different.", ...designDecisionLines(result.decision)];
   }
-  if (result.decisions.length === 0) return ["No design decisions."];
+  if (result.decisions.length === 0) {
+    return [result.total === 0 ? "No design decisions." : `No design decisions from that offset on; there are ${result.total}.`];
+  }
   return [...result.decisions.flatMap(designDecisionLines), ...(result.nextOffset === undefined ? [] : [`More from offset ${result.nextOffset}`])];
 }
 

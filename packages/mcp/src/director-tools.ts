@@ -575,7 +575,7 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
 }
 
-function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfirmed") {
+function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfirmed" | "change-unconfirmed") {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
 		return failure(reply.code === "internal" ? lost : "refused");
@@ -587,16 +587,8 @@ function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfi
 }
 
 /** A read names no pane, so a Mac host's shared server may send it. */
-async function listDesignDecisions(options: DirectorToolOptions, offset: number) {
-	const link = await connectHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS);
-	if (typeof link === "string") return failure(link);
-	try {
-		return designDecisionAnswer(await sendAndWait(link.connection, {type: "design-decision.request", requestId: randomUUID(), action: "list", offset}, link.signal), "no-answer");
-	} catch (error) {
-		console.error("[cairn-mcp] design decisions not read:", error instanceof Error ? error.name : typeof error);
-		return failure("no-answer");
-	} finally { link.connection.close("terminate"); }
-}
+const listDesignDecisions = (options: DirectorToolOptions, offset: number) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
+	{type: "design-decision.request", requestId: randomUUID(), action: "list", offset}, reply => designDecisionAnswer(reply, "no-answer"));
 
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
 	if (action === "list") return listDesignDecisions(options, offset ?? 0);
@@ -604,8 +596,10 @@ function designDecision(options: SessionToolOptions, {action, offset, ...fields}
 	if (options.environment.MCPMUX_ENGINE === "1") {
 		return {...line(`[pane-proof-needed] Run \`cairn decision ${action}\` instead.`), isError: true as const};
 	}
-	const lost = "unconfirmed";
-	const request = (paneId: string): DesignDecisionRequestMessage => ({type: "design-decision.request", requestId: randomUUID(), paneId, action, ...fields});
+	// A repeat with different would store a second entry that nobody can remove.
+	const lost = fields.different === true ? "change-unconfirmed" : "unconfirmed";
+	const request = (paneId: string): DesignDecisionRequestMessage => ({type: "design-decision.request", requestId: randomUUID(), paneId, action, ...fields,
+		...(fields.id === undefined ? {} : {id: fields.id.toLowerCase()})});
 	return askAsSession(request, reply => designDecisionAnswer(reply, lost), lost, {undoable: false}, options);
 }
 

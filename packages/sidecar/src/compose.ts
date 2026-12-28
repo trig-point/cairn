@@ -2007,7 +2007,7 @@ async function composeStartedSidecar(
       "workflow-change.request": workflowChanges,
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
-        lookUp: trackedWork.lookUpTicket, teamKeys: trackedWork.teamKeys, onError: error => diagnostics(error) }),
+        lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,

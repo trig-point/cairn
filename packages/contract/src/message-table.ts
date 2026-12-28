@@ -1524,7 +1524,7 @@ export const wireMessageTable = {
         variants: {
           saved: { decision: { kind: "object", fields: designDecisionViewFields } },
           same: { decision: { kind: "object", fields: designDecisionViewFields } },
-          list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, nextOffset: { kind: "integer", min: 1, optional: true } },
+          list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, total: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, optional: true } },
           error: {
             code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"] },
             detail: nonEmptyStringField,

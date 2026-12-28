@@ -550,6 +550,7 @@ export type DesignDecisionResultMessage = {
       node: string;
       writtenAt: string;
     }>;
+    total: number;
     nextOffset?: number | undefined;
   } | {
     kind: "error";
