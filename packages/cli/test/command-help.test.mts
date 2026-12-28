@@ -33,6 +33,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "ruling": [["ruling-command.ts", listed(/OPERATIONS = new Set\(\[/u)]],
   "ask": [["ask-command.ts", compared("action"), "readOperation"], ["ask-command.ts", compared(String.raw`args\[0\]`), "runAskCommand"]],
   "answer": [["ask-command.ts", compared("action"), "readAnswerOperation"]],
+  "receipt": [["receipt-command.ts", /positionals\.join\(" "\) !== "([a-z][a-z-]*)"/gu]],
   "repository": [["repository-command.ts", compared("action")]],
   "workflow-change": [["workflow-change-command.ts", compared("action")]],
   "decision": [["decision-command.ts", compared("action")]],
