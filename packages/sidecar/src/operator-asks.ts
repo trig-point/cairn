@@ -347,8 +347,8 @@ type AskDisposition = AskHandler & {
   directorCrews: () => DirectorCrewStore | undefined;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
   /** Saves the question and what `tie` writes beside it, or neither. */
-  postDecisionAsk(machine: string, owner: string, decision: string, operation: Extract<AskOperation, { action: "post" }>,
-    tie: (db: DatabaseSync) => void): string | undefined;
+  postDecisionAsk: (machine: string, owner: string, decision: string, operation: Extract<AskOperation, { action: "post" }>,
+    tie: (db: DatabaseSync) => void) => string | undefined;
   openStartupAsks(): StartupAsk[];
   /** Oldest first. Undefined once closed, which is not an empty list. */
   readStartupAskWords: () => StartupAskWords[] | undefined;
@@ -788,15 +788,18 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   } };
 }
 
-/** The typed words are kept without the chosen option that the page sends in front of them. */
-function savePivotAnswer(db: DatabaseSync, ask: StoredAsk): void {
+/** What an answer does beside being saved. The typed words are kept without the chosen option that the page sends in front of them. */
+function finishAnswer(db: DatabaseSync, ask: StoredAsk, access: AskAccess): void {
+  if (ask.reviewReceipt === "pending") claimReviewApproval(db, ask, access.repositoryNames?.() ?? repositoryNames());
+  if (ask.decision === undefined) return;
   const choice = ask.answeredOption!;
   const words = ask.answer === choice ? "" : ask.answer!.startsWith(`${choice}: `) ? ask.answer!.slice(choice.length + 2) : ask.answer!;
   ask.decisionOutcome = applyPivotAnswer(db, ask.id, { choice, words, at: ask.answeredAt! });
 }
 
 /** Why the answer to a design decision question is not taken, checked again where it is written. */
-function pivotRefusal(db: DatabaseSync, ask: StoredAsk, access: AskAccess): AskFailure | undefined {
+function pivotRefusal(db: DatabaseSync, operation: StoredAskOperation, ask: StoredAsk, access: AskAccess): AskFailure | undefined {
+  if (operation.action !== "answer" || ask.decision === undefined) return undefined;
   if (access.stillOperator?.() === false) return { code: "unauthorized", message: "Ask access denied" };
   const problem = pivotAnswerProblem(db, ask.id);
   return problem === undefined ? undefined : { code: "validation-failed", message: problem };
@@ -922,7 +925,6 @@ class AskImageStorageError extends Error {
 }
 
 function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: AskImageStore, staged?: StagedImages): AskOutcome {
-  const answering = operation.action === "answer";
   return askTransaction(db, () => {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(operation.id);
     const existing = recoverQueuedAsk(row?.record, sending);
@@ -933,8 +935,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
       rebindAskOwner(db, outcome.ask, access.owner);
     }
     if (!outcome.changed) return outcome;
-    const decides = answering && outcome.ask.decision !== undefined;
-    const refused = decides ? pivotRefusal(db, outcome.ask, access) : undefined;
+    const refused = pivotRefusal(db, operation, outcome.ask, access);
     if (refused !== undefined) return refused;
     try {
       const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
@@ -946,8 +947,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
     } catch (error: unknown) {
       throw new AskImageStorageError(error);
     }
-    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask, access.repositoryNames?.() ?? repositoryNames());
-    if (decides) savePivotAnswer(db, outcome.ask);
+    if (operation.action === "answer") finishAnswer(db, outcome.ask, access);
     saveAsk(db, outcome.ask, row?.position, existing?.status);
     return outcome;
   });

@@ -5,7 +5,7 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import {
   designDecisionRequestSchema, designDecisionResultLines, designDecisionTickets, readDesignDecisionDraft, readDesignDecisionPivot,
-  type DesignDecisionRequestMessage,
+  type DesignDecisionPivotFields, type DesignDecisionRequestMessage,
 } from "@cairn/contract";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "@cairn/host-service/plane-client";
 import { admissionClock } from "./admission-probe.ts";
@@ -71,6 +71,14 @@ async function wordsFrom(file: string, io: Io): Promise<string> {
   } catch (error) { throw new Refused("Could not read the words", { cause: error }); }
 }
 
+function pivotOperation([id, ...more]: readonly string[], fields: DesignDecisionPivotFields, different: boolean | undefined): Operation {
+  if (id === undefined || more.length > 0 || different !== undefined) throw usage();
+  const sent = { ...fields, id: id.toLowerCase() };
+  const read = readDesignDecisionPivot(sent);
+  if ("problem" in read) throw new Refused(read.problem);
+  return { action: "pivot", ...sent, tickets: sent.tickets && [...sent.tickets] };
+}
+
 async function operationOf(args: readonly string[], io: Io): Promise<Readonly<{ operation: Operation; json: boolean }>> {
   const [action, ...rest] = args;
   const { values, positionals } = parsed(rest);
@@ -90,15 +98,9 @@ async function operationOf(args: readonly string[], io: Io): Promise<Readonly<{ 
   const { words, "words-file": file, said, "no-message-id": noMessageReason, ticket: tickets, different, tried, showed, evidence, instead, end, ...same } = others;
   if ((action !== "add" && action !== "pivot") || (words !== undefined && file !== undefined)) throw usage();
   const fields = { ...same, words: file === undefined ? words : await wordsFrom(file, io), saidAt: said, noMessageReason, tickets };
-  if (action === "pivot") {
-    const [id, ...more] = positionals;
-    if (id === undefined || more.length > 0 || different !== undefined) throw usage();
-    const sent = { ...fields, id: id.toLowerCase(), tried, showed, evidence, instead, end };
-    const read = readDesignDecisionPivot(sent);
-    if ("problem" in read) throw new Refused(read.problem);
-    return { operation: { action, ...sent }, json };
-  }
-  if (positionals.length > 0 || [tried, showed, evidence, instead, end].some((value) => value !== undefined)) throw usage();
+  const parts = { tried, showed, evidence, instead, end };
+  if (action === "pivot") return { operation: pivotOperation(positionals, { ...fields, ...parts }, different), json };
+  if (positionals.length > 0 || Object.values(parts).some((value) => value !== undefined)) throw usage();
   const given = readDesignDecisionDraft(fields);
   if ("problem" in given) throw new Refused(given.problem);
   return { operation: { action, ...fields, different }, json };

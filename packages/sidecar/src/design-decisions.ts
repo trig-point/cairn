@@ -141,6 +141,24 @@ export function designDecisionDisposition(options: Options): Handler {
       ...(next < inForce.decisions.length ? { nextOffset: next } : {}) };
   }
 
+  async function build(request: DesignDecisionRequestMessage, readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>,
+    readTickets: ReadTickets): Promise<Result> {
+    const asked = designDecisionTickets(request.tickets ?? []);
+    if ("problem" in asked) return refuse("invalid", asked.problem);
+    const { id } = request;
+    if (id === undefined || asked.keys.length === 0) return refuse("invalid", "Give the decision's ID and its tickets");
+    const read = await readChecked(asked.keys);
+    if ("kind" in read) return read;
+    const db = options.database();
+    if (db === undefined) return UNREADABLE;
+    const built = addDesignDecisionTickets(db, id, asked.keys);
+    if (built === "not-found") return refuse("not-found", "No design decision has that ID");
+    if (built === "ended") return refuse("invalid", "That design decision has ended");
+    if (built === "too-many") return refuse("invalid", `At most ${DESIGN_DECISION_MAX_TICKETS} tickets`);
+    const all = await readTickets(built.entry.tickets);
+    return { kind: "saved", decision: view(built, all) };
+  }
+
   async function write(request: DesignDecisionRequestMessage, node: string, context: RouterHandlerContext,
     readTickets: ReadTickets): Promise<Result> {
     const roster = options.feed.getRoster({ completedOnly: true });
@@ -160,22 +178,7 @@ export function designDecisionDisposition(options: Options): Handler {
       return isCurrentLane(context) ? read : refuse("unauthenticated", "Current lane credential required");
     };
 
-    if (request.action === "build") {
-      const asked = designDecisionTickets(request.tickets ?? []);
-      if ("problem" in asked) return refuse("invalid", asked.problem);
-      const { id } = request;
-      if (id === undefined || asked.keys.length === 0) return refuse("invalid", "Give the decision's ID and its tickets");
-      const read = await readChecked(asked.keys);
-      if ("kind" in read) return read;
-      const db = options.database();
-      if (db === undefined) return UNREADABLE;
-      const built = addDesignDecisionTickets(db, id, asked.keys);
-      if (built === "not-found") return refuse("not-found", "No design decision has that ID");
-      if (built === "ended") return refuse("invalid", "That design decision has ended");
-      if (built === "too-many") return refuse("invalid", `At most ${DESIGN_DECISION_MAX_TICKETS} tickets`);
-      const all = await readTickets(built.entry.tickets);
-      return { kind: "saved", decision: view(built, all) };
-    }
+    if (request.action === "build") return build(request, readChecked, readTickets);
 
     if (request.action === "pivot") return pivot(request, { ...writer, paneId }, context, readChecked);
 
