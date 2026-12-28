@@ -23,6 +23,7 @@ import { askLabelField } from "./message-table.ts";
 import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-connections.ts";
 import { TRACKED_STATES } from "./tracked-work.ts";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
+import { isSafeLaneSkillName } from "./lane-skills.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
@@ -736,6 +737,25 @@ export const configSchemaForHome = (home?: string) => zod
         ),
         // Missing fields default to false for legacy configs; new installs write true unless --no-allow-bypass is given.
         allowBypass: zod.boolean().default(false),
+        // Skills hidden from "lane" sessions unless the lane starts in a listed repository; absent or empty keeps all skills.
+        laneHiddenSkills: zod
+          .object({
+            skills: zod
+              .array(
+                zod
+                  .string()
+                  .trim()
+                  .min(1)
+                  .refine(
+                    isSafeLaneSkillName,
+                    "Skill names cannot contain quotes or control characters",
+                  ),
+              )
+              .default([]),
+            keepInRepositories: zod.array(scheduledReviewRepositorySchema).default([]),
+          })
+          .strict()
+          .optional(),
         // Written by an install to turn on starting agents again after a Herdr restart; absent is off.
         restartResume: zod
           .object({
