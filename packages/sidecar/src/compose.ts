@@ -117,6 +117,7 @@ import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
 import { directorRoleDisposition, directorStarts } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
+import { repositoryLinkDisposition } from "./repository-link.ts";
 import { knownCrewRepositories } from "./crew-repositories.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
@@ -2039,6 +2040,8 @@ async function composeStartedSidecar(
       "director.role.request": directorRoleDisposition(directorRoleOptions),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
+      "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory,
+        stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
