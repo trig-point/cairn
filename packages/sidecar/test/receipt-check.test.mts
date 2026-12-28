@@ -15,6 +15,8 @@ import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 const OPERATOR = { kind: "operator", via: "web" } as const;
 const MESSAGE = "5107de0a5286403ceab58c3f143e1296";
 const id = (digit: string) => digit.repeat(32);
+// Built at run time, so no key stands in the file.
+const KEY = ["ghp", "a".repeat(36)].join("_");
 
 async function fixture(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "receipt-check-"));
@@ -76,7 +78,7 @@ void test("a source or a quote that cannot be taken is refused with what is wron
     [message("Muse", id("a")), /This is an answer\. Name the question's ID\./u],
     [message("Muse [...] gateway"), /one unbroken piece/u],
     [message("  "), /operator's words/u],
-    [message(`the key is sk-ant-${"a".repeat(40)}`), /hold a key/u],
+    [message(`the key is ${KEY}`), /hold a key/u],
     [ask("yes", randomUUID()), /no question with that ID/u],
     [ask("no", unanswered), /has no answer/u],
   ] as const;
@@ -102,7 +104,7 @@ void test("an answer's clicked option is chosen, its typed part said, and an old
 void test("what cannot be read says why, and a store that cannot be read is not checked", { timeout }, async (context) => {
   const { options, errors, send, message, rolesPath } = await fixture(context);
   send(MESSAGE);
-  send(id("a"), `token sk-ant-${"a".repeat(40)}`);
+  send(id("a"), `token ${KEY}`);
   assert.deepEqual(message("Muse"), { result: "unreadable", reason: "sender-not-confirmed" });
   assert.deepEqual(message("Muse", id("a")), { result: "unreadable", reason: "key" });
   assert.deepEqual(checkReceipt(options, { kind: "none", reason: "typed", conversation: "m1" }, "Muse"), { result: "unreadable", reason: "no-message-id" });
@@ -118,7 +120,7 @@ void test("an entry that can still change is read again, also one with no check 
   const roles = () => new DatabaseSync(rolesPath);
   const change = (sql: string) => { const db = roles(); db.exec(sql); db.close(); };
   send(MESSAGE);
-  send(id("a"), `token sk-ant-${"a".repeat(40)}`);
+  send(id("a"), `token ${KEY}`);
   change(`UPDATE prompt_deliveries SET text_missing = NULL WHERE delivery_id = '${MESSAGE}'`);
   entry({ kind: "message", id: MESSAGE, machine: "jetragon" }, "Muse goes through the gateway");
   entry({ kind: "message", id: id("a"), machine: "jetragon" }, "token");
