@@ -834,28 +834,28 @@ type Confirmed = Readonly<Pick<Discovered, "initial" | "loaded" | "manager" | "r
 async function removeInstalled(args: Confirmed, context: UninstallContext, removal: Removal): Promise<number> {
   const { initial, loaded, manager, receiptPaths, receiptPlan, locked, removeAgentClis } = args;
   const preview = receiptPlan.planned;
-    const lockedReplay = locked ? receiptPlan : undefined;
-    const interactive = !args.confirmed;
-    const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);
-    if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context, removal);
-    const prepare = (plan: UninstallPlan) => installWait(context, "Preparing uninstall", context.clock ?? admissionClock,
-      () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), replay => replay !== undefined);
-    if (nowIdle) {
-      const replay = await prepare(initial);
-      return replay === undefined ? 1 : await idleReplay(initial, loaded, context, replay, lockedReplay);
-    }
-    const apply = () => underInstallLock(initial, context, manager, receiptPaths,
-      plan => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), lockedReplay);
-    const applied = initial.record.member === undefined
-      ? await installWait(context, "Removing Cairn artifacts", context.clock ?? admissionClock, apply, result => result?.confirmed === true)
-      : await apply();
-    if (applied === undefined) return 1;
-    const { confirmed: registryConfirmed, plan, replay } = applied;
-    if (!registryConfirmed) { printKept(plan.state, context, true); return 1; }
-    const { code, kept } = applied.receipt ?? await finishReceipt(loaded, plan, context, replay, undefined, lockedReplay);
-    if (code === 0) return await finishApplied(plan, registryConfirmed, context);
-    if (!kept) await removeAfterExit(plan, context);
-    return code;
+  const lockedReplay = locked ? receiptPlan : undefined;
+  const interactive = !args.confirmed;
+  const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);
+  if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context, removal);
+  const prepare = (plan: UninstallPlan) => installWait(context, "Preparing uninstall", context.clock ?? admissionClock,
+    () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), replay => replay !== undefined);
+  if (nowIdle) {
+    const replay = await prepare(initial);
+    return replay === undefined ? 1 : await idleReplay(initial, loaded, context, replay, lockedReplay);
+  }
+  const apply = () => underInstallLock(initial, context, manager, receiptPaths,
+    plan => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), lockedReplay);
+  const applied = initial.record.member === undefined
+    ? await installWait(context, "Removing Cairn artifacts", context.clock ?? admissionClock, apply, result => result?.confirmed === true)
+    : await apply();
+  if (applied === undefined) return 1;
+  const { confirmed: registryConfirmed, plan, replay } = applied;
+  if (!registryConfirmed) { printKept(plan.state, context, true); return 1; }
+  const { code, kept } = applied.receipt ?? await finishReceipt(loaded, plan, context, replay, undefined, lockedReplay);
+  if (code === 0) return await finishApplied(plan, registryConfirmed, context);
+  if (!kept) await removeAfterExit(plan, context);
+  return code;
 }
 
 async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
