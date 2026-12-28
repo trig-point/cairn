@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./credential-vault": {
+      "types": "./dist/credential-vault.d.ts",
+      "import": "./dist/credential-vault.js"
+    },
     "./registry-install": {
       "types": "./dist/registry-install.d.ts",
       "import": "./dist/registry-install.js"

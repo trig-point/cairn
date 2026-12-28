@@ -124,3 +124,73 @@
 - 2026-12-27 | 13.7 | added | operator | The operator wants this only together with local models
 - 2026-12-27 | 8.4 | stalled | operator | The operator ordered the move, so it no longer waits
 - 2026-12-27 | 8.4 | dependency | split | The move is done when the tasks taken out of it are done
+- 2026-12-27 | 3.13 | added | operator | Uninstall says what it deletes before it asks
+- 2026-12-27 | 3.14 | added | operator | Uninstall takes the saved keys away
+- 2026-12-27 | 6.19 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.20 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.21 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.22 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.23 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.24 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.25 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.26 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 7.23 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 7.24 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 7.25 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 8.10 | added | missed | Waits until somebody asks for it
+- 2026-12-27 | 11.25 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.26 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.27 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.28 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.29 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 12.14 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.15 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.16 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.17 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.18 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.19 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.20 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 14.1 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.2 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.3 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.4 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.5 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.6 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.7 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.8 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.9 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.10 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.11 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.12 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.13 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.14 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 15.1 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.2 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.3 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.4 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.5 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.6 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.7 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.8 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.9 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 1.7, 1.8, 1.9, 1.10 | renumbered | operator | Sorted by the work itself; was 7.7, 7.20, 8.3, 13.4
+- 2026-12-27 | 2.30, 2.31, 2.32, 2.33, 2.34, 2.35 | renumbered | operator | Sorted by the work itself; was 7.2, 7.4, 7.5, 4.3, 7.1, 7.12
+- 2026-12-27 | 3.15, 3.16, 3.17, 3.18, 3.19, 3.20, 3.21, 3.22 | renumbered | operator | Sorted by the work itself; was 7.8, 7.9, 7.10, 7.15, 13.3, 6.12, 6.21, 7.14
+- 2026-12-27 | 4.4 | renumbered | operator | Sorted by the work itself; was 2.21
+- 2026-12-27 | 10.16, 10.17 | renumbered | operator | Sorted by the work itself; was 8.1, 7.17
+- 2026-12-27 | 11.30, 11.31, 11.32, 11.33, 11.34, 11.35, 11.36, 11.37, 11.38, 11.39 | renumbered | operator | Sorted by the work itself; was 2.9, 2.11, 2.23, 2.25, 2.26, 2.27, 2.28, 2.29, 2.22, 8.7
+- 2026-12-27 | 12.23 | renumbered | operator | Sorted by the work itself; was 8.4
+- 2026-12-27 | 14.15, 14.16, 14.18 | renumbered | operator | Sorted by the work itself; was 13.1, 13.2, 8.10
+- 2026-12-27 | 15.10 | renumbered | operator | Sorted by the work itself; was 13.7
+- 2026-12-27 | 16.1, 16.2, 16.3, 16.4, 16.5, 16.6 | renumbered | operator | Sorted by the work itself; was 3.11, 7.11, 7.16, 3.13, 3.14, 7.6
+- 2026-12-27 | 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7, 17.8 | renumbered | operator | Sorted by the work itself; was 5.2, 5.10, 5.3, 7.3, 2.17, 5.11, 5.12, 7.13
+- 2026-12-27 | 18.1, 18.2, 18.3 | renumbered | operator | Sorted by the work itself; was 6.5, 6.6, 6.13
+- 2026-12-27 | 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9 | renumbered | operator | Sorted by the work itself; was 6.2, 6.3, 6.4, 6.9, 6.10, 6.14, 11.20, 6.16, 5.8
+- 2026-12-27 | 20.1, 20.2, 20.3, 20.4, 20.5, 20.6, 20.7, 20.8 | renumbered | operator | Sorted by the work itself; was 2.1, 2.24, 8.2, 8.8, 8.9, 6.7, 6.8, 11.27
+- 2026-12-27 | 21.1, 21.2, 21.3 | renumbered | operator | Sorted by the work itself; was 6.20, 12.1, 7.19
+- 2026-12-27 | 22.1, 22.2, 22.3, 22.4 | renumbered | operator | Sorted by the work itself; was 8.5, 8.6, 13.5, 13.6
+- 2026-12-27 | 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 | renumbered | operator | Sorted by the work itself; was 6.18, 6.26, 7.23, 6.25, 7.18, 7.21, 7.22, 7.24, 7.25
+- 2026-12-27 | 14.17 | added | missed | Taken out of the setup check's work, so that Gemini is tested like the others
+- 2026-12-27 | 12.21, 12.22 | added | split | Two halves of tasks for the host move that were too large for one pull request
+- 2026-12-27 | 23.10 | added | bug | The smoke test failed once without a word
+- 2026-12-27 | 21.2, 12.23, 12.11, 11.6, 11.10, 12.9, 12.20 | dependency | missed | The blockers that stood only on the tickets

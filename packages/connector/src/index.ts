@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { readComposer, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
+export { promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute, type ReviewClaudeRoute, type ReviewCodexRoute,
@@ -234,6 +234,7 @@ export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecor
 export { PublicationJobReader } from "./corpus/publication-job.ts";
 
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
+export { askGatewaysMoving, type GatewaysMovingAnswer } from "./gateway-move.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
 export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
@@ -264,7 +265,6 @@ export {
   laneEvidenceBody, laneEvidenceDigest, managedLaneWorkload, observeLaneCalibration, verifyLaneEvidence,
   type LaneCalibrationMismatch, type LaneCalibrationLaunch, type LaneCalibrationRecord,
 } from "./lane-benchmark/calibration.ts";
-export { pushCheckSampler, readLocalPushChecks, type ReadPushChecks } from "./push-checks.ts";
 export { machineLoadSampler } from "./machine-load.ts";
 
 export { canonicalDocumentReader, configureReviewHistoryHost, createReviewHistoryHost } from "./review-history-host.ts";
