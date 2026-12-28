@@ -38,6 +38,8 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
+import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
@@ -2219,6 +2221,7 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      workflowChanges: createWorkflowChangeRoute({ origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics }),
       githubAccess,
       githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
