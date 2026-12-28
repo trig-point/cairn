@@ -3,7 +3,6 @@ import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
-import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
@@ -292,9 +291,9 @@ function installedAgentLookup(installed: readonly string[] | undefined, environm
     : { resolveCli: (command: string) => Promise.resolve(resolveServiceAgentCli(command, environment)) };
 }
 
-async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, nodeId: string, environment: NodeJS.ProcessEnv,
+export async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, nodeId: string, environment: NodeJS.ProcessEnv,
   keySet: AccessVerifierOptions["keySet"], onDiagnostic: typeof writeDiagnostic) {
-  if (process.platform === "win32" || !enabled || config.connector === undefined) return {};
+  if (!enabled || config.connector === undefined) return {};
   const access = config.connector.corpusApprovalAccess ?? config.sidecar.access;
   if (access === undefined) {
     onDiagnostic("Corpus approval requires Access verification settings");
@@ -305,14 +304,16 @@ async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, n
     onDiagnostic("Corpus approval requires a direct loopback connector URL");
     return {};
   }
-  const [{ CanonicalCorpusApproval }, { createAccessTokenVerifier }] = await Promise.all([
+  const [{ CanonicalCorpusApproval }, { windowsPublishPrivacy }, { createAccessTokenVerifier }] = await Promise.all([
     import("./corpus/publish-approval.ts"),
+    import("./corpus/windows-publish-privacy.ts"),
     import("@cairn/host-service/access-assertion"),
   ]);
   return { corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
     corpusApproval: new CanonicalCorpusApproval({
     environment,
     managedConfigPath: resolveConfigFilePath(environment),
+    ...(process.platform === "win32" ? { privacy: windowsPublishPrivacy() } : {}),
     async root() {
       const current = await loadConfig({ environment });
       const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
@@ -470,7 +471,6 @@ export async function buildConnector(
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const openMask = transcriptMask([credential.secret], { path: connectorConfig.modelGateway?.clientKeyPath, onDiagnostic });
-  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const claudeSessionStatus = claudeSessionStatusReaderFor({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     platform: process.platform,
@@ -479,6 +479,8 @@ export async function buildConnector(
     heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
     onDiagnostic,
   });
+  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
+    async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -621,7 +623,6 @@ export async function buildConnector(
     ? new PublicationJobReader({ paths: resolveCorpusSyncPaths(environment), environment, nodeId: credential.nodeId })
     : undefined;
   const publication = await corpusPublication(connectorConfig);
-  const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const claudeExecutable = () => {
     const { claude } = inspectAgentEnvironment({ environment, workingDirectory: homedir() });
     return claude.status === "found" ? claude.path : undefined;
@@ -660,7 +661,6 @@ export async function buildConnector(
     ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
       async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
-    readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,
