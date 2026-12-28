@@ -199,3 +199,4 @@
 - 2026-12-28 | 11.23, 11.24 | removed | operator | It waits for version 1.0.0, so its ticket moved to the project Known issues
 - 2026-12-28 | 22.1 | dependency | missed | The Linux machine comes after the host move
 - 2026-12-28 | 18.2 | dependency | operator | Its helper 18.1 waits for an event and left the plan
+- 2026-12-28 | 14.11 | dependency | split | The director's guide is CAI-7542 again, split from CAI-7540

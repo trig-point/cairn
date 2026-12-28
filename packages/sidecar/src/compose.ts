@@ -1,5 +1,6 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
+import { MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -36,17 +37,19 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
+import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { receiptCheckDisposition } from "./receipt-check.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
-import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
+import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -66,6 +69,8 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { createStartJudge } from "./tracked-work-judge-start.ts";
+import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -87,7 +92,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -206,7 +211,7 @@ import {
   type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
-import { directorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { directorPaneSizeDisposition, operatorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
@@ -421,6 +426,10 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   /** Keys go out through the host's connector, but its agents are read here, so this process has to hear of them. */
   public effortKeySent(paneId: string): void {
     this.#paneReaders?.launchReadback.effortKeySent(paneId);
+  }
+
+  public modelSwitched(paneId: string, sessionId: string, at: number): void {
+    this.#paneReaders?.launchReadback.modelSwitched(paneId, sessionId, at);
   }
 
   #stampTickets(event: RawFeedEvent): RawFeedEvent {
@@ -1227,6 +1236,7 @@ async function composeStartedSidecar(
         joinDestination: hostJoinDestination(config),
         hostNumber: options.hostNumber,
         onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
+        moveRecord: createMoveRecordRoute(options.stateEnvironment ?? process.env),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -1239,10 +1249,17 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
           (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        onCorpusTools: (nodeId, report) => {
+          if (isDeepStrictEqual(reportedCorpusTools.get(nodeId), report)) return;
+          reportedCorpusTools.set(nodeId, report);
+          composedConsumer.current?.restateStatuses([nodeId]);
+        },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          // Recorded first, so that the judging below waits for this report's write too.
+          const changed = machineReports.recordRoles(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
-          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+          if (changed) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
@@ -1670,6 +1687,9 @@ async function composeStartedSidecar(
       if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
     },
   });
+  consumer.setPaneSizes((nodeId, row) => pinnedSizes.rowState(nodeId, row));
+  pinnedSizes.onPaneReleased((nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId));
+  pinnedSizes.onStateChange((nodeId, cairnAgentId, paneId) => consumer.restatePaneSize(nodeId, cairnAgentId, paneId));
   const paneSizing = composedPaneSizing({
     pinned: pinnedSizes,
     machineAuthority,
@@ -1710,7 +1730,9 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
-    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock,
+    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); },
+    onUnconfirmed: (agent) => { sessionTickets.unconfirmed(agent); } });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,
@@ -1735,7 +1757,8 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    ...bulkMoves?.restartAdmission(),
+    ...bulkMoves?.restartAdmission({ deadlineMs: config.input.deliveryTimeoutMilliseconds,
+      timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock }),
     feed: consumer,
     leases,
     port: restartPort,
@@ -1971,7 +1994,7 @@ async function composeStartedSidecar(
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
-  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
     const fleet = fleetModelGateway.modelGatewayFor();
     return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
   } });
@@ -2041,6 +2064,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2070,6 +2094,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
+      "receipt-check.request": receiptCheckDisposition({ database: asks.openDatabase, identities: senderIdentity, onError: error => diagnostics(error) }),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,
@@ -2097,6 +2122,8 @@ async function composeStartedSidecar(
         diagnostics,
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "agent.pane-size.set": operatorPaneSizeDisposition({ pinned: pinnedSizes, onError: (error) => diagnostics(error),
+        sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
@@ -2285,6 +2312,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
@@ -2646,10 +2674,13 @@ function composedInputPort(options: Readonly<{
   });
 }
 
-/** Tells the host's own readings about an effort key that reached one of its panes. */
+/** A switch these end still happened. */
+const SWITCHED_NOTICES: ReadonlySet<string> = new Set([MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]);
+
+/** Tells the host's own readings about an effort key or a model switch that reached one of its panes. */
 export function hearingEffortKeys(
   localNodeId: string,
-  local: Readonly<{ effortKeySent: (paneId: string) => void }>,
+  local: Readonly<{ effortKeySent: (paneId: string) => void; modelSwitched: (paneId: string, sessionId: string, at: number) => void }>,
   port: DaemonInputPort,
 ): DaemonInputPort {
   const send = port.sendKeys.bind(port);
@@ -2658,8 +2689,23 @@ export function hearingEffortKeys(
     if (nodeId === localNodeId && keys.some(key => key === "shift+up" || key === "shift+down")) local.effortKeySent(paneId);
     return note;
   };
+  const prompt = port.submitPrompt.bind(port);
+  const submitPrompt: DaemonInputPort["submitPrompt"] = async (...call) => {
+    const [nodeId, paneId, text] = call;
+    const sessionId = nodeId === localNodeId && modelSwitchTarget(text) !== undefined ? call[6]?.requireIdleEmpty?.claudeSessionId : undefined;
+    const calledAt = Date.now();
+    const heard = (): void => { if (sessionId !== undefined) local.modelSwitched(call[3].expectedTerminalId ?? paneId, sessionId, calledAt); };
+    try {
+      const sent = await prompt(...call);
+      heard();
+      return sent;
+    } catch (error: unknown) {
+      if (error instanceof Error && SWITCHED_NOTICES.has(error.message)) heard();
+      throw error;
+    }
+  };
   // Replaced on the port itself: a copy would lose the methods its class holds.
-  return Object.assign(port, { sendKeys });
+  return Object.assign(port, { sendKeys, submitPrompt });
 }
 
 function composedInputObserver(options: Readonly<{
@@ -2985,6 +3031,27 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
+  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
+  starts.judgeWith(createStartJudge({
+    reasons: () => tracked()?.startReasons,
+    earlier: {
+      attempts: attempts ?? { workedOn: () => "unread" },
+      sessions,
+      starts,
+      pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",
+    },
+    save: (start, judgment) => { starts.judged(start, judgment); },
+    schedule: (delayMs, callback) => {
+      const timer = setTimeout(callback, delayMs).unref();
+      return () => clearTimeout(timer);
+    },
+    diagnostics: report,
+  }));
 }
 
 function composedSpawnHandler(options: Readonly<{

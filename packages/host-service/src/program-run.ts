@@ -53,19 +53,26 @@ async function keepShowingAlive(run: string, environment: ConfigEnvironment, clo
   }
 }
 
+/** Renews the journal's sign of life for as long as the work takes, starting before its first action. */
+export async function whileShowingAlive<Value>({ run, environment = process.env, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } }: Omit<ProgramRunOptions, "steps">,
+  work: () => Promise<Value>): Promise<Value> {
+  await showProgramRunAlive(run, environment);
+  const working = new AbortController();
+  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
+  try { return await work(); } finally {
+    working.abort();
+    await alive;
+  }
+}
+
 /** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
 export async function continueProgramRun(options: ProgramRunOptions): Promise<ProgramRunResult> {
-  const { run, steps, environment = process.env, operations, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } } = options;
+  const { run, environment = process.env, operations, steps } = options;
   const started = await readStartedRun(run, steps, environment);
   // The write before the break may have ended "unconfirmed".
   await confirmConfigFileSurvives(resolveProgramRunPath(run, environment), operations);
   if (started.end !== null) return started.end;
-  const working = new AbortController();
-  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
-  try { return await workThrough(started, options); } finally {
-    working.abort();
-    await alive;
-  }
+  return whileShowingAlive(options, () => workThrough(started, options));
 }
 
 async function workThrough(started: ProgramRun, { steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {

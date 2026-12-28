@@ -51,7 +51,8 @@ function advanceSwitch(
   if (record.status !== "claiming" || lease === undefined) {
     return;
   }
-  const step = renameLeaseStep(leaseTransport.store.get(lease), record.claimSent === true);
+  const step = renameLeaseStep(leaseTransport.store.get(lease), record.claimSent === true,
+    leaseTransport.takeoverAvailable?.() === true);
   switch (step.kind) {
     case "send":
       restartTransport.sendRestart(
