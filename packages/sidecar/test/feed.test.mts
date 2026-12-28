@@ -1226,6 +1226,11 @@ void test("starting and live frames use the stored Director role", () => {
     cairnRole = "director";
     assert.deepEqual(rolesFor(director, duplicate), ["director", "lane"]);
   } finally { consumer.close(); }
+  const started = rawAgent("boss", { name: "boss", role: "lane", started_role: "orchestrator" });
+  const bound = { ...started, cairn_agent_id: "boss-id", cairn_agent_id_status: "bound" as const };
+  assert.deepEqual([started, bound].map((snapshot) =>
+    mapRawAgentSnapshot(snapshot, MAPPED_OCCURRENCE_ID, undefined, undefined, undefined, mappingContext)?.role),
+    ["orchestrator", "lane"]);
   const unmatched = [
     rawAgent("orch", { name: "lanes-and-reviews-orch", role: "orchestrator" }),
     rawAgent("lane", { name: "build-lane", role: "lane" }),

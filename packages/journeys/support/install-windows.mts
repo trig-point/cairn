@@ -24,7 +24,7 @@ import { isSafeAccessCode } from "./install-helper-diagnostic.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
 import { approveMember, hostJoinAddress, memberHandoffKey } from "./install-member.mts";
 import { PAIRED_MEMBER_APPROVAL_MS, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairReadinessDeadline, readPairStep, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, installedOutputDirectory, clearReplicaAccessPolicies, prepareInstalledAccess, privateDirectory, probeInstalledAccess, probeInstalledAccessHealth, readInstalledAccessAnswers, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
+import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, installedOutputDirectory, journeyWords, clearReplicaAccessPolicies, prepareInstalledAccess, privateDirectory, probeInstalledAccess, probeInstalledAccessHealth, readInstalledAccessAnswers, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 import { createInterface } from "node:readline";
@@ -563,11 +563,20 @@ async function captureWindowsHerdr(run: string): Promise<void> {
   } catch (captureError) { console.log(`Herdr capture failed: ${captureError instanceof Error ? captureError.message : "unknown error"}`); }
 }
 
-export async function runWindowsInstalledJourney(nodeId: string, spawnDirectory: string, workspace: string, execute = command): Promise<void> {
+/** The journey's own words for the run's evidence; without the passphrase to look for, they stay in the private log. */
+async function windowsJourneyWords(output: string, configFile: string): Promise<string> {
+  try {
+    const { sidecar } = JSON.parse(await readFile(configFile, "utf8")) as { sidecar?: { authToken?: string } };
+    if (!sidecar?.authToken) throw new Error("no passphrase");
+    return journeyWords(output, [sidecar.authToken]);
+  } catch (error) { return `Its words are withheld: settings unreadable (${error instanceof Error ? (error as NodeJS.ErrnoException).code ?? error.name : "unknown"})`; }
+}
+
+export async function runWindowsInstalledJourney(nodeId: string, spawnDirectory: string, workspace: string, execute = command, configFile = join(home, ".config", "cairn", "config.json")): Promise<void> {
   if (!nodeId?.trim()) throw new Error("The setup answers have no node ID");
   await mkdir(spawnDirectory, { recursive: true, mode: 0o700 });
   const env = { ...process.env, CAIRN_INSTALLED_JOURNEY: "1", CAIRN_INSTALLED_STAND_IN: "1", CAIRN_REPLICA_NODE: nodeId,
-    CAIRN_REPLICA_SPAWN_DIRECTORY: spawnDirectory, CAIRN_REPLICA_CONFIG: join(home, ".config", "cairn", "config.json") };
+    CAIRN_REPLICA_SPAWN_DIRECTORY: spawnDirectory, CAIRN_REPLICA_CONFIG: configFile };
   let output: string;
   try { output = await execute(process.execPath, [join(workspace, "packages/journeys/node_modules/@playwright/test/cli.js"), "test",
     "--config", join(workspace, "packages/journeys/playwright.config.ts"), "--workers=1"], env, WINDOWS_INSTALL_CEILING_MS); }
@@ -575,7 +584,7 @@ export async function runWindowsInstalledJourney(nodeId: string, spawnDirectory:
     const log = join(spawnDirectory, `journey-${randomUUID()}.log`);
     const output = (error as { privateOutput?: string }).privateOutput;
     if (output !== undefined) await writeFile(log, output, { flag: "wx", mode: 0o600 });
-    throw new Error(output === undefined ? "Installed journey failed; private output unavailable" : `Installed journey failed; private output: ${log}`, { cause: error });
+    throw new Error(output === undefined ? "Installed journey failed; private output unavailable" : `Installed journey failed; private output: ${log}\n${await windowsJourneyWords(output, configFile)}`, { cause: error });
   }
   const log = join(spawnDirectory, `journey-${randomUUID()}.log`);
   await writeFile(log, output, { flag: "wx", mode: 0o600 });

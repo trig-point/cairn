@@ -221,8 +221,12 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something.
-`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, and to read
+the plan guide when you want something new built. `cairn guide` lists the guides for agents, and
+`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
+from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
+this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
+priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -518,6 +522,10 @@ why. A failed start removes its copy only while the copy holds no work.
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
 shows the model and effort Muse itself recorded.
 
+**role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
+and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
+template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
+
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
   open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
@@ -584,6 +592,9 @@ copy shows its folder, agent, ticket, branch and why it is still there:
 - `Its agent runs.`
 - `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
 - `Half made: its start did not finish making it.`
+- `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
+  removal was just refused, the line reads `its empty folder is still open in a program:`: close that
+  program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
 
 An agent that left while its terminal's shell stays open can still read as running.
