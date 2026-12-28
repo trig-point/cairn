@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
-import type { StoredRiskAnswer } from "@cairn/review-store/risk";
+import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 
 const ddl = readFileSync(new URL("../../review-store/test/fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
@@ -124,7 +124,7 @@ void test("one commit has one answer, whoever asks and with whatever base, and a
   assert.deepEqual(await host.ask({ commit: commit("a") }), { state: "calculating", note });
   await host.until(() => host.rows().length === 1);
   const again = await host.ask({ commit: commit("a"), base: "release" });
-  assert.deepEqual([again.state, again.level, again.scoreVersion, again.rulesVersion, again.note], ["answered", "quick", 1, 1, note]);
+  assert.deepEqual([again.state, again.level, again.scoreVersion, again.rulesVersion, again.note], ["answered", "quick", 1, RISK_RULES.version, note]);
   assert.deepEqual(again.facts, { lines: 1, files: 1, areas: 1, entropy: 0, tests: 0, docs: 0, deleted: 0, fresh: 0, linesNotCounted: false, ci: 0,
     prs30: 0, hot60: 0, recentRound: false });
   await host.record(commit("a"));
@@ -133,12 +133,13 @@ void test("one commit has one answer, whoever asks and with whatever base, and a
 
   const writer = host.opened(openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }));
   const reader = host.opened(openReviewHistory({ databasePath: host.databasePath, environment: {} }));
-  const key = { repository: "owner/repo", commit: commit("a"), scoreVersion: 1, rulesVersion: 1 };
-  const other: StoredRiskAnswer = { ...key, base: "", rulesVersion: 2, mergeBase: null, pr: null, cutOff: null, askedBy: "recording",
+  const next = RISK_RULES.version + 1;
+  const key = { repository: "owner/repo", commit: commit("a"), scoreVersion: 1, rulesVersion: RISK_RULES.version };
+  const other: StoredRiskAnswer = { ...key, base: "", rulesVersion: next, mergeBase: null, pr: null, cutOff: null, askedBy: "recording",
     answeredAt: "2026-12-02T00:00:00.000Z", level: "full", answer: { reasons: [], causes: [] } };
   writer.recordRiskAnswer(other);
-  writer.recordRiskAnswer({ ...other, rulesVersion: 1 });
-  assert.deepEqual([reader.readRiskAnswer(key)?.level, reader.readRiskAnswer({ ...key, rulesVersion: 2 })?.level], ["quick", "full"]);
+  writer.recordRiskAnswer({ ...other, rulesVersion: RISK_RULES.version });
+  assert.deepEqual([reader.readRiskAnswer(key)?.level, reader.readRiskAnswer({ ...key, rulesVersion: next })?.level], ["quick", "full"]);
 });
 
 void test("with GitHub away the round is recorded, and only the unread answer is replaced", async (context) => {
