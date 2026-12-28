@@ -71,7 +71,6 @@ import {
   type AgentCliPresence,
   type LaunchModels,
   type CodexModelEfforts,
-  isAgentEffortLevel,
   type SupportedAgentKind,
 } from "../agent-kinds.ts";
 import { agentFeedStatusSchema } from "../generated/validators.ts";
