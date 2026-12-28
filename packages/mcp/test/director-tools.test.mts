@@ -417,7 +417,7 @@ void test("each Linear workspace's doubted projects are read for their causes", 
 		const reply = board(null);
 		const summary = JSON.parse(reply.summary) as {rail: {itemId: string; project: {name: string; url: string}; readyWaits: object}[]};
 		const [first, second] = summary.rail;
-		const doubted = (entry: typeof first, itemId: string, workspace: string) => ({...entry!, itemId, project: {...entry!.project, url: `https://linear.app/${workspace}/project/x`}, readyWaits: {...second!.readyWaits, judged: "readiness-not-confirmed"}});
+		const doubted = (entry: typeof first, itemId: string, workspace: string) => ({...entry, itemId, project: {...entry.project, url: `https://localhost/${workspace}/project/x`}, readyWaits: {...second.readyWaits, judged: "readiness-not-confirmed"}});
 		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web")]})};
 	});
 	const {call} = await machine(context, sidecar.port, {});

@@ -371,8 +371,14 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) 
 	const names = rail.map(projectName);
 	const causes = new Set<string>();
 	let notRead = false;
-	const workspaces = Map.groupBy(rail.filter(entry => entry.readyWaits?.judged === "readiness-not-confirmed"), entry => entry.project?.url.split("/")[3] ?? "");
-	for (const {itemId} of [...workspaces.values()].flatMap(doubted => doubted.slice(0, 2))) {
+	const taken = new Map<string, number>();
+	const sample = rail.filter(entry => {
+		if (entry.readyWaits?.judged !== "readiness-not-confirmed") return false;
+		const workspace = entry.project?.url.split("/")[3] ?? "";
+		taken.set(workspace, (taken.get(workspace) ?? 0) + 1);
+		return taken.get(workspace)! <= 2;
+	});
+	for (const {itemId} of sample) {
 		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
 		if (typeof read === "string" || read.selection.kind !== "project") {
 			notRead = true;

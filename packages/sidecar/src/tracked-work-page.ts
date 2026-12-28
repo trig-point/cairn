@@ -1408,7 +1408,7 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
   if (confirmed === null) return { merge: null };
   if (confirmed.outcome === "absent") return { merge: { state: "missing" } };
   const { title, archived, ...stored } = confirmed.snapshot;
-  const merge = isClosedByArchive(confirmed.snapshot) ? { ...stored, state: "closed-unmerged" as const } : stored;
+  const merge = isClosedByArchive({ ...stored, archived }) ? { ...stored, state: "closed-unmerged" as const } : stored;
   delete merge.openedAt;
   if ("headOid" in merge) delete merge.headOid;
   return title === undefined ? { merge } : { merge, title };
