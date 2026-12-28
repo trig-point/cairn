@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { RoleFaultReply, RoleFaultReport } from "@cairn/contract/fleet";
+import { roleFaultAskId } from "./host-ask-id.ts";
 import type { RoleFaultAsk, RoleFaultAskPost } from "./operator-asks.ts";
 
 type Options = Readonly<{
@@ -21,12 +21,6 @@ type Options = Readonly<{
 /** A date as an ask's text names it; in the host's own zone without `timeZone`. */
 export function askDate(date: Date, timeZone: string | undefined): string {
   return date.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
-}
-
-/** The same ID for the same case, so a repeated report finds the ask that is already there. */
-export function roleFaultAskId(parts: readonly unknown[]): string {
-  const digest = createHash("sha256").update(JSON.stringify(["role-fault", ...parts])).digest("hex");
-  return [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join("-");
 }
 
 /** One operator ask for each machine that stopped as host because this one is. It decides and repairs nothing. */

@@ -1,12 +1,10 @@
-import { setupCheckAgentNamePrefix } from "@cairn/contract";
+import { SETUP_FINAL_AGENTS, setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
 import { SetupInputError } from "./setup-input-error.ts";
 import type { SetupCheckFault } from "./setup-check-fault.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
-export { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
-export const SETUP_FINAL_CHECK_TIMEOUT_MS = 540_000;
-export const SETUP_FINAL_AGENTS = ["claude", "codex", "gemini"] as const;
+export { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 export type SetupFinalAgent = SetupAgent | "gemini";
 export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string };
 /** What the check proved about Cairn's tools for one agent. */

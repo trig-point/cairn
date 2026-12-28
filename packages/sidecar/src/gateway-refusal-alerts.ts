@@ -2,7 +2,8 @@ import { compareRoleNumber, type RoleHolder, type RoleReport } from "@cairn/cont
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readAnnouncedRole, readClosingGatewayMachine, readMoveRefusal } from "@cairn/contract/host-record";
 import type { RoleFaultAskPost, RoleFaultCase } from "./operator-asks.ts";
-import { askDate, roleFaultAskId } from "./role-fault-alerts.ts";
+import { roleFaultAskId } from "./host-ask-id.ts";
+import { askDate } from "./role-fault-alerts.ts";
 
 const CERTIFICATE_WAIT_MILLISECONDS = 10 * 60_000;
 const RETRY_MILLISECONDS = 60_000;
