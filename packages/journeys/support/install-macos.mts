@@ -19,7 +19,7 @@ import { GITHUB_TOKEN_VARIABLES, requireNoGitHubLogin } from "./no-github-login.
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainInventory, keychainLabels, launchdInventory, macInventoryProbes, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
-import { dayFile, dayOutcome, dayParts } from "./one-computer.mts";
+import { DAY_KEY_FILE, dayFile, dayOutcome } from "./one-computer.mts";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
@@ -859,6 +859,15 @@ async function recordSkippedBalancerStage(stage: string, state: State): Promise<
   await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage}: skipped: no gateway selected\n`);
 }
 
+async function oneComputerStage(state: State): Promise<string> {
+  const { runOneComputerDay } = await import("./one-computer-day.mts");
+  const { parts, failure } = await runOneComputerDay({ keyFile: join(dirname(required("CAIRN_REPLICA_INPUT")), DAY_KEY_FILE),
+    configFile: join(required("XDG_CONFIG_HOME"), "cairn/config.json"), answersFile: state.inputs.answersFile, spawnDirectory: state.inputs.spawnDirectory, swap: swapOptions() });
+  await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), parts);
+  if (failure !== undefined) throw failure;
+  return dayOutcome(parts);
+}
+
 async function run(stage: string, state: State): Promise<string | undefined> {
   if (["save", "signins", "restore"].includes(stage) && await balancerSkipped(state.inputs.answersFile)) {
     await recordSkippedBalancerStage(stage, state);
@@ -880,11 +889,7 @@ async function run(stage: string, state: State): Promise<string | undefined> {
     await appendFile(required("GITHUB_STEP_SUMMARY"), "Sidecar swap: forced kill recovered; service, config and ingress restored.\n");
     await runInstalledBrowserJourney(stateDirectory, "macos", join(required("XDG_CONFIG_HOME"), "cairn/config.json"), state.inputs.answersFile, state.inputs.spawnDirectory, harnessRoot, swapOptions());
   }
-  else if (stage === "one-computer") {
-    const parts = dayParts();
-    await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), parts);
-    return dayOutcome(parts);
-  }
+  else if (stage === "one-computer") return oneComputerStage(state);
   else if (stage === "member-join") await publishMemberJoin(state);
   else if (stage === "member-approve") await approveMacMember(state.run, home);
   else if (stage === "reinstall") await reinstallAndRestoreSignIns(state);
