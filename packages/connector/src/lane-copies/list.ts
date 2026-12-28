@@ -4,7 +4,7 @@ import type { LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
-import { EMPTIED, onlyEmptied } from "./emptied.ts";
+import { EMPTIED_LEFT, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents } from "./holds-nothing.ts";
 import type { LaneCopy } from "./store.ts";
@@ -80,17 +80,17 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Prom
   const reading: CopyGit = (cwd, args, options) => git(cwd, ["--no-optional-locks", ...args], { ...options, signal });
   // Without this, Git would answer for a repository above the folder.
   if (await missing(join(copy.root, ".git"))) {
-    return await onlyEmptied(copy, reading) ? { why: `${EMPTIED} ${copy.root}`, gone: true } : { why: "Its folder is no longer a checkout." };
+    return await onlyEmptied(copy, reading) ? { why: `${EMPTIED_LEFT} ${copy.root}`, gone: true } : { why: "Its folder is no longer a checkout." };
   }
   const head = (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   const why = await keptForContents(reading, copy.root, copy.commit, copy.branch, false) ?? "It holds no work.";
   return head === "HEAD" ? { why } : { why, branch: head };
 }
 
-async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<Contents> {
+async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine, read = contents): Promise<Contents> {
   const ends = readLimit(machine);
   try {
-    return await within(ends, () => contents(copy, git, ends));
+    return await within(ends, () => read(copy, git, ends));
   } catch (error) {
     machine.signal.throwIfAborted();
     machine.report?.(`A lane copy could not be read: ${copy.root}`, error);
@@ -111,7 +111,11 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   if (places?.agents.some(inside) === true) return { ...listed, why: "Its agent runs." };
   if (places?.proved !== true) return { ...listed, why: UNTOLD };
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
-  if (copy.phase === "adding") return { ...listed, why: `Half made: its start did not finish making it.${kept}` };
+  if (copy.phase === "adding") {
+    // Only a copy whose removal was tried can have been emptied; a start may still be making the others.
+    const left = copy.kept === undefined ? undefined : await lookInto(copy, git, machine, contents);
+    return { ...listed, why: left?.gone === true ? left.why : `Half made: its start did not finish making it.${kept}` };
+  }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
   const { why, branch, gone } = await lookInto(copy, git, machine);
   if (gone === true) return { ...listed, why };

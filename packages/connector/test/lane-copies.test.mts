@@ -42,10 +42,10 @@ async function fixture(context: { after(run: () => Promise<void>): void }) {
 }
 
 /** As on Windows with a program in the folder: Git takes everything in it, and the folder itself stays. */
-function heldFolder(store: LaneCopyStore, main: string, root: string) {
+function heldFolder(store: LaneCopyStore, main: string, root: string, reported: unknown[] = []) {
   const real = copyGit("git", environment);
   return new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32",
-    fetchBase: () => Promise.reject(new Error("unused")),
+    fetchBase: () => Promise.reject(new Error("unused")), report: (_line, error) => reported.push(error),
     git: async (cwd, args, options) => {
       const answer = await real(cwd, args, options);
       if (args[0] !== "worktree" || args[1] !== "remove") return answer;
@@ -407,12 +407,14 @@ void describe("a lane's own copy", () => {
     const { main, store, copies } = await fixture(context);
     const copy = await made(copies(), main);
     const other = await made(copies(), main, "attempt-2");
-    const held = heldFolder(store, main, copy.root);
+    const reported: unknown[] = [];
+    const held = heldFolder(store, main, copy.root, reported);
     const line = "The copy is gone; its empty folder is still open in a program:";
     assert.deepEqual(await held.remove("attempt-1", free, running()), { removed: false, kept: line, root: copy.root });
+    assert.deepEqual(reported.map(String), ["Error: the folder is open"]);
     assert.deepEqual(await copies().others(other, running(), unreported), []);
     const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
-    assert.deepEqual([listed.why, listed.push], [`${line} ${copy.root}`, undefined]);
+    assert.deepEqual([listed.why, listed.push], [`The copy is gone; its empty folder is left: ${copy.root}`, undefined]);
     assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
     assert.equal(existsSync(copy.root), false);
     assert.equal(git(main, "branch", "--list", copy.branch), "");
@@ -427,6 +429,14 @@ void describe("a lane's own copy", () => {
     assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root });
     assert.equal(await readFile(join(copy.root, "note"), "utf8"), "x");
     assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
+  });
+
+  void test("half made and emptied is listed as gone, not as half made", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    assert.equal((await copies().list([], running()))[0]!.why, `The copy is gone; its empty folder is left: ${copy.root}`);
   });
 
   void test("that cannot be checked stays named beside the other copies of its ticket", async context => {

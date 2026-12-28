@@ -582,8 +582,9 @@ copy shows its folder, agent, ticket, branch and why it is still there:
 - `Its agent runs.`
 - `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
 - `Half made: its start did not finish making it.`
-- `The copy is gone; its empty folder is still open in a program:`, then the folder. Do not start an
-  agent there. Close that program; the folder can then be deleted.
+- `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
+  removal was just refused, the line reads `its empty folder is still open in a program:`: close that
+  program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
 
 An agent that left while its terminal's shell stays open can still read as running.
