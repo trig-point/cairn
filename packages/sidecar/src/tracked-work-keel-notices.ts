@@ -5,7 +5,7 @@ import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from 
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeelMember } from "./tracked-work-page.ts";
-import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-plan-reading.ts";
+import { newestReads, planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-plan-reading.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
@@ -21,7 +21,7 @@ const LOW_PRIORITY = 4;
 /** For a ticket that no tracked project lists, so that it can still be named, after Medium. */
 const UNKNOWN_PRIORITY = 3.5;
 const HOUR_MS = 60 * 60_000;
-/** The shortest time between two notices about one crew, or about one project. */
+/** The shortest time between two notices to one listener: a crew, or the director about a crew. */
 const KEEL_NOTICE_GAP_MS = HOUR_MS;
 /** How long a ticket may be ready with nobody on it before its crew hears of it. */
 const KEEL_NOTICE_FIRST_AFTER_MS = 6 * HOUR_MS;
@@ -87,8 +87,8 @@ type Candidate = Readonly<{ input: KeelNoticeInput; projectName: string; tickets
 /** A project's share of one message; `tickets` are those it names, or could. */
 type Part = Readonly<{ candidate: Candidate; recipient: Recipient; tickets: readonly NoticeTicket[] }>;
 
-/** One message: a crew, or the director about a crew. `crewName` is empty when there is no crew. */
-type Message = Readonly<{ key: string; crewName: string; parts: readonly Part[] }>;
+/** One message, and whose hour it takes. */
+type Message = Readonly<{ key: string; listener: string; parts: readonly Part[] }>;
 
 /** A project whose plan could not be read, as the message names it. `since` is its last good read. */
 type Unreadable = Readonly<{ reason: string; since: string; readFailedAt: string; projectName: string; plan: string | null }>;
@@ -131,10 +131,7 @@ function isDue(row: KeelNoticeRow, audience: Audience, now: number, copyFloors?:
   return dayOver || row.toldTimes >= KEEL_NOTICE_TIMES;
 }
 
-/** The tickets due for `audience` at `now`; none within an hour of the project's last notice. Reads nothing and changes nothing. */
-function dueTickets({ tickets, rows }: Candidate, audience: Audience, now: number, copyFloors?: CopyFloors): readonly NoticeTicket[] {
-  // Messages about plans have an hour of their own.
-  if (!rows.every(({ kind, lastNoticeAt, directorToldAt }) => kind === "plan" || [lastNoticeAt, directorToldAt].every((at) => past(at, KEEL_NOTICE_GAP_MS, now)))) return [];
+function dueTickets({ tickets }: Candidate, audience: Audience, now: number, copyFloors?: CopyFloors): readonly NoticeTicket[] {
   return tickets.filter(({ row }) => isDue(row, audience, now, copyFloors));
 }
 
@@ -154,12 +151,18 @@ const presentMembers = (membership: ItemEvidence["membership"]) => new Map((newe
 const hasMergedPullRequest = (store: TrackedWorkStore, issueRef: ExternalRef): boolean =>
   ticketPrReads(store, issueRef).confirmed?.pullRequests.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged") === true;
 
-type NoticeRows = Pick<TrackedWorkStore, "keelNotices" | "saveKeelNotices">;
+type NoticeRows = Pick<TrackedWorkStore, "keelNotices" | "saveKeelNotices" | "noticeToldAt" | "saveNoticeToldAt">;
 
 /** What a log-only notifier would have stored; a restart forgets it. */
 function memoryRows(): NoticeRows {
   const items = new Map<string, readonly KeelNoticeRow[]>();
+  const hours = new Map<string, string>();
   return {
+    noticeToldAt: (listener) => hours.get(listener),
+    saveNoticeToldAt: (listener, at) => {
+      hours.set(listener, at);
+      return { kind: "saved" };
+    },
     keelNotices: (itemId) => items.get(itemId) ?? [],
     saveKeelNotices: (itemId, kept, gone = []) => {
       const replaced = new Set([...gone, ...kept.map(({ issueId }) => issueId)]);
@@ -246,8 +249,6 @@ export class KeelNotices {
   readonly #pending = new Map<string, number>();
   /** The messages that are queued or being written, one per crew and recipient. */
   readonly #waiting = new Set<string>();
-  /** By crew; a row that is dropped must not end the crew's hour. */
-  readonly #crewFloors = new Map<string, number>();
   readonly #candidates = new WeakMap<KeelNoticePass, Candidate[]>();
   /** Projects whose tickets could not be read, logged once until they can. */
   readonly #unread = new Set<string>();
@@ -375,24 +376,24 @@ export class KeelNotices {
   #evaluate(input: KeelNoticeInput, pass: KeelNoticePass): void {
     const { item, evidence, evaluatedAt, policy } = input;
     const outside = outsideKeel(item, evidence, this.#resolverFor(input, pass), evaluatedAt, policy.staleAfterMs, () => this.#namedElsewhere(input, pass));
-    if (outside.kind === "unconfirmed") return this.#noteUnread(item.itemId, true);
+    if (outside.kind === "unconfirmed") return this.#noteUnread(input, true);
     const rows = this.#reconcile(item.itemId, outside.kind === "confirmed" && !this.#logOnly ? outside.members : []);
     if (rows === undefined || !this.#mayStart(item.itemId, evaluatedAt)) return;
-    const tickets = this.#readyTickets(input, pass, rows);
-    if (tickets === null) return this.#noteUnread(item.itemId, true);
-    this.#noteUnread(item.itemId, false);
+    const { tickets, judged } = this.#readyTickets(input, pass, rows);
+    this.#noteUnread(input, !judged);
     const projectName = outside.kind === "confirmed" ? outside.projectName : newestConfirmed(evidence.project)?.snapshot?.name ?? item.words;
     const collected = this.#candidates.get(pass) ?? [];
     this.#candidates.set(pass, [...collected, { input, projectName, tickets, rows }]);
   }
 
   /** Only the notifier that would tell of the tickets says so, so a silent crew is not taken for one with nothing to hear. */
-  #noteUnread(itemId: string, unread: boolean): void {
-    if (this.#options.ready === undefined || this.#readyLog !== undefined) return;
+  #noteUnread({ item: { itemId }, evaluatedAt }: KeelNoticeInput, unread: boolean): void {
+    // Lanes and reads are not all back right after a start.
+    if (this.#options.ready === undefined || this.#readyLog !== undefined || evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return;
     if (!unread) this.#unread.delete(itemId);
     else if (!this.#unread.has(itemId)) {
       this.#unread.add(itemId);
-      this.#diagnostics(`Tracked work: the tickets of ${itemId} could not be read, so no notice names them.`);
+      this.#diagnostics(`Tracked work: the tickets of ${itemId} could not all be judged, so a notice may not name them.`);
     }
   }
 
@@ -417,20 +418,22 @@ export class KeelNotices {
     // All are built from the same rows before any is sent, so a crew's message and the director's copy go together.
     const ready = this.#messages(pass, candidates, due).flatMap((message) => {
       const named = namedOf(message.parts);
-      if (named.size === 0 || this.#waiting.has(message.key) || this.#crewHeard(message.crewName, message.parts[0]!.candidate.input.evaluatedAt)) return [];
+      if (named.size === 0) return [];
       const waiting = message.parts.reduce((total, { candidate }) => total + candidate.tickets.length, 0);
       const parts = message.parts.map((part) => ({ ...part, tickets: part.tickets.filter((ticket) => named.has(ticket)) })).filter(({ tickets }) => tickets.length > 0);
       return [{ message: { ...message, parts }, text: messageText(parts, waiting - named.size) }];
     });
     for (const { message, text } of ready) {
       if (this.#waiting.size >= KEEL_NOTICES_IN_FLIGHT) return;
-      this.#send(message, text);
+      // Asked at each send: an earlier one of this round may have taken the listener's hour.
+      const toldAt = this.#rows.noticeToldAt(message.listener) ?? null;
+      if (!this.#waiting.has(message.listener) && past(toldAt, KEEL_NOTICE_GAP_MS, message.parts[0]!.candidate.input.evaluatedAt)) this.#send(message, text);
     }
   }
 
   /** One per recipient and crew, over all the crew's projects, with every ticket due there. */
   #messages(pass: KeelNoticePass, candidates: readonly Candidate[], due: boolean): readonly Message[] {
-    const messages = new Map<string, { key: string; crewName: string; parts: Part[] }>();
+    const messages = new Map<string, { key: string; listener: string; parts: Part[] }>();
     for (const candidate of candidates) {
       const { item: { itemId }, evaluatedAt } = candidate.input;
       // A count that has begun is kept up with nothing to send, so a session that came back ends it.
@@ -439,11 +442,12 @@ export class KeelNotices {
       if (reading === undefined) continue;
       this.#countSessionless(itemId, reading);
       if (!due || candidate.tickets.length === 0) continue;
-      const crewName = reading.crew?.name ?? "";
+      const crewName = reading.crew?.name ?? candidate.input.item.orchestratorName ?? "";
       for (const recipient of this.#recipients(candidate.input, pass, reading) ?? []) {
         if ((this.#targetFloors.get(targetKey(recipient.target)) ?? -Infinity) > evaluatedAt) continue;
-        const key = JSON.stringify([recipient.audience.to, targetKey(recipient.target), crewName, recipient.why ?? ""]);
-        const message = messages.get(key) ?? { key, crewName, parts: [] };
+        const listener = JSON.stringify([recipient.audience.to, crewName]);
+        const key = JSON.stringify([listener, targetKey(recipient.target), recipient.why ?? ""]);
+        const message = messages.get(key) ?? { key, listener, parts: [] };
         messages.set(key, message);
         message.parts.push({ candidate, recipient, tickets: this.#dueFor(candidate, recipient.audience) });
       }
@@ -451,56 +455,45 @@ export class KeelNotices {
     return [...messages.values()];
   }
 
-  /** Whether a notice about this crew, from any of its projects, is less than an hour old. */
-  #crewHeard(name: string, now: number): boolean {
-    if (name === "") return false;
-    if ((this.#crewFloors.get(name) ?? -Infinity) > now) return true;
-    return this.#options.store.listItems().some(({ itemId, orchestratorName }) => this.#rows.keelNotices(itemId)
-      .some(({ kind, crew, lastNoticeAt, directorToldAt }) => kind !== "plan" && (crew === name || orchestratorName === name)
-        && ![lastNoticeAt, directorToldAt].every((at) => past(at, KEEL_NOTICE_GAP_MS, now))));
-  }
-
   /**
    * The project's tickets that a notice may name as ready: six hours with nobody on them, no open question, and six hours since the last answer.
-   * Null when they could not be read, which is not the same as none.
+   * `judged` is false when a ticket may wait that could not be judged, which is not the same as none.
    */
-  #readyTickets({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass, rows: readonly KeelNoticeRow[]): readonly NoticeTicket[] | null {
+  #readyTickets({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass, rows: readonly KeelNoticeRow[]): Readonly<{ tickets: readonly NoticeTicket[]; judged: boolean }> {
     const { store, ready } = this.#options;
-    if (ready === undefined || this.#readyLog !== undefined) return [];
-    if (!store.readyWaits(item.itemId).some(({ since }) => since !== null && past(since, KEEL_NOTICE_FIRST_AFTER_MS, evaluatedAt))) return [];
+    if (ready === undefined || this.#readyLog !== undefined) return { tickets: [], judged: true };
+    const answer = this.#read("ready tickets", () => ready.answer(item, policy.staleAfterMs));
+    if (answer === null) return { tickets: [], judged: false };
+    const judged = answer.cannotTell.length === 0 && (answer.judged === "yes" || answer.judged === "no-plan");
+    if (!answer.waits.some(({ since }) => past(since, KEEL_NOTICE_FIRST_AFTER_MS, evaluatedAt))) return { tickets: [], judged };
     if (pass.asks === undefined) pass.asks = this.#read("ready ticket questions", () => ready.asks(new Date(evaluatedAt - KEEL_NOTICE_FIRST_AFTER_MS).toISOString()) ?? unreadableAsks());
     const { asks } = pass;
-    const answer = asks === null ? null : this.#read("ready tickets", () => ready.answer(item, policy.staleAfterMs));
-    if (asks === null || answer === null || (answer.waits.length === 0 && answer.judged !== "yes" && answer.judged !== "no-plan")) return null;
+    if (asks === null) return { tickets: [], judged: false };
     const members = presentMembers(evidence.membership);
     const { connectionId } = item.projectRef;
-    const naming = asks.length === 0 ? undefined : ticketNaming(this.#connectionItems({ item, evidence }, pass), connectionId,
-      this.#options.store.outsideTickets(connectionId), { now: evaluatedAt, staleAfterMs: policy.staleAfterMs, hasTeam: () => true });
+    const entries = this.#connectionItems({ item, evidence }, pass);
+    const answered = this.#options.store.outsideTickets(connectionId);
+    const naming = ticketNaming(entries, connectionId, answered, { now: evaluatedAt, staleAfterMs: policy.staleAfterMs, hasTeam: () => true });
+    // A ticket can be listed in another project, or under a newer key than this one's list has.
+    const newest = newestReads(entries, item.itemId);
     // Rows from when tickets outside the plan were told: the count carries over, so nobody hears a ticket from the start again.
     const outsideRows = [...rows, ...this.#logOnly ? store.keelNotices(item.itemId) : []].filter(({ kind }) => kind === undefined);
-    return answer.waits.flatMap(({ issueRef, planKey, since }) => {
+    const tickets = answer.waits.flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
       // While a ticket moves to another team, the plan can still name its old key.
-      const key = member?.identifier ?? planKey;
+      const key = member?.identifier ?? naming.memberKeyOf(issueRef)
+        ?? [...answered.values()].find(({ answer }) => answer?.ticket?.issueId === issueRef.externalId)?.answer?.ticket?.key ?? planKey;
       // A question may have been asked under any name of the ticket.
-      const settled = asks.filter(({ ticket }) => naming!.isNameOf(issueRef, ticket) || ticket.toUpperCase() === planKey.toUpperCase()).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      const settled = asks.filter(({ ticket }) => naming.isNameOf(issueRef, ticket) || ticket.toUpperCase() === planKey.toUpperCase()).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
       const outsideRow = outsideRows.find(({ issueId }) => issueId === issueRef.externalId);
       const row = rows.find((stored) => sameSubject(stored, fresh)) ?? (outsideRow === undefined ? fresh : { ...outsideRow, kind: "ready" as const, outsideSince: since });
-      const listed = member ?? this.#memberElsewhere({ item, evidence }, pass, issueRef);
+      const listed = member ?? newest.get(refKey(issueRef))?.member;
       return [{ row, key, title: listed?.title ?? null, priority: listed === undefined ? UNKNOWN_PRIORITY : listed.priorityRank }];
     });
-  }
-
-  /** A ticket the plan names can be listed in another project, which alone knows its title and priority. */
-  #memberElsewhere(owner: Pick<KeelNoticeInput, "item" | "evidence">, pass: KeelNoticePass, issueRef: ExternalRef) {
-    for (const { evidence } of this.#connectionItems(owner, pass)) {
-      const member = presentMembers(evidence.membership).get(refKey(issueRef));
-      if (member !== undefined) return member;
-    }
-    return undefined;
+    return { tickets, judged };
   }
 
   /** For a ticket of another project: whether that project has it waiting too, or one tracked before `item`. Only one of them tells of it. */
@@ -557,15 +550,19 @@ export class KeelNotices {
   }
 
   /**
-   * Drops the rows of tickets that are no longer outside the plan, and a ready ticket's once the stored wait it is about
-   * has ended. An unchanged round opens no write. Undefined when nothing could be stored.
+   * Drops a ready ticket's row once the stored wait it is about has ended, and an old notice's row once its ticket is
+   * neither outside the plan nor waiting, since its count moves to the ready row. Undefined when nothing could be stored.
    */
   #reconcile(itemId: string, members: readonly OutsideKeelMember[]): readonly KeelNoticeRow[] | undefined {
     const { store } = this.#options;
     const stored = this.#rows.keelNotices(itemId);
     const outside = new Set(members.map(({ issueRef }) => issueRef.externalId));
-    const waits = new Map(stored.some(({ kind }) => kind === "ready") ? store.readyWaits(itemId).map(({ issueRef, since }) => [issueRef.externalId, since]) : []);
-    const kept = stored.filter(({ kind, issueId, outsideSince }) => kind === "plan" || (kind === "ready" ? waits.get(issueId) === outsideSince : outside.has(issueId)));
+    const waits = new Map(stored.some(({ kind }) => kind !== "plan") ? store.readyWaits(itemId).map((wait) => [wait.issueRef.externalId, wait]) : []);
+    const kept = stored.filter(({ kind, issueId, outsideSince }) => {
+      const wait = waits.get(issueId);
+      if (kind === "plan") return true;
+      return kind === "ready" ? wait?.since === outsideSince : outside.has(issueId) || wait?.cover === null;
+    });
     if (kept.length === stored.length) return stored;
     const saved = this.#rows.saveKeelNotices(itemId, [], stored.filter((row) => !kept.includes(row)).map(({ issueId }) => issueId));
     if (saved.kind === "busy") this.#diagnostics(`Tracked work: old notice records of ${itemId} were not dropped: the store was busy.`);
@@ -591,7 +588,7 @@ export class KeelNotices {
     }
     const claims = this.#claimsOf(pass, fleet);
     const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs: this.#neglect, claims }).lanes;
-    if (orchestrator === null) return { crew: null, missed: " No orchestrator could be reached for it." };
+    if (orchestrator === null) return { crew: null, missed: " No orchestrator could be reached." };
     const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
     return { crew: { name: row?.message.agentName ?? row?.message.restoredName ?? orchestrator.name, named: false }, target: paneOf(row) };
   }
@@ -678,21 +675,24 @@ export class KeelNotices {
     const pass = this.pass();
     const outside = outsideKeel(item, now.evidence, this.#resolverFor(now, pass), now.evaluatedAt, input.policy.staleAfterMs, () => this.#namedElsewhere(now, pass));
     if (outside.kind === "unconfirmed") return false;
-    const ready = this.#readyTickets(now, pass, []) ?? [];
+    // A queued message goes to the orchestrator the project had then.
+    if (item.orchestratorName !== input.item.orchestratorName) return false;
+    const ready = this.#readyTickets(now, pass, []).tickets;
     const unchanged = ({ row, key, title, priority }: NoticeTicket) => ready.some((ticket) => sameSubject(ticket.row, row) && ticket.key === key && ticket.title === title && ticket.priority === priority);
     if (!named.every(unchanged)) return false;
     const reading = this.#crewOf(now, pass);
-    // Neither needs a lane list: the director's sentence names the queued orchestrator, and it only receives notices for directed projects.
-    if (queued.audience.to === "director" && (item.orchestratorName !== input.item.orchestratorName
-      || !this.#directed(item, now.evidence, reading?.crew ?? queued.audience.of))) return false;
+    // Needs no lane list: the director only receives notices for directed projects.
+    if (queued.audience.to === "director" && !this.#directed(item, now.evidence, reading?.crew ?? queued.audience.of)) return false;
     const current = reading === undefined ? undefined : this.#recipients(now, pass, reading);
     return current === undefined || current.some(({ target, why }) => targetKey(target) === targetKey(queued.target) && why === queued.why);
   }
 
-  #send({ key, crewName, parts }: Message, text: string): void {
+  #send({ listener, parts }: Message, text: string): void {
     const { audience, target } = parts[0]!.recipient;
     const record = (typed: boolean) => {
-      for (const { candidate, recipient, tickets } of parts) this.#record(candidate.input.item.itemId, recipient.audience, tickets, typed, crewName);
+      if (this.#stopped) return;
+      if (this.#rows.saveNoticeToldAt(listener, new Date(this.#now()).toISOString()).kind === "busy") this.#diagnostics("Tracked work: the time of a ticket notice was not stored: the store was busy.");
+      for (const { candidate, recipient, tickets } of parts) this.#record(candidate.input.item.itemId, recipient.audience, tickets, typed);
     };
     if (this.#logOnly) {
       const to = audience.to === "crew" ? `orchestrator ${bounded(audience.crew.name, ORCHESTRATOR_NAME_MAX)}` : "the director";
@@ -700,17 +700,20 @@ export class KeelNotices {
       record(true);
       return;
     }
-    this.#waiting.add(key);
+    this.#waiting.add(listener);
     for (const { candidate: { input: { item: { itemId } } } } of parts) this.#pending.set(itemId, (this.#pending.get(itemId) ?? 0) + 1);
     let withdrawn = false;
     // A refused or expired send waits one refresh interval, for its items and for any notice to the same pane.
-    const settled = (outcome: ReportOutcome) => {
-      this.#waiting.delete(key);
+    const release = () => {
+      this.#waiting.delete(listener);
       for (const { candidate: { input: { item: { itemId } } } } of parts) {
         const others = (this.#pending.get(itemId) ?? 1) - 1;
         if (others > 0) this.#pending.set(itemId, others);
         else this.#pending.delete(itemId);
       }
+    };
+    const settled = (outcome: ReportOutcome) => {
+      release();
       if (outcome === "written" || withdrawn) return;
       for (const { candidate: { input } } of parts) {
         const floor = this.#now() + input.refreshIntervalMs;
@@ -719,14 +722,21 @@ export class KeelNotices {
       }
       if (outcome === "possibly-written") record(false);
     };
-    sendKeelNotice(this.#options.reports, target, text, {
-      wanted: () => {
-        withdrawn = !parts.every(({ candidate, recipient, tickets }) => this.#stillFor(candidate.input, recipient, tickets));
-        return !withdrawn;
-      },
-      written: this.#guarded(() => record(true)),
-      settled: this.#guarded(settled),
-    });
+    let queued = false;
+    try {
+      sendKeelNotice(this.#options.reports, target, text, {
+        wanted: () => {
+          withdrawn = !parts.every(({ candidate, recipient, tickets }) => this.#stillFor(candidate.input, recipient, tickets));
+          return !withdrawn;
+        },
+        written: this.#guarded(() => record(true)),
+        settled: this.#guarded(settled),
+      });
+      queued = true;
+    } finally {
+      // The throw goes on to the sweep, which logs it.
+      if (!queued) release();
+    }
   }
 
   /** Keeps the later time: a refused copy must not shorten the hour that the crew's notice started. */
@@ -734,13 +744,10 @@ export class KeelNotices {
     this.#itemFloors.set(itemId, Math.max(until, this.#itemFloors.get(itemId) ?? until));
   }
 
-  #record(itemId: string, audience: Audience, named: readonly Readonly<{ row: KeelNoticeRow }>[], typed: boolean, crewName = ""): void {
+  #record(itemId: string, audience: Audience, named: readonly Readonly<{ row: KeelNoticeRow }>[], typed: boolean): void {
     if (this.#stopped) return;
     const at = new Date(this.#now()).toISOString();
     const plan = named.some(({ row }) => row.kind === "plan");
-    // Kept beside the stored time, which is dropped when the told tickets enter the keel. A plan's message holds no ticket back.
-    if (!plan) this.#holdItem(itemId, this.#now() + KEEL_NOTICE_GAP_MS);
-    if (crewName !== "") this.#crewFloors.set(crewName, this.#now() + KEEL_NOTICE_GAP_MS);
     if (plan) this.#planFloor = Math.max(this.#now() + PLAN_NOTICE_GAP_MS, this.#planFloor);
     if (audience.to === "director" && !typed && !plan) {
       const waiting = [...this.#copyFloors.get(itemId) ?? []].filter(([, until]) => until > this.#now());

@@ -56,8 +56,8 @@ A task with a ticket reads **Ready** only when the plan's order, the ticket's Li
 Cairn types a message into an orchestrator's pane about ready tickets that have no lane and no open pull request. It starts with "Automated notice:". A crew gets one message for all of its projects, with or without a plan.
 
 - **Off at first.** `sidecar.readyTicketNotices` in the host's config is `log` until you change it. With `log`, no crew or director is told about any ticket: the host's log records what would be sent and to whom. Set it to `send` and restart the host.
-- **When.** After 6 hours of the time that the page shows, and once more a day later. A crew gets at most one message an hour.
-- **What it names.** The 3 tickets with the highest priority, and one number for the rest. Tickets with Low or no priority are only in that number. When no other ticket is due, nothing is sent.
+- **When.** After 6 hours of the time that the page shows, and once more a day later. A crew gets at most one message an hour, and so does the director about one crew.
+- **What it names.** The 3 tickets with the highest priority, and one number for the rest. Tickets with Low or no priority are only in that number. The number counts all of the crew's other tickets that wait with nobody on them, told before or not. When no other ticket is due, nothing is sent.
 - **What counts as told.** Only a ticket named in a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
 - **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
 - **The director.** The director hears of a ticket once, a day after the crew was told. This holds only for a project of a crew the director directs.
@@ -65,7 +65,7 @@ Cairn types a message into an orchestrator's pane about ready tickets that have 
 - **An open question.** A ticket named by an open ask (`--ticket`) is left out. After the answer, a notice that is still due waits 6 hours more. Retrying the delivery of the answer starts these 6 hours again. When the asks cannot be read, the ready tickets wait for the next round and the host's log says so.
 - **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
 - **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
-- **Tickets that cannot be read.** The project's tickets are not named, and the host's log says so.
+- **Tickets that cannot be judged.** A ticket that Cairn cannot judge is not named, and the host's log says so once for its project. The others are still named.
 - **How to end it.** Start a lane, open a pull request, block the ticket in the plan or in Linear, start its description with `Waits for:` or `Trigger:` (plain or bold), or close it. While blockers or the leading description wait have not been read yet, the ticket is never called ready: the page says it cannot tell and keeps the stored wait time. If a held ticket becomes ready again later, that is a new wait.
 
 ## A plan that cannot be read

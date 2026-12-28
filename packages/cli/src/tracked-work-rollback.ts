@@ -31,6 +31,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   board_recorded: "The same write keeps from when to when each project was looked at. A restore puts back the backup's times, and the next pass goes on from them or starts a new interval.",
   keel_notices: "Refresh records which crew or director was told of each ready ticket and when, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
   mirrors: "Each pass keeps here what it wrote to Linear (tracked-work-mirror.ts). A restore puts back the backup's rows, and the next pass reads Linear again and goes on.",
+  notice_hours: "KeelNotices (tracked-work-keel-notices.ts) stores when it last typed a ticket notice to each crew and to the director. A restore puts back the backup's times, so a notice can come again within its hour.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
