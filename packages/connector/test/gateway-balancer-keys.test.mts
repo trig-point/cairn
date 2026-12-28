@@ -259,6 +259,37 @@ void test("Docker missing on the gateway machine is unreachable, not a mismatch"
   assert.deepEqual(await keys.issue("alpha"), { kind: "refused", code: "gateway-container-unreachable" });
 });
 
+/** TeamClaude lists an unmarked config, and `write` answers each try to mark it. */
+function unmarked(balancers: FakeBalancers, write: () => ReturnType<DockerRunner>): DockerRunner {
+  return async (argumentsList, input, timeoutMilliseconds) => {
+    if (input?.includes('"op":"pool-quota"') === true) return await write();
+    const reply = await balancers.docker(argumentsList, input, timeoutMilliseconds);
+    return input?.includes('"op":"list"') === true && argumentsList.includes("--user")
+      ? { exitCode: 0, stdout: JSON.stringify({ ...JSON.parse(reply.stdout) as object, poolQuotaUnmarked: true }) } : reply;
+  };
+}
+
+void test("the keys are listed although the pool-quota write never ends", options, async (context) => {
+  const balancers = new FakeBalancers(NAMES);
+  const clock = new SteppedClock();
+  // Answers only once the test is cancelled, so a listing that waits for the write fails instead of hanging the run.
+  const docker = unmarked(balancers, async () => await new Promise(resolve => context.signal.addEventListener("abort", () => resolve({ exitCode: 124, stdout: "" }))));
+  const keys = new BalancerKeyAdmin({ docker, ports: PORTS, clock, containers: NAMES, probes: balancers.probes });
+  const outcome = await settleWith(clock, keys.reconcile(["gateway"], "gateway"));
+  assert.ok(outcome.kind === "ok" && outcome.value.claude?.available === true);
+});
+
+void test("a pool-quota write that keeps failing is reported once, with its cause", options, async () => {
+  const balancers = new FakeBalancers(NAMES);
+  const clock = new SteppedClock();
+  const reported: string[] = [];
+  const docker = unmarked(balancers, async () => await Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ failed: "EROFS" }) }));
+  const keys = new BalancerKeyAdmin({ docker, ports: PORTS, clock, containers: NAMES, probes: balancers.probes, onDiagnostic: message => reported.push(message) });
+  await settleWith(clock, keys.reconcile(["gateway"], "gateway"));
+  await settleWith(clock, keys.reconcile(["gateway"], "gateway"));
+  assert.deepEqual(reported, ["TeamClaude's pooled quota headers could not be switched on (EROFS). Each key pass tries again."]);
+});
+
 void test("a container replaced under the same name between the pin check and the exec gets nothing", options, async () => {
   const balancers = new FakeBalancers(NAMES);
   const replacement = balancers.containerInspect.claude.replace(/^"[0-9a-f]{64}"/u, `"${"0".repeat(64)}"`);

@@ -54,3 +54,11 @@
 - 2026-12-28 | 10.3 | added | operator | A ruling counts only with its receipt.
 - 2026-12-28 | 10.4 | added | operator | Agents claim decisions in tickets and messages too, not only in rulings.
 - 2026-12-28 | 10.5 | added | operator | The rulings already in force were never compared.
+- 2026-12-28 | 10.6 | added | review | The design check wants the words kept where they pass by, and first.
+- 2026-12-28 | 10.1 | dependency | review | It compares with the text that 10.6 keeps.
+- 2026-12-28 | 10.7 | added | split | A ruling holds up to three texts, and each one needs its message.
+- 2026-12-28 | 10.2 | dependency | split | The command needs the field that 10.7 adds.
+- 2026-12-28 | 10.8 | added | split | The last message of a turn needs a hook of its own.
+- 2026-12-28 | 11.1 | added | operator | Reviews were paid for pull requests nobody worked on.
+- 2026-12-28 | 11.2 | added | operator | A pull request without a lane has to be seen.
+- 2026-12-28 | 11.3 | added | operator | A review nobody acts on should not start.

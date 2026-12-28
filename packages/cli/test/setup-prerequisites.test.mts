@@ -1,6 +1,7 @@
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { basename, dirname, join, delimiter, win32 } from "node:path";
 import { resolveFleetStatePath } from "@cairn/contract/config";
+import { claudeVersionRefusalLine } from "@cairn/contract/fleet";
 import { createDockerBackendSelector } from "@cairn/host-service";
 import assert from "node:assert/strict";
 import { copyFile, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
@@ -8,12 +9,14 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { AGENT_SOURCES, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, missingPrerequisites as listMissing, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { fixtureAgentResolution, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 const resolveAgentCli = fixtureAgentResolution;
+const missingPrerequisites = (runtime: Omit<Parameters<typeof listMissing>[0], "claudeRefusal">) => listMissing({ claudeRefusal: claudeVersionRefusalLine, ...runtime });
 
 void test("prerequisites list every missing selection and never run an installer", async () => {
   const commands: string[][] = [];
@@ -149,7 +152,7 @@ void test("direct Windows setup refreshes registry PATH before probing agents", 
   await writeFile(join(tools, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
   const lookup = { source: "C:\\tools\\claude.cmd", path: join(home, "agent-tools"), directory: tools };
   const environment: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, ...await fakeToolPowerShell(home, { lookup,
-    script: `const source = require("node:fs").readFileSync(process.argv.at(-1), "utf8"); console.log(source.includes("$LASTEXITCODE") ? "2.1.319 (Claude Code)" : ${JSON.stringify(`${tools}${delimiter}${home}`)});`,
+    script: `const source = require("node:fs").readFileSync(process.argv.at(-1), "utf8"); console.log(source.includes("$LASTEXITCODE") ? "2.1.330 (Claude Code)" : ${JSON.stringify(`${tools}${delimiter}${home}`)});`,
   }) };
   const shimShell = win32.join(environment.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const shellDirectory = `${lookup.path};${win32.dirname(process.execPath)}`;
@@ -195,6 +198,38 @@ void test("setup finds Codex on the login shell PATH", { skip: process.platform 
     { logged: { kind: "local", milliseconds: LOCAL_TOOL_HANG_CEILING_MS }, missing: true });
   await rm(executable);
   await assert.rejects(check(join(home, "setup-missing-codex.jsonl")), { message: /^Install these prerequisites, then rerun:\n {2}- Codex: missing\. https:\/\/\S+$/u });
+});
+
+void test("a Claude Code older than 2.1.330 is refused until Cairn is registered with it, and then only named", { skip: process.platform === "win32" }, async context => {
+  const old = "Update Claude Code to 2.1.330 or newer", needed = "Setup needs Claude Code 2.1.330 or newer";
+  const entry = { mcpServers: { "cairn-corpus": {} } }, other = { mcpServers: { other: {} } };
+  for (const [version, role, platform, files, refused] of [
+    ["2.1.329", "member", "linux", {}, old],
+    ["2.1.329", "member", "linux", { "config/cairn/config.json": {}, "claude/.claude.json": other }, old],
+    ["2.1.329", "member", "linux", { "claude/.claude.json": entry }, undefined],
+    ["2.1.329", "host", "darwin", { "config/cairn/config.json": {}, "claude/.claude.json": entry }, old],
+    ["2.1.329", "host", "darwin", { "state/cairn/mcp-registration.json": { version: 1, owned: {} } }, undefined],
+    ["2.1.330", "member", "linux", {}, undefined],
+    ["broken", "member", "linux", {}, `Claude Code: unexpected version (broken (Claude Code)). ${needed}`],
+    [undefined, "member", "linux", {}, `Claude Code: missing. ${needed}`],
+  ] as const) {
+    const home = await mkdtemp(join(tmpdir(), "prerequisite-claude-"));
+    context.after(() => rm(home, { recursive: true, force: true }));
+    const { environment, executable } = await loginShellAgent(home, "claude", `console.log("${version ?? ""} (Claude Code)");`);
+    if (version === undefined) await rm(executable);
+    for (const [name, answer] of [["git", "git version 2"], ["xcode-select", "/tools"]] as const) await writeFile(join(home, name), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o700 });
+    for (const [name, content] of Object.entries(files)) {
+      await mkdir(dirname(join(home, name)), { recursive: true });
+      await writeFile(join(home, name), JSON.stringify(content));
+    }
+    const answers = { nodeId: "node", role, agents: ["claude"], destination: { modelGatewayMachine: null } } as unknown as Parameters<typeof checkSetupPrerequisites>[0];
+    const progress: string[] = [];
+    const checked = checkSetupPrerequisites(answers, platform, { ...madeUpEnvironment(home), ...environment }, context.signal, { isTerminal: true, write: text => progress.push(text) });
+    if (refused === undefined) await checked;
+    else await assert.rejects(checked, error => { assert.equal((error as Error).message.split(" https://")[0], `Install these prerequisites, then rerun:\n  - ${refused}.`); return true; });
+    // On a terminal the wait's own line is still open, so the warning needs a new one.
+    assert.equal(progress.join("").includes(`s)\ncairn: ${old}, or it can't review.\n`), version === "2.1.329" && refused === undefined, progress.join(""));
+  }
 });
 
 void test("setup finds GitHub CLI through the account shell when SHELL is unset", { skip: process.platform === "win32" }, async context => {
