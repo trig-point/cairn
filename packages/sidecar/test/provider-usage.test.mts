@@ -279,7 +279,7 @@ void test("a gateway without a Gemini balancer reads as not installed", async ()
 });
 
 void test("the installed balancers and their machines come from the gateway and the usage sources", () => {
-  const names: Record<string, string> = { gateway: "gateway-box", elsewhere: "other-box" };
+  const names = new Map([["gateway", "gateway-box"], ["elsewhere", "other-box"]]);
   const relay = (...balancers: ("claude" | "codex" | "gemini")[]) => ({ gatewayNodeId: "gateway", balancers });
   const at = (machine: string) => ({ machine });
   for (const [label, modelRelay, providerUsage, expected] of [
@@ -291,6 +291,6 @@ void test("the installed balancers and their machines come from the gateway and 
     ["a machine with no name", undefined, { claude: { mode: "explicit" as const, nodeId: "unnamed" } }, { claude: {} }],
   ] as const) {
     assert.deepEqual(balancerMachines({ config: { modelRelay, sidecar: { providerUsage } }, recordedMachine: undefined,
-      nameFor: (nodeId) => names[nodeId] }), expected, label);
+      nameFor: (nodeId) => names.get(nodeId) }), expected, label);
   }
 });
