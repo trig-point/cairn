@@ -110,7 +110,8 @@ export const SHARED_WRITES = ["S/setup-cloudflare/node/credentials.json", "S/set
   "C/config.json.123.00000000-0000-0000-0000-000000000000.tmp", "C/dispatch-roster.json", "C/dispatch-roster.json.lock",
   "C/agent-identities.json", "C/agent-identities.json.lock", "C/final-check/run.json", "C/models.env", "C/models.env.installed.json",
   "C/models.env.lock", "C/logs/relay.log", "H/.config/aidb-corpus/id_ed25519", "H/.config/aidb-corpus/id_ed25519.pub", "H/.config/aidb-corpus/id_ed25519.cairn.json",
-  "H/.config/aidb-corpus/bin/install.mts", "H/.cairn/setup-check/probe.txt", "H/.local/state/cairn/notification-lock.db"] as const;
+  "H/.config/aidb-corpus/bin/install.mts", "H/.cairn/setup-check/probe.txt", "H/.local/state/cairn/notification-lock.db",
+  "H/.local/state/cairn/review-admission/admission.sqlite"] as const;
 
 export const PLATFORM_WRITES: Readonly<Record<"darwin" | "win32", readonly string[]>> = {
   darwin: ["H/.local/share/cairn/logs/bootstrap-fixture.log", "C/macos-screen-recording/confirmation.json", "H/.local/state/cairn/herdr-signing/sign.lock",
