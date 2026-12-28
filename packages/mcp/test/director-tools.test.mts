@@ -47,6 +47,7 @@ const DIRECTOR_TOOLS = [
 	"repository_renamed",
 	"review_report_read",
 	"review_risk_read",
+	"review_risk_wrong",
 	"review_run_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
@@ -730,11 +731,17 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	await refused("2026-12-22", /^\[STORE_ERROR\] Review history could not be opened$/u);
 	answer = stored({date: "2026-12-22", markdown: ""});
 	await refused("2026-12-22", /^\[invalid-reply\]/u);
-	const reached = asked.length;
+	let reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
 
-	// The risk answer takes the same route.
+	// The risk answer and a wrong decision take the same route.
+	answer = stored({ok: true, status: "recorded", number: 4});
+	const wrong = {name: "review_risk_wrong", arguments: {number: 4, level: "full", words: "it moved data"}};
+	assert.deepEqual(await call(wrong), {text: JSON.stringify({ok: true, status: "recorded", number: 4}), isError: false});
+	const sent = asked.at(-1) as {name: string; arguments: unknown; operationId: string};
+	assert.deepEqual([sent.name, sent.arguments, typeof sent.operationId], [wrong.name, wrong.arguments, "string"]);
+	reached = asked.length;
 	answer = stored({state: "calculating"});
 	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
 	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
@@ -743,6 +750,8 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const unanswered = await call(request);
 	assert.equal(unanswered.isError, true);
 	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
+	answer = {outcome: "delivery-unconfirmed"};
+	assert.match((await call(wrong)).text, /^\[delivery-unconfirmed\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");

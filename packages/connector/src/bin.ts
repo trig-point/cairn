@@ -61,6 +61,7 @@ import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
 import { codexSessionRoute } from "./codex-paid-session.ts";
 import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
+import { defaultModelReader } from "./model-switch.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
 import { createSessionSettingsReader } from "./session-settings.ts";
 import {
@@ -117,6 +118,7 @@ import { createReviewGateway } from "./model-gateway/review-gateway.ts";
 import { GatewayRecordGate, heldUsageReaders } from "./model-gateway/record-gate.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
+import { GatewayLeftoverLook } from "./model-gateway/leftover-look.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
@@ -465,7 +467,11 @@ export async function buildConnector(
   const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const gatewayPlaces = { route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
   await finishFleetGatewayChange(gatewayPlaces);
-  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces,
+  const leftovers = new GatewayLeftoverLook({ environment, nodeId: credential.nodeId, route: connectorConfig.modelGateway, onDiagnostic: writeDiagnostic,
+    serves: () => connectorConfig.modelGateway?.mode === "gateway" && modelGateway?.held() === undefined });
+  await leftovers.readRecord();
+  leftovers.watchRecord();
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces, runs: () => leftovers.runs(),
     recordedMove: () => readGatewaysMovingSync(environment, (error) => onDiagnostic("The host record can't be read.", error)) });
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
@@ -690,6 +696,7 @@ export async function buildConnector(
     shutdown,
     slashCommands,
     stopReviewGateway,
+    onStop: () => { leftovers.stop(); },
     nodeLock,
     readMemberVersion: readServiceVersion,
     agentProfileStateRoot: connectorConfig.paths.stateRoot,
@@ -896,6 +903,8 @@ export async function buildConnector(
     onFleetModelGateway: (fleet) => {
       modelGateway?.heard(fleet?.mode === "gateway" ? fleet : undefined);
       fleetGateway.acknowledged(fleet);
+      // Each new contact with the host, the first one included.
+      void leftovers.look();
     },
     gatewayMove: fleetGateway,
     roles: (answer) => fleetGateway.roles(answer),
@@ -905,6 +914,7 @@ export async function buildConnector(
     ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic), environment, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
+    defaultModel: defaultModelReader(connectorConfig.transcript, environment),
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({

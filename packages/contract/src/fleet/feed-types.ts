@@ -12,9 +12,10 @@ export type DaemonAgentStatus = "idle" | "working" | "blocked" | "done" | "unkno
 export const LIVE_PERMISSION_MODES = ["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"] as const;
 export type LivePermissionMode = (typeof LIVE_PERMISSION_MODES)[number];
 
-/** The model and effort of the agent's last answer; unconfirmed while an effort key has had no answer since. */
-/** `effortUnnamed`: the session changed to an effort with no wire name, so no start value stands in. */
-export type RawLiveLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel; effortUnnamed?: true; unconfirmed?: true }>;
+/** The model and effort of the agent's last answer; unconfirmed while an effort key has had no answer since,
+ * and switching while a picked model has had none. `effortUnnamed`: the session changed to an effort with
+ * no wire name, so no start value stands in. */
+export type RawLiveLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel; effortUnnamed?: true; unconfirmed?: true; switching?: true }>;
 
 export type { AgentRole } from "../agent-role.ts";
 

@@ -405,7 +405,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 10.10 A gateway machine without the operator's record serves nobody (CAI-7299)
 
-- [ ] 10.11 The operator gets an alert when a machine offers itself as gateway without the record, or when an old gateway container runs (CAI-7600)
+- [x] 10.11 The operator gets an alert when a machine offers itself as gateway without the record, or when an old gateway container runs (CAI-7600)
 
 - [x] 10.12 The gateway commands, install and setup refuse on a machine that doesn't run the gateways (CAI-7660)
 

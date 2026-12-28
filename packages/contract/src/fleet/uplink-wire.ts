@@ -1,4 +1,5 @@
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
+import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -995,6 +996,9 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
 
+/** How long a member waits for one corpus read before the sidecar answers for the host.
+ * Well over the slowest measured read (a 3.3 s cold search on Windows). */
+export const CORPUS_MEMBER_READ_DEADLINE_MS = 30_000;
 /** What the connector adds to corpus.writeTimeoutMilliseconds while waiting for the host's reply. */
 export const CORPUS_RELAY_REPLY_MARGIN_MS = 5_000;
 
@@ -1672,7 +1676,7 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
-  sessionCommand?: "delivered" | "menu-open" | "unknown";
+  sessionCommand?: "delivered" | "menu-open" | "unknown" | ModelSwitchNotice;
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -4663,7 +4667,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   const command = result.sessionCommand;
-  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" ? { sessionCommand: command } as const : {};
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" || (typeof command === "string" && Object.hasOwn(MODEL_SWITCH_NOTICES, command)) ? { sessionCommand: command as "delivered" | ModelSwitchNotice } : {};
   if (submission === undefined) {
     return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }

@@ -1,13 +1,8 @@
-import type { LeaseState } from "../lease/index.ts";
+import { inputEpoch, type LeaseState } from "../lease/index.ts";
 import type { KeyboardDeliveryListener } from "../keyboard/index.ts";
 import type { SendTransportContextValue, TerminalDataSource } from "../send/index.ts";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { canSendToAgent } from "./surfaceState.ts";
-
-/** The epoch the page last heard for the agent, or 1 when it never held it; a takeover replaces it. */
-export function inputEpoch(leaseState: LeaseState): number {
-  return Math.max(1, leaseState.epoch);
-}
 
 export function sendKeysForAgent(
   agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">,

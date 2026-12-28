@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
-import { machineSubprotocols, usageSummary, type UsageSnapshot } from "@cairn/contract/fleet";
+import { machineSubprotocols, usageSummary, type GeminiAccountUsage, type GeminiKeyUsage, type UsageSnapshot } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runUsageCommand } from "../src/usage-command.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
@@ -72,8 +72,7 @@ const work = account("work", used(100, "2026-12-28T14:10:00.000Z"), used(66, "20
 const spare = account(null, used(48, "2026-12-28T16:00:00.000Z"), used(56.00000000000001, "2026-12-28T21:00:00.000Z"));
 const weekOnly = account(null, unread, used(23, "2027-01-03T19:12:00.000Z"));
 
-type GeminiState = "active" | "disabled" | "unknown" | null;
-const geminiRead = (accounts: readonly GeminiState[], keys: readonly GeminiState[] = [], oldKeys = false): Pick<UsageSnapshot, "gemini"> => ({ gemini: { status: "available",
+const geminiRead = (accounts: readonly GeminiAccountUsage["state"][], keys: readonly GeminiKeyUsage["state"][] = [], oldKeys = false): Pick<UsageSnapshot, "gemini"> => ({ gemini: { status: "available",
   accounts: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false, rows: accounts.map(state => ({ state, pausedUntil: null, counts: null })) },
   keys: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: oldKeys, rows: keys.map(state => ({ fingerprint: "a".repeat(64), state, counts: null })) } } });
 const weekOnlyLines = [
@@ -112,7 +111,7 @@ void test("the usage summary counts the accounts that can take requests and give
       "Claude: 1 of 2 accounts can take requests. Week used: 23% to 100%. Next one free: Jan 2, 8:00 AM",
       "  Claude 1  5 hours old reading · week 100%, resets Jan 2, 8:00 AM",
       "  Claude 2  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
-    ["Gemini states not known", [weekOnly], weekOnlyLines, geminiRead(["active", null, "disabled"], ["unknown", null]), [
+    ["Gemini states not known", [weekOnly], weekOnlyLines, geminiRead(["active", "unknown", "off"], [null, null]), [
       "Gemini: 1 of 3 accounts active (1 not known), state of 2 keys not known",
       "  Gemini 1      active · requests not read",
       "  Gemini 2      state not known · requests not read",

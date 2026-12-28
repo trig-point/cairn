@@ -373,8 +373,7 @@ const agentRoleEntryField = {
   },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
-const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
-const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
+const changingObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -2900,6 +2899,15 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
     },
   },
+  // The operator keeps an agent's terminal at one size. The pane ID lets a release give it back at once.
+  "agent.pane-size.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set" },
+      requestId: requestIdField, nodeId: nodeIdField, paneId: requiredIdentifier,
+      cairnAgentId: requiredIdentifier, keep: { kind: "boolean" },
+    },
+  },
   "fleet.machine.name.saved": {
     direction: "server-to-client",
     fields: {
@@ -3369,6 +3377,8 @@ export const wireMessageTable = {
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
       nativeColumns: { kind: "integer", min: 1, optional: true },
+      // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
+      paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3420,12 +3430,12 @@ export const wireMessageTable = {
       modelObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: reportObservationSource },
+        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: changingObservationSource },
       },
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: changingObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.
@@ -4332,6 +4342,14 @@ export const wireMessageTable = {
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, feedDueMs: { kind: "integer", min: 1 },
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
+    },
+  },
+  "agent.pane-size.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "unavailable"] },
     },
   },
   // A refusal by the machine and a write it did not confirm travel as error.

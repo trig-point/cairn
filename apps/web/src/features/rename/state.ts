@@ -1,6 +1,6 @@
 import type { AgentRenameResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
 
-import type { LeaseState } from "../lease/index.ts";
+import { inputEpoch, type LeaseState } from "../lease/index.ts";
 
 export type RenameOutcome = AgentRenameResultMessage["outcome"];
 
@@ -41,9 +41,6 @@ const RENAME_OUTCOME_WORDS = {
 
 function failureWords(errorCode: RenameRecord["errorCode"]): string {
   switch (errorCode) {
-    case "no-lease":
-    case "already-owned":
-      return "Input held elsewhere";
     case "machine-not-connected":
       return "Machine offline";
     case "target-not-found":
@@ -81,7 +78,9 @@ export type RenameLeaseStep =
   | Readonly<{ kind: "fail"; errorCode: "already-owned" | "stale-owner" | "no-lease" }>;
 
 /** What a waiting rename or restart does next under this lease state; `claimSent` says a claim already went out. */
-export function renameLeaseStep(leaseState: LeaseState, claimSent: boolean): RenameLeaseStep {
+export function renameLeaseStep(leaseState: LeaseState, claimSent: boolean, takeover: boolean): RenameLeaseStep {
+  // The click takes control in its own request, as typing does, whoever holds the agent.
+  if (takeover) return { kind: "send", epoch: inputEpoch(leaseState) };
   switch (leaseState.kind) {
     case "yours":
       return { kind: "send", epoch: leaseState.epoch };
