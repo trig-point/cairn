@@ -1665,6 +1665,7 @@ async function composeStartedSidecar(
     },
   });
   consumer.setPaneSizes((nodeId, row) => pinnedSizes.rowState(nodeId, row));
+  pinnedSizes.onPaneReleased((nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId));
   pinnedSizes.onStateChange((nodeId, cairnAgentId, paneId) => consumer.restatePaneSize(nodeId, cairnAgentId, paneId));
   const paneSizing = composedPaneSizing({
     pinned: pinnedSizes,

@@ -20,6 +20,9 @@ const SEEN_LAG_MS = 60 * 60_000;
 type Geometry = Readonly<{ width: number; height: number }>;
 type PinnedSizeTimer = (callback: () => void, delayMs: number) => () => void;
 
+/** How long a pane whose agent ended waits for a row to say who came. */
+export const PINNED_SIZE_DEPARTED_MS = 60_000;
+
 type Listed = Readonly<{
   nodeId: string; paneId: string; occurrenceId: string; agentId: string; sessionId: string | null;
   cairnAgentId: string; rows: number | undefined; columns: number | undefined;
@@ -57,6 +60,7 @@ export class PinnedSizes {
   /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
   readonly #database: DatabaseSync | undefined;
   readonly #announced = new Map<string, string>();
+  #released: ((nodeId: string, paneId: string) => void) | undefined;
   #changed: ((nodeId: string, cairnAgentId: string, paneId: string | undefined) => void) | undefined;
   /** The stored settings, with when each agent was last listed. */
   readonly #pinned = new Map<string, number>();
@@ -99,6 +103,9 @@ export class PinnedSizes {
       ? { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows }
       : asked;
   }
+
+  /** Hears of each pane that stops keeping a size because nobody came after its agent. */
+  onPaneReleased(released: (nodeId: string, paneId: string) => void): void { this.#released = released; }
 
   /** Hears of each agent whose kept size stands differently than it did. */
   onStateChange(changed: (nodeId: string, cairnAgentId: string, paneId: string | undefined) => void): void { this.#changed = changed; }
@@ -192,7 +199,15 @@ export class PinnedSizes {
     const key = agentKey(nodeId, listed.cairnAgentId);
     this.#stop(key);
     this.#announced.delete(key);
-    this.#listed.set(paneKey(nodeId, gone.paneId), { ...listed, departed: true });
+    const departed = { ...listed, departed: true };
+    const pane = paneKey(nodeId, gone.paneId);
+    this.#listed.set(pane, departed);
+    (this.#options.timer ?? defaultTimer)(() => {
+      // Any row for the pane since has replaced or removed this entry.
+      if (this.#closed || this.#listed.get(pane) !== departed) return;
+      this.#listed.delete(pane);
+      if (this.#pinned.has(key)) this.#released?.(nodeId, gone.paneId);
+    }, PINNED_SIZE_DEPARTED_MS);
   }
 
   public close(): void {

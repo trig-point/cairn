@@ -10,7 +10,7 @@ import { MachineAuthorityRegistry, type AuthorityDispatcherPort, type Dispatched
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { directorPaneSizeDisposition, operatorPaneSizeDisposition, PinnedSizes } from "../src/resize/index.ts";
-import { PINNED_SIZE_KEEP_MS, PINNED_SIZE_RETRY_MS } from "../src/resize/pinned.ts";
+import { PINNED_SIZE_DEPARTED_MS, PINNED_SIZE_KEEP_MS, PINNED_SIZE_RETRY_MS } from "../src/resize/pinned.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { NODE_ID, paneSizeWorld } from "./pane-size-harness.mts";
 
@@ -390,4 +390,23 @@ void test("a closed pane takes its setting with it", async (context) => {
   state(pinned, PINNED);
   gone(pinned, "pane-closed");
   assert.equal(pinned.sizeFor(NODE, PANE, PHONE), PHONE);
+});
+
+void test("a pane nobody comes to keeps its size for a minute and then takes its viewer's, and any row cancels that", async (context) => {
+  const { admit, store, state, elapse } = await world(context);
+  admit();
+  const pinned = store();
+  pinned.set(NODE, "cairn-one", true);
+  const released: string[] = [];
+  pinned.onPaneReleased((_nodeId, paneId) => released.push(paneId));
+  state(pinned, PINNED);
+  gone(pinned);
+  state(pinned, PINNED, unproven);
+  elapse();
+  assert.deepEqual([released, pinned.sizeFor(NODE, PANE, PHONE)], [[], PINNED], "a row within the minute cancels");
+  state(pinned, PINNED);
+  gone(pinned);
+  assert.deepEqual(pinned.sizeFor(NODE, PANE, PHONE), PINNED);
+  assert.equal(elapse(), PINNED_SIZE_DEPARTED_MS);
+  assert.deepEqual([released, pinned.sizeFor(NODE, PANE, PHONE)], [[PANE], PHONE]);
 });
