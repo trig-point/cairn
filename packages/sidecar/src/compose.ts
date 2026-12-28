@@ -89,7 +89,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -2290,6 +2290,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
