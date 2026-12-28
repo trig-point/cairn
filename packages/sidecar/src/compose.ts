@@ -1864,7 +1864,8 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation() };
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(),
+    hidden: (nodeId: string, paneId: string, agentId: string) => paneProtection.hidesPane(nodeId, paneId, agentId) };
   const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     mayWrite: (message, target) => mayStillWrite(messageFleet, message, target),
@@ -2038,7 +2039,7 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2345,6 +2346,8 @@ async function composeStartedSidecar(
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
+    // A map read under way needs the names in Tracked work's store.
+    await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -2445,6 +2448,8 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
+          // A map read under way needs the names in Tracked work's store.
+          await repositoryMaps?.stop();
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();
@@ -2833,6 +2838,7 @@ function composeLaneReservations(options: Readonly<{
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    repositoryNames: () => options.github?.names(),
     accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,

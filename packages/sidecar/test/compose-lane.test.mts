@@ -1321,6 +1321,16 @@ void test("a lane's message to its parent goes through the composed host and is 
   assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
 });
 
+void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, terminalPane: true });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "to-terminal", parent: true, question: false,
+    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+  await waitFor(() => replyTo(rig.lane.messages, "to-terminal", "agent.message.result") !== undefined, "the host answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "to-terminal", "agent.message.result"),
+    { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
+});
+
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {
   const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" });
   laneReport(rig.lane, "00005925", doneReport);

@@ -16,9 +16,11 @@ type Answer = Omit<AgentMessageResultMessage, "type" | "requestId">;
 type Fleet = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor">;
   director: () => DirectorDesignation | null;
+  /** A plain terminal and what runs in it are the operator's: an agent never reaches one. */
+  hidden: (nodeId: string, paneId: string, agentId: string) => boolean;
 }>;
 
-export type AgentMessageOptions = Fleet & Readonly<{
+type AgentMessageOptions = Fleet & Readonly<{
   /** Undefined when the host could not open its saved messages. */
   messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
   machines: () => readonly string[];
@@ -31,6 +33,9 @@ const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the fleet's parent links can't be read";
 
 const nameOf = (agent: ListedAgent): string => agent.herdrName ?? agent.name;
+
+const hiddenEntry = (fleet: Fleet, entry: ReturnType<FeedConsumer["getRoster"]>[number]): boolean =>
+  fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
 
 function directorAt(fleet: Fleet, agents: readonly ListedAgent[]): number {
   const named = fleet.director();
@@ -93,8 +98,9 @@ export function mayStillWrite(fleet: Fleet, message: SavedAgentMessage, target?:
       ...(sender.role === "lane" || sender.role === "orchestrator" ? { role: sender.role } : {}),
       ...(sender.parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(sender.parentRef) }) });
   }
-  if (saved.byParent === true) return sameParent(agents, from, saved);
   const to = roster.findIndex((entry) => entry.nodeId === target?.nodeId && entry.message.occurrenceId === target.occurrenceId);
+  if (to >= 0 && hiddenEntry(fleet, roster[to]!)) return { refused: "that agent can't be reached" };
+  if (saved.byParent === true) return sameParent(agents, from, saved);
   return to < 0 ? "wait" : mayWriteTo(fleet, agents, from, to);
 }
 
@@ -182,6 +188,7 @@ async function toParent(send: Send): Promise<Answer> {
     return parent === undefined ? refused("your parent isn't listed") : await deliver(send, parent, undefined);
   }
   const parent = agents[to]!;
+  if (hiddenEntry(options, send.roster[to]!)) return refused("your parent can't be reached");
   if (!parent.sessionId) return refused(`${nameOf(parent)} is still starting`);
   return await deliver(send, { node: parent.nodeId, agentKind: parent.agentKind!, sessionId: parent.sessionId, name: nameOf(parent), byParent: true,
     ...(parent.cairnAgentIdStatus === "bound" && parent.cairnAgentId ? { cairnAgentId: parent.cairnAgentId } : {}) }, to);
@@ -192,7 +199,7 @@ async function byName(send: Send, name: string): Promise<Answer> {
   const director = options.director();
   const directorIndex = directorAt(options, agents);
   const searched = (node: string) => (message.machine === undefined || node === message.machine) && !unsearched.includes(node);
-  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) ? [index] : []));
+  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && !hiddenEntry(options, send.roster[index]!) ? [index] : []));
   if (found.includes(directorIndex) || (director !== null && director.label === name
     && found.length === 0 && (message.machine ?? director.ref.node) === director.ref.node)) {
     return refused(`${name} is the named director; use cairn director post`);

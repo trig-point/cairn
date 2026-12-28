@@ -20,7 +20,7 @@ import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existi
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
 import { dayFile, dayOutcome, dayParts } from "./one-computer.mts";
-import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
+import { commandEnd, redactStageError, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwappedSidecar, type SwapOptions } from "./install-sidecar-swap.mts";
@@ -56,16 +56,12 @@ const guestRun = () => process.env.CAIRN_MACOS_GUEST === "1";
 export const installedAgents = (): ("claude" | "codex")[] => process.env.CAIRN_INSTALLED_AGENT === undefined ? ["claude", "codex"] : [process.env.CAIRN_INSTALLED_AGENT as "claude" | "codex"];
 
 async function command(program: string, args: string[], input?: string, cwd?: string, timeout = 3_600_000): Promise<{ code: number; stdout: string; output: string }> {
-  return new Promise((resolveResult, reject) => {
-    const child = spawn(program, args, { cwd, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(timeout), windowsHide: true });
-    const captured = captureCommandOutput(child.stdout, child.stderr);
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === null || signal !== null) reject(new Error(`${program} did not finish`));
-      else resolveResult({ code, ...captured() });
-    });
-    child.stdin.end(input);
-  });
+  const child = spawn(program, args, { cwd, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(timeout), windowsHide: true });
+  const ended = commandEnd(child);
+  child.stdin.end(input);
+  const { code, signal, stdout, output } = await ended;
+  if (code === null || signal !== null) throw new Error(`${program} did not finish`);
+  return { code, stdout, output };
 }
 
 async function checked(program: string, args: string[], input?: string, cwd?: string): Promise<string> {
@@ -962,10 +958,6 @@ async function main(): Promise<void> {
   if (errors.length > 0) throw errors[0];
   if (process.env.CAIRN_MAC_CAPTURE === "1") await writeCaptureStage(stage, state.outcomes[stage]);
   console.log(`macOS install step ${stage}: ${state.outcomes[stage]}`);
-}
-
-export function redactStageError(message: string, token?: string): string {
-  return token ? message.replaceAll(token, "[REDACTED]") : message;
 }
 
 if (isEntry(import.meta.url, "install-macos")) {

@@ -81,7 +81,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     port: {
       sendText: (...callArguments) => remote.sendText(...callArguments),
       sendKeys: (...callArguments) => remote.sendKeys(...callArguments),
-      clearLineOffered: () => pane?.kind === "claude",
+      clearLineOffered: () => pane?.kind === "claude" || pane?.kind === "gemini",
       submitPrompt: async (...callArguments) => {
         await remote.submitPrompt(...callArguments);
         if (report === undefined) for (const listener of workingListeners) listener(true);
@@ -380,6 +380,16 @@ void test("a command for another agent is typed under the strict check, with no 
 });
 
 const CLAUDE_EMPTY = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt");
+void test("a refused send names the text in a Gemini input line, so Clear line is offered", hang, async () => {
+  const { remote, payloads } = remotePort({ outcome: "ok" });
+  const rule = "\u2500".repeat(120);
+  const screen = [rule, "> left over", rule, "? for shortcuts"].join("\r\n");
+  const reply = await handlerOver(remote, undefined, MODEL_PICKER, undefined, undefined, undefined, { kind: "gemini", status: "idle", screen, recent: MODEL_PICKER, clock: new SteppedClock() })
+    .handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/model" }, OWNER_ID, undefined, undefined, undefined, "operator", undefined, undefined, undefined, { sender: { kind: "operator", via: "ask" } });
+  assert.deepEqual(reply.type === "error" && reply.inputLine?.rows, ["left over"], JSON.stringify(reply));
+  assert.equal(payloads.length, 0);
+});
+
 const CODEX_EMPTY = readPromptFixture("codex-0.174.0-idle-ansi.txt");
 const OCCUPIED = [
   ["a Claude draft", "claude", "claude-mac-typed-suggestion-ansi.txt", CLAUDE_EMPTY],

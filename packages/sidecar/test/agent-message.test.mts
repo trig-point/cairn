@@ -30,7 +30,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[] };
+  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>() };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, agentName: agent.name, paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
@@ -40,7 +40,8 @@ function host(context: TestContext) {
     ...(agent.parent === undefined ? {} : { parentRef: { kind: "cairn", node: listed(agent.parent).node, value: `c-${agent.parent}` } }),
   } }) as never);
   const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) },
-    director: () => ({ ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" }) };
+    director: () => ({ ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" }),
+    hidden: (_node: string, pane: string) => world.hidden.has(pane) };
   const handler = agentMessageDisposition({ ...fleet, machines: () => MACHINES, diagnostics: (error) => { throw error; },
     messages: { store, delivery: { submit: (message) => {
       const accepted = store.accept(message);
@@ -196,4 +197,17 @@ void test("the right to write is asked again before typing", async (context) => 
     world.agents = world.agents.filter((agent) => agent.name !== "lane-a");
     assert.equal(recheck(), "yes");
   });
+});
+
+void test("an agent in a pane the terminal protection hides is not reached", async (context) => {
+  const { world, send, recheck } = host(context);
+  await send("a-orch", { agent: "lane-a" });
+  world.hidden.add("pane-lane-a");
+  assert.deepEqual(recheck(), { refused: "that agent can't be reached" });
+  assert.equal((await send("a-orch", { agent: "lane-a" })).reason, "no agent named lane-a");
+  world.hidden.add("pane-a-orch");
+  assert.equal((await send("lane-b", { agent: "a-orch" })).reason, "no agent named a-orch");
+  world.hidden.delete("pane-lane-a");
+  assert.equal((await send("lane-a", { parent: true })).reason, "your parent can't be reached");
+  assert.equal(world.sent.length, 1);
 });
