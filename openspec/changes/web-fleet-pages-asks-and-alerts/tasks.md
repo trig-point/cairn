@@ -8,14 +8,17 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
   The contract, the host and the agent's machine. The page follows in 1.2. Tests: each agent program gets the key it understands; a program without a way for it is refused by name.
 - [ ] 1.2 The page offers "Send now" and "Queue" while an agent works (CAI-4662)
   Tests: each choice sends its own request; a queued message reads as queued until the agent reports it.
-- [ ] 1.3 Start a new conversation in the same agent, after a question (CAI-4664)
+- [x] 1.3 Start a new conversation in the same agent, after a question (CAI-4664) (merged: #1194)
   Tests: nothing is sent before the answer; the page shows the new conversation only once the agent reports it.
-- [ ] 1.4 Switch a running agent's model for this session (CAI-4653)
+- [ ] 1.4 Switch a running Claude or Codex agent's model for this session (CAI-4653)
   It changes the same part of the page as 1.3. Tests: the switch saves no new default; the new model reads as pending until the agent reports it.
+- [ ] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
+  Tried on Dec 27, 2026: Gemini's own switch also changes the default of the whole computer. The operator gets 1.4 and 1.4b together.
 - [ ] 1.5 Turn fast mode on or off for a running Codex agent (CAI-4665)
   Tried on Dec 27, 2026: Codex changes the default of the whole computer with it.
 - [ ] 1.6 Keep one terminal size for an agent that is viewed from several devices (CAI-3544)
   A setting per agent, off at first. Tests: with it on, a phone and a computer see the same screen and the terminal is not resized.
+- [ ] 1.6b The page switches the fixed size on and off, and a phone shows the whole width (CAI-7639)
 - [ ] 1.7 The terminal view drops the message box (CAI-2512)
   It stays in the chat view.
 - [ ] 1.8 Attach a short screen recording to a message (CAI-7133)
@@ -74,8 +77,10 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "1.2", "ticket": "CAI-4662", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
     { "task": "1.3", "ticket": "CAI-4664", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.4", "ticket": "CAI-4653", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4b", "ticket": "CAI-7663", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7062 and CAI-7068: a Gemini agent restarts in the same conversation.", "complexity": "judgment", "gate": "none" },
     { "task": "1.5", "ticket": "CAI-4665", "noPr": null, "dependsOn": [], "waitsFor": "The operator says whether a switch for one agent may change the default of the whole computer.", "complexity": "standard", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-3544", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.6b", "ticket": "CAI-7639", "noPr": null, "dependsOn": ["1.6"], "complexity": "standard", "gate": "none" },
     { "task": "1.7", "ticket": "CAI-2512", "noPr": null, "dependsOn": [], "waitsFor": "The operator says where Stop and the answer field go when the box leaves the terminal view.", "complexity": "standard", "gate": "none" },
     { "task": "1.8", "ticket": "CAI-7133", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is released.", "complexity": "standard", "gate": "none" },
     { "task": "1.9", "ticket": "CAI-7126", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is released and the operator's trial of the editor has worked.", "complexity": "standard", "gate": "none" },

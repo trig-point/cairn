@@ -2,7 +2,7 @@ import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { GITHUB_APPS_VAULT_DIRECTORY, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
+import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
@@ -11,7 +11,7 @@ import { HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_N
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
-import { launcherDigests, launcherHashes, launcherKey } from "./launcher-source.ts";
+import { launcherDigests, launcherHashes, launcherKey, launcherManifestPath } from "./launcher-source.ts";
 import { customCorpusScratch, legacyProducerEntries, legacyProducerProofs, legacySyncFolders } from "./uninstall-legacy-corpus.ts";
 import { MCP_NAMESPACE, MCP_REGISTRATION_FILE } from "./uninstall-mcp.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
@@ -34,7 +34,7 @@ function runLockFiles(statePath: string): string[] {
 export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 // review-runs and review-unsent are not listed: they stay, so a later install still sends a waiting run.
-const STATE_TREES = ["credentials", "keys", GITHUB_APPS_VAULT_DIRECTORY, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
+const STATE_TREES = ["credentials", "keys", GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
@@ -101,7 +101,7 @@ export function bootstrapPaths(environment: UninstallEnvironment, platform: Node
 
 /** The launchers still byte-identical to one the bootstrap recorded in `tools`; any other is the person's. */
 export async function ownedLaunchers(tools: string, platform: NodeJS.Platform): Promise<string[]> {
-  const text = await readOptionalText(join(tools, "launcher.json"));
+  const text = await readOptionalText(launcherManifestPath(tools));
   if (text === undefined) return [];
   let owned: unknown;
   try { owned = JSON.parse(text); } catch { return []; }

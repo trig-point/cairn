@@ -1,3 +1,4 @@
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
@@ -27,6 +28,7 @@ import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { GATEWAY_MOVE_STAYING, gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { GatewayKeyRecords } from "@cairn/connector/gateway-key-records";
 import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
+import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
@@ -4764,6 +4766,47 @@ void test("a TeamClaude its owner stops while the sign-in question waits stays s
   assert.equal(server.running, false);
 }));
 
+/** Docker's side of the network check, with a real loopback port standing in for the published one. */
+function fakeNewContainerNetwork(t: TestContext, adapter: FakeDockerAdapter) {
+  const network = { answers: true, starts_: true, publishes: true, reaches: true, removable: true, hangsRemoval: 0, failsRemoval: 0,
+    onReach: () => undefined as void, removals: 0, reaches_: 0,
+    probes: new Map<string, Server>(), starts: [] as (readonly string[])[] };
+  const close = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); });
+  t.after(() => Promise.all([...network.probes.values()].map(close)));
+  const run = adapter.run.bind(adapter);
+  adapter.run = async (argumentsList, outputMode, signal?: AbortSignal) => {
+    const name = argumentsList.find((argument) => argument.startsWith("cairn-network-probe-"));
+    if (argumentsList[0] === "info" && !network.answers) return { exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+    if (name === undefined) return run(argumentsList, outputMode);
+    if (argumentsList[0] === "run") {
+      if (!network.starts_) return { exitCode: 125, stdout: "", stderr: "docker: network bridge not found\nRun 'docker run --help'" };
+      network.starts.push(argumentsList);
+      const server = createServer((socket) => socket.on("error", () => undefined).end(network.publishes ? argumentsList.at(-1)! : ""));
+      await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+      network.probes.set(name, server);
+    }
+    if (argumentsList[0] === "port") return { exitCode: 0, stdout: `127.0.0.1:${(network.probes.get(name)!.address() as AddressInfo).port}\n` };
+    if (argumentsList[0] === "exec") {
+      network.reaches_ += 1;
+      network.onReach();
+      // A call that the limit ends is Docker's failure, not the request script's.
+      return { exitCode: signal?.aborted ? 1 : network.reaches ? 0 : 2, stdout: "" };
+    }
+    if (argumentsList[0] === "rm") {
+      network.removals += 1;
+      if (network.removals <= network.hangsRemoval) {
+        await new Promise<void>((resolve) => { if (signal!.aborted) resolve(); else signal!.addEventListener("abort", () => resolve()); });
+        throw new Error("The removal was stopped.");
+      }
+      if (!network.removable || network.removals <= network.failsRemoval) return { exitCode: 1, stdout: "" };
+      await close(network.probes.get(name)!);
+      network.probes.delete(name);
+    }
+    return { exitCode: 0, stdout: "" };
+  };
+  return network;
+}
+
 /** A TeamClaude on an earlier pin with its record and certificate on disk, as the update command finds it. */
 async function movable(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-gateway-update-"));
@@ -4791,7 +4834,8 @@ async function movable(t: TestContext) {
   await writeFile(clientKeyPath(paths.cairnState), "fixture-key\n");
   const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway!;
   const update = (changes: Partial<GatewayUpdateContext> = {}, args = ["update", "--yes"]) => runModelGatewayUpdateCommand(args, { ...context, ...changes });
-  return { pin, adapter, server, record, paths, output, context, saved, update, directory };
+  const network = fakeNewContainerNetwork(t, adapter);
+  return { pin, adapter, server, record, paths, output, context, saved, update, directory, network };
 }
 
 type Movable = Awaited<ReturnType<typeof movable>>;
@@ -4943,6 +4987,118 @@ for (const [label, arrange, args, message] of untouched) {
     assert.equal((await gateway.saved()).move, undefined);
   });
 }
+
+const after = (step: string) => `\n${step}, then run: cairn model-gateway update`;
+/** The last number is how often the request to the provider may start. */
+const noNetwork: readonly [string, (network: Movable["network"], gateway: Movable) => Partial<GatewayUpdateContext> | void, string, number][] = [
+  ["Docker does not answer", (network) => { network.answers = false; },
+    `Docker doesn't answer (Cannot connect to the Docker daemon); nothing changed.${after("Start Docker")}`, 0],
+  ["a new container does not start", (network) => { network.starts_ = false; },
+    `Docker couldn't start a new container (docker: network bridge not found); nothing changed.${after("Restart Docker")}`, 0],
+  ["a new container's port gives nothing", (network) => { network.publishes = false; },
+    `A new container's port gave nothing; nothing changed.${after("Restart Docker")}`, 0],
+  ["a new container can't reach the provider", (network) => { network.reaches = false; },
+    `A new container can't reach api.anthropic.com; nothing changed.${after("Check the Docker machine's internet connection")}`, 1],
+  // A failed request is what a repeating adapter would start again.
+  ["Ctrl+C arrives during the network check", (network) => {
+    network.reaches = false;
+    network.onReach = () => { if (network.reaches_ === 1) process.emit("SIGINT"); };
+  }, "The update was interrupted.", 1],
+  ["Ctrl+C arrives while the port is awaited", (network, gateway) => {
+    network.publishes = false;
+    const clock = gateway.context.clock!;
+    return { clock: { ...clock, wait: (milliseconds: number, signal: AbortSignal) => {
+      // The next read succeeds, so only the stop can keep the request from starting.
+      network.publishes = true;
+      process.emit("SIGINT");
+      return clock.wait(milliseconds, signal);
+    } } };
+  }, "The update was interrupted.", 0],
+];
+
+for (const [label, arrange, message, requests] of noNetwork) {
+  void test(`update leaves the running TeamClaude alone when ${label}`, async (t) => {
+    const gateway = await movable(t);
+    const changes = arrange(gateway.network, gateway);
+    assert.equal(await gateway.update(changes ?? {}), 1);
+    assert.equal(gateway.output.at(-1), message);
+    assert.deepEqual(serving(gateway), oldBack(gateway));
+    assert.equal(gateway.adapter.draining.size, 0);
+    assert.equal(gateway.adapter.calls.some((call) => call.argumentsList[1] === "stop"), false);
+    assert.equal((await gateway.saved()).move, undefined);
+    assert.equal(gateway.network.probes.size, 0);
+    assert.equal(gateway.network.reaches_, requests);
+    // A probe that was never started is neither removed nor named.
+    if (!gateway.network.answers) assert.equal(gateway.network.removals, 0);
+  });
+}
+
+/** Fires the limit of `milliseconds` at once when `when` says so; every other limit stays open. */
+function firing(gateway: Movable, milliseconds: number, when: () => boolean): Partial<GatewayUpdateContext> {
+  return { clock: { ...gateway.context.clock!, schedule: (callback, delay) => {
+    if (delay === milliseconds && when()) queueMicrotask(callback);
+    return () => undefined;
+  } } };
+}
+
+void test("update names the step that was running when the network check's time runs out", async (t) => {
+  const gateway = await movable(t);
+  let expire = () => undefined as void;
+  gateway.network.onReach = () => { expire(); };
+  const clock = { ...gateway.context.clock!, schedule: (callback: () => void, delay: number) => {
+    if (delay === 20_000) expire = callback;
+    return () => undefined;
+  } };
+  assert.equal(await gateway.update({ clock }), 1);
+  assert.equal(gateway.output.at(-1),
+    `Docker stopped answering (no answer in 20 seconds); nothing changed.${after("Restart Docker")}`);
+});
+
+void test("update tries a failed probe removal once more", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.failsRemoval = 1;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.network.probes.size, 0);
+  assert.doesNotMatch(gateway.output.join("\n"), /Could not remove/u);
+});
+
+void test("update prints its refusal when Docker never answers the probe's removal", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.reaches = false;
+  gateway.network.hangsRemoval = 2;
+  // The check's own limit has the same length, so only the removal's limits fire.
+  assert.equal(await gateway.update(firing(gateway, 20_000, () => gateway.network.reaches_ > 0)), 1);
+  assert.equal(gateway.network.removals, 2);
+  assert.match(gateway.output.join("\n"), /Could not remove container cairn-network-probe-\S+: The removal was stopped\./u);
+  assert.match(gateway.output.at(-1)!, /^A new container can't reach api\.anthropic\.com; nothing changed\./u);
+});
+
+void test("update through Docker over SSH leaves out only the read on this machine's loopback", async (t) => {
+  const gateway = await movable(t);
+  Object.assign(gateway.adapter, { commandPrefix: "docker --host ssh://user@gateway.example" });
+  gateway.network.publishes = false;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.network.starts[0]!.includes("--publish"), true);
+  assert.equal(gateway.network.reaches_, 1);
+});
+
+void test("update checks the network with one volumeless container of the new image and removes it", async (t) => {
+  const gateway = await movable(t);
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.deepEqual(serving(gateway), newServing);
+  const [start, ...more] = gateway.network.starts;
+  assert.deepEqual([more.length, start!.includes(current()), start!.includes("--volume"), start!.includes("--rm"), start![start!.indexOf("--network") + 1]],
+    [0, true, false, true, "bridge"]);
+  assert.equal(gateway.network.probes.size, 0);
+});
+
+void test("update names a network probe that Docker cannot remove", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.removable = false;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  const [name] = gateway.network.probes.keys();
+  assert.match(gateway.output.join("\n"), new RegExp(`^Could not remove container ${name}: `, "mu"));
+});
 
 const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, RegExp][] = [
   ["the new server never gets healthy", ({ adapter }) => { adapter.healthOf = (id) => id === newServerId ? "starting" : undefined; }, /did not become healthy/u],
@@ -5878,6 +6034,75 @@ for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped }
     assert.deepEqual(gatewayStops(gateway), stopped === undefined ? [] : [stopped]);
   });
 }
+
+const HELD_MOVE = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
+const MOVE_LINE = "Gateways are moving to new. See: cairn role-move status";
+const heldRecords: readonly Readonly<{ label: string; line: RegExp; write: (environment: Stoppable["context"]["environment"]) => Promise<void> }>[] = [
+  { label: "an open move", line: new RegExp(`^${MOVE_LINE}$`, "u"), write: async (environment) => { await recordOpenMove(HELD_MOVE, environment); } },
+  { label: "a started move", line: new RegExp(`^${MOVE_LINE}$`, "u"), write: async (environment) => {
+    await recordOpenMove(HELD_MOVE, environment);
+    await recordMoveOutcome(HELD_MOVE, "started", environment);
+  } },
+  { label: "an unreadable record", line: /^Can't read .*host-record\.json: /u, write: async (environment) => {
+    const { recordPath } = resolveHostRecordPaths(environment);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await writeFile(recordPath, "{", { mode: 0o600 });
+  } },
+];
+
+for (const { label, line, write } of heldRecords) {
+  void test(`gateway stop with ${label} starts nothing after a bad end`, async (t) => {
+    const gateway = await stoppable(t);
+    gateway.adapter.endings.set("codex-lb", { exitCode: 143 });
+    // Written while the question waits, so only a read after it sees the record.
+    const loginPrompt = async () => { await write(gateway.context.environment); return "y"; };
+    assert.equal(await runModelGatewayStopCommand(["stop"], { ...gateway.context, stdinIsTerminal: true, loginPrompt }), 1);
+    assert.deepEqual(upNow(gateway), []);
+    assert.ok(gateway.output.includes("Left stopped: teamclaude, codex-lb, cliproxyapi."), gateway.output.join("\n"));
+    assert.equal(gateway.output.filter((output) => line.test(output)).length, 1, gateway.output.join("\n"));
+    assert.deepEqual(gateway.output.filter((output) => output.includes("cairn model-gateway start")), []);
+  });
+
+  void test(`gateway stop with ${label} stops cleanly and names no start`, async (t) => {
+    // In WSL a server can stay down after its restart, outside it none is started by itself: each has its own start hint.
+    for (const inWsl of [true, false]) {
+      const gateway = await stoppable(t);
+      gateway.codex.restart = "unless-stopped";
+      if (!inWsl) gateway.adapter.syncWsl = () => Promise.resolve(undefined);
+      await write(gateway.context.environment);
+      assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+      assert.deepEqual(upNow(gateway), []);
+      assert.equal(gateway.output.filter((output) => line.test(output)).length, 1, gateway.output.join("\n"));
+      assert.deepEqual(gateway.output.filter((output) => output.includes("cairn model-gateway start")), []);
+    }
+  });
+}
+
+void test("gateway stop during a move leaves a server that is still closing unnamed and says to run stop again", async (t) => {
+  const gateway = await stoppable(t);
+  gateway.stopTakes(600_000);
+  await recordOpenMove(HELD_MOVE, gateway.context.environment);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1, gateway.output.join("\n"));
+  assert.ok(gateway.output.includes("Run again: cairn model-gateway stop"), gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((output) => output.startsWith("Left stopped") && upNow(gateway).some((name) => output.includes(name))), []);
+});
+
+void test("gateway stop during a move does not name a server as stopped that was started during the stop", async (t) => {
+  const gateway = await stoppable(t);
+  await recordOpenMove(HELD_MOVE, gateway.context.environment);
+  gateway.adapter.syncWsl = () => { gateway.codex.running = true; return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1, gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((output) => output.startsWith("Left stopped") || output.startsWith("Run again")),
+    ["Left stopped: teamclaude, cliproxyapi.", "Run again: cairn model-gateway stop"]);
+});
+
+void test("gateway stop with an unfinished update during a move names the move before the update", async (t) => {
+  const gateway = await stoppable(t);
+  await gateway.save({ move: { step: "stopping", oldId: gateway.claude.containerId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } });
+  await recordOpenMove(HELD_MOVE, gateway.context.environment);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.deepEqual(gateway.output, [MOVE_LINE, "Then run: cairn model-gateway update", "Nothing was stopped. Do not stop WSL."]);
+});
 
 const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: (gateway: Stoppable) => void | Promise<void>; code: number; says: readonly string[]; up?: readonly string[]; step?: string }>[] = [
   { label: "brings every server back and waits for its answer", code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },

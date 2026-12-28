@@ -852,8 +852,8 @@
     "reason": "module scope: silent rejection handler."
   },
   "packages/connector/src/corpus/publish-approval.ts": {
-    "count": 6,
-    "reason": "module scope: silent rejection handler (x2); read: silent rejection handler; save: silent rejection handler; module scope: catch without a binding (x2)."
+    "count": 4,
+    "reason": "module scope: silent rejection handler (x2); module scope: catch without a binding (x2)."
   },
   "packages/connector/src/corpus/publisher-reply.ts": {
     "count": 2,
@@ -1412,8 +1412,8 @@
     "reason": "parsePublicationReport: catch without a binding; readCanonicalPublication: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/corpus-core/src/publish-policy.ts": {
-    "count": 2,
-    "reason": "hasInterruptedInstallLink: silent rejection handler; readDirectPublishAdmission: catch without a binding."
+    "count": 1,
+    "reason": "hasInterruptedInstallLink: silent rejection handler."
   },
   "packages/corpus-core/src/read-provenance.ts": {
     "count": 1,
