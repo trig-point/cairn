@@ -15,6 +15,7 @@ export const HOST_RECORD_FILE_NAME = "host-record.json";
 export const HOST_FAULT_FILE_NAME = "host-fault.json";
 /** The last fault of this machine that a host took a report of, and which host. */
 export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
+export const GATEWAY_FAULT_FILE_NAME = "gateway-fault.json";
 /** Where a person reads how to correct this record by hand. */
 export const recordGuide = (role: RoleNumber["role"]) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#${role === "host" ? "this-machine-stopped-as-host" : "no-move-can-start"}`;
 
@@ -53,9 +54,11 @@ export type HostStanding =
   | Readonly<{ kind: "fault"; machine: string; number: number; at: string; path: string }>
   | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
 
-export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string; reportedPath: string }> {
+export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env):
+  Readonly<{ recordPath: string; faultPath: string; reportedPath: string; gatewayFaultPath: string }> {
   const folder = dirname(resolveFleetStatePath(undefined, withSystemHome(environment)));
-  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
+  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME),
+    gatewayFaultPath: join(folder, GATEWAY_FAULT_FILE_NAME) };
 }
 
 export class UnreadableHostFile extends Error {
@@ -128,6 +131,116 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path: error.path, cause: error.reason };
   }
+}
+
+/** What this machine may do with the gateways it is configured to carry. "relay-check" opens the relay and passes nothing on. */
+export type GatewayStanding =
+  | Readonly<{ kind: "no-entry" | "serves" }>
+  | Readonly<{ kind: "relay-check" | "closed"; machine: string; number: number }>
+  | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
+
+function recordedGatewayStanding(entries: readonly HostRecordEntry[], nodeId: string): GatewayStanding {
+  const last = entries.at(-1);
+  if (last === undefined) return { kind: "no-entry" };
+  const { outcome, previousMachine, number } = last;
+  // Until a move is done the old machine's copy may stay at "open" or "started", and stopping its containers ends its serving.
+  if ((outcome === "open" || outcome === "started") && previousMachine === nodeId) return { kind: "serves" };
+  const deciding = outcome === "went-back" ? entries.findLast((entry) => entry.outcome !== "went-back") : last;
+  const machine = deciding?.machine ?? previousMachine ?? last.machine;
+  if (machine !== nodeId) return { kind: "closed", machine: outcome === "open" ? previousMachine ?? machine : machine, number };
+  return outcome === "open" ? { kind: "relay-check", machine, number } : { kind: "serves" };
+}
+
+/** The host's numbered statement of which machine carries the gateways. */
+export type GatewayWord = Readonly<{ machine: string; number: number }>;
+
+/**
+ * How the record answers a word for another machine, or undefined while the word still stops this one. The host names a
+ * machine only from "started" on, so an older copy at "open" or "started" answers nothing: only this move at "done", or a
+ * newer number, does.
+ */
+function settlement({ machine, number }: GatewayWord, entries: readonly HostRecordEntry[]): "agrees" | "lower" | undefined {
+  if (entries.some((entry) => entry.number > number)) return "lower";
+  return entries.some((entry) => entry.number === number && entry.machine === machine && entry.outcome === "done") ? "agrees" : undefined;
+}
+
+/** The one place that weighs the record, the saved stop and a word held in memory. */
+function decideGatewayStanding(record: readonly HostRecordEntry[] | UnreadableHostFile, saved: GatewayWord | UnreadableHostFile | undefined,
+  heard: GatewayWord | undefined, nodeId: string): GatewayStanding {
+  const entries = record instanceof UnreadableHostFile ? [] : record;
+  const [stop] = [heard, saved instanceof UnreadableHostFile ? undefined : saved]
+    .filter((word) => word !== undefined && word.machine !== nodeId && settlement(word, entries) === undefined)
+    .sort((left, right) => right!.number - left!.number);
+  if (stop !== undefined) return { kind: "closed", machine: stop.machine, number: stop.number };
+  const unread = (file: UnreadableHostFile) => ({ kind: "unreadable", path: file.path, cause: file.reason }) as const;
+  if (record instanceof UnreadableHostFile) return unread(record);
+  const recorded = recordedGatewayStanding(record, nodeId);
+  // The stop file can only add a stop, so it never hides one the record holds.
+  return saved instanceof UnreadableHostFile && recorded.kind !== "closed" ? unread(saved) : recorded;
+}
+
+function asUnreadable(error: unknown): UnreadableHostFile {
+  if (error instanceof UnreadableHostFile) return error;
+  throw error;
+}
+
+async function readGatewayEntries(environment: ConfigEnvironment): Promise<readonly HostRecordEntry[] | UnreadableHostFile> {
+  try {
+    return (await readRecordEntries(environment)).filter(({ role }) => role === "gateways");
+  } catch (error) {
+    return asUnreadable(error);
+  }
+}
+
+/** Without `nodeId`, the Cairn config names this machine; it is read only when the record holds a gateways entry. */
+export async function readGatewayStanding(environment: ConfigEnvironment = process.env, nodeId?: string,
+  heard?: GatewayWord): Promise<GatewayStanding> {
+  const entries = await readGatewayEntries(environment);
+  const saved = await readHostFile(resolveHostRecordPaths(environment).gatewayFaultPath, faultSchema).catch(asUnreadable);
+  try {
+    const own = nodeId ?? (entries instanceof UnreadableHostFile || entries.length === 0 ? "" : await configuredNodeId(environment));
+    return decideGatewayStanding(entries, saved, heard, own);
+  } catch (error) {
+    const file = asUnreadable(error);
+    return { kind: "unreadable", path: file.path, cause: file.reason };
+  }
+}
+
+/**
+ * Saves the host's word for another machine, so the stop holds after a restart. A damaged stop file is replaced. A lower
+ * number than the record's is normal until the host's next restart.
+ */
+export async function noteAnnouncedGateways(announced: GatewayWord, nodeId: string,
+  environment: ConfigEnvironment = process.env): Promise<"agrees" | "lower" | "stops"> {
+  const { machine, number } = announced;
+  if (machine === nodeId) return "agrees";
+  const entries = await readGatewayEntries(environment);
+  const settled = entries instanceof UnreadableHostFile ? undefined : settlement(announced, entries);
+  if (settled !== undefined) return settled;
+  const { gatewayFaultPath } = resolveHostRecordPaths(environment);
+  const saved = await readHostFile(gatewayFaultPath, faultSchema).catch(asUnreadable);
+  if (saved === undefined || saved instanceof UnreadableHostFile || saved.number <= number && (saved.machine !== machine || saved.number !== number)) {
+    const fault: HostFault = { version: 1, machine, number, at: new Date().toISOString() };
+    await writeConfigFileAtomically(gatewayFaultPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
+  }
+  return "stops";
+}
+
+/**
+ * Deletes a saved stop the record has settled, so a later unread record can't weigh it against no entries. Only the gate
+ * calls this, in its own turn; "unread" means it couldn't be judged.
+ */
+export async function dropSettledGatewayStop(environment: ConfigEnvironment = process.env): Promise<"done" | "unread"> {
+  const entries = await readGatewayEntries(environment);
+  if (entries instanceof UnreadableHostFile) return "unread";
+  const { gatewayFaultPath } = resolveHostRecordPaths(environment);
+  const read = () => readHostFile(gatewayFaultPath, faultSchema).catch(asUnreadable);
+  const saved = await read();
+  if (saved === undefined) return "done";
+  if (saved instanceof UnreadableHostFile) return "unread";
+  // Read again right before the delete: a newer stop must not go with the settled one.
+  if (settlement(saved, entries) !== undefined && isDeepStrictEqual(await read(), saved)) await removeHostFile(gatewayFaultPath);
+  return "done";
 }
 
 /**
