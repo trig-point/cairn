@@ -11,6 +11,7 @@ import test, { type TestContext } from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
 import { journeyLogName, machineCheckLogName } from "../support/install-run-files.mts";
 import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
@@ -363,7 +364,7 @@ void test("a journey's words keep its last step and its errors, refusals include
   const output = ["Running 2 tests", "INSTALLED step=command started", "INSTALLED step=plane shows the agent's session", `cloning with ${key}`,
     "  1) installed spawn: claude", '    \u001b[31mError: Installed lane stop failed: {"type":"error","code":"unauthorized","message":"Operator sign-in required"}\u001b[39m',
     `    opened http://127.0.0.1:8420/?token=${passphrase}`, `    with ${passphrase} and ${Buffer.from(passphrase).toString("base64url")}`, `    key ${key}`, `    ${session}`,
-    "    password: short", "    person@example.test", "      112 |   source line", "        at stopInstalledLane (/work/installed-spawn.test.mts:114:14)", "  2 failed"].join("\n");
+    "    password: short", `    ${FIXTURE_EMAIL}`, "      112 |   source line", "        at stopInstalledLane (/work/installed-spawn.test.mts:114:14)", "  2 failed"].join("\n");
   assert.deepEqual(journeyWords(output, [passphrase]).split("\n"), ["INSTALLED step=plane shows the agent's session",
     'Error: Installed lane stop failed: {"type":"error","code":"unauthorized","message":"Operator sign-in required"}',
     "opened http://127.0.0.1:8420", "with [redacted] and [redacted]", "[line withheld]", "[line withheld]", "[REDACTED credential line]", "[email removed]"]);
