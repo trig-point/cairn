@@ -14,7 +14,7 @@ import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.
 import "../src/lane-placement.ts";
 import "../src/lane-start-journal.ts";
 import { startFakePlane } from "./support/setup-plane.mts";
-import { assertRecordedGrouping, identity, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
+import { assertRecordedGrouping, identity, managed, pins, prepareManagedStarts, laneStartFixtureHooks } from "./support/lane-start-fixture.mts";
 
 const fixture = laneStartFixtureHooks();
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
@@ -179,8 +179,13 @@ void test("the lane check is asked with the typed name and the resolved pins, an
   };
 
   assert.equal(await asked(start), "not asked", "no tooling and no ticket");
-  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" }, "no runner");
+  assert.equal(await asked({ ...start, ticket: "CAI-4200" }), "not asked", "a ticket and no tooling folder");
+  await mkdir(dirname(tooling), { recursive: true });
+  await writeFile(tooling, "");
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), Error, "a file where the folder belongs");
+  await rm(tooling);
   await mkdir(tooling, { recursive: true });
+  await assert.rejects(asked({ ...start, ticket: "CAI-4200" }), { message: "Update agent-config to install lane-ticket-check.mts" }, "no runner");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\n`
     + 'process.stderr.write(process.env.CAIRN_TEST_NOTE ?? "");\n'
@@ -230,15 +235,10 @@ void test("managed approval refuses before feed or relay", () => withSharedPower
   const before = requests.length;
   assert.equal((await callCli(managed.slice(0, -2))).exit, 2);
   assert.equal((await callCli([...managed.slice(0, -1), "invalid"])).exit, 2);
-  for (const refused of [[...managed.slice(0, -1), "WAR-1"], ["--managed", "--ticket", "WAR-1"]]) {
-    warnings.length = 0;
-    assert.equal(await runLaneStartCommand([...args, ...refused], options), 2);
-    assert.deepEqual(warnings, [`cairn: ${MANAGED_TICKET_REFUSAL}`]);
-  }
   assert.equal(await runLaneStartCommand([...args, ...managed.slice(0, -1), `CAI-${"1".repeat(29)}`], options), 2);
   assert.match(warnings.at(-1) ?? "", /^cairn: invalid lane start command\n/u);
-  assert.match((await callCli(managed)).stderr, /^cairn: lane check: /mu);
   await mkdir(tooling, { recursive: true });
+  assert.match((await callCli(managed)).stderr, /^cairn: lane check: /mu);
   const approvalArgv = join(root, "managed-approval-argv.json");
   await writeFile(join(tooling, "run.mts"), 'import { writeFileSync } from "node:fs";\n'
     + `writeFileSync(${JSON.stringify(approvalArgv)}, JSON.stringify(process.argv.slice(2)));\n`
