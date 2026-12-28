@@ -472,11 +472,11 @@ export function githubLaneSetup(directory: string): string {
   ].join("; ");
 }
 
-/** What a start exports into its pane; undefined means the pane must not carry that name. */
 /** Every Muse key name, each to be taken out. */
 type MuseKeysRemoved = Partial<Record<(typeof MUSE_API_KEY_NAMES)[number], undefined>>;
 const museKeysRemoved: MuseKeysRemoved = Object.fromEntries(MUSE_API_KEY_NAMES.map(name => [name, undefined]));
 
+/** What a start exports into its pane; undefined means the pane must not carry that name. */
 export type AgentStartEnvironment = MuseKeysRemoved & Readonly<{
   CAIRN_AGENT_KIND: AgentRole | undefined;
   /** Never set: each session compacts at the number in the user's settings. */

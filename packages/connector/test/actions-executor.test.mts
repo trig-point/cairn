@@ -1881,17 +1881,10 @@ void test("a muse agent.start with no repository takes Muse's key out of its ter
   let typedFirst = "";
   client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
     afterAdmission: () => { typedFirst = typed; } });
-  const clock = sampledClock();
-  const world = actionWorld(client, { platform: "darwin", ...clock, githubLane: { githubLaneCommands: join(root, "lane-bin") },
+  const world = actionWorld(client, { platform: "darwin", ...sampledClock(), githubLane: { githubLaneCommands: join(root, "lane-bin") },
     agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
   world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-key"), world.link);
-  await until(() => typed !== "", context.signal);
-  await until(() => {
-    if (replies(world.link).length > 0) return true;
-    clock.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
-    clock.clock.runDueTimers();
-    return false;
-  }, context.signal);
+  await until(() => replies(world.link).length > 0, context.signal);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   assert.match(typedFirst, /(?:^|; )unset META_API_KEY; unset META_AI_KEY(?:;|$)/u);
 });
