@@ -1209,6 +1209,11 @@ export class FleetConnector {
     });
   }
 
+  /** When the agy holding that conversation started; undefined where it was not seen. */
+  public geminiStartedAt(conversation: string): number | undefined {
+    return this.geminiSessions?.startedAt(conversation);
+  }
+
   private geminiHome(): string {
     return this.options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
   }
