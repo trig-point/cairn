@@ -86,7 +86,7 @@ void test("feed readings update only their listed session, clear failed reads, a
   let mode: "bypass" | "default" | undefined = "bypass";
   let fails = false;
   const reader = new LivePermissionModeReader({
-    readClaude: () => fails ? Promise.reject(new Error("unreadable")) : Promise.resolve(mode),
+    readClaude: () => fails ? Promise.reject(new Error("unreadable")) : Promise.resolve({ permissionMode: mode }),
     codex: new CodexPermissionModeReader({call:()=>Promise.resolve({})}, "/missing"), onDiagnostic:()=>{},
   });
   const agent = {terminal_id:"terminal",pane_id:"pane",workspace_id:"workspace",agent_status:"idle" as const,agent:"claude",permission_mode:"bypass" as const,agent_session:{agent:"claude",source:"herdr:claude",kind:"id",value:"session"}};
@@ -173,7 +173,7 @@ void test("Claude finds a mode older than 200 records and carries it through lat
 
 const paneInfo = (paneId: string, argv: readonly string[]) => ({pane_id:paneId,shell_pid:10,foreground_process_group_id:20,foreground_processes:[{pid:20,name:"agy.exe",argv}]});
 const geminiReader = (readGeminiProcessInfo: (paneId: string) => Promise<unknown>) => new LivePermissionModeReader({
-  readClaude: () => Promise.resolve(undefined), codex: new CodexPermissionModeReader({call:()=>Promise.resolve({})}, "/missing"), onDiagnostic:()=>{}, readGeminiProcessInfo,
+  readClaude: () => Promise.resolve({}), codex: new CodexPermissionModeReader({call:()=>Promise.resolve({})}, "/missing"), onDiagnostic:()=>{}, readGeminiProcessInfo,
 });
 const geminiList = {event:"agent.list" as const,agents:[{terminal_id:"terminal",pane_id:"pane",workspace_id:"workspace",agent_status:"idle" as const,agent:"agy"}]};
 const firstLiveMode = (event: RawFeedEvent) => event.event === "agent.list" ? event.agents[0]?.live_permission_mode : "wrong-event";
@@ -306,7 +306,7 @@ void test("a Codex turn's model and effort are sent live beside the start flags"
   await reader.read(sessionId);
   assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "low" });
 
-  const live = new LivePermissionModeReader({ readClaude: () => Promise.resolve(undefined), codex: reader, onDiagnostic: () => {} });
+  const live = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex: reader, onDiagnostic: () => {} });
   const list = { event: "agent.list" as const, agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
     agent_status: "idle" as const, agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id" as const, value: sessionId } }] };
   live.apply(list);

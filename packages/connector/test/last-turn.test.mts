@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
+
+import { createPaneReaders } from "../src/agent-readings.ts";
+import { turnFromClaudeRecord, turnFromCodexRecord } from "../src/last-turn.ts";
+import { claudePermissionModeReaderFromConfig } from "../src/transcript/claude/mapping.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
+
+// Records that Claude Code 2.1.358 and Codex 0.179.0 wrote while their connection was cut.
+type Recorded = Readonly<Record<"refused" | "cutMidAnswer" | "completed" | "interrupted", readonly unknown[]>>;
+const recorded = async (harness: string) =>
+  JSON.parse(await readFile(new URL(`./fixtures/last-turn/${harness}.json`, import.meta.url), "utf8")) as Recorded;
+const claude = await recorded("claude");
+const codex = await recorded("codex");
+
+type Listed = Readonly<{
+  write: (records: readonly unknown[]) => Promise<void>;
+  lastTurn: () => Promise<RawAgentSnapshot["last_turn"]>;
+  diagnostics: string[];
+}>;
+
+/** An agent on the host's own list: no Codex app server, so its file is found by the session ID. */
+async function listedAgent(harness: "claude" | "codex", run: (agent: Listed) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "last-turn-"));
+  const sessionId = "01a2bbb1-67f4-73c0-8444-0753d040dc56";
+  const startedAt = new Date(Number.parseInt("01a2bbb167f4", 16));
+  const folder = harness === "claude" ? join(root, "projects", "-work")
+    : join(root, "sessions", String(startedAt.getFullYear()), String(startedAt.getMonth() + 1).padStart(2, "0"), String(startedAt.getDate()).padStart(2, "0"));
+  const path = join(folder, harness === "claude" ? `${sessionId}.jsonl` : `rollout-x-${sessionId}.jsonl`);
+  const diagnostics: string[] = [];
+  const onDiagnostic = (message: string) => { diagnostics.push(message); };
+  const transcript = { claudeHome: root, codexHome: root, inlineClipBytes: 1024 };
+  const { livePermissionMode } = createPaneReaders({
+    transcript, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+    claudeReader: claudePermissionModeReaderFromConfig(transcript, root, onDiagnostic),
+    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic,
+  });
+  const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+    agent_status: "idle", agent: harness, agent_session: { agent: harness, source: `herdr:${harness}`, kind: "id", value: sessionId } }] };
+  await mkdir(folder, { recursive: true });
+  await writeFile(path, "");
+  try {
+    await run({
+      diagnostics,
+      write: (records) => appendFile(path, records.map((record) => `${JSON.stringify(record)}\n`).join("")),
+      lastTurn: async () => {
+        livePermissionMode.apply(event);
+        await livePermissionMode.settled();
+        const listed = livePermissionMode.apply(event);
+        await livePermissionMode.settled();
+        assert.equal(listed.event, "agent.list");
+        return listed.event === "agent.list" ? listed.agents[0]?.last_turn : undefined;
+      },
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+for (const [harness, turns, code] of [["claude", claude, "server_error"], ["codex", codex, "other"]] as const) {
+  void test(`a recorded ${harness} API error is listed as curable, and a clean turn takes it away`, async () => {
+    await listedAgent(harness, async ({ write, lastTurn }) => {
+      assert.equal(await lastTurn(), undefined);
+      for (const failed of [turns.refused, turns.cutMidAnswer]) {
+        await write(failed);
+        const turn = await lastTurn();
+        assert.equal(turn?.error?.code, code);
+        assert.equal(turn.error.curable, true);
+        await write(turns.completed);
+        const clean = await lastTurn();
+        assert.ok(clean);
+        assert.equal(clean.error, undefined);
+      }
+    });
+  });
+
+  void test(`a ${harness} turn that began after an error leaves the last turn unknown`, async () => {
+    await listedAgent(harness, async ({ write, lastTurn }) => {
+      await write(turns.refused);
+      assert.ok(await lastTurn());
+      await write(turns.completed.slice(0, 1));
+      assert.equal(await lastTurn(), undefined);
+    });
+  });
+
+  void test(`an interrupted ${harness} turn is an end without an error`, async () => {
+    await listedAgent(harness, async ({ write, lastTurn }) => {
+      await write([...turns.refused, ...turns.interrupted]);
+      const turn = await lastTurn();
+      assert.ok(turn);
+      assert.equal(turn.error, undefined);
+    });
+  });
+}
+
+const failedClaude = (error: string, text: string) => ({ type: "assistant", uuid: "record-1", timestamp: "2026-12-28T08:00:00.000Z",
+  isApiErrorMessage: true, error, message: { model: "<synthetic>", content: [{ type: "text", text }] } });
+const failedCodex = (info: unknown, message = "failed") => ({ type: "event_msg", timestamp: "2026-12-28T08:00:00.000Z",
+  payload: { type: "task_complete", turn_id: "turn-1", error: { message, codex_error_info: info } } });
+
+void test("an unknown error code is kept as not curable and logged once by its name", async () => {
+  await listedAgent("claude", async ({ write, lastTurn, diagnostics }) => {
+    await write([failedClaude("brand_new_error", "API Error")]);
+    assert.deepEqual((await lastTurn())?.error, { curable: false, code: "brand_new_error", message: "API Error" });
+    await lastTurn();
+    assert.equal(diagnostics.filter((line) => line.includes("brand_new_error")).length, 1);
+  });
+});
+
+void test("only the fixed list of codes is curable", () => {
+  const openMask = transcriptMask([]);
+  const curable = (record: unknown) => turnFromCodexRecord(record, openMask)?.error?.curable;
+  assert.equal(curable(failedCodex({ http_connection_failed: {} })), true);
+  assert.equal(curable(failedCodex({ http_connection_failed: { http_status_code: 502 } })), true);
+  assert.equal(curable(failedCodex({ http_connection_failed: { http_status_code: 401 } })), false);
+  assert.equal(curable(failedCodex({ response_stream_disconnected: { http_status_code: null } })), true);
+  assert.equal(curable(failedCodex("other", "something else")), false);
+  assert.equal(curable(failedCodex("usage_limit_exceeded", "stream disconnected")), false);
+  assert.equal(turnFromClaudeRecord(failedClaude("rate_limit", "limit"), openMask)?.error?.curable, false);
+});
+
+void test("an error's text is masked before it is cut short", () => {
+  const secret = "s3cret-value-of-this-machine";
+  const turn = turnFromClaudeRecord(failedClaude("server_error", `${"x".repeat(190)} ${secret}`), transcriptMask([secret]));
+  assert.equal(turn?.error?.message.includes("s3cret"), false);
+  assert.equal(turn?.error?.message.length, 200);
+});
+
+void test("an end with no usable ID or time is not known, never a clean turn", () => {
+  const openMask = transcriptMask([]);
+  const failed = failedClaude("server_error", "x");
+  for (const broken of [{ ...failed, uuid: undefined }, { ...failed, timestamp: "soon" }]) {
+    assert.equal(turnFromClaudeRecord(broken, openMask), undefined);
+  }
+});

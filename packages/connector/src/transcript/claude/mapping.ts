@@ -14,6 +14,7 @@ import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
+import { turnFromClaudeRecord, type LastTurn } from "../../last-turn.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
   boundedLine,
@@ -123,6 +124,7 @@ const UNREADABLE_TEXT = "Output unavailable: the stored output could not be read
 const NO_TEXT = "" as MaskedText;
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
+export type LiveReading = Readonly<{ permissionMode?: LivePermissionMode | undefined; lastTurn?: LastTurn | undefined }>;
 
 type AssistantBlock =
   | Readonly<{ kind: "text"; text: ClippedText }>
@@ -142,6 +144,7 @@ type ParsedBody =
 /** What the index keeps of one record; a record's text is clipped here, so a build holds little. */
 type ParsedRecord = Readonly<{
   permissionMode?: LivePermissionMode | null;
+  turn?: LastTurn | null;
   startOffset: number;
   /** SHA-256 of the record's whole line, chained into the index's check in file order. */
   digest: string;
@@ -204,6 +207,7 @@ class ClaudeSessionIndex {
   /** A `permission-mode` line has no timestamp, so it is dated by the newest one at or before it. */
   public permissionModeAt: number | undefined;
   public newestRecordAt: number | undefined;
+  public lastTurn: LastTurn | undefined;
   private readonly records = new RecordChain();
   public queue = new ClaudeQueueTracker();
   private readonly itemsById = new Map<string, IndexedItem>();
@@ -237,6 +241,7 @@ class ClaudeSessionIndex {
       this.permissionMode = record.permissionMode ?? undefined;
       this.permissionModeAt = this.newestRecordAt;
     }
+    if (record.turn !== undefined) this.lastTurn = record.turn ?? undefined;
     if (this.permissionOnly) {
       this.records.endOffset = nextOffset;
       return;
@@ -481,13 +486,14 @@ function permissionState(state: SessionState): SessionState {
   index.permissionMode = state.index.permissionMode;
   index.permissionModeAt = state.index.permissionModeAt;
   index.newestRecordAt = state.index.newestRecordAt;
+  index.lastTurn = state.index.lastTurn;
   index.endOffset = state.index.endOffset;
   return { ...state, permissionOnly: true, index };
 }
 
-/** With no mask the records are read for their permission mode alone, and none of their text is mapped. */
-function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined): ParsedRecord[] {
-  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask));
+/** With no mask the records are read for their live readings alone; only an API error's text is mapped. */
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined, openMask: OpenMask): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask, openMask));
   return mask === undefined ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
@@ -520,8 +526,12 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     this.options = options;
   }
 
-  /** `processStartedAt` drops a mode an earlier process of this session recorded: a resume keeps the file. */
   public async readPermissionMode(sessionId: string, processStartedAt?: number): Promise<LivePermissionMode | undefined> {
+    return (await this.readLive(sessionId, processStartedAt)).permissionMode;
+  }
+
+  /** `processStartedAt` drops a mode an earlier process of this session recorded: a resume keeps the file. */
+  public async readLive(sessionId: string, processStartedAt?: number): Promise<LiveReading> {
     return await this.withSessionLock(sessionId, async () => {
       const chat = this.sessions.get(sessionId);
       const held = chat ?? this.permissionSessions.get(sessionId);
@@ -530,12 +540,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       if (state === undefined) {
         this.permissionSessions.delete(sessionId);
         this.sessions.delete(sessionId);
-        return undefined;
+        return {};
       }
       this.permissionSessions.set(sessionId, permissionState(state));
       if (chat !== undefined) this.sessions.set(sessionId, state);
       const { permissionMode, permissionModeAt = -Infinity } = state.index;
-      return processStartedAt === undefined || permissionModeAt >= processStartedAt ? permissionMode : undefined;
+      const current = processStartedAt === undefined || permissionModeAt >= processStartedAt;
+      return { permissionMode: current ? permissionMode : undefined, lastTurn: state.index.lastTurn };
     });
   }
 
@@ -711,7 +722,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
-      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
+      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask, this.options.openMask));
       if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
@@ -757,7 +768,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       throw refusalFor(error);
     }
     const kindsBefore = new Set(state.index.drops.keys());
-    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask));
+    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask, this.options.openMask));
     applyAll(state.index, parsed, result.cursor.offset);
     state.followCursor = result.cursor;
     state.heldBytes = result.heldBytes;
@@ -826,14 +837,14 @@ export function claudeTranscriptReaderFromConfig(
   });
 }
 
-/** A reader of live permission modes alone: it has no method that returns text. */
+/** A reader of live readings alone: the only text it returns is an API error's, masked. */
 export function claudePermissionModeReaderFromConfig(
   transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0],
   homeDirectory: string,
   onDiagnostic: (message: string) => void,
-): Readonly<{ readPermissionMode: ClaudeTranscriptReader["readPermissionMode"] }> {
+): Readonly<{ readLive: ClaudeTranscriptReader["readLive"] }> {
   const reader = claudeTranscriptReaderFromConfig(transcript, homeDirectory, onDiagnostic, transcriptMask([]));
-  return { readPermissionMode: reader.readPermissionMode.bind(reader) };
+  return { readLive: reader.readLive.bind(reader) };
 }
 
 function applyAll(index: ClaudeSessionIndex, records: readonly ParsedRecord[], endOffset: number): void {
@@ -900,7 +911,7 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
 }
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
-function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined, openMask: OpenMask): ParsedRecord {
   const base = {
     startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex"),
     ...(mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
@@ -925,8 +936,10 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
   const body: ParsedBody = mask === undefined
     ? { kind: "none" }
     : record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems, mask);
+  const turn = turnFromClaudeRecord(record, openMask);
   return {
     ...shared, body, drops, sentIdProblems: problems,
+    ...(turn === undefined ? {} : { turn }),
     ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
   };
 }

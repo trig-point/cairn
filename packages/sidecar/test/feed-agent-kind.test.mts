@@ -71,3 +71,21 @@ void test("a captured connector agent kind reaches the browser feed intact", asy
     consumer.close();
   }
 });
+
+void test("an agent's last turn reaches the browser feed", () => {
+  const lastTurn = { id: "turn-1", at: "2026-12-28T08:00:00.000Z", error: { curable: true, code: "server_error", message: "API Error" } };
+  const source = new CapturedFeedSource();
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+  const messages: Parameters<FeedMessageListener>[0][] = [];
+  consumer.subscribe((message) => messages.push(message));
+  try {
+    source.open();
+    source.emit(parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+      agent: "claude", agent_status: "idle", last_turn: lastTurn }] }));
+    const state = messages.find((message) => message.message.type === "agent.state")?.message;
+    assert.equal(state?.type, "agent.state");
+    assert.deepEqual(state.lastTurn, lastTurn);
+  } finally {
+    consumer.close();
+  }
+});

@@ -921,6 +921,7 @@ export async function buildConnector(
       spawnRoot: connectorConfig.paths.spawnRoot,
       agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
+      openMask,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
