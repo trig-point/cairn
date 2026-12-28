@@ -12,7 +12,7 @@ export const CHECK_STAGES = ["nothing-running", "keys-removed", "owned-files-unc
 export type CheckStage = typeof CHECK_STAGES[number];
 
 // Every leftover filter reads this list.
-const NAMES = ["cairn", "tidewaiter"] as const;
+const NAMES = ["cairn", "tidewaiter", "harborwall"] as const;
 const ANY_NAME = NAMES.join("|");
 const DOTTED_NAME = new RegExp(`(?:^|[.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
 const TASK_NAME = new RegExp(`(?:^|[\\\\.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");

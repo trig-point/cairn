@@ -5,7 +5,7 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
  * Every name people have seen the product under, oldest first. Append a new name and keep the others:
  * setup finds its Cloudflare application by them, and writes the first.
  */
-export const PRODUCT_NAMES = ["Cairn", "Tidewaiter"] as const;
+export const PRODUCT_NAMES = ["Cairn", "Tidewaiter", "Harborwall"] as const;
 /** The name people see. No "a", plural or new capitals around it: a later name may not take them. */
 export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 /** The repository Cairn's own source lives in. */
