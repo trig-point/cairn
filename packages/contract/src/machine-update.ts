@@ -3,6 +3,9 @@ import type { AgentFeedStatusMessage, MachineUpdateListMessage } from "./generat
 /** The host's answer to a close that would end a going update. The page shows it beside "Stop update". */
 export const UPDATE_RUNNING_CLOSE = "Update is running. Stop it?";
 
+/** For a machine whose connector types no commands. */
+export const CANNOT_RUN_COMMANDS = "Can't run commands";
+
 export type MachineUpdateRun = MachineUpdateListMessage["runs"][number];
 
 /**
@@ -48,6 +51,12 @@ type MachineUpdateStanding =
   | Readonly<{ kind: "updated" }>
   | Readonly<{ kind: "offer"; offered: boolean; failure?: MachineUpdateRun }>;
 
+/** The reason beside a machine whose update has to be copied. An unconnected machine's own state says why. */
+export function updateBlockedReason({ updateBlocked, unavailable }: MachineUpdateStatus): string | undefined {
+  if (updateBlocked === "mac-password") return "Needs the Mac password";
+  return updateBlocked === "no-terminal" && unavailable === undefined ? CANNOT_RUN_COMMANDS : undefined;
+}
+
 /** Whether the host offers this machine an update at all, by button or by command. */
 export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): boolean {
   if (machine.updateCommand === undefined || machine.updateBlocked === "updating") return false;
@@ -87,7 +96,7 @@ export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpda
   const { failure } = standing;
   const parts = [
     ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, machine.updateCommand !== undefined)]),
-    machine.updateBlocked === "mac-password" ? "Needs the Mac password" : undefined,
+    updateBlockedReason(machine),
   ].filter(part => part !== undefined);
   return parts.length === 0 ? "Update available" : parts.join(", ");
 }

@@ -4,8 +4,6 @@ import {
   MAX_PANE_READ_LINES,
   type AgentStartActionPayload,
   type AgentStartActionResult,
-  type AgentSettingsReadActionPayload,
-  type AgentSettingsReadResult,
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type ConnectorActionRequestFrame,
@@ -25,9 +23,6 @@ import { RemoteKillObservationPort } from "../kill/observation-port.ts";
 import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
 import type { SavedSwitchPort, SwitchPromptStep, SwitchTarget, SwitchStep } from "./saved-switch.ts";
-
-// The whole transcript may be read, which took up to 14 s for 157 MB on a Windows machine.
-const SETTINGS_READ_LIMIT_MS = 30_000;
 
 export type RemoteRestartPortOptions = Readonly<{
   authority: MachineAuthorityRegistry;
@@ -53,6 +48,10 @@ type RestartWritePayload<TAction extends RestartWriteAction> = Extract<
 // A read holds no lease, so the caller carries no owner and never raises the fence.
 function readCaller(nodeId: string): AuthorityCaller {
   return { sessionKey: { nodeId, sessionId: "agent.restart" }, ownerId: "agent.restart", epoch: 0 };
+}
+
+function refusalCause(reason: unknown): string | undefined {
+  return typeof reason === "object" && reason !== null && "cause" in reason && typeof reason.cause === "string" ? reason.cause : undefined;
 }
 
 function refusalCode(reason: unknown): string {
@@ -86,7 +85,12 @@ function switchGrant(action: RestartWriteAction, caller: RestartCaller, expected
 
 /** What a write's answer carries back to the switch. */
 function writeStep<TAction extends RestartWriteAction>(action: TAction, settlement: Settled<TAction>): RestartStep {
-  if (settlement.outcome !== "ok") return stepOf(settlement);
+  if (settlement.outcome !== "ok") {
+    const step = stepOf(settlement);
+    // A refused switch step carries the machine's own words for why.
+    const words = action === "agent.switch" && settlement.outcome === "refused" ? refusalCause(settlement.reason) : undefined;
+    return words === undefined || step.kind !== "refused" ? step : { ...step, words };
+  }
   if (action === "agent.start") return { kind: "done", replacement: settlement.result as AgentStartActionResult };
   if (action === "agent.switch") return { kind: "done", switch: (settlement.result as AgentSwitchActionResult).switch };
   if (action !== "agent.prompt") return { kind: "done" };
@@ -168,15 +172,6 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     return listing.complete && listing.olderCount === 0 && listing.unreadable === 0 ? "not-held" : "unknown";
   }
 
-  /** Undefined when the machine has no such read, or it failed or ran out of time. */
-  public async readSettings(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined> {
-    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "agent.settings.read", payload,
-      { deadline: Deadline.after(SETTINGS_READ_LIMIT_MS, this.#clock), mutation: false });
-    if (outcome.kind === "refused") return undefined;
-    const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result : undefined;
-  }
-
   /** Unreadable covers a machine with no such question, a refusal and no answer in time. */
   public async readPaidModel(nodeId: string, payload: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult> {
     const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "agent.paid-model.read", payload,
@@ -230,7 +225,8 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
 
   public async switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload, link: object): Promise<SwitchStep> {
     // The end waits for the process to leave, so it gets what a start gets.
-    const budgetMs = payload.step === "end" ? this.#options.startDeadlineMs : this.#options.callDeadlineMs;
+    const budgetMs = payload.step === "end"
+      ? Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS) : this.#options.callDeadlineMs;
     const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined, undefined, undefined, 0, link);
     if (step.kind !== "done") return step;
     return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };

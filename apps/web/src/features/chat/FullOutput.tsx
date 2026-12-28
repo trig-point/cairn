@@ -43,7 +43,7 @@ function FullOutput({ item, sessionId }: { item: ToolItem; sessionId: string }):
     readerRef.current = null;
   }, []);
 
-  if (scope === null || !item.clip.clipped || item.text === null) {
+  if (scope === null || !item.clip.clipped || item.text === null || item.noFullOutput) {
     return null;
   }
 
