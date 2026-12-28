@@ -8,7 +8,7 @@ import { PINNED_PANE_SIZE, type AgentStateMessage, type ServerMessage } from "@c
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort, type DispatchedSettlement } from "../src/connector-uplink/machine-authority.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
-import { createAgentRolesDisposition, SenderIdentityStore } from "../src/sender-identity.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { directorPaneSizeDisposition, PinnedSizes } from "../src/resize/index.ts";
 import { PINNED_SIZE_KEEP_MS, PINNED_SIZE_RETRY_MS } from "../src/resize/pinned.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
