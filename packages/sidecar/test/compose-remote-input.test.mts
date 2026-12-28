@@ -389,7 +389,7 @@ void test("composition relays each connector hello's launch models to the browse
     });
     browser.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "compose-launch-models-feed" }));
 
-    const connect = async (launchModels: Readonly<Record<string, readonly string[]>>, agentCliPresence?: AgentCliPresence, geminiKind?: true): Promise<WebSocket> => {
+    const connect = async (launchModels: Readonly<Record<string, readonly string[]>>, agentCliPresence?: AgentCliPresence, geminiKind?: true, codexModelEfforts?: readonly object[]): Promise<WebSocket> => {
       const control = await openUplinkSocket(() => undefined, uplink.address().port, machineSubprotocols(REMOTE_SECRET));
       controls.push(control);
       control.send(serializeFrame({
@@ -398,6 +398,7 @@ void test("composition relays each connector hello's launch models to the browse
         forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
         daemonProtocolVersion: 20,
         launchModels,
+        ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
         ...(agentCliPresence === undefined ? {} : { agentCliPresence }), ...(geminiKind === undefined ? {} : { geminiKind }),
       }));
       control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -411,8 +412,11 @@ void test("composition relays each connector hello's launch models to the browse
 
     const latestPresence = (): unknown => browserMessages.findLast((message) => message.type === "agent.feed.status"
       && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available")?.agentCliPresence;
-    const first = await connect({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }, { claude: "missing", codex: "present" });
+    const efforts = [{ model: "gpt-6-luna", efforts: ["low", "max"] }];
+    const first = await connect({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }, { claude: "missing", codex: "present" }, undefined, efforts);
     await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }), "the first hello's launch models in the browser feed");
+    assert.deepEqual(browserMessages.findLast((message) => message.type === "agent.feed.status"
+      && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available")?.codexModelEfforts, efforts);
     assert.deepEqual(latestPresence(), { claude: "missing", codex: "present" });
     await closeWebSocket(first);
     const second = await connect({ claude: ["opus"], codex: ["gpt-7"] }, { claude: "present", codex: "missing" });
