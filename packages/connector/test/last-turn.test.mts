@@ -7,7 +7,6 @@ import test from "node:test";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 
 import { createPaneReaders } from "../src/agent-readings.ts";
-import type { CodexAppServerClient } from "../src/transcript/codex/app-server.ts";
 import { CodexPermissionModeReader } from "../src/live-permission-mode.ts";
 import { maskedTurn, turnFromClaudeRecord, turnFromCodexRecord } from "../src/last-turn.ts";
 import { claudePermissionModeReaderFromConfig } from "../src/transcript/claude/mapping.ts";
@@ -270,7 +269,7 @@ void test("overlapping reads of one Codex session follow its file one at a time"
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const server = { call: async () => { asked += 1; await gate; return undefined; } };
-  const reader = new CodexPermissionModeReader(server as unknown as CodexAppServerClient, tmpdir());
+  const reader = new CodexPermissionModeReader(server, tmpdir());
   const sessionId = "01a2bbb1-67f4-73c0-8444-0753d040dc56";
   const reads = [reader.readLive(sessionId), reader.readLive(sessionId)];
   await new Promise((resolve) => { setImmediate(resolve); });
