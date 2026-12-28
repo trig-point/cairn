@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import type { GitHubPullRequestResponse, PullRequestAgentRequestMessage } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
@@ -51,11 +52,11 @@ function host(context: TestContext) {
   }
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null });
   const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open() as GitHubPullRequestResponse, now: NOW + HOUR,
-    last: [] as { key: string; nodeId: string; open: boolean; lastSeenMs: number }[] };
+    last: [] as { key: string; nodeId: string; open: boolean; lastSeenMs: number }[], listed: () => {} };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "agents.sqlite"), hosted: true, identities, fleet,
-    feed: { getRoster: () => world.roster, onRosterComplete: () => () => undefined },
+    feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener as () => void; return () => undefined; } },
     tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: async () => () => world.github, now: () => world.now, onError: assert.ifError });
   let agents = build();
@@ -77,7 +78,13 @@ function host(context: TestContext) {
   const restart = () => { agents.close(); agents = build(); };
   const name = async (number: number, caller: string | undefined, target?: string) =>
     (await ask(number, { action: "name", ...target === undefined ? {} : { agent: target } }, caller)).kind;
-  return { world, ask, read, name, restart };
+  /** SQLite's own counter of commits that another connection made. */
+  const watch = () => {
+    const database = new DatabaseSync(join(directory, "agents.sqlite"));
+    context.after(() => database.close());
+    return () => Number(database.prepare("PRAGMA data_version").get()!.data_version);
+  };
+  return { world, ask, read, name, restart, watch };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -170,4 +177,20 @@ void test("links that are too old are not known, never nobody", async (context) 
   world.roster = [agent("builder", { ticket: "CAI-2" })];
   world.now = NOW + 2 * HOUR;
   assert.deepEqual(await read(80), ["not-known", "the ticket's pull request links were not read"]);
+});
+
+void test("an agent list that changes nothing about a named agent writes nothing, and a new name is kept", async (context) => {
+  const { world, read, name, watch } = host(context);
+  world.roster = [agent("owner")];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  const version = watch();
+  const before = version();
+  world.listed();
+  await read(70);
+  assert.equal(version(), before);
+  world.roster = [{ ...world.roster[0]!, message: { ...world.roster[0]!.message, agentName: "renamed" } }];
+  world.listed();
+  assert.notEqual(version(), before);
+  world.off = [NODE];
+  assert.deepEqual(await read(70), ["not-known", "renamed's machine m1 is not connected"]);
 });

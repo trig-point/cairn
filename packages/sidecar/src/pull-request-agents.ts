@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, roleForAgentName,
   type AgentRole, type GitHubPullRequestResponse, type PullRequestAgentAnswer, type PullRequestAgentRequestMessage, type PullRequestAgentResultMessage,
@@ -272,8 +273,8 @@ export class PullRequestAgents {
     return [identity.ref, ...alternate === undefined ? [] : [alternate]].map((ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref)));
   }
 
-  #listed(entry: Entry, roster: Roster): Agent | undefined {
-    return roster.find((agent) => agent.nodeId === entry.node && this.#keysOf(agent).some((key) => entry.keys.includes(key)));
+  #listed(entry: Entry, roster: Roster, keysOf = (agent: Agent) => this.#keysOf(agent)): Agent | undefined {
+    return roster.find((agent) => agent.nodeId === entry.node && keysOf(agent).some((key) => entry.keys.includes(key)));
   }
 
   #entryFor(agent: Agent, shown: string, saidBy: string, since: string): Entry {
@@ -284,11 +285,13 @@ export class PullRequestAgents {
     if (this.#closed || this.#database === undefined) return;
     try {
       const { roster } = this.#options.fleet();
+      const known = new Map<Agent, string[]>();
+      const keysOf = (agent: Agent) => known.get(agent) ?? known.set(agent, this.#keysOf(agent)).get(agent)!;
       for (const row of this.#database.prepare("SELECT repository, number FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
         const entry = this.#entry(pull)!;
-        const agent = this.#listed(entry, roster);
-        if (agent !== undefined) this.#remember(pull, this.#entryFor(agent, entry.shown, entry.saidBy, entry.since));
+        const agent = this.#listed(entry, roster, keysOf);
+        if (agent !== undefined) this.#remember(pull, { ...entry, keys: keysOf(agent), name: nameOf(agent) });
       }
     } catch (error) { this.#options.onError(error); }
   }
@@ -303,7 +306,11 @@ export class PullRequestAgents {
       node: String(row.node), name: String(row.name), since: String(row.since), saidBy: String(row.said_by) };
   }
 
-  #remember({ repository, number }: Pull, { shown, keys, node, name, since, saidBy }: Entry): void {
+  #remember(pull: Pull, entry: Entry): void {
+    // Each write is a full disk sync, and this runs at every agent list.
+    if (isDeepStrictEqual(this.#entry(pull), entry)) return;
+    const { repository, number } = pull;
+    const { shown, keys, node, name, since, saidBy } = entry;
     const db = this.#store();
     const [key, other] = keys;
     if (key === undefined) throw new Error("The agent has no Cairn ID or session");
