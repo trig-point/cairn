@@ -83,30 +83,33 @@ async function readWorkflowRuns(source: ReadinessSource, { owner, name, head }: 
   }
 }
 
+/** The check run ids of a run's latest jobs. */
+async function readLatestJobs(source: ReadinessSource, { owner, name }: CommitAddress, run: number): Promise<ReadonlySet<number> | UnreadCommit> {
+  const jobs = new Set<number>();
+  for (let page = 1; ; page++) {
+    const reply = await source.rest(`/repos/${owner}/${name}/actions/runs/${run}/jobs?filter=latest&per_page=100&page=${page}`);
+    if ("failure" in reply) return { failure: `jobs:${reply.failure}` };
+    const body = fields(reply.body);
+    const items = list(body?.jobs);
+    const ids = items.map((item) => fields(item)?.id).filter((id) => typeof id === "number");
+    if (typeof body?.total_count !== "number" || !Array.isArray(body.jobs) || ids.length !== items.length) return { failure: "jobs:malformed-response" };
+    for (const id of ids) jobs.add(id);
+    if (jobs.size >= body.total_count) return jobs;
+    if (items.length === 0) return { failure: "jobs:incomplete" };
+  }
+}
+
 /**
  * Marks the checks an attempt replaced. A rerun copies each job it didn't run again, old result and old times
  * included, so only the run's latest job list says which check runs belong to its newest attempt.
  */
-async function markSuperseded(source: ReadinessSource, { owner, name }: CommitAddress, runs: readonly CommitCheckRun[], workflowRuns: CommitFacts["workflowRuns"]): Promise<readonly CommitCheckRun[] | UnreadCommit> {
+async function markSuperseded(source: ReadinessSource, address: CommitAddress, runs: readonly CommitCheckRun[], workflowRuns: CommitFacts["workflowRuns"]): Promise<readonly CommitCheckRun[] | UnreadCommit> {
   if ("failure" in workflowRuns) return runs;
   const latest = new Map<number, ReadonlySet<number>>();
   for (const { id, attempt } of workflowRuns) {
     if (attempt === 1 || !runs.some(({ run }) => run?.id === id)) continue;
-    const jobs = new Set<number>();
-    for (let page = 1; ; page++) {
-      const reply = await source.rest(`/repos/${owner}/${name}/actions/runs/${id}/jobs?filter=latest&per_page=100&page=${page}`);
-      if ("failure" in reply) return { failure: `jobs:${reply.failure}` };
-      const body = fields(reply.body);
-      const items = list(body?.jobs);
-      if (typeof body?.total_count !== "number" || !Array.isArray(body.jobs)) return { failure: "jobs:malformed-response" };
-      for (const item of items) {
-        const job = fields(item)?.id;
-        if (typeof job !== "number") return { failure: "jobs:malformed-response" };
-        jobs.add(job);
-      }
-      if (jobs.size >= body.total_count) break;
-      if (items.length === 0) return { failure: "jobs:incomplete" };
-    }
+    const jobs = await readLatestJobs(source, address, id);
+    if ("failure" in jobs) return jobs;
     latest.set(id, jobs);
   }
   return runs.map((check) => {
@@ -115,8 +118,10 @@ async function markSuperseded(source: ReadinessSource, { owner, name }: CommitAd
   });
 }
 
-export async function readCommitFacts(source: ReadinessSource, address: CommitAddress): Promise<CommitFacts | UnreadCommit> {
-  const { owner, name, number, head } = address;
+type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
+
+/** Every page of the head commit's checks and statuses, with the pull request they were read under. */
+async function readHead(source: ReadinessSource, { owner, name, number, head }: CommitAddress): Promise<Head | UnreadCommit> {
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
@@ -138,6 +143,13 @@ export async function readCommitFacts(source: ReadinessSource, address: CommitAd
     if (!Array.isArray(contexts?.nodes) || typeof info?.hasNextPage !== "boolean" || !addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
     after = info.hasNextPage ? String(info.endCursor) : null;
   } while (after !== null);
+  return { pull, runs, statuses };
+}
+
+async function readCommitFacts(source: ReadinessSource, address: CommitAddress): Promise<CommitFacts | UnreadCommit> {
+  const read = await readHead(source, address);
+  if ("failure" in read) return read;
+  const { pull, runs, statuses } = read;
   const merged = fields(fields(fields(pull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
   const workflowRuns = await readWorkflowRuns(source, address);
   const marked = await markSuperseded(source, address, runs, workflowRuns);
