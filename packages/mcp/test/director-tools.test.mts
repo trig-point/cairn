@@ -54,6 +54,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_may_start",
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
+	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
 const EVERY_AGENT_TOOLS = ["workflow_change", "pull_request_agent"];
@@ -487,6 +488,15 @@ void test("the board read with the board list answers each named project's next 
 	const failed = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
 	const refused = await (await machine(context, failed.port, {})).call(ask);
 	assert.deepEqual([refused.isError, refused.text.startsWith("[unavailable]")], [true, true]);
+});
+
+void test("the starts read sends a ticket typed in small letters as its key", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const list = {readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [], leftOut: 0, lost: 0, waiting: 0, recordingSince: []};
+	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
+	const sidecar = await host(context, () => reply);
+	const answer = await (await machine(context, sidecar.port, {})).call({name: "tracked_work_starts_read", arguments: {ticket: "cai-7435"}});
+	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request], [list, '{"list":"starts","ticket":"CAI-7435"}']);
 });
 
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {

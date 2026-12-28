@@ -3,6 +3,7 @@
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
+import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
@@ -62,12 +63,14 @@ import {
 	type TrackedWorkSummary,
 	boardListRequestSchema,
 	decodeBoardListTolerant,
+	decodeReadinessStartsTolerant,
 	decodeReviewTokensListTolerant,
 	decodeTrackedWorkSummaryTolerant,
 	encodeTrackedWorkPageRequest,
 	encodeTrackedWorkSliceRequest,
 	failedReadText,
 	railEntrySchema,
+	readinessStartsRequestSchema,
 	readyWaitsLines,
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
@@ -1013,6 +1016,27 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"and ticket notices about its projects. You can take off only a crew that the director added.",
 		inputSchema: directorCrewToolInputSchema,
 	}, input => changeCrew(options, input));
+	registrar.registerTool("tracked_work_starts_read", {
+		roles: LANE_STARTERS,
+		title: "Read the recorded agent starts",
+		description: "Returns as JSON the agent starts the host recorded, newest first, the same answer as cairn tracked-work starts --json: " +
+			"the ticket, who started it, how it ended and what the readiness answer was. Filter by startId, which also takes the request ID of a pending start, " +
+			"by ticket, or by wouldRefuse. state not-read means the record can't be read, and then an empty list says nothing; leftOut counts rows that did not fit. Times are in UTC.",
+		inputSchema: readinessStartsRequestSchema.omit({list: true}),
+		annotations: {readOnlyHint: true},
+	}, filter => {
+		// A key typed in small letters finds its rows, as on the command line.
+		const ticket = filter.ticket === undefined ? undefined : normalizeTicketKey(filter.ticket) ?? filter.ticket;
+		const request = encodeTrackedWorkSliceRequest({list: "starts", ...filter, ...(ticket === undefined ? {} : {ticket})});
+		if (!request.ok) throw new Error("the list request does not fit the contract");
+		const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+		return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
+			if (reply.type === "error") return failure(boardError(reply));
+			if (reply.type !== "tracked-work.slice.snapshot") return failure("invalid-reply");
+			const read = decodeReadinessStartsTolerant(reply.slice);
+			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
+		});
+	});
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",

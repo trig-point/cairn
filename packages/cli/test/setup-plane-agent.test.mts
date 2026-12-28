@@ -598,7 +598,8 @@ for (const toolName of ["mcp__cairn-corpus__index_status", "cairn-corpus.index_s
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
     assert.equal(result.ok, true, result.reason);
     const [sent] = markers(plane);
-    assert.ok(sent?.type === "session.prompt" && sent.prompt.includes("index_status"), JSON.stringify(sent));
+    // The install tests' stand-in model knows these words: change toolCheck in packages/journeys/support/stand-in-model.mts with them.
+    assert.equal(sent?.type === "session.prompt" ? sent.prompt : undefined, `Call the index_status tool of the cairn-corpus server once and use no other tool. Then reply with exactly ${MARKER}.`);
   }));
 }
 
