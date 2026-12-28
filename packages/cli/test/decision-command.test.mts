@@ -26,7 +26,7 @@ async function member(context: TestContext, result: DesignDecisionResultMessage[
   const requests: DesignDecisionRequestMessage[] = [];
   const plane = await startFakePlane({ statuses: [], path: "/lane", decisionReplies: message => {
     requests.push(message);
-    if (failure !== undefined) return [failure];
+    if (failure !== undefined) return [{ ...failure, requestId: message.requestId }];
     const { requestId } = message;
     const type = ["design-decision", "result"].join(".") as DesignDecisionResultMessage["type"];
     return [{ type, requestId, result } satisfies ServerMessage];
