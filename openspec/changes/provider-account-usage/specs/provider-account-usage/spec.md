@@ -159,7 +159,12 @@ The plane SHALL expire a provider when its last qualifying receipt is older than
 
 ### Requirement: Expose one authenticated usage snapshot
 
-The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page and `cairn usage --json` SHALL consume that same snapshot contract and report both providers' states. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC.
+The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page and `cairn usage --json` SHALL consume that same snapshot contract and report both providers' states. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC. When no provider has a configured source, the web page SHALL show only the line `No shared accounts in use`.
+
+#### Scenario: A host without a gateway
+
+- **WHEN** no provider has a configured source
+- **THEN** the Usage page shows one line, `No shared accounts in use`, with no line per provider and no fault
 
 #### Scenario: Web and CLI read the current snapshot
 

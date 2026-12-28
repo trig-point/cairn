@@ -18,7 +18,7 @@ const meta = {
     layout: "fullscreen",
     docs: {
       description: {
-        story: "Sign in to Cairn with your passphrase.",
+        story: "Sign in to Tidewaiter with your passphrase.",
       },
     },
   },
