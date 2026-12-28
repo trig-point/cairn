@@ -6,14 +6,14 @@ const blocker = (issueId: string, ticket = "CAI-1"): StartReason => ({ kind: "bl
 const lift = (id: string, reasons: readonly StartReason[], takenBack?: object): CoveringLift =>
   ({ id, by: "operator", reasons: reasons.map((reason) => ({ reason: stopReasonOf(reason)! })), ...takenBack && { takenBack } });
 
-test("a lift covers exactly the shown reason, whatever key or text shows it now", () => {
+void test("a lift covers exactly the shown reason, whatever key or text shows it now", () => {
   const a = blocker("A");
   const { left, lifted } = reasonsLeft([blocker("A", "OLD-9"), blocker("B")], [lift("1", [a])]);
   assert.deepEqual(left, [blocker("B")]);
   assert.deepEqual(lifted.map(({ lift: { id } }) => id), ["1"]);
 });
 
-test("other words or another line is another reason", () => {
+void test("other words or another line is another reason", () => {
   const wait = (words: string): StartReason => ({ kind: "wait", where: "description", words, holds: true });
   assert.equal(reasonsLeft([wait("the release")], [lift("1", [wait("a release")])]).left.length, 1);
   const line = (text: string) => stopReasonKey({ kind: "design-decision", decisionId: "d", line: text });
@@ -21,12 +21,12 @@ test("other words or another line is another reason", () => {
   assert.notEqual(line("use one file"), line("use two files"));
 });
 
-test("A lifted, then B, then A taken back: A holds again and B doesn't", () => {
+void test("A lifted, then B, then A taken back: A holds again and B doesn't", () => {
   const [a, b] = [blocker("A"), blocker("B")];
   assert.deepEqual(reasonsLeft([a, b], [lift("1", [a], { at: "later" }), lift("2", [b])]).left, [a]);
 });
 
-test("a blocker known only by its key is never matched", () => {
+void test("a blocker known only by its key is never matched", () => {
   const unnamed: StartReason = { kind: "blocker", connectionId: "c", ticket: "CAI-1", holds: true };
   assert.equal(stopReasonOf(unnamed), undefined);
   assert.equal(reasonsLeft([unnamed], [lift("1", [blocker("A", "CAI-1")])]).left.length, 1);
