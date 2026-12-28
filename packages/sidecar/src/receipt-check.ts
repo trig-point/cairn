@@ -39,7 +39,6 @@ function messageCheck(identities: ReceiptCheckOptions["identities"], id: string,
   const kept = PROMPT_SENDER_ID_PATTERN.test(id) ? identities.keptWords(id) : undefined;
   if (kept === undefined) return { refused: "The host knows no message with that ID. For an older message, say why there is no message ID" };
   if ("missing" in kept) return unread(kept);
-  if (kept.sender.kind !== "operator") return { result: "not-from-operator" };
   const { text } = kept;
   return quoteStandsIn(words, text) ? { result: "found", how: "said", text } : { result: "not-in-words", text };
 }
