@@ -1374,7 +1374,7 @@ export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
 /** Reads a Claude transcript after byte `from`. Without `pressId` only a compaction is looked for. */
 type AgentCompactProofActionPayload = Readonly<{ claudeSessionId: string; from: number; pressId?: string }>;
 
-export const COMPACT_PROOF_STATES = [
+const COMPACT_PROOF_STATES = [
   "confirmed",
   // The line came, and something came after it.
   "outdated",

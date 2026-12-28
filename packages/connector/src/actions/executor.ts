@@ -751,7 +751,7 @@ const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
 const isStrictSend = (required: PromptInputActionPayload["requireIdleEmpty"]): boolean =>
   required?.sessionCommand === true || required?.handoffAsk === true || required?.compact !== undefined;
 /** Why a `/compact` is refused for each reading of the conversation that does not confirm its press. */
-export const COMPACT_PROOF_REFUSALS: Readonly<Record<Exclude<AgentCompactProof["state"], "confirmed">, readonly [UplinkRefusalCode, string]>> = {
+const COMPACT_PROOF_REFUSALS: Readonly<Record<Exclude<AgentCompactProof["state"], "confirmed">, readonly [UplinkRefusalCode, string]>> = {
   "no-line": ["handoff-unconfirmed", "the agent did not confirm its handoff"],
   pending: ["handoff-unconfirmed", "the agent has not confirmed its handoff yet"],
   outdated: ["handoff-outdated", "something came after the confirmation"],
