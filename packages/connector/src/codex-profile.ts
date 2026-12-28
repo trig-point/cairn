@@ -7,6 +7,7 @@ import {
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { CODEX_PROFILE_VERSION, sameAgentProfileIdentity } from "@cairn/contract/fleet";
+import { CODEX_PROFILE_FOLDER_NAME } from "@cairn/contract/config";
 import { readVerifiedAgentProfile, withVerifiedCodexProfile, type DesiredAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
 import { readManagedCodexHook, registerCodexHook } from "./codex-hook-registration.ts";
 import {
@@ -154,7 +155,7 @@ export async function manageCodexProfile(options: CodexProfileOptions, action: "
   if (![options.stateRoot, options.codexHome, options.executable, options.cwd].every(isAbsolute)) {
     throw new Error("Codex profile paths must be absolute.");
   }
-  if (action === "check" && stat(join(options.codexHome, ".cairn-profile")) === undefined) {
+  if (action === "check" && stat(join(options.codexHome, CODEX_PROFILE_FOLDER_NAME)) === undefined) {
     throw new Error("Codex profile is not installed. Run install.");
   }
   if (action === "install") mkdirSync(options.codexHome, { recursive: true, mode: 0o700 });
@@ -164,9 +165,9 @@ export async function manageCodexProfile(options: CodexProfileOptions, action: "
 }
 
 export async function reconcileCodexHookRuntime(options: CodexProfileOptions, authorization: HookAuthorization): Promise<void> {
-  if (process.platform !== "darwin" || !authorization.owns() || stat(join(options.codexHome, ".cairn-profile")) === undefined) return;
+  if (process.platform !== "darwin" || !authorization.owns() || stat(join(options.codexHome, CODEX_PROFILE_FOLDER_NAME)) === undefined) return;
   const home = realpathSync(options.codexHome);
-  const owner = join(home, ".cairn-profile");
+  const owner = join(home, CODEX_PROFILE_FOLDER_NAME);
   requirePrivate(owner, true);
   const installed = installedHookState(owner);
   const legacy = join(owner, "dispatch.mjs");
@@ -185,7 +186,7 @@ export async function reconcileCodexHookRuntime(options: CodexProfileOptions, au
 }
 
 async function withCodexInstallLock<TResult>(home: string, operation: () => Promise<TResult>): Promise<TResult> {
-  const owner = join(home, ".cairn-profile");
+  const owner = join(home, CODEX_PROFILE_FOLDER_NAME);
   directory(owner);
   requirePrivate(owner, true);
   const sqlite = await import("node:sqlite");
@@ -250,7 +251,7 @@ async function verifyCodexProfile(options: CodexProfileOptions, home: string, ac
     }
   };
   if ((await run(["--version"])).stdout.trim() !== QUALIFIED_VERSION) throw new Error("Codex version is unqualified.");
-  const owner = join(home, ".cairn-profile");
+  const owner = join(home, CODEX_PROFILE_FOLDER_NAME);
   requirePrivate(owner, true);
   const current = join(owner, "current");
   const pending = join(owner, "pending.json");
