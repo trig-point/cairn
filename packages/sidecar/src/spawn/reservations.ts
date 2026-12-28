@@ -36,7 +36,7 @@ type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind:
 type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; source?: Readonly<{ ticket?: string | undefined }>; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
-export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
+export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode" | "ownCopyLine">;
 type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true; answerOutstanding?: true };
 type Observation = Readonly<{
   position: InventoryPosition;

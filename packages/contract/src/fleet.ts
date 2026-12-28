@@ -124,6 +124,8 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  isMayBeOpenCause,
+  mayBeOpenCause,
   GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   MUSE_GATEWAY_REFUSALS,

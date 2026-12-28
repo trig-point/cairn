@@ -481,6 +481,137 @@ export type WorkflowChangeResultMessage = {
   });
 };
 
+export type DesignDecisionRequestMessage = {
+  type: "design-decision.request";
+  requestId: string;
+  action: "list" | "add" | "build";
+  paneId?: string | undefined;
+  offset?: number | undefined;
+  id?: string | undefined;
+  words?: string | undefined;
+  saidAt?: string | undefined;
+  covers?: string | undefined;
+  proof?: string | undefined;
+  message?: string | undefined;
+  machine?: string | undefined;
+  ask?: string | undefined;
+  noMessageReason?: string | undefined;
+  conversation?: string | undefined;
+  tickets?: Array<string> | undefined;
+  different?: boolean | undefined;
+};
+
+export type DesignDecisionResultMessage = {
+  type: "design-decision.result";
+  requestId: string;
+  result: ({
+    kind: "saved";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "same";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "list";
+    decisions: Array<{
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    }>;
+    total: number;
+    nextOffset?: number | undefined;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "not-found" | "unavailable" | "unreadable";
+    detail: string;
+  });
+};
+
 export type PullRequestAgentRequestMessage = {
   type: "pull-request-agent.request";
   requestId: string;
@@ -1730,7 +1861,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex";
+  kind: "claude" | "codex" | "gemini";
   workingDirectory: string;
 };
 
@@ -2988,7 +3119,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex";
+  kind: "claude" | "codex" | "gemini";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;
@@ -3684,6 +3815,7 @@ export type ClientMessage =
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
   | WorkflowChangeRequestMessage
+  | DesignDecisionRequestMessage
   | PullRequestAgentRequestMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
@@ -3772,6 +3904,7 @@ export type ServerMessage =
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
   | WorkflowChangeResultMessage
+  | DesignDecisionResultMessage
   | PullRequestAgentResultMessage
   | OperatorRulingResultMessage
   | MachineUpdateResultMessage

@@ -670,7 +670,12 @@ const START_REFUSAL_CAUSES = Object.freeze([
 /** The one cause with a name in it: the paid key a resume has to be given. */
 export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause>;
+/** A resume refused because a running agy may hold the conversation, which cannot be read on Windows. */
+export const mayBeOpenCause = (agent: string) => `May be open in ${agent}.` as const;
+const MAY_BE_OPEN_PATTERN = /^May be open in [A-Za-z0-9._:-]{1,64}\.$/u;
+export const isMayBeOpenCause = (cause: string): boolean => MAY_BE_OPEN_PATTERN.test(cause);
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -696,7 +701,7 @@ export function paidModelCause(name: string, answer: "not-served" | "unreadable"
 }
 
 export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+  return allowedStartRefusalCauses.has(cause) || isMayBeOpenCause(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
     || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 

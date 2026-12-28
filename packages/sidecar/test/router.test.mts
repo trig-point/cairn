@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import test, { afterEach } from "node:test";
 import fc from "fast-check";
 import {
-  type AgentSpawnMessage,
+  type AgentSpawnManagedMessage, type AgentSpawnMessage,
   PROTOCOL_VERSION_MAX,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MIN,
@@ -1183,6 +1183,7 @@ async function startRouterFixture(
     onConnectionClose?: (context: RouterHandlerContext) => void;
     leaseResumeWindowMs?: number;
     spawnHandler?: SpawnHandler;
+    lacksTeam?: (teamKey: string) => Promise<boolean>;
   }> = {},
 ): Promise<RouterFixture> {
   const source = new ScriptedFeedSource();
@@ -1195,6 +1196,7 @@ async function startRouterFixture(
     paneAttachOptions: options.paneAttachOptions ?? TEST_PANE_ATTACH_OPTIONS,
     inputHandler,
     spawnHandler: options.spawnHandler,
+    lacksTeam: options.lacksTeam,
   });
   const baseTable = controller.createDispositionTable();
   const router = new MessageRouter({
@@ -1777,6 +1779,30 @@ void test("a browser start asks for a one-shot lane only when marked, and one th
   assert.deepEqual(asked, [true, undefined]);
 });
 
+void test("a browser start hands its ticket to the start in both message types, and a host without Linear refuses no team", async () => {
+  const asked: (readonly [string | undefined, string | undefined])[] = [];
+  const stub = async ({ requestId }: AgentSpawnMessage | AgentSpawnManagedMessage, requester: SpawnRequester) => {
+    asked.push([requester.ticket, await requester.ticketRefusal?.()]);
+    return { type: "error", requestId, code: "spawn-failed", message: "stub" } as const;
+  };
+  const spawnHandler = { handleClientMessage: stub, handleManagedMessage: stub } as unknown as SpawnHandler;
+  const fixture = await startRouterFixture(undefined, () => undefined, { spawnHandler, lacksTeam: () => Promise.resolve(false) });
+  fixture.source.open();
+  const socket = await connectClient(fixture.sidecar, "web-ticket");
+  const reader = new JsonFrameQueue(socket);
+  const shared = { requestId: "web-ticket-start", kind: "claude", name: "agent", parentAgentId: null, workingDirectory: "repo" };
+  const managed = { ...shared, type: "agent.spawn.managed", placement: { mode: "explicit", version: "1", nodeId: "node-router", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } };
+  for (const message of [{ ...shared, type: "agent.spawn", nodeId: "node-router" }, managed]) {
+    for (const fields of [{ ticket: "CAI-1" }, {}]) {
+      send(socket, { ...message, ...fields });
+      assert.equal(parseServerMessage(await reader.next()).type, "error");
+    }
+    send(socket, { ...message, ticket: "cai-1" });
+    assert.equal(parseServerMessage(await reader.next()).type, "error");
+  }
+  assert.deepEqual(asked, [["CAI-1", undefined], [undefined, undefined], [undefined, undefined], ["CAI-1", undefined], [undefined, undefined], [undefined, undefined]]);
+});
+
 void test("a browser start says it is from the web and names its ticket beside the message, never in it", async () => {
   const seen: unknown[] = [];
   const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
@@ -1792,7 +1818,7 @@ void test("a browser start says it is from the web and names its ticket beside t
       parentAgentId: null, workingDirectory: "repo", ticket });
     assert.equal(parseServerMessage(await reader.next()).type, "error");
   }
-  assert.deepEqual(seen, [[false, undefined, { via: "web", ticket: "CAI-1" }], [false, undefined, { via: "web", ticket: undefined }]]);
+  assert.deepEqual(seen, [[false, "CAI-1", { via: "web", ticket: "CAI-1" }], [false, undefined, { via: "web", ticket: undefined }]]);
 });
 
 void test("director roles and parents cross the browser socket", async () => {

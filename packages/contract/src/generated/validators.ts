@@ -36,6 +36,8 @@ import type {
   DirectorInboxResultMessage,
   WorkflowChangeRequestMessage,
   WorkflowChangeResultMessage,
+  DesignDecisionRequestMessage,
+  DesignDecisionResultMessage,
   PullRequestAgentRequestMessage,
   PullRequestAgentResultMessage,
   OperatorRulingRequestMessage,
@@ -640,6 +642,135 @@ export const workflowChangeResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["unauthenticated", "invalid", "not-found", "unavailable"]),
+    "detail": zod.string().min(1),
+  }).strict()]),
+}).strip();
+export const designDecisionRequestSchema = zod.object({
+  "type": zod.literal("design-decision.request"),
+  "requestId": zod.string().min(1),
+  "action": zod.enum(["list", "add", "build"]),
+  "paneId": zod.string().min(1).optional(),
+  "offset": zod.number().int().min(0).optional(),
+  "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+  "words": zod.string().optional(),
+  "saidAt": zod.string().optional(),
+  "covers": zod.string().optional(),
+  "proof": zod.string().optional(),
+  "message": zod.string().optional(),
+  "machine": zod.string().optional(),
+  "ask": zod.string().optional(),
+  "noMessageReason": zod.string().optional(),
+  "conversation": zod.string().optional(),
+  "tickets": zod.array(zod.string()).optional(),
+  "different": zod.boolean().optional(),
+}).strict();
+export const designDecisionResultSchema = zod.object({
+  "type": zod.literal("design-decision.result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("saved"),
+    "decision": zod.object({
+      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+      "words": zod.string().min(1),
+      "saidAt": zod.string().min(1),
+      "receipt": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("message"),
+        "id": zod.string().min(1),
+        "machine": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("ask"),
+        "id": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("none"),
+        "reason": zod.string().min(1),
+        "conversation": zod.string().min(1),
+      }).strict()]),
+      "covers": zod.string().min(1),
+      "proof": zod.string().min(1),
+      "tickets": zod.array(zod.object({
+        "key": zod.string().min(1),
+        "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+      }).strip()),
+      "check": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "at": zod.string().min(1).optional(),
+      }).strip(),
+      "nobodyBuilds": zod.boolean(),
+      "writtenBy": zod.string().min(1).optional(),
+      "node": zod.string().min(1),
+      "writtenAt": zod.string().min(1),
+    }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("same"),
+    "decision": zod.object({
+      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+      "words": zod.string().min(1),
+      "saidAt": zod.string().min(1),
+      "receipt": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("message"),
+        "id": zod.string().min(1),
+        "machine": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("ask"),
+        "id": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("none"),
+        "reason": zod.string().min(1),
+        "conversation": zod.string().min(1),
+      }).strict()]),
+      "covers": zod.string().min(1),
+      "proof": zod.string().min(1),
+      "tickets": zod.array(zod.object({
+        "key": zod.string().min(1),
+        "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+      }).strip()),
+      "check": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "at": zod.string().min(1).optional(),
+      }).strip(),
+      "nobodyBuilds": zod.boolean(),
+      "writtenBy": zod.string().min(1).optional(),
+      "node": zod.string().min(1),
+      "writtenAt": zod.string().min(1),
+    }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("list"),
+    "decisions": zod.array(zod.object({
+      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+      "words": zod.string().min(1),
+      "saidAt": zod.string().min(1),
+      "receipt": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("message"),
+        "id": zod.string().min(1),
+        "machine": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("ask"),
+        "id": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("none"),
+        "reason": zod.string().min(1),
+        "conversation": zod.string().min(1),
+      }).strict()]),
+      "covers": zod.string().min(1),
+      "proof": zod.string().min(1),
+      "tickets": zod.array(zod.object({
+        "key": zod.string().min(1),
+        "state": zod.enum(["open", "canceled", "done", "not-found", "unread"]),
+      }).strip()),
+      "check": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "at": zod.string().min(1).optional(),
+      }).strip(),
+      "nobodyBuilds": zod.boolean(),
+      "writtenBy": zod.string().min(1).optional(),
+      "node": zod.string().min(1),
+      "writtenAt": zod.string().min(1),
+    }).strip()),
+    "total": zod.number().int().min(0),
+    "nextOffset": zod.number().int().min(1).optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"]),
     "detail": zod.string().min(1),
   }).strict()]),
 }).strip();
@@ -1831,7 +1962,7 @@ export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
-  "kind": zod.enum(["claude", "codex"]),
+  "kind": zod.enum(["claude", "codex", "gemini"]),
   "workingDirectory": zod.string().min(1),
 }).strip();
 export const transcriptReadSchema = zod.object({
@@ -3319,7 +3450,7 @@ export const agentSessionsListedSchema = zod.object({
   "type": zod.literal("agent.sessions.listed"),
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
-  "kind": zod.enum(["claude", "codex"]),
+  "kind": zod.enum(["claude", "codex", "gemini"]),
   "workingDirectory": zod.string().min(1),
   "entries": zod.array(zod.object({
     "sessionId": zod.string().min(1),
@@ -4159,6 +4290,8 @@ export const wireMessageSchemas = {
   "director.inbox.result": directorInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
   "workflow-change.result": workflowChangeResultSchema,
+  "design-decision.request": designDecisionRequestSchema,
+  "design-decision.result": designDecisionResultSchema,
   "pull-request-agent.request": pullRequestAgentRequestSchema,
   "pull-request-agent.result": pullRequestAgentResultSchema,
   "operator.ruling.request": operatorRulingRequestSchema,
@@ -4328,6 +4461,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
+  designDecisionRequestSchema,
   pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
@@ -4417,6 +4551,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  designDecisionResultSchema,
   pullRequestAgentResultSchema,
   operatorRulingResultSchema,
   machineUpdateResultSchema,
@@ -4512,6 +4647,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
+  designDecisionRequestSchema,
   pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
@@ -4599,6 +4735,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  designDecisionResultSchema,
   pullRequestAgentResultSchema,
   operatorRulingResultSchema,
   machineUpdateResultSchema,
@@ -4743,6 +4880,10 @@ type WorkflowChangeRequestMessageConformance = AssertMutuallyAssignable<Workflow
 void (true satisfies WorkflowChangeRequestMessageConformance);
 type WorkflowChangeResultMessageConformance = AssertMutuallyAssignable<WorkflowChangeResultMessage, zod.infer<typeof workflowChangeResultSchema>>;
 void (true satisfies WorkflowChangeResultMessageConformance);
+type DesignDecisionRequestMessageConformance = AssertMutuallyAssignable<DesignDecisionRequestMessage, zod.infer<typeof designDecisionRequestSchema>>;
+void (true satisfies DesignDecisionRequestMessageConformance);
+type DesignDecisionResultMessageConformance = AssertMutuallyAssignable<DesignDecisionResultMessage, zod.infer<typeof designDecisionResultSchema>>;
+void (true satisfies DesignDecisionResultMessageConformance);
 type PullRequestAgentRequestMessageConformance = AssertMutuallyAssignable<PullRequestAgentRequestMessage, zod.infer<typeof pullRequestAgentRequestSchema>>;
 void (true satisfies PullRequestAgentRequestMessageConformance);
 type PullRequestAgentResultMessageConformance = AssertMutuallyAssignable<PullRequestAgentResultMessage, zod.infer<typeof pullRequestAgentResultSchema>>;
