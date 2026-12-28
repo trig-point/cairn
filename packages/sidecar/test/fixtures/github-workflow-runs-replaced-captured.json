@@ -1,0 +1,69 @@
+{
+ "total_count": 8,
+ "workflow_runs": [
+  {
+   "id": 52071015122,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070840453,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070748009,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070546306,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "failure",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070484983,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "failure",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070473539,
+   "workflow_id": 461806205,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "failure",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070473502,
+   "workflow_id": 461806203,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "run_attempt": 1
+  },
+  {
+   "id": 52070473472,
+   "workflow_id": 461806218,
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "run_attempt": 1
+  }
+ ]
+}
