@@ -14,6 +14,7 @@ interface ModelSwitchPane {
   readonly claudeGuard: () => Promise<void>;
   readonly prompt: (text: string, beforeWrite: () => Promise<void>) => Promise<void>;
   readonly write: (method: "pane.send_keys" | "pane.send_text", params: Readonly<{ keys: readonly string[] } | { text: string }>) => Promise<void>;
+  readonly claudeInputEmpty: () => Promise<boolean>;
   readonly pause: (closing: boolean) => Promise<boolean>;
   /** False once only the time kept for closing the menu is left. */
   readonly mayChoose: () => boolean;
@@ -76,6 +77,7 @@ export async function switchModel(request: Target, pane: ModelSwitchPane): Promi
         typed = true;
       });
     },
+    inputEmpty: async () => kind === "claude" ? await pane.claudeInputEmpty() : (await pane.codexInputLine()).state === "empty",
     press: async (key: MenuKey) => {
       if (key !== "escape" && !pane.mayChoose()) throw new Error("No time left to pick a model");
       if (key === "s" || key === "1") await pane.write("pane.send_text", { text: key });
@@ -84,6 +86,7 @@ export async function switchModel(request: Target, pane: ModelSwitchPane): Promi
     pause: pane.pause,
   }, () => typed, (error) => pane.onDiagnostic("Model switch stopped after a key", error));
   const after = before === undefined ? undefined : await readDefault();
+  // A changed default is what a person has to put right, so it is said before anything else.
   if (after !== undefined && after !== before) return { accepted: true, sessionCommand: "default-changed" };
   if (outcome === "open") return { accepted: true, sessionCommand: "menu-open" };
   if (outcome === "refused") return notInMenu;

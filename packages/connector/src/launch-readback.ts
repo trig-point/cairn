@@ -573,7 +573,7 @@ export class LaunchReadback {
         const shown = entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
         return withLiveLaunch(shown, entry.live, marks);
       }
-      if (!entry.settled || entry.recheck !== undefined) {
+      if (!entry.settled || entry.recheck !== undefined || marks.switching) {
         this.#read(key, target, entry.launch, entry);
       }
       return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, marks);
@@ -629,6 +629,13 @@ export class LaunchReadback {
           ...(version === undefined ? {} : { recheck: { ...previous.recheck, version } }),
         };
       }
+    }
+    // A settled record with no version to watch is still asked while a picked model has no answer.
+    const { sessionId, cwd } = target;
+    if (previous?.settled && previous.recheck === undefined && this.#modelSwitches.has(target.terminalId)) {
+      if (target.agentKind !== "claude" || sessionId === undefined || cwd === undefined) return previous;
+      const recorded = await this.#readAnswer(target, { sessionId, cwd });
+      return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
     const next = await this.#readLaunch(target);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;

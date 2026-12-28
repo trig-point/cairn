@@ -9,7 +9,7 @@ import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
-import { readDefaultModel } from "../model-switch.ts";
+import type { defaultModelReader } from "../model-switch.ts";
 import { switchModel } from "./model-switch-action.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
@@ -534,8 +534,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
-  /** The computer's default model, compared before and after a model switch. */
-  defaultModel?: typeof readDefaultModel;
+  /** The agent's default model, compared before and after a model switch; absent, a switch says it was not checked. */
+  defaultModel?: ReturnType<typeof defaultModelReader>;
   /** Told when a pane's agent took another model. */
   onModelSwitch?: (paneId: string, sessionId: string, at: number) => void;
   /** Told when an effort key reached a pane. */
@@ -1384,7 +1384,7 @@ export class ActionExecutor {
     this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.onEffortKey = options.onEffortKey;
     this.onModelSwitch = options.onModelSwitch;
-    this.defaultModel = options.defaultModel ?? readDefaultModel;
+    this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
@@ -3942,6 +3942,7 @@ export class ActionExecutor {
       prompt: async (text, beforeWrite) => {
         await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, { writeWithConnect: true, beforeWrite });
       },
+      claudeInputEmpty: async () => (await this.inputLineOf(entry, paneId)).state === "empty",
       write: async (method, params) => {
         await this.requestDaemon(entry, method, { pane_id: paneId, ...params }, "ok", undefined, {
           writeWithConnect: true,
@@ -3968,12 +3969,13 @@ export class ActionExecutor {
         const stored = kind === "codex" ? await this.identities?.read() : undefined;
         const profile = stored?.kind === "ok" && [...stored.records.values()]
           .some((record) => record.codexProfileDigest !== undefined && record.tuple.kind === "id" && record.tuple.value === sessionId);
-        return profile ? undefined : await this.defaultModel(kind);
+        return profile ? undefined : await this.defaultModel(kind, sessionId);
       },
       onDiagnostic: (message, error) => this.onDiagnostic(message, error),
     });
     if (result.sessionCommand === "delivered" || result.sessionCommand === "default-changed" || result.sessionCommand === "default-unchecked") {
-      this.onModelSwitch?.(paneId, sessionId, calledAt);
+      // By terminal, which a pane moved in the middle of a switch keeps.
+      this.onModelSwitch?.(terminalId ?? paneId, sessionId, calledAt);
     }
     return result;
   }

@@ -2596,7 +2596,7 @@ export function hearingEffortKeys(
     const [nodeId, paneId, text] = call;
     const sessionId = nodeId === localNodeId && modelSwitchTarget(text) !== undefined ? call[6]?.requireIdleEmpty?.claudeSessionId : undefined;
     const calledAt = Date.now();
-    const heard = (): void => { if (sessionId !== undefined) local.modelSwitched(paneId, sessionId, calledAt); };
+    const heard = (): void => { if (sessionId !== undefined) local.modelSwitched(call[3].expectedTerminalId ?? paneId, sessionId, calledAt); };
     try {
       const sent = await prompt(...call);
       heard();

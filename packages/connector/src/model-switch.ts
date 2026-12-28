@@ -4,6 +4,11 @@ import { join } from "node:path";
 
 import type { ModelMenuName } from "@cairn/contract";
 
+import { codexSessionFile } from "./sessions/tokens.ts";
+import { findClaudeSessionPath } from "./transcript/claude/file-reader.ts";
+import { resolveClaudeHome } from "./transcript/claude/mapping.ts";
+import { resolveCodexHome } from "./transcript/codex/app-server.ts";
+
 export type MenuKind = "claude" | "codex";
 export type MenuKey = "up" | "down" | "enter" | "escape" | "s" | "1";
 
@@ -12,6 +17,8 @@ export interface MenuPane {
   readonly read: () => Promise<string>;
   readonly open: () => Promise<void>;
   readonly press: (key: MenuKey) => Promise<void>;
+  /** The agent's own empty input line: the only proof that no menu or question is up. */
+  readonly inputEmpty: () => Promise<boolean>;
   /** Waits one redraw; false once there is no time for another. Only closing may use the reserve. */
   readonly pause: (closing: boolean) => Promise<boolean>;
 }
@@ -114,12 +121,20 @@ async function readUntil(pane: MenuPane, done: (screen: string) => boolean, clos
  */
 async function closeMenu(kind: MenuKind, pane: MenuPane, late: boolean): Promise<boolean> {
   let screen = late ? await readUntil(pane, (next) => readModelMenu(kind, next) !== undefined, true) : await pane.read();
-  for (let presses = 0; presses < 3 && readModelMenu(kind, screen) !== undefined; presses += 1) {
-    const before = screen;
-    await pane.press("escape");
-    screen = await readUntil(pane, (next) => next !== before, true);
+  for (let presses = 0; ;) {
+    if (readModelMenu(kind, screen) !== undefined) {
+      if (presses === 3) return false;
+      presses += 1;
+      const before = screen;
+      await pane.press("escape");
+      screen = await readUntil(pane, (next) => next !== before, true);
+      continue;
+    }
+    // A screen that is not known may hide the menu or a question.
+    if (await pane.inputEmpty()) return true;
+    if (!await pane.pause(true)) return false;
+    screen = await pane.read();
   }
-  return readModelMenu(kind, screen) === undefined;
 }
 
 /**
@@ -202,26 +217,36 @@ async function pickInMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane,
       await pane.press("1");
     }
   }
-  screen = await readUntil(pane, (next) => proofs(kind, next, target) > proofsBefore);
-  return proofs(kind, screen, target) > proofsBefore ? "switched" : "unknown";
+  const switched = (next: string): boolean => proofs(kind, next, target) > proofsBefore && readModelMenu(kind, next) === undefined;
+  screen = await readUntil(pane, switched);
+  // An older line behind a menu that still stands must not count.
+  return switched(screen) && await pane.inputEmpty() ? "switched" : "unknown";
 }
 
-/** The model a new session starts with, as the computer's own settings name it; null for none. */
-export async function readDefaultModel(kind: MenuKind, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const path = kind === "claude"
-    ? join(env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "settings.json")
-    : join(env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml");
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  if (kind === "claude") {
-    const { model } = JSON.parse(text) as { model?: unknown };
-    return typeof model === "string" ? model : null;
-  }
-  // The key of the top table only: a profile's `model` is not the default.
-  return /^\s*model\s*=\s*["']([^"']*)["']/mu.exec(text.split(/^\s*\[/mu)[0]!)?.[1] ?? null;
+type AgentHomes = Readonly<{ claudeHome?: string | undefined; codexHome?: string | undefined }>;
+
+/**
+ * Reads the model a new session starts with, as the settings of the agent's home name it; null for none,
+ * undefined where the agent's session is not recorded there, so its home is another one.
+ */
+export function defaultModelReader(configured: AgentHomes, env: NodeJS.ProcessEnv = process.env) {
+  return async (kind: MenuKind, sessionId: string): Promise<string | null | undefined> => {
+    const home = kind === "claude" ? resolveClaudeHome(configured.claudeHome, env, homedir()).path
+      : resolveCodexHome(configured.codexHome, env, homedir()).path;
+    const recorded = kind === "claude" ? await findClaudeSessionPath(home, sessionId) : await codexSessionFile(home, sessionId);
+    if (recorded === undefined) return undefined;
+    let text: string;
+    try {
+      text = await readFile(join(home, kind === "claude" ? "settings.json" : "config.toml"), "utf8");
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    if (kind === "claude") {
+      const { model } = JSON.parse(text) as { model?: unknown };
+      return typeof model === "string" ? model : null;
+    }
+    // The key of the top table only: a profile's `model` is not the default.
+    return /^\s*model\s*=\s*["']([^"']*)["']/mu.exec(text.split(/^\s*\[/mu)[0]!)?.[1] ?? null;
+  };
 }

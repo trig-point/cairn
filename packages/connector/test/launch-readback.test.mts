@@ -743,6 +743,18 @@ void test("the first answer after a switch settles the model, whatever model it 
   assert.equal(row.live_launch?.model, "claude-haiku-5-5");
 });
 
+void test("a switch settles on a record that has no version to watch", async () => {
+  let answered = false;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve({ model: "claude-opus-5-5", ...(answered && since !== undefined ? { answeredSince: true as const } : {}) }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  answered = true;
+  while (row().live_launch?.switching === true) await settle();
+});
+
 void test("a Codex switch holds until an answer to a turn asked after it", () => {
   let asked: number | undefined = 1_000;
   const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),

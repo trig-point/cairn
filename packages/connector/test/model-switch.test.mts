@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { modelMenuName } from "@cairn/contract";
 
-import { readDefaultModel, switchThroughMenu, type MenuKey, type MenuKind, type MenuPane } from "../src/model-switch.ts";
+import { defaultModelReader, switchThroughMenu, type MenuKey, type MenuKind, type MenuPane } from "../src/model-switch.ts";
 
 // Menus captured from Claude Code and Codex CLI 0.179.0.
 const captured = (name: string): string => readFileSync(new URL(`fixtures/model-menu/${name}.txt`, import.meta.url), "utf8");
@@ -31,6 +31,7 @@ function pane(opened: string, next: (key: MenuKey, screen: string) => string): M
     open: () => { screen = opened; return Promise.resolve(); },
     press: (key) => { keys.push(key); screen = next(key, screen); return Promise.resolve(); },
     pause: () => Promise.resolve(false),
+    inputEmpty: () => Promise.resolve(screen.startsWith(PROMPT)),
   };
 }
 
@@ -61,7 +62,7 @@ void test("Claude: a version the menu does not have is refused with the menu clo
 
 void test("Claude: an unknown screen after a key gets no further key", async () => {
   const fake = pane(CLAUDE, () => "Switch model?\n❯ 1. Yes\n  2. No\n");
-  assert.equal(await switchThroughMenu("claude", target("claude", "claude-haiku-5-5"), fake, typed, stopped), "unknown");
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-haiku-5-5"), fake, typed, stopped), "open");
   assert.deepEqual(fake.keys, ["down"]);
 });
 
@@ -102,7 +103,7 @@ void test("Codex: the footer decides which key picks for this session only", asy
 
 void test("Codex: a footer it does not know gets no choosing key", async () => {
   const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", "enter save · esc back")));
-  assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake, typed, stopped), "unknown");
+  assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake, typed, stopped), "open");
   assert.deepEqual(fake.keys, ["up", "up", "up", "enter"]);
 });
 
@@ -125,14 +126,22 @@ void test("Claude: on a narrow pane one space parts the columns, and an unreadab
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-fable-5-1"), unread, typed, stopped), "unknown");
 });
 
-void test("the default model is the settings file's own key, and none where there is no file", async (context) => {
+void test("the default model is read in the configured home, and unknown for a session kept elsewhere", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "model-switch-"));
   context.after(async () => await rm(home, { recursive: true, force: true }));
-  const env = { CLAUDE_CONFIG_DIR: home, CODEX_HOME: home };
-  assert.equal(await readDefaultModel("claude", env), null);
-  assert.equal(await readDefaultModel("codex", env), null);
+  const session = "01a0b1c2-1111-7222-8333-444455556666";
+  const read = defaultModelReader({ claudeHome: home, codexHome: home }, {});
+  assert.equal(await read("claude", session), undefined);
+  await mkdir(join(home, "projects", "work"), { recursive: true });
+  await writeFile(join(home, "projects", "work", `${session}.jsonl`), "");
+  // Codex files a session under the day its ID names.
+  const started = new Date(Number.parseInt(session.replace("-", "").slice(0, 12), 16));
+  const day = join(home, "sessions", String(started.getFullYear()), String(started.getMonth() + 1).padStart(2, "0"), String(started.getDate()).padStart(2, "0"));
+  await mkdir(day, { recursive: true });
+  await writeFile(join(day, `rollout-${session}.jsonl`), "");
+  assert.equal(await read("claude", session), null);
   await writeFile(join(home, "settings.json"), JSON.stringify({ model: "sonnet" }));
   await writeFile(join(home, "config.toml"), 'model = "gpt-6-sol"\n[profiles.other]\nmodel = "gpt-6-luna"\n');
-  assert.equal(await readDefaultModel("claude", env), "sonnet");
-  assert.equal(await readDefaultModel("codex", env), "gpt-6-sol");
+  assert.equal(await read("claude", session), "sonnet");
+  assert.equal(await read("codex", session), "gpt-6-sol");
 });

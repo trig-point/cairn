@@ -114,7 +114,7 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
-import { modelMenuName, supportedAgentKindFor } from "@cairn/contract";
+import { modelMenuName, modelSwitchCommand, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
 import { commandSender, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
@@ -293,7 +293,8 @@ function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseStat
   const kind = supportedAgentKindFor(agent.agentKind ?? "");
   // A paid key is reached only under its own model names, which the agent's menu does not have.
   if (send === undefined || kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
-  const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined);
+  const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined
+    && modelSwitchTarget(modelSwitchCommand(model)) !== undefined);
   return models.length === 0 ? undefined : { send, models };
 }
 
