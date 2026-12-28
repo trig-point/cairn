@@ -281,7 +281,8 @@ export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): Pan
   const alone = new Set(candidates.filter(seat => seat.whenAlone && companyIsAlone(seat, login, options.codexCommand)));
   const seats = candidates.filter(seat => !seat.whenAlone || alone.has(seat) || options.seats.includes(seat)).map(seat => {
     if (!alone.has(seat)) return seat;
-    const { voteWeight: _outsideMajority, ...voting } = seat;
+    const voting: typeof seat & { voteWeight?: 0 } = { ...seat };
+    delete voting.voteWeight;
     return voting;
   });
   return { ...options, seats };
