@@ -53,7 +53,7 @@ import {denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type VecBui
 import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
 	suggestLabelsForDoc,
-	suggestLabelsScan,
+	labelScan,
 	type DocSuggestion,
 	type SuggestedLabel,
 } from "./labels.ts";
@@ -448,6 +448,7 @@ export interface SuggestLabelsRequest {
 	/** scan mode: max suggestions to return (default SUGGEST_SCAN_LIMIT). */
 	limit?: number;
 	corpus?: CorpusOptions;
+	signal?: AbortSignal;
 }
 
 export interface SuggestLabelsResult {
@@ -485,7 +486,7 @@ export async function suggestLabels(req: SuggestLabelsRequest): Promise<SuggestL
 		return withUnavailableReason<SuggestLabelsResult>({mode: "doc", available: suggestions !== null, anchor: path, suggestions: suggestions ?? []});
 	}
 	if (!index) return withUnavailableReason<SuggestLabelsResult>({mode: "scan", available: false, scan: [], total: 0});
-	const all = suggestLabelsScan(corpus, index);
+	const all = await runInTurns(labelScan(corpus, index), req.signal);
 	const limit = req.limit && req.limit > 0 ? req.limit : SUGGEST_SCAN_LIMIT;
 	return withUnavailableReason<SuggestLabelsResult>({mode: "scan", available: true, scan: all.slice(0, limit), total: all.length});
 }

@@ -42,10 +42,7 @@ export interface CorpusReaderPort {
   call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<CorpusReaderReply>;
 }
 
-/** How many separate stalls, with no answer between them, replace a helper. */
-const CORPUS_READER_STALLS = 2;
-
-type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; stalls: number; stalledThrough: number };
+type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; asking: boolean };
 const restarting = (): CorpusReaderReply => ({ outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
 const systemTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
@@ -64,7 +61,6 @@ export class CorpusReader implements CorpusReaderPort {
   #overSince: number | undefined;
   #replacedAt: number | undefined;
   #quiet: unknown;
-  #sent = 0;
   /** Helpers that did not end in time. No successor starts while one may live. */
   #unended = 0;
   readonly #timer: UplinkTimer;
@@ -103,10 +99,8 @@ export class CorpusReader implements CorpusReaderPort {
     if (!this.#running || generation?.ready !== true) return restarting();
     this.#cancelQuiet();
     const typed = wantsTypedCorpusRead(tool, arguments_);
-    const sent = ++this.#sent;
     const called = generation.session.call(tool, arguments_, signal).then(({ isError, text, structuredContent, residentBytes }): CorpusReaderReply => {
       if (this.#generation !== generation) return restarting();
-      generation.stalls = 0;
       if (residentBytes !== undefined) this.#overSince = residentBytes > CORPUS_READER_MEMORY_LIMIT_BYTES ? this.#overSince ?? this.#now() : undefined;
       const answer = { outcome: "answered", isError, text } as const;
       if (!typed || isError) return answer;
@@ -121,12 +115,7 @@ export class CorpusReader implements CorpusReaderPort {
         this.#retire(generation);
         return restarting();
       }
-      // Reads sent before a stall was noticed were held by that same stall.
-      if (sent > generation.stalledThrough) {
-        generation.stalledThrough = this.#sent;
-        generation.stalls += 1;
-        if (generation.stalls >= CORPUS_READER_STALLS) this.#retire(generation);
-      }
+      this.#askAfterStall(generation);
       return { ...restarting(), message: "Corpus reader did not answer in time" };
     });
     let settleLost!: () => void;
@@ -158,7 +147,7 @@ export class CorpusReader implements CorpusReaderPort {
     let session: CorpusReaderSession;
     try { session = this.#create(); }
     catch (error) { this.#options.onDiagnostic?.("corpus reader launch failed", error); this.#schedule(Promise.resolve()); return; }
-    const generation: Generation = { session, ready: false, pending: new Set(), stalls: 0, stalledThrough: 0 };
+    const generation: Generation = { session, ready: false, pending: new Set(), asking: false };
     this.#generation = generation;
     generation.session.onExit = () => this.#retire(generation);
     let initialized: Promise<void>;
@@ -195,6 +184,16 @@ export class CorpusReader implements CorpusReaderPort {
       this.#wake();
     });
     return closing;
+  }
+
+  /** A slow read says nothing about the helper; one that answers no ping is replaced. */
+  #askAfterStall(generation: Generation): void {
+    if (this.#generation !== generation || generation.asking) return;
+    generation.asking = true;
+    void generation.session.ping().then(() => { generation.asking = false; }, (error: unknown) => {
+      this.#options.onDiagnostic?.("corpus reader answers nothing", error);
+      this.#retire(generation);
+    });
   }
 
   #retire(generation: Generation): void {

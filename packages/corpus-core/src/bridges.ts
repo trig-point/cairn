@@ -105,8 +105,6 @@ const indexCache = new WeakMap<Corpus["bodies"], Promise<ChunkedIndex | null>>()
 // Persist in groups so interrupted builds retain completed work.
 const BRIDGE_EMBED_SAVE_BATCH = 256;
 const DOCS_PER_TURN = 64;
-// Each pair compares every chunk of two documents, so a batch is small.
-const PAIRS_PER_TURN = 64;
 
 /** Build-or-reuse the chunked dense index for a Corpus (memoized; the build
  *  promise is cached so a turn's burst shares one embed pass). Returns null when
@@ -282,10 +280,10 @@ export function* bridgeScan(corpus: Corpus, index: ChunkedIndex): Generator<void
 	const ex = yield* buildExclusions(corpus);
 	const elig = eligible(corpus, index);
 	const raw: {a: number; b: number; sim: number; ia: number; ib: number}[] = [];
-	let compared = 0;
 	for (let x = 0; x < elig.length; x++) {
 		for (let y = x + 1; y < elig.length; y++) {
-			if (++compared % PAIRS_PER_TURN === 0) yield;
+			// One pair of long documents costs milliseconds, so the clock is asked after each.
+			yield;
 			const a = elig[x];
 			const b = elig[y];
 			if (isObviousEdge(corpus, ex, a, b)) continue;
@@ -333,7 +331,7 @@ export function* docBridgeScan(corpus: Corpus, index: ChunkedIndex, relativePath
 	const ex = yield* buildExclusions(corpus);
 	const hits: BridgeHit[] = [];
 	for (let b = 0; b < corpus.docs.length; b++) {
-		if (b % PAIRS_PER_TURN === PAIRS_PER_TURN - 1) yield;
+		yield;
 		if (b === a || !index.vecs[b]?.length || isLowInfo(corpus.docs[b])) continue;
 		if (isObviousEdge(corpus, ex, a, b)) continue;
 		const r = bestChunkPair(index, a, b);

@@ -442,7 +442,7 @@ export async function loadCorpus(opts: CorpusOptions = {}, includeHtml = false):
 	};
 }
 
-/** Settles when the comparison of the corpus files now under way, if any, ends. */
+/** Settles when the comparison of the corpus files now under way ends, with any rebuild it needs. */
 export async function corpusComparisons(): Promise<void> {
 	await cache?.settled();
 }

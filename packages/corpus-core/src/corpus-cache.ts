@@ -58,7 +58,7 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 		this.revision++;
 	}
 
-	/** Settles when the comparison running now ends, not those that wait to follow it. */
+	/** Settles when the comparison running now ends, with the rebuild a change needs; not those waiting to follow. */
 	async settled(): Promise<void> {
 		await Promise.allSettled([this.pending]);
 	}

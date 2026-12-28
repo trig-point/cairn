@@ -4,11 +4,12 @@ import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/s
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolResultSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, wantsTypedCorpusRead, type CorpusReadToolName } from "@cairn/contract";
+import { CORPUS_MEMBER_READ_DEADLINE_MS } from "@cairn/contract/fleet";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { killWindowsTree } from "../launch-models.ts";
 
-// A search over the whole corpus gives way to other reads, so this bounds one read and not the queue.
-const CORPUS_READER_CALL_TIMEOUT_MS = 60_000;
+/** How long a reader that was slow on a call has to answer a ping. */
+const CORPUS_READER_PING_TIMEOUT_MS = 10_000;
 
 // The document validator can refuse malformed fields without restarting the reader.
 const typedReadResult = CallToolResultSchema.omit({ structuredContent: true });
@@ -16,6 +17,8 @@ const typedReadResult = CallToolResultSchema.omit({ structuredContent: true });
 export interface CorpusReaderSession {
   readonly pid: number | undefined;
   initialize(): Promise<void>;
+  /** Rejects when the helper does not answer in time. */
+  ping(): Promise<void>;
   call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structuredContent?: unknown; residentBytes?: number }>;
   close(): Promise<void>;
   onExit: () => void;
@@ -102,11 +105,12 @@ export function createCorpusReaderSession(
   const session: CorpusReaderSession = {
     get pid() { return transport.child?.pid; },
     initialize: () => client.connect(transport),
+    ping: async () => { await client.ping({ timeout: CORPUS_READER_PING_TIMEOUT_MS }); },
     call: async (tool, arguments_, signal) => {
       const typed = wantsTypedCorpusRead(tool, arguments_);
       const params = { name: tool, arguments: arguments_ };
       // Passing this limit also tells the reader to stop the read.
-      const options = { timeout: CORPUS_READER_CALL_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) };
+      const options = { timeout: CORPUS_MEMBER_READ_DEADLINE_MS, ...(signal === undefined ? {} : { signal }) };
       const result = typed ? await client.request({ method: "tools/call", params }, typedReadResult, options)
         : await client.callTool(params, undefined, options);
       const block: unknown = Array.isArray(result.content) && result.content.length === 1 ? result.content[0] : undefined;

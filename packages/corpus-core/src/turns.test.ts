@@ -7,6 +7,7 @@ import {backlinkScan} from "@cairn/core";
 import {bridgeScan} from "./bridges.ts";
 import {clearCorpusCache, loadCorpus, type Corpus} from "./corpus.ts";
 import {nearDuplicatesScan} from "./dedupe.ts";
+import {labelScan} from "./labels.ts";
 import {runInTurns} from "./turns.ts";
 
 const DOCS = 200;
@@ -35,6 +36,7 @@ const vector = () => new Float32Array([1, 0]);
 const scans: [string, () => Generator<void, unknown, void>][] = [
 	["bridges", () => bridgeScan(corpus, {vecs: corpus.docs.map(() => [vector()]), texts: corpus.docs.map(() => ["words"])})],
 	["duplicates", () => nearDuplicatesScan(corpus, {chunks: corpus.docs.map((_, docIdx) => ({docIdx, vec: vector()}))} as never)],
+	["labels", () => labelScan(corpus, {chunks: corpus.docs.map((_, docIdx) => ({docIdx, vec: vector()}))} as never)],
 	["backlinks", () => backlinkScan(corpus.docs, corpus.bodies, corpus.root)],
 ];
 

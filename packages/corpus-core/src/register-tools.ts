@@ -937,9 +937,9 @@ registerTool(
 				.optional(),
 		},
 	},
-	({relative_path, limit}) => {
+	({relative_path, limit}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
-			const result = await suggestLabels({relativePath: relative_path, limit, corpus});
+			const result = await suggestLabels({relativePath: relative_path, limit, corpus, signal});
 			if (!result.available) {
 				return similarityUnavailable("Label suggestions", result);
 			}

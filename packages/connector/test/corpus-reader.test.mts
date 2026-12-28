@@ -29,8 +29,10 @@ function fixture(nodeId = "host") {
     const closeRequested = deferred<void>();
     type PeerReply = Awaited<ReturnType<CorpusReaderSession["call"]>>;
     const calls: ReturnType<typeof deferred<PeerReply>>[] = [];
+    const pings: ReturnType<typeof deferred<void>>[] = [];
     const port: CorpusReaderSession = {
       pid: sessions.length + 1, initialize: () => ready.promise,
+      ping: () => { const asked = deferred<void>(); pings.push(asked); return asked.promise; },
       call: (_tool, _args, signal) => {
         const called = deferred<PeerReply>();
         calls.push(called);
@@ -40,7 +42,7 @@ function fixture(nodeId = "host") {
       },
       close: () => { closeRequested.resolve(); return closed.promise; }, onExit: () => undefined,
     };
-    return { port, ready, closed, closeRequested, calls, exit: () => { closed.resolve(); port.onExit(); } };
+    return { port, ready, closed, closeRequested, calls, pings, exit: () => { closed.resolve(); port.onExit(); } };
   }
   const reader = new CorpusReader({ nodeId, canonicalNodeId: "host", command: { nodePath: "unused", serverPath: "unused" },
     timer, now: () => now, createSession: () => { const created = session(); sessions.push(created); return created.port; } });
@@ -283,21 +285,38 @@ void test("a waiting read ends at once when it is canceled or the reader stops",
 
 const stalled = () => new McpError(ErrorCode.RequestTimeout, "Request timed out");
 
-void test("one long search does not end the helper, two separate stalls do", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+void test("long searches that time out leave a helper that answers a ping", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   const world = fixture(); world.reader.start();
   const helper = world.sessions[0]!;
   helper.ready.resolve(); await helper.ready.promise;
-  const long = world.reader.call("aidb_suggest_bridges", {});
-  const behind = world.reader.call("aidb_get", {});
-  helper.calls[0]!.reject(stalled());
-  assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader did not answer in time" });
-  helper.calls[1]!.reject(stalled()); await behind;
-  assert.equal(helper.calls.length, 2);
+  for (const round of [0, 1]) {
+    const long = world.reader.call("aidb_suggest_bridges", {});
+    const behind = world.reader.call("aidb_get", {});
+    helper.calls[round * 2]!.reject(stalled());
+    helper.calls[round * 2 + 1]!.reject(stalled());
+    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader did not answer in time" });
+    await behind;
+    assert.equal(helper.pings.length, round + 1);
+    helper.pings[round]!.resolve(); await helper.pings[round]!.promise;
+  }
+  const controller = new AbortController();
+  const canceled = world.reader.call("aidb_get", {}, controller.signal);
+  controller.abort();
+  await assert.rejects(canceled);
+  assert.equal(helper.pings.length, 2);
   assert.equal(world.reader.current().state, "ready");
-  const answered = world.reader.call("aidb_get", {}); helper.calls[2]!.resolve({ isError: false, text: "page" }); await answered;
-  const first = world.reader.call("aidb_get", {}); helper.calls[3]!.reject(stalled()); await first;
-  assert.equal(world.reader.current().state, "ready");
-  const second = world.reader.call("aidb_get", {}); helper.calls[4]!.reject(stalled()); await second;
+  assert.equal(world.sessions.length, 1);
+  helper.closed.resolve(); await world.reader.stop();
+});
+
+void test("a helper that answers nothing is replaced after one timeout", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  const helper = world.sessions[0]!;
+  helper.ready.resolve(); await helper.ready.promise;
+  const read = world.reader.call("aidb_get", {});
+  helper.calls[0]!.reject(stalled()); await read;
+  helper.pings[0]!.reject(stalled());
+  await helper.closeRequested.promise;
   assert.equal(world.reader.current().state, "restarting");
   helper.closed.resolve(); await world.reader.stop();
 });
