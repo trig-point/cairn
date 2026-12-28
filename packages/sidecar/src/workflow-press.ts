@@ -8,7 +8,7 @@ import {
 } from "@cairn/contract/workflow-change-view";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { GitHubAppDependencies } from "./github-app.ts";
-import { roleFaultAskId } from "./role-fault-alerts.ts";
+import { roleFaultAskId } from "./host-ask-id.ts";
 import { handBackWorkflowAccess, sendWorkflowChange, type WorkflowSendInput, type WorkflowSendResult } from "./workflow-change-send.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
 import { isUnproven, readPresses, savePress, type PressRecord } from "./workflow-press-store.ts";
