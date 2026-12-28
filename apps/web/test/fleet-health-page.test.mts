@@ -99,3 +99,25 @@ void test("beside other machines the host comes first under Host, and the member
     { headings: ["Services", "Members", "another"], allMembers: 1, missed: 0 });
   assert.equal((await sections("/fleet/health#test-host", rows)).missed, 0);
 });
+
+void test("each machine shows its free disk space, a low one is marked, and an unread or old reading is not read", async () => {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route: "/fleet/health", health: true });
+  const space = (freeBytes: number, low: boolean) => ({ freeBytes, totalBytes: 926e9, limitBytes: 46e9, low, recovered: !low });
+  const disks: NonNullable<FleetHealthSnapshotMessage["disks"]> = [
+    { nodeId: "test-host", name: "test-host", use: "state", ...fresh, space: space(300e9, false) }, { nodeId: "test-host", name: "test-host", use: "lanes", ...fresh, space: space(291e6, true) },
+    { nodeId: "failed", name: "failed", use: "state", ...fresh }, { nodeId: "old", name: "old", use: "state", ageMs: 90_000, expiresInMs: 0, space: space(1e9, true) },
+  ];
+  const nodes = ["test-host", "failed", "old", "no-row"];
+  try {
+    await page.waitForFunction(() => window.publishStoryHealth !== undefined);
+    await page.evaluate(({ rows, diskRows }) => window.publishStoryHealth!(rows, undefined, diskRows),
+      { rows: [readings[0]!, ...nodes.map(memberFeed)], diskRows: disks });
+    await page.getByRole("heading", { name: "Services" }).waitFor();
+    const shown = await Promise.all(nodes.map(async nodeId =>
+      (await page.getByRole("region", { name: nodeId }).locator("li", { hasText: "isk" }).allInnerTexts()).map(text => text.split(/\s*\n\s*/u))));
+    assert.deepEqual(shown, [[["Disk", "300 GB free of 926 GB"], ["Lanes disk", "Low", "291 MB free of 926 GB"]],
+      [["Disk", "Not read"]], [["Disk", "Not read"]], [["Disk", "Not read"]]]);
+  } finally {
+    await closeDashboardPage(page);
+  }
+});

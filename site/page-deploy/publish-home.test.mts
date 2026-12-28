@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { html, parse, type DefaultTreeAdapterTypes } from "parse5";
-import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "../../packages/contract/src/config-values.ts";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, PRODUCT_NAME } from "../../packages/contract/src/config-values.ts";
 import { publishHome } from "./publish-home.mts";
 
 const page = readFileSync(new URL("home/index.html", new URL("../", import.meta.url)), "utf8");
@@ -44,7 +44,7 @@ void test("the front page links only into its repository and itself, loads nothi
   assert.ok(description !== undefined && attribute(description, "content")?.trim(), "no description");
 });
 
-void test("publishing the front page does nothing until it is switched on, then uploads the page alone", () => {
+void test("publishing the front page does nothing until it is switched on, then uploads the page alone under the product's name", () => {
   const settings = { CAIRN_SITE_PAGES_PROJECT: "front", CAIRN_PAGES_DEPLOY_TOKEN: "token", CAIRN_CLOUDFLARE_ACCOUNT_ID: "account", CAIRN_DOWNLOADS_PAGE_HOST: "downloads", UNRELATED: "kept out" };
   const uploads: { args: readonly string[]; files: Record<string, string>; env: Record<string, string | undefined> }[] = [];
   const run = (_file: string, args: readonly string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) => {
@@ -61,7 +61,8 @@ void test("publishing the front page does nothing until it is switched on, then 
   assert.equal(publishHome({ ...settings, CAIRN_PUBLIC_SITE: "on" }, run), "published");
   const [upload] = uploads;
   assert.ok(upload);
-  assert.deepEqual(upload.files, { "index.html": page });
+  assert.ok(page.includes("<title>%PRODUCT_NAME%</title>"));
+  assert.deepEqual(upload.files, { "index.html": page.replaceAll("%PRODUCT_NAME%", PRODUCT_NAME) });
   assert.deepEqual(upload.args.slice(0, 2), ["pages", "deploy"]);
   assert.deepEqual(upload.args.slice(3), ["--project-name", "front", "--branch", "main"]);
   assert.equal(existsSync(upload.args[2]!), false, "the staged folder stays behind");

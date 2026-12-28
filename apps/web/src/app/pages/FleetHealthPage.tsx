@@ -1,8 +1,8 @@
 import { Link, useLocation, useNavigate, useRouteContext, useSearch } from "@tanstack/react-router";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { FleetHealthSnapshotMessage } from "@cairn/contract";
+import { DISK_NAMES, DISK_NOT_READ, diskSpaceText, type FleetHealthSnapshotMessage } from "@cairn/contract";
 
-import { evidenceAge, evidenceCurrent, healthClock, laneSignInHelp, reviewSignInHelp,
+import { diskSpace, evidenceAge, evidenceCurrent, healthClock, laneSignInHelp, memberDisks, reviewSignInHelp, type DiskReading,
   type Evidence, type HealthClock, type LaneReading, type ReviewReading, type ServiceReading } from "../../features/fleet/health/model.ts";
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
 import { listenForPageWake } from "../../features/transport/index.ts";
@@ -229,6 +229,19 @@ function ReviewSeat({ reading, clock }: { reading: ReviewReading; clock: HealthC
   );
 }
 
+function DiskLine({ reading, clock }: { reading: DiskReading; clock: HealthClock }): React.JSX.Element {
+  const space = diskSpace(reading, clock);
+  return (
+    <li className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-3">
+      <span className="font-medium">{DISK_NAMES[reading.use]}</span>
+      <span className="flex gap-2">
+        {space?.low === true && <span className="text-caution">Low</span>}
+        <span className={space === undefined ? "text-ink-2" : "tabular-nums"}>{space === undefined ? DISK_NOT_READ : diskSpaceText(space)}</span>
+      </span>
+    </li>
+  );
+}
+
 function HealthSnapshot({ snapshot, clock, member, hash }: {
   snapshot: FleetHealthSnapshotMessage; clock: HealthClock; member: string | undefined; hash: string;
 }): React.JSX.Element {
@@ -300,6 +313,7 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
             <h3 className="m-0 break-words text-step-0 font-semibold">{nodeId}</h3>
             <ul className="m-0 list-none divide-y divide-border p-0">
               {feed === undefined ? <li className="py-3 text-ink-2">Member feed unknown</li> : <ServiceRow reading={feed} clock={clock} />}
+              {memberDisks(snapshot, nodeId).map(row => <DiskLine key={row.use} reading={row} clock={clock} />)}
               {memberLanes.map(row => <LaneSeat key={row.agent} reading={row} clock={clock} />)}
               {memberReviews.map(row => <ReviewSeat key={row.seat} reading={row} clock={clock} />)}
             </ul>

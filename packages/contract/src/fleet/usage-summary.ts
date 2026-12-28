@@ -1,0 +1,151 @@
+import type { GeminiUsage } from "./gemini-usage.ts";
+import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
+
+type UsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
+type FormatTime = (instant: number) => string;
+
+const NO_GATEWAY = "No shared accounts in use";
+const NOT_SHARING: Record<Exclude<UsageAccount["accountState"], "active" | "unknown">, string> = {
+  "sign-in-required": "needs a sign-in", refused: "refused", off: "turned off",
+};
+
+/** What the account has left in percent, or null when it cannot be told. Codex accounts can report a week and no five-hour window. */
+export function accountRoom({ accountState, fiveHour, weekly }: UsageAccount): number | null {
+  if (accountState !== "active" || weekly.status !== "available" || weekly.stale
+    || (fiveHour.status === "available" && fiveHour.stale)) return null;
+  return 100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed));
+}
+
+// The generic name stays right when the clocks change.
+const zoneName = (now: number, timeZone: string | undefined): string | undefined =>
+  new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longGeneric" }).formatToParts(now)
+    .find(part => part.type === "timeZoneName")?.value;
+
+function timeFormat(now: number, timeZone: string | undefined): FormatTime {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "short", day: "numeric" });
+  const date = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" });
+  const clock = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
+  // Some ICU versions put a narrow no-break space before AM and PM.
+  const plain = (text: string) => text.replace(/\u202f/gu, " ");
+  return instant => plain(day.format(instant) === day.format(now)
+    ? clock.format(instant) : `${date.format(instant)}, ${clock.format(instant)}`);
+}
+
+const resetTime = (window: PlaneUsageWindow): number | undefined =>
+  window.status === "available" && window.resetAt !== null ? Date.parse(window.resetAt) : undefined;
+
+// A current week at 100 percent is full whatever an old 5-hour reading says, which the judge's `accountRoom` leaves unknown.
+const summaryRoom = (account: UsageAccount): number | null => {
+  const { accountState, weekly } = account;
+  return accountState === "active" && weekly.status === "available" && !weekly.stale && Math.round(weekly.percentUsed) >= 100
+    ? 0 : accountRoom(account);
+};
+
+/** When a full account has room again: the later reset of its full windows. */
+function freeAt({ fiveHour, weekly }: UsageAccount): number | undefined {
+  const resets = [fiveHour, weekly].filter(window => window.status === "available" && !window.stale && Math.round(window.percentUsed) >= 100).map(resetTime);
+  return resets.every(reset => reset !== undefined) ? Math.max(...resets) : undefined;
+}
+
+function firstAfter(now: number, instants: readonly (number | undefined)[]): number | undefined {
+  const later = instants.filter(instant => instant !== undefined).filter(instant => instant > now);
+  return later.length === 0 ? undefined : Math.min(...later);
+}
+
+function poolSummary(name: string, accounts: readonly UsageAccount[], now: number, format: FormatTime): string {
+  const sharing = accounts.filter(({ accountState }) => accountState === "active" || accountState === "unknown");
+  if (sharing.length === 0) return `${name}: no account is sharing the work`;
+  const rooms = sharing.map(account => ({ account, room: summaryRoom(account) }));
+  const free = rooms.filter(({ room }) => room !== null && room > 0).length;
+  const unknown = rooms.filter(({ room }) => room === null).length;
+  const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];
+  if (unknown > 0) parts.push(`${unknown} not known.`);
+  const readWeeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
+  const weeks = readWeeks.map(weekly => Math.round(weekly.percentUsed));
+  if (weeks.length > 0) {
+    const [least, most] = [Math.min(...weeks), Math.max(...weeks)];
+    parts.push(`Week used: ${least === most ? `${most}%` : `${least}% to ${most}%`}.`);
+  }
+  const full = rooms.filter(({ room }) => room === 0);
+  const freeTimes = full.map(({ account }) => freeAt(account));
+  // An unknown account, or a full one with no reset still to come, could be the first one free, so no time is given.
+  const next = full.length > 0
+    ? unknown === 0 && freeTimes.every(time => time !== undefined && time > now) ? firstAfter(now, freeTimes) : undefined
+    : firstAfter(now, readWeeks.map(resetTime));
+  if (next !== undefined) parts.push(`${full.length > 0 ? "Next one free" : "First week resets"}: ${format(next)}`);
+  return parts.join(" ");
+}
+
+function windowText(label: string, window: PlaneUsageWindow, missing: string, format: FormatTime): string {
+  if (window.status === "unavailable") return `${label} ${missing}`;
+  if (window.stale) return `${label} old reading`;
+  const reset = resetTime(window);
+  return `${label} ${Math.round(window.percentUsed)}%${reset === undefined ? "" : `, resets ${format(reset)}`}`;
+}
+
+function accountText(account: UsageAccount, format: FormatTime): string {
+  const { accountState, fiveHour, weekly } = account;
+  if (accountState === "sign-in-required" || accountState === "refused" || accountState === "off") return NOT_SHARING[accountState];
+  const windows = `${windowText("5 hours", fiveHour, "not reported", format)} · ${windowText("week", weekly, "not read", format)}`;
+  return accountState === "unknown" ? `state not known · ${windows}` : windows;
+}
+
+function rows(entries: readonly (readonly [string, string])[]): string[] {
+  const width = Math.max(0, ...entries.map(([name]) => name.length));
+  return entries.map(([name, text]) => `  ${name.padEnd(width)}  ${text}`);
+}
+
+function providerLines(name: string, state: UsageProviderState, now: number, format: FormatTime): string[] {
+  if (state.status === "unconfigured") return [`${name}: ${NO_GATEWAY.toLowerCase()}`];
+  if (state.status === "unavailable") {
+    const last = state.lastObservedAt === null ? "" : `, last read ${format(Date.parse(state.lastObservedAt))}`;
+    return [`${name}: ${state.reason === "stale" ? "old reading" : "not read"}${last}`];
+  }
+  // The number is the account's place in the list, which the gateway keeps in one order.
+  return [poolSummary(name, state.accounts, now, format), ...rows(state.accounts.map((account, index) =>
+    [account.displayLabel ?? `${name} ${index + 1}`, accountText(account, format)] as const))];
+}
+
+type GeminiRead = Extract<GeminiUsage, { status: "available" }>;
+type GeminiRow = GeminiRead["accounts" | "keys"] extends infer Half ? Half extends { rows: (infer Row)[] } ? Row : never : never;
+
+const GEMINI_STATE: Partial<Record<NonNullable<GeminiRow["state"]>, string>> = {
+  "sign-in-required": "needs a sign-in", off: "turned off", disabled: "turned off", unknown: "state not known",
+};
+
+function geminiText(row: GeminiRow, format: FormatTime): string {
+  const state = row.state === null ? "state not known" : GEMINI_STATE[row.state] ?? row.state;
+  const until = "pausedUntil" in row && row.pausedUntil !== null ? ` until ${format(Date.parse(row.pausedUntil))}` : "";
+  const counts = row.counts === null ? "requests not read" : `${row.counts.success} worked, ${row.counts.failed} failed`;
+  return `${state}${until} · ${counts}`;
+}
+
+function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"]): string | undefined {
+  if (half.status === "not-read") return `${kind} not read`;
+  const old = half.stale ? " (old reading)" : "";
+  if (half.rows.length === 0) return half.stale ? `no ${kind}${old}` : undefined;
+  const unknown = half.rows.filter(row => row.state === null || row.state === "unknown").length;
+  if (unknown === half.rows.length) return `state of ${unknown} ${kind} not known${old}`;
+  const active = half.rows.filter(row => row.state === "active").length;
+  return `${active} of ${half.rows.length} ${kind} active${unknown > 0 ? ` (${unknown} not known)` : ""}${old}`;
+}
+
+function geminiLines(gemini: GeminiUsage | undefined, format: FormatTime): string[] {
+  if (gemini === undefined || gemini.status === "not-installed") return [`Gemini: ${NO_GATEWAY.toLowerCase()}`];
+  if (gemini.status === "unavailable") return ["Gemini: not read"];
+  const entries = ([["Gemini", gemini.accounts], ["Gemini key", gemini.keys]] as const).flatMap(([name, half]) =>
+    half.status === "read" ? half.rows.map((row, index) =>
+      [`${name} ${index + 1}`, `${geminiText(row, format)}${half.stale ? " · old reading" : ""}`] as const) : []);
+  const halves = [geminiHalf("accounts", gemini.accounts), geminiHalf("keys", gemini.keys)].filter(half => half !== undefined);
+  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows(entries)];
+}
+
+/** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */
+export function usageSummary({ providers: { claude, codex }, gemini }: UsageSnapshot, now: number, timeZone?: string): string {
+  if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed") {
+    return NO_GATEWAY;
+  }
+  const format = timeFormat(now, timeZone);
+  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, format),
+    `Times: ${zoneName(now, timeZone)}`].join("\n");
+}
