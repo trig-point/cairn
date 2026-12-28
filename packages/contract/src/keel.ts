@@ -117,7 +117,7 @@ export function refusedSectionNames(document: string): readonly KeelSectionName[
 }
 
 export function sectionNameRefusal({ line, title }: KeelSectionName): string {
-  return `line ${line}: section "${title}" is named by a date or a catch-all word. Put each open ticket into the section of the work it is part of.`;
+  return `line ${line}: section "${title}" names no work; move each open ticket to the section of its work`;
 }
 
 function saysNothing(title: string): boolean {

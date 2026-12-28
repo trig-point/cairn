@@ -292,7 +292,7 @@ await test("a section with an open task is refused when a date or a catch-all wo
   const named = (title: string, box = " "): string => fileOf([`## 1. ${title}`, "", `- [${box}] 1.1 A`], [entry("1.1")]);
   const refused = [
     "Open tickets added to the keel on Dec 19", "Kept from the sorting of Dec 22", "Install tests that wait", "Later", "Other work", "The rest",
-    "Fixes of November 3", "Found 2026-12-19", "Other work (install)",
+    "Fixes of November 3", "Found 2026-12-19", "Other work (install)", "Later [after V1 (Web)]", "Tests that are waiting",
   ];
   for (const title of refused) assert.deepEqual(refusedSectionNames(named(title)), [{ line: 3, title }], title);
   const accepted = [
@@ -300,5 +300,6 @@ await test("a section with an open task is refused when a date or a catch-all wo
     "What leaves the shared agent configuration", "Fleet model gateway (operator rulings 2026-10-04 and 2026-10-05, design decisions 17 and 18)",
   ];
   for (const title of accepted) assert.deepEqual(refusedSectionNames(named(title)), [], title);
+  assert.deepEqual(refusedSectionNames(named("[Later](https://example.com) `work`")), [{ line: 3, title: "Later work" }]);
   assert.deepEqual(refusedSectionNames(named("Kept from the sorting of Dec 22", "x")), []);
 });

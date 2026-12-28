@@ -47,5 +47,5 @@ void test("a pull request that changes only a log is refused for a bad line, and
 void test("a changed plan with a section named by a date is refused with the heading's line", () => {
   const dated = `## 1. Added on Dec 19\n\n${keel(["1.1"])}`;
   assert.deepEqual(guard({ [path]: dated }),
-    [`${path}:`, 'line 1: section "Added on Dec 19" is named by a date or a catch-all word. Put each open ticket into the section of the work it is part of.']);
+    [`${path}:`, 'line 1: section "Added on Dec 19" names no work; move each open ticket to the section of its work']);
 });

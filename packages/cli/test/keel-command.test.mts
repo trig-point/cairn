@@ -89,7 +89,7 @@ void test("a section named by a catch-all word exits 4 and names the heading's l
   context.after(() => rm(directory, { recursive: true, force: true }));
   const document = tasksFile(["1.1"]).replace("# Tasks\n\n", "# Tasks\n\n## 1. The rest\n\n");
   await writeFile(join(directory, "tasks.md"), document);
-  const refusal = { exitCode: 4, stdout: [], stderr: ['cairn: line 3: section "The rest" is named by a date or a catch-all word. Put each open ticket into the section of the work it is part of.'] };
+  const refusal = { exitCode: 4, stdout: [], stderr: ['cairn: line 3: section "The rest" names no work; move each open ticket to the section of its work'] };
   assert.deepEqual(await check(["check", join(directory, "tasks.md")]), refusal);
   assert.deepEqual(await check(["check", "-"], document), refusal);
 });
