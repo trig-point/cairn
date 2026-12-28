@@ -1,6 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
-import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { LaneCopyAnswer } from "./own-copy.ts";
 import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
@@ -205,6 +206,19 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     this.#markerFactory = options.markerFactory
       ?? (() => `cairn-spawn ${randomBytes(16).toString("hex")}`);
     this.#onDiagnostic = options.onDiagnostic;
+  }
+
+  public async laneCopy(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester,
+    budgetMs: number): Promise<LaneCopyAnswer> {
+    // What the machine offered: a pending fence hides the action, and that start must wait for it.
+    if (!this.#offeredCapabilitiesFor(nodeId).includes("lane.copy")) return "unoffered";
+    const deadline = Deadline.after(Math.min(budgetMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS), this.#clock);
+    const outcome = await this.whenFenceReady(nodeId, deadline,
+      () => this.#authority.dispatch(nodeId, spawnCaller(nodeId, requester), "lane.copy", payload, { deadline, mutation: true }));
+    // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
+    if (outcome === undefined || outcome.kind === "refused") return { kind: "unsent", line: "The machine could not be asked for the lane's own copy." };
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" ? settlement.result : { kind: "refused", line: unmadeCopyLine(settlement) };
   }
 
   public async createPane(
@@ -1429,6 +1443,15 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.resumeRoles === undefined ? {} : { resumeRoles: options.resumeRoles }),
     ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };
+}
+
+/** Why a copy call got no result. A machine can refuse while its make runs, so none of these says nothing was made. */
+function unmadeCopyLine(settlement: Readonly<{ cause: string; reason?: unknown }>): string {
+  if (settlement.cause === "deadline" || actionRefusalCode(settlement.reason) === "budget-expired") {
+    return "Making the lane's own copy took too long. Repeat the start.";
+  }
+  if (["leg-closed", "replaced", "revoked", "shutdown"].includes(settlement.cause)) return "No answer from the machine. Repeat the start.";
+  return "The machine did not finish the lane's own copy. Repeat the start.";
 }
 
 function settlementReason(settlement: Readonly<{
