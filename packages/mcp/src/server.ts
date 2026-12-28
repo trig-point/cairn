@@ -73,8 +73,8 @@ registerCorpusTools(server, {
 	buildHash: BUILD_HASH,
 	buildTime: BUILD_TIME,
 	forwardWrite: createForwardWrite(undefined, checkBundleStaleness),
-	admitDirectPublish: async () => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
-		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined) : undefined,
+	admitDirectPublish: async (refused) => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
+		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined, refused) : undefined,
 	forwardRead: createForwardRead(),
 	readPublication: createPublicationReader(),
 	resolveReadRoot: () => resolveReadRoot(),

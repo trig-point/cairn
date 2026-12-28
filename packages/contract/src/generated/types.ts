@@ -3303,6 +3303,7 @@ export type CorpusApprovalResultMessage = {
     outcome: "state";
     rootId: string;
     approvalRequired: boolean;
+    unproved?: string | undefined;
   } | {
     outcome: "invalid-policy";
   } | {
@@ -3313,6 +3314,7 @@ export type CorpusApprovalResultMessage = {
     outcome: "wrong-root";
   } | {
     outcome: "refused";
+    reason?: string | undefined;
   } | {
     outcome: "audit-failed";
   } | {
