@@ -261,6 +261,15 @@ void test("a host whose disk was put back to the middle of a move neither copies
     assert.deepEqual(before.log.slice(length), reasons.map((reason) => `gateways-7 waits: ${reason}`));
     assert.deepEqual(await before.ahead(), { machine, role: "gateways", number: 7, runsOn: "new" });
   }
+  // Put back to before "open": the new machine is first asked there, and nothing starts beside it.
+  const home = await machines(context);
+  const early = await move(home, THREE);
+  await early.cutAt("prepare");
+  await put(home("new"), [said("started")]);
+  early.state.isOldRunning = false;
+  for (const when of ["first", "again"]) assert.equal(await early.start(), "again", when);
+  assert.deepEqual(early.log.filter((line) => !line.startsWith("gateways-7 waits: ")), ["prepare"]);
+  assert.deepEqual(await early.ahead(), { machine: "new", role: "gateways", number: 7, runsOn: "new" });
 });
 
 const FORWARD = ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "start-new", "host: done", "new: done", "old: done", "forget plan"];

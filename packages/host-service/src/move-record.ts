@@ -230,7 +230,8 @@ async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<bool
     if (isPastStarted && stateOf("started") === "waiting") throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
     if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
   }
-  if (!canStillStartASide(run)) return false;
+  // Until "open" begins, no other machine may be admitted yet. "open" itself asks them all before it writes.
+  if (stateOf("open") === "waiting" || !canStillStartASide(run)) return false;
   const staysOff = run.direction === "back" ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
   const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);
