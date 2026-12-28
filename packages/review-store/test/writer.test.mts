@@ -2077,7 +2077,8 @@ type Seats = readonly (readonly [seatId: string, verdict: "SHIP" | "HOLD" | null
 const countRun = (runId: string, seats: Seats, more: Partial<CountRun> = {}): CountRun => ({ machine: "one", runId, commit: "a".repeat(40),
   targetBranch: "main", mergeBase: "c".repeat(40), receivedAt: "2026-12-28T12:00:00.000Z", changedFiles: ["src/a.ts"], filesNotInPatch: [],
   cleanBefore: true, cleanAfter: true, ...more,
-  seats: seats.map(([seatId, verdict, extra]) => ({ seatId, askedModel: `${seatId}-model`, votes: true, verdict, ...extra })) });
+  seats: seats.map(([seatId, verdict, extra]) => ({ seatId, askedModel: `${seatId}-model`, votes: true, verdict,
+    status: verdict === null ? "unavailable" : "reviewed", ...extra })) });
 const judged = (runs: CountRun[], more: Partial<CountRound> = {}): CountRound =>
   ({ runs: runs.map(({ machine, runId }) => ({ machine, runId })), declinedHolds: [], findings: [], ...more });
 const counted = (runs: CountRun[], more: Partial<CountInput> = {}) =>
@@ -2103,6 +2104,8 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["two runs together read every file", counted(split), "passed"],
     ["the second part is held", counted(heldSplit), "held"],
     ["a second run nobody judged", counted([both, countRun("r2", [[glm, "SHIP"]])], { rounds: [judged([both])] }), "findings-not-recorded"],
+    ["a second run whose reviews count for nothing still needs a round",
+      counted([both, countRun("r2", [[glm, "HOLD"]], { cleanAfter: false })], { rounds: [judged([both])] }), "findings-not-recorded"],
     ["a run without a review", counted([both, countRun("r2", [[glm, null]])], { rounds: [judged([both])] }), "passed"],
     ["a round without findings", counted([both], { rounds: [judged([both], { findings: null })] }), "findings-not-recorded"],
     ["a critical finding", counted([both], { rounds: [judged([both], { findings: [{ severity: "high", critical: true }] })] }), "held"],

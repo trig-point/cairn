@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
+import { activeReviewRoundClause } from "./query-review.ts";
 import { countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
@@ -69,7 +70,7 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
 /** The rounds no later record replaced that judged runs of this commit. */
 function roundsOf(database: DatabaseSync, commit: string): CountRound[] {
   const rows = database.prepare(`SELECT payload_json FROM review_round AS round WHERE instr(target_ref, ?) > 0
-    AND NOT EXISTS (SELECT 1 FROM review_round AS later WHERE later.supersedes_round_key = round.round_key)`)
+    AND ${activeReviewRoundClause("round")}`)
     .all(commit) as { payload_json: string }[];
   return rows.map(({ payload_json }) => {
     const { runs = [], declinedHolds = [], findings } = JSON.parse(payload_json) as

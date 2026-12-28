@@ -48,7 +48,7 @@ export type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{
   commit: string; targetBranch: string; mergeBase: string; receivedAt: string;
   changedFiles: readonly string[]; filesNotInPatch: readonly string[]; cleanBefore: boolean; cleanAfter: boolean;
-  seats: readonly Readonly<{ seatId: string; askedModel: string; observedModel?: string | undefined; votes: boolean; verdict: "SHIP" | "HOLD" | null }>[];
+  seats: readonly Readonly<{ seatId: string; askedModel: string; observedModel?: string | undefined; votes: boolean; status: string; verdict: "SHIP" | "HOLD" | null }>[];
 }>;
 export type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
@@ -143,7 +143,7 @@ function judgeFile(readers: readonly Voter[], companies: ReadonlySet<ReviewCompa
 }
 
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
-function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[], answered: readonly Seat[]) {
+function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   const counted = new Set(runs.map(keyOf));
   const named = rounds.filter((round) => round.runs.some((run) => counted.has(keyOf(run))));
   const judged = new Set(named.flatMap((round) => round.runs.map(keyOf)));
@@ -152,7 +152,9 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[], an
   return {
     critical: open.some(({ critical }) => critical === true),
     missing: [
-      ...[...new Set(answered.map(keyOf))].filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
+      // A review whose verdict is dropped can still hold a critical finding.
+      ...runs.filter((run) => run.seats.some((seat) => seat.status === "reviewed" || seat.status === "under_delivered"))
+        .map(keyOf).filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
       ...(named.some((round) => round.findings === null) ? ["a recorded round without its findings"] : []),
       ...(open.some(({ critical }) => critical === undefined) ? ["an open finding not marked critical or not"] : []),
     ],
@@ -177,7 +179,7 @@ export function countReview(input: CountInput): ReviewCount {
   // With no file that needs a reader, the rule is applied once, to the whole change.
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
   const judged = (files.length ? files : [{ readers: voted }]).map(({ readers }) => judgeFile(readers, companies, input.required));
-  const findings = findingsOf(input.runs, input.rounds, seats);
+  const findings = findingsOf(input.runs, input.rounds);
   const lacking = [...new Set(judged.flatMap((file) => file.missing))];
   const held = findings.critical || judged.some((file) => file.missing.length === 0 && !file.passes);
   return {
