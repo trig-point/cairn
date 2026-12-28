@@ -596,6 +596,8 @@ export class LaunchReadback {
       // A settled Claude start record stays as first read, since a restart passes it again.
       if (previous.settled && previous.recheck.kind === "claude") {
         const recorded = await this.#readAnswer(target, previous.recheck.session);
+        // The old version stays after a failed read, so the next list reads again.
+        if (recorded === undefined) return previous;
         return {
           ...previous,
           ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
@@ -607,7 +609,7 @@ export class LaunchReadback {
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
-  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch> {
+  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch | undefined> {
     const since = this.#effortKeys.get(target.terminalId);
     try {
       const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
@@ -616,7 +618,7 @@ export class LaunchReadback {
       return recorded;
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
-      return {};
+      return undefined;
     }
   }
 
@@ -698,7 +700,9 @@ export class LaunchReadback {
       // Taken before the read, so a write that lands during it changes the version and is read next time.
       const version = await this.#options.readSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "claude", session, version };
-      recorded = await this.#readAnswer(target, session);
+      const answer = await this.#readAnswer(target, session);
+      if (answer === undefined) recheck = undefined;
+      else recorded = answer;
     }
     let model = recorded.model ?? claudeArgvModel(argv);
     let effort = claudeFlagEffort(argv) ?? recorded.effort ?? settingsEffort(inlineSettings(argv), model);

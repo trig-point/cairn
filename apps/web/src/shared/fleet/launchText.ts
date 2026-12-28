@@ -78,18 +78,24 @@ const LAUNCH_SOURCE_TEXT = {
   observed: "read from the process",
 } as const;
 
-/** The hover text: the full recorded values, plus where its values came from when the sidecar says. */
-export function launchTitleForRow(
+/** Where a row's values came from, or undefined when no one source covers them. */
+export function launchSourceText(
   row: SourcedRow & Readonly<{ launchSource?: string }>,
-): string {
+): string | undefined {
   const launch = recordedLaunch(row);
-  const line = launchLineText(launch);
   const shown = [[launch.model, row.modelSource], [launch.effort, row.effortSource]]
     .filter(([value]) => launchDisplayText(value) !== LAUNCH_PLACEHOLDER);
   const live = shown.filter(([, from]) => from === "live").length;
   // A mix of the two has no one source to name.
-  const source = live > 0 ? (live === shown.length ? "from the last answer" : undefined)
-    : row.launchSource === "requested" || row.launchSource === "observed" ? LAUNCH_SOURCE_TEXT[row.launchSource]
-      : undefined;
+  if (live > 0) return live === shown.length ? "from the last answer" : undefined;
+  return row.launchSource === "requested" || row.launchSource === "observed" ? LAUNCH_SOURCE_TEXT[row.launchSource] : undefined;
+}
+
+/** The hover text: the full recorded values, plus where its values came from when the sidecar says. */
+export function launchTitleForRow(
+  row: SourcedRow & Readonly<{ launchSource?: string }>,
+): string {
+  const line = launchLineText(recordedLaunch(row));
+  const source = launchSourceText(row);
   return source === undefined ? line : `${line} (${source})`;
 }

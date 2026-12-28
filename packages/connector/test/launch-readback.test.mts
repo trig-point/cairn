@@ -736,16 +736,20 @@ void test("a prompt queued while Claude works counts as a request start", async 
   assert.equal(row.live_launch?.unconfirmed, undefined);
 });
 
-void test("a moved pane keeps its effort key until an answer", async () => {
+void test("a moved pane keeps its effort key until an answer", () => {
   const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])) });
   const rowIn = (paneId: string): RawAgentSnapshot =>
     agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator({ pane_id: paneId })] }))[0]!;
   rowIn("wM4:pC4");
   readback.effortKeySent("wM4:pC4");
   assert.equal(rowIn("w2:p1").live_launch?.unconfirmed, true);
-  // A key for a pane no list has shown yet is found once one does.
-  readback.effortKeySent("w3:p1");
-  assert.equal(rowIn("w3:p1").live_launch?.unconfirmed, true);
+  // A key for a pane no list has shown yet is found once one does, and follows its terminal from there.
+  const fresh = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])) });
+  const freshRowIn = (paneId: string): RawAgentSnapshot =>
+    agentsOf(fresh.apply({ event: "agent.list", agents: [resumedOrchestrator({ pane_id: paneId })] }))[0]!;
+  fresh.effortKeySent("w3:p1");
+  freshRowIn("w3:p1");
+  assert.equal(freshRowIn("w4:p1").live_launch?.unconfirmed, true);
 });
 
 for (const [name, answers] of [["a moved agent", true], ["an agent without a prompt", false]] as const) {
@@ -760,3 +764,21 @@ for (const [name, answers] of [["a moved agent", true], ["an agent without a pro
     assert.equal(searches, 1);
   });
 }
+
+void test("a failed transcript read is tried again without a change of the file", async () => {
+  let reads = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionVersion: () => Promise.resolve("1:1"),
+    readSessionLaunch: () => {
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error("unreadable")) : Promise.resolve({ model: "claude-opus-5-5", effort: "high" });
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  for (let count = 0; count < 4; count += 1) {
+    readback.apply(list);
+    await settle();
+  }
+  assert.equal(agentsOf(readback.apply(list))[0]?.live_launch?.effort, "high");
+});
