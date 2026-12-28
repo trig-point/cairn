@@ -8,7 +8,7 @@
  */
 import { isWindowsAgyInstall } from "./windows-agy-install.ts";
 import { userInfo } from "node:os";
-import { posix } from "node:path";
+import { isAbsolute, posix } from "node:path";
 import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
 
 export type CaptureAgentKind = import("@cairn/contract").SupportedAgentKind | "unknown";
@@ -328,6 +328,11 @@ function normalizedArgument(process: ForegroundProcess, index: number): string {
   return (process.argv[index] ?? "").replaceAll("\\", "/");
 }
 
+/** argv0 of an agy that a gateway launch started. */
+export function isGeminiMarkerLink(path: string | undefined): boolean {
+  return path !== undefined && isAbsolute(path) && /\/cairn-agent-[a-f0-9-]+-\w+\/agy$/u.test(path);
+}
+
 function isAgentEntry(process: ForegroundProcess, kind: CaptureAgentKind, platform: IdentityPlatform): boolean {
   const executable = normalizedArgument(process, 0);
   if (kind === "claude" && platform === "mac") {
@@ -381,7 +386,7 @@ function hasAgentEntry(kind: CaptureAgentKind, platform: IdentityPlatform): bool
     || (kind === "gemini" && (platform === "mac" || platform === "windows"));
 }
 
-/** Matches a foreground entry or macOS Claude's direct-child command, only inside the tree. */
+/** Matches a foreground entry, or on macOS a Claude or Antigravity direct child of the shell, only inside the tree. */
 function identifyAgent(
   foreground: readonly ForegroundProcess[],
   kind: CaptureAgentKind,
@@ -397,13 +402,15 @@ function identifyAgent(
   if (!hasAgentEntry(kind, platform) && !(kind === "gemini" && verifiedGeminiPid !== undefined)) {
     return { kind: "unknown", reason: "no-agent-entry" };
   }
-  // Herdr's foreground entry can omit Claude's executable path; ps still names the shell's child.
-  const claudeChildren = kind === "claude" && platform === "mac"
-    ? [...rowsByPid.values()].filter((row) => row.kind === "valid" && row.parentPid === shellPid && row.basename === "claude")
-    : [];
+  // Herdr's foreground entry may carry no executable path (Claude, or agy started by name); ps still names the shell's child.
+  const childName = platform === "mac" ? { claude: "claude", gemini: "agy" }[kind as string] : undefined;
+  const namedChildren = [...rowsByPid.values()]
+    .filter((row) => row.kind === "valid" && row.parentPid === shellPid && row.basename === childName
+      // A gateway agy counts only by its launch proof, so a failed proof still reads as unknown.
+      && !foreground.some((process) => process.pid === row.pid && isGeminiMarkerLink(process.argv[0])));
   const matches = [...new Set([...foreground
     .filter((process) => (kind === "gemini" && process.pid === verifiedGeminiPid) || isAgentEntry(process, kind, platform))
-    .map((process) => process.pid), ...claudeChildren.map((row) => row.pid as number)])];
+    .map((process) => process.pid), ...namedChildren.map((row) => row.pid as number)])];
   if (matches.length === 0) {
     return { kind: "unknown", reason: "no-match" };
   }
