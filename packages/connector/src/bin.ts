@@ -2,7 +2,7 @@
 import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
-import { isLoopbackBind } from "@cairn/contract";
+import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { createLaneCopies } from "./lane-copies/setup.ts";
@@ -283,11 +283,12 @@ function writeDiagnostic(message: string, error?: unknown): void {
   writeLine(process.stderr, error === undefined ? message : `${message}: ${describeError(error)}`);
 }
 
-function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly ("claude" | "codex")[] | undefined {
+export function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly SetupAgentKind[] | undefined {
   const value = environment.CAIRN_INSTALLED_AGENT_KINDS;
   if (value === undefined) return undefined;
-  return value.split(",").map((kind) => {
-    if (kind !== "claude" && kind !== "codex") throw new ConnectorStartupError("CAIRN_INSTALLED_AGENT_KINDS must list claude, codex, or both");
+  return value.split(",").map((name) => {
+    const kind = SETUP_AGENT_KINDS.find((candidate) => candidate === name);
+    if (kind === undefined) throw new ConnectorStartupError(`CAIRN_INSTALLED_AGENT_KINDS can only list ${SETUP_AGENT_KINDS.join(", ")}`);
     return kind;
   });
 }
