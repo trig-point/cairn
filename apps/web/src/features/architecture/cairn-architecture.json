@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks, and reads like ready tickets, usage and asks.",
+      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, reads like ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",

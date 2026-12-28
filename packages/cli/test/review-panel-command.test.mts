@@ -28,7 +28,7 @@ import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../s
 import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
-import type { PanelSend } from "../src/review-request.ts";
+import { ReviewStoreRefusal, type PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -3206,6 +3206,20 @@ void test("a repair's difference holds the author's work only, and what git cann
   const conflict = await read(solved);
   assert.deepEqual(conflict.conflicted, ["app.ts"]);
   assert.match(conflict.text, /^-<<<<<<< /mu);
+  // git merges the third file by itself; the other two are the author's to solve.
+  const pages = commit({ "one.ts": appLines("one"), "two.ts": appLines("two"), "three.ts": appLines("three") }, base);
+  const ours = commit({ "one.ts": appLines("one, reviewed"), "two.ts": appLines("two, reviewed"), "three.ts": appLines("three, reviewed") }, pages);
+  const theirs = commit({ "one.ts": appLines("one, main"), "two.ts": appLines("two, main"), "three.ts": appLines("three", "main's end") }, pages);
+  gitIn(repo, ["checkout", "--quiet", "--detach", ours]);
+  assert.throws(() => gitIn(repo, ["merge", "--quiet", "--no-edit", theirs]), "a real merge stops here");
+  for (const name of ["one", "two"]) writeFileSync(join(repo, `${name}.ts`), appLines(`${name}, both`));
+  gitIn(repo, ["add", "--all"]);
+  gitIn(repo, ["commit", "--quiet", "-m", "solved"]);
+  const both = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  push(theirs, both);
+  const twoFiles = await read(both, { reviewed: ours, mergeBase: pages });
+  assert.deepEqual([twoFiles.conflicted, twoFiles.files], [["one.ts", "two.ts"], ["one.ts", "two.ts"]]);
+
   const picture = commit({ "logo.png": "\0reviewed" }, reviewed);
   const pictureOnMain = commit({ "logo.png": "\0main" }, base);
   const pictureSolved = commit({}, picture, pictureOnMain);
@@ -3221,12 +3235,14 @@ void test("a repair's difference holds the author's work only, and what git cann
 });
 
 void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {
-  const { scratch, stderr, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const { scratch, stderr, database, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
   let reply: string | undefined = "Read.", stepped = false;
+  const later: string[] = [];
   const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
     if (reply === undefined) return void response.writeHead(400).end();
     if (stepped) context.mock.timers.tick(2_000);
     response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, reply));
+    reply = later.shift() ?? reply;
   });
   const { repo, commit, push } = repairCheckout(scratch, "repair");
   const base = commit({ "app.ts": appLines("start"), "caller.ts": "call\n" });
@@ -3255,7 +3271,7 @@ void test("a repair check stores one answer of a model that isn't the author, an
       const answer = dispatchReviewHistoryTool(operation, { ...reader, write: request =>
         writer.writeWithReceipt({ callerNodeId: "one", operationId: "operationId" in operation ? operation.operationId! : "" }, request) });
       const told = answer.outcome === "tool-result" ? answer.result.content[0]!.text as string : assert.fail(answer.outcome);
-      if (answer.outcome === "tool-result" && answer.result.isError === true) throw new Error(`the host refused: ${told}`);
+      if (answer.outcome === "tool-result" && answer.result.isError === true) throw new ReviewStoreRefusal(told);
       return JSON.parse(told) as unknown;
     } finally { reader.close(); }
   };
@@ -3273,7 +3289,7 @@ void test("a repair check stores one answer of a model that isn't the author, an
     const printed: string[] = [];
     const exit = await runReviewRepairCommand(["--pr", "7", "--pr-repo", "Owner/Repo", "--head", head, "--repo", repo, "--request-id", id,
       "--author", "claude-opus-5-6", "--author", "claude-sonnet-5-6", "--moved", "F-2=ABC-1", ...more], text => printed.push(text), { openAdmission, ask });
-    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; receipt?: { text: string } };
+    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; text?: string; receipt?: { text: string } };
     const asked = gemini.requests.splice(0);
     return { exit, ...answer, asked: asked.map(({ body }) => body.model), prompt: JSON.stringify(asked[0]?.body.messages) };
   };
@@ -3339,5 +3355,22 @@ void test("a repair check stores one answer of a model that isn't the author, an
   meanwhile = () => review("round-three", "F-5");
   const refused = await run("repair-refused", "--head", last);
   assert.deepEqual([refused.exit, refused.result], [2, "not-checked"]);
-  assert.match(refused.cause!, /"REPAIR: PASS" was not stored: the host refused: .*findings changed after the check/su);
+  assert.match(refused.cause!, /"REPAIR: PASS" was not stored: the host refused: the review or its findings changed after the check\. Start again with a new request ID\.$/u);
+
+  // A computer that restarted during the check leaves a recorded run without output.
+  lost = true;
+  await run("repair-cut-off", "--head", last);
+  lost = false;
+  const admissions = new DatabaseSync(database.location()!);
+  context.after(() => admissions.close());
+  assert.equal(admissions.prepare("UPDATE requests SET exit_code = 2, stdout = '', stderr = 'The caller ended' WHERE id = 'repair-cut-off'").run().changes, 1);
+  const cutOff = await run("repair-cut-off", "--head", last);
+  assert.deepEqual([cutOff.exit, cutOff.result, cutOff.asked], [2, "not-checked", []]);
+  assert.match(cutOff.cause!, /^the check was cut off: The caller ended\. A new request ID starts it again\.$/u);
+
+  reply = "F-1 still happens.\nREPAIR: FAIL not-fixed F-9";
+  later.push("REPAIR: FAIL not-fixed F-1");
+  const corrected = await run("repair-corrected", "--head", last);
+  assert.deepEqual([corrected.exit, corrected.result, corrected.asked.length], [3, "fail", 2], JSON.stringify(corrected));
+  assert.equal(corrected.text, "F-1 still happens.\n\nREPAIR: FAIL not-fixed F-1", "the corrected closing line is the only one");
 });

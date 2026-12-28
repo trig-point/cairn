@@ -7,7 +7,7 @@ import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { apiStageBudgetMs, approachBriefLimit, approachLauncher, createApproachView, launchApproachSeat, repairSeats, REVIEW_SEAT_SCRATCH_PREFIX,
   separateSeatRoots, type ApproachAnswer, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult, type SeatTask } from "@cairn/critic-harness";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { askReviewStore } from "../review-request.ts";
+import { askReviewStore, ReviewStoreRefusal } from "../review-request.ts";
 import { approachGates, removeView } from "./approach.ts";
 import { reviewGit, runPanel, type ReviewExecution } from "./command.ts";
 import { requestIdOption } from "./options.ts";
@@ -84,6 +84,8 @@ function repairTask({ moved }: Options, { findings }: RepairReady, { files, pres
   return {
     role: () => "You check one repair of a reviewed pull request. End with exactly one of the closing lines the brief names.",
     followUp: "Finish the check and end with exactly one of the closing lines the brief names. Name an open finding by its ID, any file of the commit for new-fault, or a file of the difference for unrelated.",
+    // Only the follow-up's closing line counts; the reasons above the first one stay.
+    keptReply: first => first.split(/\r?\n/u).filter(line => !line.trim().startsWith("REPAIR:")).join("\n"),
     closing: answer => {
       const closing = repairClosing(answer);
       const wrong = closing === undefined || "finding" in closing && !findings.some(({ id, state }) => id === closing.finding && state === "open" && !moved.some(({ finding }) => finding === id))
@@ -148,7 +150,8 @@ async function checkRepair(options: Options, ready: RepairReady, login: SeatLogi
 
 /** Stores an answer before it is printed. What is printed is what the host keeps, so an answer it didn't store never reads as one. */
 async function storeRepair(result: ReviewRequestResult, ask: RepairAsk): Promise<ReviewRequestResult> {
-  const outcome = JSON.parse(result.stdout || "{}") as Partial<Extract<Outcome, { record: RepairRecord }>>;
+  if (result.stdout === "") return resultOf(notChecked(`the check was cut off${result.stderr && `: ${result.stderr}`}. A new request ID starts it again.`));
+  const outcome = JSON.parse(result.stdout) as Partial<Extract<Outcome, { record: RepairRecord }>>;
   if (outcome.record === undefined) return result;
   const { observedModel, ...answered } = outcome.record;
   const { repository, pr, head } = answered;
@@ -158,7 +161,9 @@ async function storeRepair(result: ReviewRequestResult, ask: RepairAsk): Promise
     if (receipt === undefined) throw new Error("the host named no receipt");
     return receipt.result === outcome.result ? result : resultOf({ result: receipt.result, receipt });
   } catch (error) {
-    return resultOf(notChecked(`"${outcome.line}" was not stored: ${messageOf(error)}. Repeat the same request to store it; no model runs again.`));
+    const next = error instanceof ReviewStoreRefusal && error.code === "REPAIR_REFUSED" ? "Start again with a new request ID."
+      : "Repeat the same request to store it; no model runs again.";
+    return resultOf(notChecked(`"${outcome.line}" was not stored: ${messageOf(error)}. ${next}`));
   }
 }
 

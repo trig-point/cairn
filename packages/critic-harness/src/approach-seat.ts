@@ -52,6 +52,8 @@ export interface SeatTask {
   readonly role: (seat: ApproachSeat) => string;
   readonly closing: (answer: string) => string | undefined;
   readonly followUp: string;
+  /** The first reply as it goes before the follow-up's; whole when left out. */
+  readonly keptReply?: (first: string) => string;
   /** Added to the prompt of a CLI reviewer, which gets no role. */
   readonly ask?: string;
 }
@@ -176,6 +178,11 @@ function seatTask({ round }: ApproachSeatInput): SeatTask {
   };
 }
 
+/** Both replies as one answer. */
+function joinedReply(input: ApproachSeatInput, first: string, next: string): string {
+  return `${seatTask(input).keptReply?.(first) ?? first}\n\n${next}`;
+}
+
 function seatRole(input: ApproachSeatInput): string {
   // Its thinking and its words share one answer limit.
   return `${seatTask(input).role(input.seat)}${input.seat.kind === "gemini" ? " Answer in at most 1,500 words." : ""}`;
@@ -228,7 +235,7 @@ async function apiSeat(input: ApproachSeatInput, route: SeatProviderRoute): Prom
     { role: "user", content: seatTask(input).followUp });
   try {
     const next = await call();
-    return answerResult(input, `${first.text}\n\n${next.text}`, next.model, next.reasoning);
+    return answerResult(input, joinedReply(input, first.text, next.text), next.model, next.reasoning);
   } catch (error) {
     const known = error instanceof SeatUnavailable || error instanceof SeatRouteUnavailable;
     return { ...result, reason: `${followUpFailed}${known ? `: ${error.message}` : ""}` };
@@ -265,7 +272,7 @@ async function harnessSeat(input: ApproachSeatInput, route: SeatProviderRoute, v
   if (result.exitCode !== 4) return result;
   const next = await run(`${prompt}\n\nYour previous reply:\n\n${first.text}\n\n${seatTask(input).followUp}`);
   if ("failure" in next) return { ...result, reason: `${followUpFailed}: ${next.failure}` };
-  return { ...answerResult(input, `${first.text}\n\n${next.text}`, next.model, next.reasoning), repoAccess: view.commit };
+  return { ...answerResult(input, joinedReply(input, first.text, next.text), next.model, next.reasoning), repoAccess: view.commit };
 }
 
 async function cliSeat(input: ApproachSeatInput, binary: "codex" | "claude" | "muse"): Promise<ApproachAnswer> {
