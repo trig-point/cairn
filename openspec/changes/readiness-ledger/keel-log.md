@@ -54,3 +54,5 @@
 - 2026-12-28 | 10.3 | added | operator | A ruling counts only with its receipt.
 - 2026-12-28 | 10.4 | added | operator | Agents claim decisions in tickets and messages too, not only in rulings.
 - 2026-12-28 | 10.5 | added | operator | The rulings already in force were never compared.
+- 2026-12-28 | 10.6 | added | review | The design check wants the words kept where they pass by, and first.
+- 2026-12-28 | 10.1 | dependency | review | It compares with the text that 10.6 keeps.

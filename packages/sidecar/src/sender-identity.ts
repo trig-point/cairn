@@ -12,6 +12,7 @@ import {
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
+import { hasJwt, SECRET_PATTERNS } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -23,6 +24,10 @@ import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./sta
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
 export type AgentRoleRef = AgentParentLink["ref"];
+/** The operator's words under one message ID, or why the host has none. */
+export type KeptWords = Readonly<{ sender: PromptSender; recordedAt: number }> & (
+  | Readonly<{ text: string; source: "sent" | "filled" }>
+  | Readonly<{ missing: "key" | "unconfirmed-sender" | "before-version" | "not-operator-message" }>);
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type TranscriptPageItem = TranscriptPageMessage["items"][number];
 export type TranscriptPageDirection = TranscriptReadMessage["direction"];
@@ -128,7 +133,7 @@ function openDatabase(path: string): DatabaseSync {
     );
     // A store from an earlier release holds rows, so the columns are added to it.
     const columns = new Set(db.prepare("PRAGMA table_info(prompt_deliveries)").all().map(column => column.name));
-    for (const column of ["asker_ref", "director_wait"]) {
+    for (const column of ["asker_ref", "director_wait", "operator_text", "text_source", "text_missing"]) {
       if (!columns.has(column)) db.exec(`ALTER TABLE prompt_deliveries ADD COLUMN ${column} TEXT`);
     }
     if (!db.prepare("PRAGMA table_info(agent_roles)").all().some(column => column.name === "set_by")) {
@@ -139,6 +144,16 @@ function openDatabase(path: string): DatabaseSync {
     db.close();
     throw error;
   }
+}
+
+const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
+
+/** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
+function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
+  if (!isFromWebPage(sender)) return [null, null, null];
+  if (operatorText === undefined) return [null, null, "unconfirmed-sender"];
+  if (SECRET_PATTERNS.some(({ re }) => re.test(operatorText)) || hasJwt(operatorText)) return [null, null, "key"];
+  return [operatorText, "sent", null];
 }
 
 function inTransaction(db: DatabaseSync, write: () => void): void {
@@ -615,20 +630,20 @@ export class SenderIdentityStore {
       let claimed = false;
       const peer = this.#directorPeers.get(record.sender);
       inTransaction(db, () => {
-        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at, asker_ref, director_wait) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at, asker_ref, director_wait, operator_text, text_source, text_missing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
           .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt,
-            peer?.askerRef ?? null, directorWaitOf(peer, record.expectsReply)).changes) > 0;
+            peer?.askerRef ?? null, directorWaitOf(peer, record.expectsReply), ...textColumns(record)).changes) > 0;
         // Claimed with the delivery, so it is told once: a crash before typing loses it and never repeats it.
         if (claimed) {
           db.prepare("UPDATE agent_command_notices SET delivery_id = ? WHERE delivery_id IS NULL AND node_id = ? AND session_id = ?")
             .run(record.deliveryId, record.nodeId, record.sessionId);
         }
-        // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
-        const expired = recordedAt - DELIVERY_RETENTION_MS;
-        db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
-        // The records before it in its session stay too: an agent can merge both prompts into one turn, which is named from its first line on.
-        db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) GROUP BY node_id, session_id) "
-          + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
+        // The operator's rows stay for good. Others stay too up to the last image in their session: an agent can
+        // merge both prompts into one turn, which is named from its first line on.
+        db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) WHERE state <> 'not-kept' GROUP BY node_id, session_id) "
+          + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND json_extract(sender_json, '$.kind') <> 'operator' "
+          + "AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)")
+          .run(recordedAt - DELIVERY_RETENTION_MS);
       });
       this.#loggedFailure = false;
       return claimed ? "recorded" : "taken";
@@ -636,6 +651,19 @@ export class SenderIdentityStore {
       this.#logStoreFailure("record prompt delivery", error);
       return "failed";
     }
+  }
+
+  /** Undefined means no row has that ID. A store that cannot be read throws. */
+  public keptWords(deliveryId: string): KeptWords | undefined {
+    if (this.#closed) throw new Error("Sender identity store is closed");
+    const row = this.#store().prepare("SELECT sender_json, recorded_at, operator_text, text_source, text_missing FROM prompt_deliveries WHERE delivery_id = ?")
+      .get(deliveryId);
+    if (row === undefined) return undefined;
+    const sender = JSON.parse(String(row.sender_json)) as PromptSender;
+    const kept = { sender, recordedAt: Number(row.recorded_at) };
+    if (typeof row.operator_text === "string") return { ...kept, text: row.operator_text, source: row.text_source as "sent" | "filled" };
+    if (!isFromWebPage(sender)) return { ...kept, missing: "not-operator-message" };
+    return { ...kept, missing: (row.text_missing ?? "before-version") as "key" | "unconfirmed-sender" | "before-version" };
   }
 
   public recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean {

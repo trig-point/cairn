@@ -71,6 +71,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 10. The operator's words need a receipt
 
+- [ ] 10.6 CAI-7682: the host keeps the operator's own words with their message, and which option they clicked in an answer
 - [ ] 10.1 CAI-7675: the host finds the operator's message or answer by its ID, compares the words and stores the result beside the entry. Design decisions use it first
 - [ ] 10.2 agent-config's command for rulings hands the ID of the operator's message to the host
 - [ ] 10.3 The host refuses a new ruling, or the end of one, whose receipt it can't find
@@ -125,7 +126,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "9.3", "ticket": "CAI-7647", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1", "10.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.6", "ticket": "CAI-7682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.2", "ticket": null, "noPr": null, "dependsOn": ["10.1"], "complexity": "standard", "gate": "none" },
     { "task": "10.3", "ticket": null, "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
     { "task": "10.4", "ticket": "CAI-7676", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

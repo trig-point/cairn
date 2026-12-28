@@ -1687,6 +1687,23 @@ void test("an ask and an answer keep the repository of the posting agent after i
     ["Owner/Name", "Owner/Name", "Owner/Name"]);
 });
 
+void test("an answer keeps the option that was clicked, as sent, or that none was", async context => {
+  const { disposition, send } = await repositoryHost(context, []);
+  const cases = [["Yes", "Yes"], ["Yes: after CI", "Prepared, not in the list"], ["Only words", undefined]] as const;
+  const kept: unknown[] = [];
+  for (const [answer, option] of cases) {
+    const ask = await send(askPost());
+    assert.ok("updatedAt" in ask);
+    await send({ action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer, ...(option === undefined ? {} : { option }) }, operatorCaller);
+    const row = disposition.openDatabase()!.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id);
+    kept.push((JSON.parse(String(row?.record)) as { answeredOption?: string | null }).answeredOption);
+  }
+  assert.deepEqual(kept, ["Yes", "Prepared, not in the list", null]);
+  const open = await send(askPost());
+  const record = String(disposition.openDatabase()!.prepare("SELECT record FROM asks WHERE id = ?").get(open.id)?.record);
+  assert.equal(Object.hasOwn(JSON.parse(record) as object, "answeredOption"), false, "not known until answered");
+});
+
 void test("an agent relaunched without a checked repository posts none", async context => {
   const { source, send } = await repositoryHost(context, [rawAgent("poster", { github_repo: "owner/name" })]);
   const posted = async () => [await send(askPost("pane-poster")), await send(answerPost("pane-poster"))].map(record => record.githubRepo);
