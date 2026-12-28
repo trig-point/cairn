@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
+import { readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -821,7 +822,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
-          ...this.museHeldOptions(),
+          ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
@@ -1950,10 +1951,16 @@ export class FleetConnector {
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
-  private museHeldOptions(): Pick<ActionExecutorOptions, "museHeld"> {
-    if (this.options.museSessions === undefined) return {};
-    const options = { conversations: museConversations(), onDiagnostic: this.onDiagnostic };
-    return { museHeld: async (conversation) => await readLockHeld(conversation, options) };
+  private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
+    if (process.platform !== "darwin") return {};
+    const held = { conversations: museConversations(), onDiagnostic: this.onDiagnostic };
+    const running = { onDiagnostic: this.onDiagnostic };
+    return { museProof: {
+      held: async (conversation) => await readLockHeld(conversation, held),
+      paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
+        ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
+        : await this.readPosixPaneTable(this.options.processTable), running),
+    } };
   }
 
   private createMuseSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
@@ -2076,8 +2083,9 @@ export class FleetConnector {
       this.unroutedGemini?.generationChanged();
       this.geminiSessions?.reset();
       this.museSync?.reset();
-      this.options.museSessions?.reset();
     }
+    // A gap in the connection changes the generation too; only another socket is another Herdr.
+    if (generation !== undefined) this.options.museSessions?.herdr(this.options.daemonClient?.readSocketIdentity?.());
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
     this.fence.daemonGenerationChanged(generation);
     this.options.environmentProbe?.generationChanged(generation);

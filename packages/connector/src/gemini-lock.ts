@@ -74,7 +74,7 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
     }
     return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
   } catch (error: unknown) {
-    options.onDiagnostic?.("Conversation holders not read.", error);
+    options.onDiagnostic?.(options.conversations === undefined ? "Gemini conversation lock not read." : "Conversation holders not read.", error);
     return undefined;
   }
 }

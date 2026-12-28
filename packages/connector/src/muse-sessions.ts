@@ -21,7 +21,8 @@ export function museConversations(dataHome = process.env.XDG_DATA_HOME || join(h
  * process.
  */
 export class MuseSessions {
-  private readonly entries = new Map<string, Readonly<{ conversation: string; pid: number }>>();
+  private readonly entries = new Map<string, Readonly<{ conversation: string; pid: number; startedAtMs: number }>>();
+  private socket: string | undefined;
   private readonly isAlive: (pid: number) => boolean;
   /** What the terminal's Muse was last read holding; null is a reading of none. */
   public lastHeld: (terminalId: string) => string | null | undefined = () => undefined;
@@ -30,8 +31,17 @@ export class MuseSessions {
     this.isAlive = isAlive;
   }
 
-  public report(terminalId: string, conversation: string, pid: number): void {
-    this.entries.set(terminalId, { conversation, pid });
+  public report(terminalId: string, conversation: string, pid: number, startedAtMs: number): void {
+    this.entries.set(terminalId, { conversation, pid, startedAtMs });
+  }
+
+  /** The process the terminal's conversation belongs to. */
+  public owner(terminalId: string): Readonly<{ pid: number; startedAtMs: number }> | undefined {
+    return this.entries.get(terminalId);
+  }
+
+  public forget(terminalId: string): void {
+    this.entries.delete(terminalId);
   }
 
   /** A suspended Muse is not read, and keeps its entry as Herdr keeps a reported session. */
@@ -43,9 +53,11 @@ export class MuseSessions {
     return undefined;
   }
 
-  /** A new daemon numbers its terminals afresh. */
-  public reset(): void {
-    this.entries.clear();
+  /** Another Herdr, known by its socket, numbers its terminals afresh. An unread socket changes nothing. */
+  public herdr(socket: string | undefined): void {
+    if (socket === undefined) return;
+    if (this.socket !== undefined && this.socket !== socket) this.entries.clear();
+    this.socket = socket;
   }
 
   private stamp<Row>(row: Row): Row {
@@ -99,20 +111,31 @@ export interface MuseSessionSyncOptions {
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
 export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSyncOptions): GeminiSessionSync {
   const conversations = museConversations(options.dataHome);
-  const panes = new Map<string, Readonly<{ terminalId: string; pid: number }>>();
+  const panes = new Map<string, Readonly<{ terminalId: string; pid: number; startedAtMs: number }>>();
   const sync = new GeminiSessionSync({
     label: "Muse",
     foreground: async (paneId) => {
       const pane = (await options.read("pane.get", { pane_id: paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
       const info = (await options.read("pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info;
       const pid = museInFront(info);
+      if (typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") {
+        if (pid === undefined) return undefined;
+        throw new Error("Unreadable pane");
+      }
+      const terminalId = pane.terminal_id;
+      const owner = muse.owner(terminalId);
+      // A suspended Muse is not in front, so only another start time under its number ends its pair there.
+      const asked = pid ?? owner?.pid;
+      if (asked === undefined) return undefined;
+      const startedAtMs = await options.startedAt(asked);
+      if (owner !== undefined && startedAtMs !== undefined && (owner.pid !== asked || owner.startedAtMs !== startedAtMs)) {
+        muse.forget(terminalId);
+        options.refresh();
+      }
       if (pid === undefined) return undefined;
-      if (typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
-      const startedAtMs = await options.startedAt(pid);
       if (startedAtMs === undefined) throw new Error("Unreadable Muse process start");
-      panes.set(paneId, { terminalId: pane.terminal_id, pid });
-      return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id,
-        session: (pane.agent_session as { value?: string } | null | undefined)?.value, pid, startedAtMs, info };
+      panes.set(paneId, { terminalId, pid, startedAtMs });
+      return { terminalId, workspaceId: pane.workspace_id, session: muse.conversation(terminalId), pid, startedAtMs, info };
     },
     readHeld: async (pids, onDiagnostic) => await readHeldConversations(pids, { conversations, onDiagnostic,
       ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) }),
@@ -121,7 +144,7 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
     record: () => Promise.resolve(true),
     report: (paneId, conversation) => {
       const at = panes.get(paneId);
-      if (at !== undefined) muse.report(at.terminalId, conversation, at.pid);
+      if (at !== undefined) muse.report(at.terminalId, conversation, at.pid, at.startedAtMs);
       return Promise.resolve();
     },
     listedName: () => Promise.resolve(undefined),

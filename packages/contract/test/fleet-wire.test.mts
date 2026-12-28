@@ -2700,8 +2700,9 @@ void test("the refusals of a start without a repository are exactly these five",
   });
 });
 
-void test("the unchecked Muse refusal is one sentence for Resume", () => {
+void test("the unchecked Muse refusals are one sentence for Forget and one for Resume", () => {
   assert.deepEqual(MUSE_UNCHECKED_REFUSALS, {
+    forget: "Could not check whether Muse is still running",
     resume: "Could not check whether that Muse conversation is running",
   });
 });

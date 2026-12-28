@@ -1,3 +1,7 @@
+import type { DaemonFeedSource } from "@cairn/contract/fleet";
+import type { HerdrDaemonClient } from "@cairn/herdr-client";
+import type { MuseSessions } from "../src/muse-sessions.ts";
+import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
 import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -1476,6 +1480,48 @@ void test("buildConnector reads agy's conversations from the configured Gemini f
   });
   const { saved } = (connector as unknown as { geminiSessions: { options: { saved: () => ReadonlySet<string> | undefined } } }).geminiSessions.options;
   assert.deepEqual([...saved() ?? []], ["02c4728f-ed12-48d3-a594-12a7e4beaf48"]);
+});
+
+void test("buildConnector adds a Muse row's conversation to the feed and to the client, until Herdr is another one", {
+  skip: process.platform !== "darwin",
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cm-"));
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "muse-wiring", secret: "muse-wiring-test-secret" }));
+  const address = socketFixtureAddress(process.platform);
+  let herdr = await fakeHerdr(address.socketPath);
+  const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "muse-wiring", stateFeedUrl: address.socketUrl } });
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
+  const { options } = connector as unknown as { options: { feedSource: DaemonFeedSource; daemonClient: HerdrDaemonClient; museSessions: MuseSessions } };
+  const row = museRow();
+  const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+  options.museSessions.report(row.terminal_id, conversation, process.pid, 1);
+  let listed: (value: string | undefined) => void = () => undefined;
+  const fed = new Promise<string | undefined>((resolve) => { listed = resolve; });
+  const unsubscribe = options.feedSource.subscribe((event) => {
+    if (event.event === "agent.list") listed(event.agents[0]?.agent_session?.value);
+  }, { open: () => undefined, closed: () => undefined });
+  context.after(async () => {
+    unsubscribe();
+    await connector.stop();
+    closeOperationStore(connector);
+    await herdr.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  assert.equal(await fed, conversation, "through the feed");
+  const answer = async () => ((await options.daemonClient.request("muse-wiring", "agent.list", {}, "agent_list")).agents as
+    { agent_session?: { value: string } }[])[0]?.agent_session?.value;
+  assert.equal(await answer(), conversation, "through the client");
+  connector.daemonGenerationChanged(undefined);
+  connector.daemonGenerationChanged(2);
+  assert.equal(options.museSessions.conversation(row.terminal_id), conversation, "a gap keeps it");
+  await herdr.close();
+  herdr = await fakeHerdr(address.socketPath);
+  connector.daemonGenerationChanged(3);
+  assert.equal(options.museSessions.conversation(row.terminal_id), undefined, "another Herdr does not");
 });
 
 async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
