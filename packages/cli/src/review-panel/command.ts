@@ -22,7 +22,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -453,7 +453,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, notSetUp, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -673,11 +673,11 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 }
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
-  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], pullRequestAgent: PullRequestAgentRecord | undefined) {
+  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], setUp: ReturnType<typeof reviewersSetUp>, pullRequestAgent: PullRequestAgentRecord | undefined) {
   try {
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
-      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, pullRequestAgent,
+      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, pullRequestAgent,
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => ({ askedModel: result.seat.model, votes: result.seat.voteWeight !== 0,
         cannotRunHere: result.notSetUp === true, result })),
@@ -717,13 +717,13 @@ function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten
 }
 
 /** The last look at the checkout. `problem` ends a pinned run whose checkout moved, and `stored` is what is kept either way. */
-async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined },
+async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined; setUp: ReturnType<typeof reviewersSetUp>; pullRequestAgent: PullRequestAgentRecord | undefined },
   context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly PanelSeatResult[];
     cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
   const { calibration, isolated, budget, exclusion } = execution;
   // Drafted from the results in memory, before the last look at the checkout can end the run.
   const draft = calibration || isolated !== undefined || !context ? undefined
-    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, execution.pullRequestAgent);
+    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, execution.setUp, execution.pullRequestAgent);
   const pinned = options.expectedHead !== undefined;
   const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
   const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
@@ -745,7 +745,7 @@ function watchCalibration(calibration: boolean, admission: ReviewAdmission, runI
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
-    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; setUp: ReturnType<typeof reviewersSetUp>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;

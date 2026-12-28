@@ -1,7 +1,9 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
+import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
@@ -218,6 +220,7 @@ import {
   promptBaseline,
   promptStandsInLine,
   readComposer,
+  codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
   readIdleEmptyComposer,
@@ -364,6 +367,8 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** Present where a start may reset a terminal an ended agent left; the reader is replaced in tests. */
+  terminalReset?: Readonly<{ readMode?: Parameters<typeof shellPrompt>[4] }> | undefined;
   /** Every agent start runs inside this, from its request until it is settled, whatever its route. */
   countStart?: ((start: () => Promise<void>) => Promise<void>) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
@@ -547,6 +552,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   commandProof?: CommandProofReader | undefined;
+  /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
+  failedTurns?: Pick<LivePermissionModeReader, "readTurn"> | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -720,6 +727,20 @@ const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
 const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
   ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
 ]);
+const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COMMAND_SCREEN_REFUSALS, ["menu", "prompt-menu-open"]]);
+
+/** What a retry finds on the screen; "ready" only over an empty input line with no turn and nothing open. */
+function retryScreenReading(kind: "claude" | "codex", screen: string): string {
+  if (readAgentInputLine(kind, screen).state === "text") return "draft";
+  if (kind === "claude") return readIdleEmptyComposer(screen);
+  // The delivery reader has no busy state for Codex; its stop reader sees a running turn.
+  const stop = readCodexStopScreen(stripVTControlCharacters(screen).split(/\r?\n/u));
+  if (stop !== "unclear") return stop === "working" ? "busy" : "menu";
+  const { state } = readDeliveryScreen(kind, screen);
+  if (state === "blocked") return "menu";
+  return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
+}
+const RETRY_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireFailedTurn"]);
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
 const MAX_RECENT_READS = 3;
@@ -754,6 +775,7 @@ const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
 const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
 const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
+const TERMINAL_RESET_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -876,6 +898,8 @@ function failureTag(failure: unknown): string {
   if (failure instanceof HerdrDaemonClientError) return ` (${failure.kind})`;
   return failure instanceof Error ? ` (${safeErrorName(failure)})` : "";
 }
+
+const markField = (transcriptMark: number | undefined) => transcriptMark === undefined ? {} : { transcriptMark };
 
 class ActionRefusalError extends Error {
   public readonly code: UplinkRefusalCode;
@@ -1111,7 +1135,7 @@ type LocalResumeAttempt = {
 
 const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
-  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE, TERMINAL_NOT_RESET,
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
@@ -1246,6 +1270,7 @@ export class ActionExecutor {
   /** Freed when the read's command ends, not when its reply goes, so a late command holds its slot. */
   private readonly observations = new Map<string, PendingAction>();
   private readonly processTable: ProcessTablePort | undefined;
+  private readonly terminalReset: ActionExecutorOptions["terminalReset"];
   private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
   private readonly processAlive: (pid: number) => boolean;
@@ -1272,6 +1297,7 @@ export class ActionExecutor {
   private readonly onEffortKey: ActionExecutorOptions["onEffortKey"];
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
+  private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
@@ -1400,10 +1426,12 @@ export class ActionExecutor {
     this.onEffortKey = options.onEffortKey;
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
+    this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
+    this.terminalReset = options.terminalReset;
     this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
     this.processAlive = options.processAlive ?? isProcessAlive;
@@ -3539,6 +3567,7 @@ export class ActionExecutor {
   }
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
+    if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
     if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
     const hasImages = payload.attachments !== undefined;
     // Check image-delivery eligibility before staging image files on disk.
@@ -3566,7 +3595,7 @@ export class ActionExecutor {
         : {};
       if (claudeImages) {
         const result = await this.executeClaudeImagePrompt(entry, payload, images!.result, occupant, deliveryTarget);
-        return guard.transcriptMark === undefined ? result : { ...result, transcriptMark: guard.transcriptMark };
+        return { ...result, ...markField(guard.transcriptMark) };
       }
       if (shouldVerifyPlainDeliveryFallback(verifyText, hasImages, payload.verifySubmission, deliveryTarget)) {
         verifyText = true;
@@ -4051,6 +4080,16 @@ export class ActionExecutor {
     }
   }
 
+  private async executeFailedTurnPrompt(
+    entry: PendingAction, { paneId, text }: PromptInputActionPayload, failed: NonNullable<PromptInputActionPayload["requireFailedTurn"]>,
+  ): Promise<PromptActionResult> {
+    await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
+      writeWithConnect: true,
+      beforeWrite: async () => { await this.refuseUnlessFailedTurnStands(entry, paneId, failed); },
+    });
+    return { accepted: true };
+  }
+
   /**
    * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
    * right before the send. Returns where its transcript ends.
@@ -4093,6 +4132,41 @@ export class ActionExecutor {
     if (!idle) refuse("busy", "the agent is not idle", "busy");
     entry.composerReading = reading;
     return mark;
+  }
+
+  /** A retry's check, right before the write: the same session and failed turn, idle, over an empty input line. */
+  private async refuseUnlessFailedTurnStands(
+    entry: PendingAction, paneId: string, { sessionId, turnId }: NonNullable<PromptInputActionPayload["requireFailedTurn"]>,
+  ): Promise<void> {
+    const refuse = (code: UplinkRefusalCode, why: string): never => { throw new ActionRefusalError(code, why); };
+    await this.resizesSettled(entry, paneId);
+    const agent = asOptionalRecord(await this.readBeforeRetry(() => this.paneAgent(entry, paneId, { readOnly: true })));
+    const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
+    if ((kind !== "claude" && kind !== "codex") || this.failedTurns === undefined) return refuse("unsupported-action", "no failed turn is read for this agent");
+    if (asOptionalRecord(agent?.agent_session)?.value !== sessionId) refuse("not-found", "the pane does not hold that session");
+    const turn = await this.failedTurns.readTurn(kind, sessionId).catch((error: unknown) => {
+      this.onDiagnostic("Failed turn unreadable", error);
+      return refuse("prompt-pane-unread", "the session file could not be read");
+    });
+    if (turn?.id !== turnId || turn.error === undefined) refuse("failed-turn-changed", "that failed turn is not the last one");
+    // Read last, so it is the newest thing known at the write.
+    const screen = await this.readBeforeRetry(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
+    const reading = retryScreenReading(kind, screen);
+    const idle = agent?.agent_status === "idle" || agent?.agent_status === "done";
+    const shown = !idle && (reading === "ready" || reading === "unconfirmed") ? "busy" : reading;
+    entry.composerReads += 1;
+    entry.composerReading = shown;
+    if (shown !== "ready") refuse(RETRY_SCREEN_REFUSALS.get(shown) ?? "prompt-composer-unconfirmed", `the retry's check reads ${shown}`);
+  }
+
+  private async readBeforeRetry<Result>(read: () => Promise<Result>): Promise<Result> {
+    try {
+      return await read();
+    } catch (error: unknown) {
+      if (error instanceof ActionRefusalError) throw error;
+      this.onDiagnostic("Could not read the pane before a retry", error);
+      throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+    }
   }
 
   /** Waits for the command's own output: Claude writes it only once the command ends. */
@@ -5767,6 +5841,77 @@ export class ActionExecutor {
     }
   }
 
+  /**
+   * A shell an ended agent left unable to read Cairn's lines gets them back before the start types any. A mode that
+   * cannot be read twice starts as before.
+   */
+  private async resetLeftTerminal(entry: PendingAction, paneId: string,
+    held: Readonly<{ terminalId: string }> | undefined, attempt: Readonly<{ terminalId: string }> | undefined): Promise<void> {
+    if (this.platform !== "win32" || this.terminalReset === undefined) return;
+    const deadline = Deadline.after(Math.min(TERMINAL_RESET_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+    if (await this.findShellState(entry, paneId, deadline) !== "left") return;
+    const bound = this.localResumes.get(entry.request.requestId)?.target.terminalId ?? held?.terminalId ?? attempt?.terminalId;
+    await this.typeTerminalReset(entry, paneId, bound ?? await this.readPaneTerminalId(entry, paneId, undefined, false, deadline), deadline);
+  }
+
+  /** A pane that cannot be read starts as before. */
+  private async findShellState(entry: PendingAction, paneId: string, deadline: Deadline) {
+    try {
+      const info = await this.readShellInfo(entry, paneId, deadline);
+      const state = await this.readShellState(info);
+      return state === "unread" ? await this.readShellState(info) : state;
+    } catch (error) {
+      if (error instanceof ActionRefusalError || entry.cancelled) throw error;
+      this.onDiagnostic("Could not read the pane's terminal before typing", error);
+      return "unread";
+    }
+  }
+
+  private async readShellInfo(entry: PendingAction, paneId: string, deadline: Deadline): Promise<Record<string, unknown> | undefined> {
+    const { process_info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", deadline, { readOnly: true });
+    return asOptionalRecord(process_info);
+  }
+
+  private async readShellState(info: unknown) {
+    return await shellPrompt(info, this.platform, undefined, this.onDiagnostic, this.terminalReset?.readMode);
+  }
+
+  /** Ctrl+C drops what stands in the input line, twice because PowerShell's first only copies a selection. */
+  private async typeTerminalReset(entry: PendingAction, paneId: string, terminalId: string, deadline: Deadline): Promise<void> {
+    let typed = false;
+    try {
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u0003\u0003${LEFT_TERMINAL_RESET_LINE}\r` }, "ok", deadline, {
+        readOnly: true,
+        onWritten: () => { typed = true; },
+        beforeWrite: async () => await this.checkBeforeReset(entry, paneId, terminalId, deadline),
+      });
+      while (await this.readShellState(await this.readShellInfo(entry, paneId, deadline)) !== "prompt") {
+        if (deadline.expired()) throw new Error("The prompt did not come back");
+        await this.waitForLaunchPoll(deadline);
+      }
+      this.onDiagnostic(`Reset the terminal an ended agent left in pane ${paneId}`);
+    } catch (error) {
+      // What refused before anything was typed keeps its own reason.
+      if (!typed) throw error;
+      this.onDiagnostic("Could not reset a terminal an ended agent left", error);
+      throw Object.assign(new ActionRefusalError("daemon-refused", TERMINAL_NOT_RESET, TERMINAL_NOT_RESET), { cause: error });
+    }
+  }
+
+  /** The mode is read last, because the process table takes long enough for a command to begin. */
+  private async checkBeforeReset(entry: PendingAction, paneId: string, terminalId: string, deadline: Deadline): Promise<void> {
+    if (await this.readPaneTerminalId(entry, paneId, undefined, false, deadline) !== terminalId) {
+      throw new ActionRefusalError("not-authorized", "The pane holds another terminal.");
+    }
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if (local !== undefined) await this.checkLocalResumePane(entry, local);
+    const info = await this.readShellInfo(entry, paneId, deadline);
+    const shell = windowsPaneShell(info);
+    if (shell === undefined) throw new ActionRefusalError("busy", "Lane shell changed.");
+    await this.requireIdleWindowsGitHubPane(entry, shell, deadline);
+    if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
@@ -5821,6 +5966,7 @@ export class ActionExecutor {
     const hiddenSkillPlan = await this.resolveHiddenSkills(entry, request.payload, resume, github);
     const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
+    await this.resetLeftTerminal(entry, paneId, held, attempt);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -8280,8 +8426,8 @@ export class ActionExecutor {
   }
 
   private async readPaneTerminalId(entry: PendingAction, paneId: string, observe?: (pane: Record<string, unknown>) => void,
-    writeWithConnect = false): Promise<string> {
-    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true, writeWithConnect });
+    writeWithConnect = false, deadline?: Deadline): Promise<string> {
+    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true, writeWithConnect });
     const pane = requireRecord(result.pane, "pane.get pane");
     observe?.(pane);
     return requireString(pane, "terminal_id", "pane.get pane");
@@ -9199,7 +9345,8 @@ export class ActionExecutor {
     if (request.action !== "agent.prompt") {
       return;
     }
-    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined ? "not-reached" : "unguarded");
+    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined
+      || request.payload.requireFailedTurn !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
       : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
@@ -9549,7 +9696,9 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const { attachments, requireIdleEmpty } = request.payload;
+    const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
+    // A retry is one plain text write, and any other field would be dropped unread.
+    if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
     if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"

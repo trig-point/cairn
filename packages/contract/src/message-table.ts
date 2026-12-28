@@ -3398,6 +3398,8 @@ export const wireMessageTable = {
         fields: {
           id: nonEmptyStringField,
           at: nonEmptyStringField,
+          // With an error only: the newest record that shows work, in this turn or an earlier one. Missing means unknown, never "no work".
+          workedAt: { ...nonEmptyStringField, optional: true },
           error: {
             kind: "object",
             optional: true,

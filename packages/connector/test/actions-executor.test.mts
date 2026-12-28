@@ -331,7 +331,7 @@ function actionWorld(
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
-    githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
+    githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause" | "terminalReset"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
     laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
@@ -1240,6 +1240,76 @@ void test("Windows lane writes refuse when GitHub readiness drops before admissi
     await until(() => replies(world.link).length > 0, context.signal);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!), { outcome: "refused", reason: { code: "daemon-refused", ...(action === "agent.start" ? { cause } : {}) } });
     if (action === "agent.start") assert.deepEqual(diagnostics, [`agent.start refused: ${JSON.stringify({ code: "daemon-refused", cause })}`]);
+  }
+});
+
+void test("a Windows start resets a terminal an ended agent left before it types its own line", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  const reset = { code: "daemon-refused", cause: "Could not reset the pane's terminal." };
+  const left = 0x200, prompt = 0x1e4;
+  for (const [scenario, modes, typed, refusal] of [
+    ["left", [left, left, prompt], ["pane.send_text", "pane.send_input"], undefined],
+    ["healthy", [prompt], ["pane.send_input"], undefined],
+    ["unread once", [undefined, left, left, prompt], ["pane.send_text", "pane.send_input"], undefined],
+    ["unread twice", [undefined, undefined], ["pane.send_input"], undefined],
+    ["a command began while the processes were read", [left], ["pane.send_text"], { code: "busy" }],
+    ["left with a program in front", [left], ["pane.send_text"], { code: "busy" }],
+    ["not reset", [left], ["pane.send_text"], reset],
+  ] as const) {
+    const client = new FakeDaemonClient();
+    const shell = { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: "powershell.exe" }] };
+    const pane = { pane_id: "pane-a", terminal_id: "term-a" };
+    for (let sample = 0; sample < 400; sample++) {
+      client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+      client.enqueue("pane.get", { result: { pane } });
+    }
+    client.enqueue("pane.send_text", { deferAdmission: true });
+    client.enqueue("pane.send_input", { deferAdmission: true });
+    const child = scenario === "left with a program in front";
+    const refusedBeforeTyping = refusal?.code === "busy";
+    let read = 0;
+    let tableRead = false;
+    const rows = [4242, ...(child ? [4243] : [])].map(pid => ({
+      kind: "valid" as const, pid, parentPid: pid === 4242 ? 100 : 4242, basename: pid === 4242 ? "powershell.exe" : "node.exe", startedAtMs: 1, state: undefined,
+    }));
+    const diagnostics: string[] = [];
+    const world = actionWorld(client, { platform: "win32", maxBudgetMilliseconds: 60_000, diagnostics, githubLane: {
+      githubLaneCommands: tmpdir(), supportsStartRefusalCause: () => true,
+      terminalReset: { readMode: () => Promise.resolve(scenario === "a command began while the processes were read" && tableRead
+        ? 0x208 : modes[Math.min(read++, modes.length - 1)]) },
+      processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 1024,
+        read: () => { tableRead = true; return Promise.resolve({ kind: "ok", durationMs: 0, rows }); } },
+    } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "claude", args: [] }, "left-terminal", 60_000), world.link);
+    const writes = () => client.calls.filter(call => call.method === "pane.send_text" || call.method === "pane.send_input");
+    const stepUntil = async (done: () => boolean) => {
+      while (!done() && replies(world.link).length === 0) {
+        await until(() => done() || replies(world.link).length > 0 || world.clock.hasTimerWithin(50), context.signal);
+        if (!done() && replies(world.link).length === 0) { world.clock.advance(50); world.clock.runDueTimers(); }
+      }
+    };
+    for (const [index, method] of typed.entries()) {
+      await stepUntil(() => writes().length > index);
+      const call = writes()[index] ?? assert.fail(`${scenario}: ${method} was not sent`);
+      assert.equal(call.method, method, scenario);
+      call.admit();
+      // The last look before a write refuses it, so nothing reaches the pane.
+      if (refusedBeforeTyping) {
+        await stepUntil(() => call.written);
+        assert.equal(call.written, false, scenario);
+        continue;
+      }
+      await until(() => call.written, context.signal);
+      if (method === "pane.send_input") call.fail(new TypeError("end of the case"));
+      else {
+        const line = String(call.params.text);
+        assert.ok(line.startsWith("\u0003\u0003") && line.endsWith("\r") && line.includes("SetConsoleMode") && line.includes("[?2004l"), line);
+        call.complete({});
+      }
+    }
+    await stepUntil(() => false);
+    assert.deepEqual(writes().map(call => call.method), typed, scenario);
+    if (refusal !== undefined) assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!), { outcome: "refused", reason: refusal }, scenario);
+    assert.equal(diagnostics.includes("Reset the terminal an ended agent left in pane pane-a"), scenario === "left" || scenario === "unread once", scenario);
   }
 });
 
