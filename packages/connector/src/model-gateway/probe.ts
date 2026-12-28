@@ -187,7 +187,7 @@ function museCatalog(body: string): { ids: readonly string[] } | { failure: Gate
   return { ids: (models as readonly Readonly<{ id: string }>[]).map(model => model.id).filter(id => id.startsWith("muse-")) };
 }
 
-/** The Muse models a catalog body lists, none included; undefined when the body cannot be read. */
+/** The Muse models a catalog body lists, an empty list included; undefined when the body cannot be read. */
 export function museModelIds(body: string): readonly string[] | undefined {
   const catalog = museCatalog(body);
   return "ids" in catalog ? catalog.ids : undefined;

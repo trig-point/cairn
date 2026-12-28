@@ -668,7 +668,7 @@ export class LaunchModelProbe {
     return this.#agyInFlight;
   }
 
-  // The gateway's port opens after the first read, so a failed one is tried again much sooner.
+  // The gateway's port opens after the first read, so a failed read is tried again much sooner.
   #refreshMuse(): Promise<void> | undefined {
     const readMuse = this.#readMuse;
     if (this.#stopped || readMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) {
