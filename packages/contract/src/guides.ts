@@ -3,6 +3,8 @@
  * A release holds the product's guides; a person's own rules belong in their profile, not here.
  */
 
+import { z } from "zod";
+
 export type Guide = Readonly<{
   name: string;
   /** When an agent should read it; one line, shown in the list. */
@@ -53,6 +55,8 @@ export const GUIDES = [
 export type GuideName = (typeof GUIDES)[number]["name"];
 
 export const GUIDE_NAMES = GUIDES.map(guide => guide.name) as readonly GuideName[] as readonly [GuideName, ...GuideName[]];
+
+export const guideReadToolInputSchema = z.object({ name: z.enum(GUIDE_NAMES) });
 
 export const guideList = (guides: readonly Guide[] = GUIDES): string =>
   guides.map(guide => `- ${guide.name}: ${guide.when}`).join("\n");
