@@ -25,7 +25,7 @@ export type StartFacts = Readonly<{
   resumeSessionId: string | undefined;
   ticket: string | undefined;
 }>;
-export type ResumeTicket = Readonly<{ kind: "ticket"; key: string; from: "session" | "attempt" }>
+type ResumeTicket = Readonly<{ kind: "ticket"; key: string; from: "session" | "attempt" }>
   | Readonly<{ kind: "none" }> | Readonly<{ kind: "not-read"; cause: "session-history" | "attempts" | "conversation-unseen"; error?: unknown }>;
 export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => ResumeTicket;
 export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
