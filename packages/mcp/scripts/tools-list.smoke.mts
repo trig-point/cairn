@@ -53,6 +53,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_may_start", ["key"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
+	["workflow_change", ["action"]],
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
