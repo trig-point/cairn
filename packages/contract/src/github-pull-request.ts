@@ -28,6 +28,7 @@ const checksSchema = z.discriminatedUnion("state", [
 
 export const githubPullRequestSchema = z.strictObject({
   title: z.string().min(1),
+  headBranch: z.string().min(1).optional(),
   state: z.enum(["open", "draft", "closed", "merged"]),
   checks: checksSchema,
   reviewDecision: z.enum(["approved", "changes-requested", "review-required", "none"]),

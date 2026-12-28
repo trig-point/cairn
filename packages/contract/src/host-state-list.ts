@@ -11,6 +11,9 @@ export type HostStateRoot = "fleet" | "roster" | "models" | "history" | "state" 
 type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
+/** Appended to the host's state path. */
+export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
+
 /** Where a path of the list is under its root. */
 export const hostStatePath = (root: PlaceRoot, at: string, path: string): string =>
   ["fleet", "roster", "models", "history"].includes(root) ? at + path : `${at}/${path}`;
@@ -56,12 +59,14 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
   { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },
+  { name: "pull-request-agents", root: "fleet", path: PULL_REQUEST_AGENTS_SUFFIX, kind: "sqlite", after: "stays" },
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
   // A saved waiting message would be typed a second time.
   { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
+  { name: "readiness-starts", root: "fleet", path: ".readiness-starts.sqlite", kind: "sqlite", after: "stays" },
   { name: "pinned-sizes", root: "fleet", path: ".pinned-sizes.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },

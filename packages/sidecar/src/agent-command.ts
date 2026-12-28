@@ -18,7 +18,7 @@ const NOT_DIRECTED = "you do not direct this agent";
 const TAKEN = "this send ID was used for something else";
 const NO_OUTPUT = "no output in time; the text may still be in the input box, or went out with what the operator typed";
 /** Router codes that are only ever answered before a key is sent; any other leaves the send unknown. */
-const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-session-required", "stale-owner", "no-lease",
+export const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operator-session-required", "stale-owner", "no-lease",
   "not-found", "machine-not-connected", "input-overloaded", "unauthorized"]);
 
 export type AgentCommandOptions = Readonly<{
