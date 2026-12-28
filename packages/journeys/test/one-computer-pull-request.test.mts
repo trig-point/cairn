@@ -3,12 +3,19 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { COMMIT_AUTHOR, runOneComputerPullRequest, type Ask, type Runner } from "../support/one-computer-pull-request.mts";
 import {
   branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE,
 } from "../support/stand-in-work.mts";
+
+// The code under test deletes branches, so nothing here may see the machine's own folders or sign-ins.
+const home = await mkdtemp(join(tmpdir(), "one-computer-home-"));
+after(() => rm(home, { recursive: true, force: true }));
+for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+  "GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) process.env[name] = join(home, name);
+for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
 
 const exec = promisify(execFile);
 const git = async (...args: string[]) => (await exec("git", args, { windowsHide: true })).stdout;
