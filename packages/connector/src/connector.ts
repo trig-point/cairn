@@ -832,6 +832,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          terminalReset: {},
           countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,

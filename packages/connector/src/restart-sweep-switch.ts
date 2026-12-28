@@ -57,7 +57,7 @@ export type SwitchSweep = Readonly<{
   log(message: string, error?: unknown): void;
 }>;
 
-const REFUSALS_BEFORE_STOPPING = 5;
+export const REFUSALS_BEFORE_STOPPING = 5;
 const FIRST_PAUSE_MS = 2_000;
 const BUSY = "Pane busy";
 const UNPROVED = "Prompt not proved";

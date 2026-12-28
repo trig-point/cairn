@@ -2,6 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
@@ -364,6 +365,8 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** Present where a start may reset a terminal an ended agent left; the reader is replaced in tests. */
+  terminalReset?: Readonly<{ readMode?: Parameters<typeof shellPrompt>[4] }> | undefined;
   /** Every agent start runs inside this, from its request until it is settled, whatever its route. */
   countStart?: ((start: () => Promise<void>) => Promise<void>) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
@@ -754,6 +757,7 @@ const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
 const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
 const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
+const TERMINAL_RESET_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -1111,7 +1115,7 @@ type LocalResumeAttempt = {
 
 const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
-  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE, TERMINAL_NOT_RESET,
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
@@ -1246,6 +1250,7 @@ export class ActionExecutor {
   /** Freed when the read's command ends, not when its reply goes, so a late command holds its slot. */
   private readonly observations = new Map<string, PendingAction>();
   private readonly processTable: ProcessTablePort | undefined;
+  private readonly terminalReset: ActionExecutorOptions["terminalReset"];
   private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
   private readonly processAlive: (pid: number) => boolean;
@@ -1404,6 +1409,7 @@ export class ActionExecutor {
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
+    this.terminalReset = options.terminalReset;
     this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
     this.processAlive = options.processAlive ?? isProcessAlive;
@@ -5767,6 +5773,77 @@ export class ActionExecutor {
     }
   }
 
+  /**
+   * A shell an ended agent left unable to read Cairn's lines gets them back before the start types any. A mode that
+   * cannot be read twice starts as before.
+   */
+  private async resetLeftTerminal(entry: PendingAction, paneId: string,
+    held: Readonly<{ terminalId: string }> | undefined, attempt: Readonly<{ terminalId: string }> | undefined): Promise<void> {
+    if (this.platform !== "win32" || this.terminalReset === undefined) return;
+    const deadline = Deadline.after(Math.min(TERMINAL_RESET_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+    if (await this.findShellState(entry, paneId, deadline) !== "left") return;
+    const bound = this.localResumes.get(entry.request.requestId)?.target.terminalId ?? held?.terminalId ?? attempt?.terminalId;
+    await this.typeTerminalReset(entry, paneId, bound ?? await this.readPaneTerminalId(entry, paneId, undefined, false, deadline), deadline);
+  }
+
+  /** A pane that cannot be read starts as before. */
+  private async findShellState(entry: PendingAction, paneId: string, deadline: Deadline) {
+    try {
+      const info = await this.readShellInfo(entry, paneId, deadline);
+      const state = await this.readShellState(info);
+      return state === "unread" ? await this.readShellState(info) : state;
+    } catch (error) {
+      if (error instanceof ActionRefusalError || entry.cancelled) throw error;
+      this.onDiagnostic("Could not read the pane's terminal before typing", error);
+      return "unread";
+    }
+  }
+
+  private async readShellInfo(entry: PendingAction, paneId: string, deadline: Deadline): Promise<Record<string, unknown> | undefined> {
+    const { process_info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", deadline, { readOnly: true });
+    return asOptionalRecord(process_info);
+  }
+
+  private async readShellState(info: unknown) {
+    return await shellPrompt(info, this.platform, undefined, this.onDiagnostic, this.terminalReset?.readMode);
+  }
+
+  /** Ctrl+C drops what stands in the input line, twice because PowerShell's first only copies a selection. */
+  private async typeTerminalReset(entry: PendingAction, paneId: string, terminalId: string, deadline: Deadline): Promise<void> {
+    let typed = false;
+    try {
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u0003\u0003${LEFT_TERMINAL_RESET_LINE}\r` }, "ok", deadline, {
+        readOnly: true,
+        onWritten: () => { typed = true; },
+        beforeWrite: async () => await this.checkBeforeReset(entry, paneId, terminalId, deadline),
+      });
+      while (await this.readShellState(await this.readShellInfo(entry, paneId, deadline)) !== "prompt") {
+        if (deadline.expired()) throw new Error("The prompt did not come back");
+        await this.waitForLaunchPoll(deadline);
+      }
+      this.onDiagnostic(`Reset the terminal an ended agent left in pane ${paneId}`);
+    } catch (error) {
+      // What refused before anything was typed keeps its own reason.
+      if (!typed) throw error;
+      this.onDiagnostic("Could not reset a terminal an ended agent left", error);
+      throw Object.assign(new ActionRefusalError("daemon-refused", TERMINAL_NOT_RESET, TERMINAL_NOT_RESET), { cause: error });
+    }
+  }
+
+  /** The mode is read last, because the process table takes long enough for a command to begin. */
+  private async checkBeforeReset(entry: PendingAction, paneId: string, terminalId: string, deadline: Deadline): Promise<void> {
+    if (await this.readPaneTerminalId(entry, paneId, undefined, false, deadline) !== terminalId) {
+      throw new ActionRefusalError("not-authorized", "The pane holds another terminal.");
+    }
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if (local !== undefined) await this.checkLocalResumePane(entry, local);
+    const info = await this.readShellInfo(entry, paneId, deadline);
+    const shell = windowsPaneShell(info);
+    if (shell === undefined) throw new ActionRefusalError("busy", "Lane shell changed.");
+    await this.requireIdleWindowsGitHubPane(entry, shell, deadline);
+    if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
@@ -5821,6 +5898,7 @@ export class ActionExecutor {
     const hiddenSkillPlan = await this.resolveHiddenSkills(entry, request.payload, resume, github);
     const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
+    await this.resetLeftTerminal(entry, paneId, held, attempt);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
@@ -8280,8 +8358,8 @@ export class ActionExecutor {
   }
 
   private async readPaneTerminalId(entry: PendingAction, paneId: string, observe?: (pane: Record<string, unknown>) => void,
-    writeWithConnect = false): Promise<string> {
-    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", undefined, { readOnly: true, writeWithConnect });
+    writeWithConnect = false, deadline?: Deadline): Promise<string> {
+    const result = await this.requestDaemon(entry, "pane.get", { pane_id: paneId }, "pane_info", deadline, { readOnly: true, writeWithConnect });
     const pane = requireRecord(result.pane, "pane.get pane");
     observe?.(pane);
     return requireString(pane, "terminal_id", "pane.get pane");
