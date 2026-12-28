@@ -7311,7 +7311,7 @@ for (const [title, waiting, told] of [
 const cancelCases: Readonly<{
   title: string; queues: readonly WaitingQueue[];
   /** What the read just before the key finds, when it differs from the first. */
-  beforeKey?: WaitingQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  beforeKey?: WaitingQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; budgetMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
@@ -7376,7 +7376,7 @@ const agyWaiting = { waiting: [{ content: "take me", sendId: SEND }], popped: []
 const agyDelivered = { waiting: [], popped: [], taken: [SEND] };
 cancelCases.push(
   { title: "a Gemini Cancel clears the line once it holds the asked texts and none was delivered", kind: "agy", keys: ["up", "ctrl+u"], queues: [agyWaiting],
-    screens: [], raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], took: [SEND],
+    screens: [], raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], took: [SEND],
     result: { accepted: true, cancel: "canceled", inputLine: NONE } },
   { title: "a Gemini Cancel presses no Up without the queued footer", kind: "agy", keys: [], queues: [agyWaiting], screens: [], raw: [agyScreen([""], false)],
     result: { accepted: true, cancel: "unknown", inputLine: NONE } },
@@ -7388,9 +7388,16 @@ cancelCases.push(
   { title: "a Gemini Cancel reads no footer in an answer that quotes it", kind: "agy", keys: [], queues: [agyWaiting], screens: [],
     raw: [`Press up to edit queued messages\n${agyScreen([""], false)}`], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
   { title: "a Gemini Cancel clears only the text it compared", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
-    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me, edited"]), agyScreen(["take me, edited"]), agyScreen(["take me, edited"])], took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me, edited"] } } },
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me, edited"]), agyScreen(["take me, edited"])], took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me, edited"] } } },
+  { title: "a Gemini Cancel clears nothing when a space was added after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take  me"]), agyScreen(["take  me"])], took: [SEND],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take  me"] } } },
+  { title: "a Gemini Cancel says unknown for a line emptied after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen([""]), agyScreen([""])], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
   { title: "a Gemini Cancel waits for agy's record before it says canceled", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyWaiting, agyDelivered], screens: [],
     raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel says unknown when its time runs out before agy's record was watched", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [], budgetMs: 1_200,
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"])], result: { accepted: true, cancel: "unknown", inputLine: { rows: ["take me"] } } },
   { title: "a Gemini Cancel presses nothing while another agent's message waits", kind: "agy", keys: [],
     queues: [{ waiting: [...agyWaiting.waiting, { content: "from another agent", sendId: undefined }], popped: [], taken: [] }], screens: [], raw: [agyScreen([""])],
     result: { accepted: true, cancel: "refused", inputLine: NONE } },
@@ -7435,6 +7442,19 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
   });
 }
 
+void test("Cancel answers unknown when the record is unreadable and the pane is gone", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { error: new Error("no agent in that pane") });
+  class QueueReader extends ListReader {
+    public readQueue(): Promise<WaitingQueue | undefined> { return Promise.resolve(undefined); }
+  }
+  const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+    cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+  await flushActionWork(200);
+  assert.deepEqual(successfulResult(world.link), { accepted: true, cancel: "unknown", inputLine: { unread: true } });
+});
+
 for (const scenario of cancelCases) {
   void test(scenario.title, async () => {
     const client = new FakeDaemonClient();
@@ -7459,7 +7479,7 @@ for (const scenario of cancelCases) {
         return cancel;
       } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
-      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel", scenario.budgetMs), world.link);
     await flushActionWork(4_000);
     assert.deepEqual(successfulResult(world.link), scenario.result);
     assert.deepEqual(tookBack, scenario.took ?? []);

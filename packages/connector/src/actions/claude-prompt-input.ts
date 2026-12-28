@@ -128,6 +128,20 @@ export function readComposer(screen: string, claudePane = true): ComposerReading
   return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";
 }
 
+/**
+ * Claude's question about background work, where it is what is active: no input box, and its words in the last lines.
+ * "marked" where Enter can only mean "Exit and stop tasks".
+ */
+export function readBackgroundWorkQuestion(screen: string): "marked" | "open" | undefined {
+  const lines = screenLines(screen);
+  if (composerOf(lines) !== undefined) return undefined;
+  const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
+  // Claude may have quoted the question above the real one, so only the lowest is judged.
+  const question = bottom.slice(bottom.findLastIndex((line) => line.includes("Background work is running")));
+  if (!bottom.some((line) => line.includes("Background work is running")) || !question.some((line) => line.includes("Exit and stop tasks"))) return undefined;
+  return question.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
+}
+
 export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
 const QUEUED_MESSAGES = new RegExp(`^${QUEUED_MESSAGES_TEXT}$`, "u");
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */

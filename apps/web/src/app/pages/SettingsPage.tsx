@@ -395,7 +395,7 @@ export function SettingsPage(): React.JSX.Element {
           onGroupToggle={(groupId) => toggleGroup(groupId)}
           rows={snapshot.agents}
           renderStuckActions={stuckRailActions(snapshot.feeds)}
-          renderRowShell={railRowShell(snapshot.feeds)}
+          renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
           terminals={<TerminalGroup feeds={snapshot.feeds} />}
           railNotices={<RestartNotices rows={snapshot.agents} />}
           railGroups={railGroups}

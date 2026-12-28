@@ -47,7 +47,7 @@ import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
+import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -87,6 +87,7 @@ import {
   inputLineRows,
   promptImageTypeOf,
   supportedAgentKindFor,
+  SWITCH_ASKS_ABOUT_BACKGROUND_WORK,
 } from "@cairn/contract";
 import type {
   AgentCliPresence,
@@ -230,6 +231,7 @@ import {
   type PromptBaseline,
   type PromptScreenReading,
   QUEUED_MESSAGES_TEXT,
+  readBackgroundWorkQuestion,
 } from "./claude-prompt-input.ts";
 import type { PromptAttachmentPort, PromptImage } from "./prompt-attachment-store.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
@@ -530,7 +532,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
-  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
@@ -566,10 +568,10 @@ export type AgentIdentityPort = Readonly<{
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
-  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean) => Promise<CancelSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
-  completeSwitch?: (switchId: string) => Promise<void>;
+  completeSwitch?: (switchId: string, launched: SwitchedLaunch) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -774,7 +776,6 @@ type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 // Running holds the start number of each resize still in flight; each settle calls every listener.
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
 
-/** agy's footer while a message is queued. */
 /** agy's footer under its box; an answer that quotes it stands above. */
 function showsQueuedFooter(screen: string): boolean {
   const rows = stripVTControlCharacters(screen).split("\n");
@@ -2515,7 +2516,13 @@ export class ActionExecutor {
     const registry = this.transcripts?.registry;
     if (registry === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
     const claudeRecord = await this.transcriptReaderFor(registry, "claude")?.readQueue?.(sessionId);
-    const kind = claudeRecord !== undefined ? "claude" : deliveryKindOfAgent(await this.paneAgent(entry, paneId, { readOnly: true }));
+    let kind: ReturnType<typeof deliveryKindOfAgent> = "claude";
+    if (claudeRecord === undefined) {
+      try { kind = deliveryKindOfAgent(await this.paneAgent(entry, paneId, { readOnly: true })); } catch (error: unknown) {
+        this.onDiagnostic("Cancel could not tell which agent the pane holds", error);
+        return cancelAnswer("unknown", { unread: true });
+      }
+    }
     const reader = kind !== "claude" && kind !== "gemini" ? undefined : this.transcriptReaderFor(registry, kind);
     if (reader?.readQueue === undefined || (kind !== "claude" && kind !== "gemini")) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
     const target = { paneId, sessionId, terminalId, kind };
@@ -2565,17 +2572,43 @@ export class ActionExecutor {
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       queue = await reader.readQueue!(target.sessionId);
     } while (!target.sendIds.some((id) => queue?.taken.includes(id) === true) && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
+    const watched = this.clock() - askedAtMs >= CANCEL_RECORD_WAIT_MS;
     if (queue !== undefined && target.sendIds.every((id) => queue.taken.includes(id))) {
       return cancelAnswer("already-received", await this.leaveHistory(entry, target));
     }
-    if (queue === undefined || target.sendIds.some((id) => queue.taken.includes(id)) || reading.state !== "text") {
+    if (!watched || queue === undefined || target.sendIds.some((id) => queue.taken.includes(id)) || reading.state !== "text") {
       return cancelAnswer("unknown", await this.currentLine(entry, target));
     }
-    reader.tookBack?.(target.sessionId, target.sendIds);
-    if (compactText(reading.rows) !== target.expected) return cancelAnswer("partly", inputLineRows(reading.rows));
-    // Only the text that was compared is cleared.
-    return await this.clearTakenBack(entry, target, "canceled", (rows) =>
-      compactText(rows) === target.expected ? Promise.resolve() : Promise.reject(new MoreCameBack(rows)));
+    const tookBack = () => { reader.tookBack?.(target.sessionId, target.sendIds); };
+    // Compared without spaces, since agy wraps the text.
+    if (compactText(reading.rows) !== target.expected) {
+      tookBack();
+      return cancelAnswer("partly", inputLineRows(reading.rows));
+    }
+    return await this.clearCompared(entry, target, reading.rows, tookBack);
+  }
+
+  /** "canceled" only if the line still holds exactly these rows right before its first key. */
+  private async clearCompared(entry: PendingAction, { paneId, sessionId, terminalId, kind }: CancelTarget,
+    rows: readonly string[], tookBack: () => void): Promise<AcceptedActionResult> {
+    let compared = false;
+    try {
+      const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } },
+        () => {
+          compared = true;
+          tookBack();
+          return Promise.resolve();
+        });
+      if (compared) return cancelAnswer("canceled", cleared.inputLine!);
+      const left = await this.currentLine(entry, { paneId, sessionId, terminalId, kind });
+      // An emptied line may have been sent with Enter.
+      if (!("rows" in left) || left.rows.length === 0) return cancelAnswer("unknown", left);
+      tookBack();
+      return cancelAnswer("partly", left);
+    } catch (error: unknown) {
+      this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
+      return cancelAnswer(compared ? "canceled" : "unknown", await this.currentLine(entry, { paneId, sessionId, terminalId, kind }));
+    }
   }
 
   /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */
@@ -4961,17 +4994,9 @@ export class ActionExecutor {
         list,
         newestList,
         onError: (message, error) => this.onDiagnostic(message, error),
+        log: this.onDiagnostic,
         readBirth: async (pid) => await startProcessReader.readBirth(pid),
-        processExists: (pid) => {
-          try { return process.kill(pid, 0); }
-          catch (error: unknown) {
-            // Only "no such process" proves it gone; a refusal to signal still names a live one.
-            const { code } = error as NodeJS.ErrnoException;
-            if (code === "ESRCH") return false;
-            if (code === "EPERM") return true;
-            throw error;
-          }
-        },
+        processExists,
         nowMs: () => this.wallClock().getTime(),
       });
     } catch (error: unknown) {
@@ -4994,6 +5019,7 @@ export class ActionExecutor {
         writes: this.switchEndWrites,
       },
       onError: this.onDiagnostic,
+      log: this.onDiagnostic,
       listAgents: async () => await this.listStartAgents(entry),
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,
@@ -5087,10 +5113,15 @@ export class ActionExecutor {
       "pane_process_info", undefined, { readOnly: true })).process_info;
     const tree = windows ? await this.switchWindowsTree(entry, target, await this.switchCheck("tree", readInfo)) : undefined;
     await this.resizesSettled(entry, paneId);
-    const pane = await this.switchCheck("changed", () => this.readBoundLaunchPane(entry, paneId, terminalId));
-    if (pane.cwd !== home.cwd) throw switchRefusal("changed");
+    const pane = asOptionalRecord((await this.switchCheck("paneUnread", () => this.requestDaemon(entry, "pane.get", { pane_id: paneId },
+      "pane_info", undefined, { readOnly: true }))).pane);
+    if (pane?.terminal_id !== terminalId) throw this.switchChanged(saved, "pane terminal other");
+    if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
     const sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
-    if (sessions?.get(target.pid) !== sessionId) throw switchRefusal("changed");
+    const running = sessions?.get(target.pid);
+    // Not read is not changed: only another session that was read is another conversation.
+    if (sessions === undefined || running === undefined) throw switchRefusal("process");
+    if (running !== sessionId) throw this.switchChanged(saved, `process conversation ${conversationKind(running, sessionId)}`);
     if ([...sessions].some(([pid, session]) => pid !== target.pid
       && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
     const info = await this.switchCheck("process", readInfo);
@@ -5129,10 +5160,15 @@ export class ActionExecutor {
     }
     await this.askSwitchClaudeToLeave(entry, saved);
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
+    // A Claude that stays and is not idle may be asking about its background work.
+    if (lookedAtMs === undefined) await this.answerBackgroundWorkDialog(entry, saved);
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
     // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
-    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) throw switchRefusal("endUnconfirmed");
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
+      await this.noteBackgroundWorkDialog(entry, saved);
+      throw switchRefusal("endUnconfirmed");
+    }
     const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
     // It may have left by itself meanwhile.
     if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
@@ -5176,15 +5212,50 @@ export class ActionExecutor {
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
   }
 
-  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+  /** With background work Claude asks before it leaves. The person was told that the work stops. */
+  private async answerBackgroundWorkDialog(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
+    const lookedAtMs = this.wallClock().getTime();
+    if (!this.processAlive(target.pid) || await this.backgroundWorkQuestion(entry, home.paneId) !== "marked") return;
+    if (!this.processAlive(target.pid) || this.wallClock().getTime() - lookedAtMs > SWITCH_END_MAX_SCREEN_AGE_MS) return;
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not answer Claude's question about background work", safeErrorName(error));
+      return;
+    }
+    const gone = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+  }
+
+  /** A question left open blocks the pane, so the row of an open switch says that it is there. */
+  private async noteBackgroundWorkDialog(entry: PendingAction, { id, home }: SavedSwitch): Promise<void> {
+    if (await this.backgroundWorkQuestion(entry, home.paneId) === undefined) return;
+    try {
+      await this.identities?.updateSwitch?.(id, (current) => current.state === "waiting"
+        ? { ...current, detail: SWITCH_ASKS_ABOUT_BACKGROUND_WORK } : undefined);
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not record Claude's open question", safeErrorName(error));
+    }
+  }
+
+  private async backgroundWorkQuestion(entry: PendingAction, paneId: string): Promise<"marked" | "open" | undefined> {
+    const screen = await this.readSwitchScreen(entry, paneId);
+    return screen === undefined ? undefined : readBackgroundWorkQuestion(screen);
+  }
+
+  private async readSwitchScreen(entry: PendingAction, paneId: string, deadline?: Deadline): Promise<string | undefined> {
     try {
       const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
         "pane_read", deadline, { readOnly: true });
-      return /again to exit/iu.test(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+      return requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
     } catch (error: unknown) {
-      this.onDiagnostic("Could not read Claude's exit hint", safeErrorName(error));
-      return false;
+      this.onDiagnostic("Could not read Claude's screen", safeErrorName(error));
+      return undefined;
     }
+  }
+
+  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+    return /again to exit/iu.test(await this.readSwitchScreen(entry, paneId, deadline) ?? "");
   }
 
   /** When a look that showed this Claude idle and empty was begun, as a leaving one also reads; else undefined. */
@@ -5211,10 +5282,21 @@ export class ActionExecutor {
     }
   }
 
-  private async requireSwitchIdleAndEmpty(entry: PendingAction, { home, sessionId }: SavedSwitch): Promise<number> {
+  /** The refusal every comparison shares, with a line naming which one it was. */
+  private switchChanged(saved: SavedSwitch, difference: string): Error {
+    this.onDiagnostic(`switch ${saved.id}: conversation changed from ${saved.sessionId.slice(0, 8)}: ${difference}`);
+    return switchRefusal("changed");
+  }
+
+  private async requireSwitchIdleAndEmpty(entry: PendingAction, saved: SavedSwitch): Promise<number> {
+    const { home, sessionId } = saved;
     const { paneId, terminalId } = home;
-    const current = await this.switchCheck("changed", () => this.paneAgent(entry, paneId, { readOnly: true }));
-    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) throw switchRefusal("changed");
+    const current = await this.switchCheck("paneUnread", () => this.paneAgent(entry, paneId, { readOnly: true }));
+    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) {
+      const listed = asOptionalRecord(asOptionalRecord(current)?.agent_session)?.value;
+      throw this.switchChanged(saved, `pane conversation ${conversationKind(listed, sessionId)}, terminal ${
+        asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
+    }
     const status = asOptionalRecord(current)?.agent_status;
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
@@ -6245,12 +6327,18 @@ export class ActionExecutor {
     }
   }
 
-  /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
+  /** A resume takes the role set for its conversation's agent; then the wire role, the saved role and the name rule. */
   private async placeRole(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     resume: ResumeTarget | undefined): Promise<void> {
     entry.startRole = payload.agentRole;
-    if (payload.agentRole !== undefined || resume === undefined) return;
+    if (resume === undefined || (payload.agentRole !== undefined && payload.resumeRoles === undefined)) return;
     const saved = await this.savedRole(resume);
+    if (payload.resumeRoles !== undefined && saved.cairnAgentId !== undefined) {
+      // The roles were read, so none for this agent means it was never set or was taken back.
+      entry.startRole = payload.resumeRoles[saved.cairnAgentId] ?? payload.agentRole ?? null;
+      return;
+    }
+    if (payload.agentRole !== undefined) return;
     if (saved.kind === "role") entry.startRole = saved.agentRole;
     const missing = saved.kind === "unknown" ? `Saved role unavailable for ${payload.name} (${saved.reason})`
       : saved.agentRole === null ? `No role was recorded for ${payload.name} at launch` : undefined;
@@ -6292,20 +6380,27 @@ export class ActionExecutor {
     this.onDiagnostic(`laneHiddenSkills: Claude Code skillOverrides does not hide plugin skills (${colonSkills.join(", ")}).`);
   }
 
-  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
+  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ cairnAgentId?: string }>
+    & (Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>)> {
     if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
     const stored = await this.identities.read();
     if (stored.kind !== "ok") return { kind: "unknown", reason: "store unreadable" };
     const [record, ...others] = sessionRecords(stored.records, resume);
     if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
     if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
+    const { cairnAgentId } = record;
     const agentRole = record.launchSettings?.agentRole;
-    if (agentRole === undefined) return { kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
-    return { kind: "role", agentRole };
+    if (agentRole === undefined) return { cairnAgentId, kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
+    return { cairnAgentId, kind: "role", agentRole };
   }
 
   private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  }
+
+  private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
+    const role = this.startEnvironment(entry, payload).CAIRN_AGENT_KIND;
+    return role === undefined ? {} : { startedRole: role };
   }
 
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
@@ -7822,6 +7917,7 @@ export class ActionExecutor {
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
+        ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
       } }),
       identities,
@@ -8051,7 +8147,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -9662,6 +9758,23 @@ function startRefusedWithoutEffect(error: unknown): boolean {
 
 function launchMayHaveStarted(launch: LaunchProgress, error: unknown): boolean {
   return launch.written && !startRefusedWithoutEffect(error);
+}
+
+/** None, the same, or another one with no more than its first eight characters. */
+function conversationKind(found: unknown, wanted: string): string {
+  if (typeof found !== "string") return "none";
+  return found === wanted ? "same" : `other ${found.slice(0, 8)}`;
+}
+
+function processExists(pid: number): boolean {
+  try { return process.kill(pid, 0); }
+  catch (error: unknown) {
+    // Only "no such process" proves it gone; a refusal to signal still names a live one.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
 }
 
 function scriptCliRefusalCode(admitted: boolean) {

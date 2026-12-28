@@ -339,3 +339,14 @@ void test("the start of an agy that has ended is forgotten", async () => {
   await sync.observe([]);
   assert.equal(sync.startedAt(FIRST), undefined);
 });
+
+void test("a conversation reopened in another terminal keeps its start across later lists", async () => {
+  const { state, sync, list } = pane();
+  await list();
+  await sync.observe([]);
+  state.terminalId = "term-2";
+  state.startedAtMs = 42;
+  state.folder += 1;
+  for (let turn = 0; turn < 2; turn += 1) await sync.observe([{ paneId: "w1:p2", terminalId: "term-2", session: state.listed }]);
+  assert.equal(sync.startedAt(FIRST), 42);
+});

@@ -883,6 +883,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
+  public switchHolds(nodeId: string, paneId: string): boolean {
+    return this.machines.get(nodeId)?.openSwitches?.some((open) => open.pane_id === paneId) === true;
+  }
+
   public holdManagedRestart(nodeId: string, occurrenceId: string) {
     return this.reservations?.holdRestart(nodeId, occurrenceId) ?? this.managedOccupancy.holdRestart(nodeId, occurrenceId);
   }
@@ -2741,6 +2745,7 @@ export function sameAgentState(
     && sameParentRef(previousMessage.parentRef, currentMessage.parentRef)
     && previousMessage.parentLabel === currentMessage.parentLabel
     && previousMessage.role === currentMessage.role
+    && previousMessage.startedRole === currentMessage.startedRole
     && previousMessage.agentKind === currentMessage.agentKind
     && previousMessage.harness === currentMessage.harness
     && previousMessage.model === currentMessage.model
