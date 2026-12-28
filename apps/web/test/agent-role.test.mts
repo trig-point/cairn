@@ -223,6 +223,8 @@ void test("a restart is awaited only where the role differs from a known start r
     ["agrees, as after a start with the new role", { role: "orchestrator", startedRole: "orchestrator" }, false],
     ["start role unknown", { role: "orchestrator" }, false],
     ["role unknown", { startedRole: "lane" }, false],
+    ["feed unreachable", { role: "orchestrator", startedRole: "lane", feed: "unreachable" }, false],
+    ["away for an account switch", { role: "orchestrator", startedRole: "lane", away: true }, false],
   ] as const;
   for (const [label, row, awaited] of rows) assert.equal(roleAwaitsRestart({ feed: "live", ...row }), awaited, label);
 });

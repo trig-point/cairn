@@ -116,9 +116,10 @@ void test("a spawn's role and parent on the wire follow the evidence: found, nul
 
 void test("a resume sends the machine's stored roles, the operator's over the director's", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-resume-roles-"));
-  const store = new SenderIdentityStore({ path: join(directory, "roles.sqlite") });
-  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   const ref = (value: string, node = "machine-a") => ({ kind: "cairn" as const, node, value });
+  const store = new SenderIdentityStore({ path: join(directory, "roles.sqlite"),
+    readDesignatedDirector: () => ({ ref: ref("board"), name: "board" }) });
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   const director = { ref: ref("boss"), name: "boss" };
   store.setRole(ref("chosen"), "lane");
   assert.equal(store.setDirectorRole([ref("chosen")], director), false);
@@ -128,10 +129,24 @@ void test("a resume sends the machine's stored roles, the operator's over the di
     { parentAgentId: null, ...(resumeSessionId === undefined ? {} : { resumeSessionId }) },
     storedRoleLookup(store, () => undefined), undefined, resumeRolesLookup(store, () => undefined)))[0]?.resumeRoles;
 
-  assert.deepEqual(await placed(RESUMED_SESSION), { chosen: "lane", directed: "orchestrator" });
+  assert.deepEqual(await placed(RESUMED_SESSION), { board: "director", chosen: "lane", directed: "orchestrator" });
   assert.equal(await placed(), undefined);
   store.clearRole(ref("chosen"));
-  assert.deepEqual(await placed(RESUMED_SESSION), { directed: "orchestrator" });
+  assert.deepEqual(await placed(RESUMED_SESSION), { board: "director", directed: "orchestrator" });
+});
+
+void test("a director's role does not beat the operator's choice for the resumed conversation", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-resume-choice-"));
+  const store = new SenderIdentityStore({ path: join(directory, "roles.sqlite") });
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const cairn = (value: string) => ({ kind: "cairn" as const, node: "machine-a", value });
+  store.setDirectorRole([cairn("directed")], { ref: cairn("boss"), name: "boss" });
+  store.setRole(cairn("chosen"), "orchestrator");
+  store.setRole({ kind: "session", node: "machine-a", value: JSON.stringify(["claude", RESUMED_SESSION]) }, "lane");
+
+  const [placed] = await startedPlacement(orchestrator, { parentAgentId: null, resumeSessionId: RESUMED_SESSION },
+    storedRoleLookup(store, () => undefined), undefined, resumeRolesLookup(store, () => undefined));
+  assert.deepEqual([placed?.agentRole, placed?.resumeRoles], ["lane", { chosen: "orchestrator" }]);
 });
 
 void test("the director's new orchestrator starts with that role, whatever its name", async () => {

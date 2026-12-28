@@ -502,7 +502,7 @@ export type SpawnHandlerOptions = Readonly<{
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
-  resumeRolesFor?: (nodeId: string) => Readonly<Record<string, AgentRole>> | undefined;
+  resumeRolesFor?: (nodeId: string, kind: string, sessionId: string) => Readonly<Record<string, AgentRole>> | undefined;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
   /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
@@ -2277,7 +2277,7 @@ export class SpawnHandler {
     { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId" | "resumeRoles"> {
     const resumed = message.resumeSessionId;
     const stored = resumed === undefined ? undefined : this.#storedRoleFor?.(message.nodeId, message.kind, resumed, {});
-    const resumeRoles = resumed === undefined ? undefined : this.#resumeRolesFor?.(message.nodeId);
+    const resumeRoles = resumed === undefined ? undefined : this.#resumeRolesFor?.(message.nodeId, message.kind, resumed);
     return {
       ...(resumeRoles === undefined ? {} : { resumeRoles }),
       ...(orchestrator === true ? { agentRole: "orchestrator" as const }

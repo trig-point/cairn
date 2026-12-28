@@ -38,8 +38,8 @@ export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly
 }
 
 // Both roles must be known: a wrong note is worse than none.
-export function roleAwaitsRestart({ role, startedRole, feed }: Pick<AgentRow, "role" | "startedRole" | "feed">): boolean {
-  return feed === "live" && role !== undefined && startedRole !== undefined && role !== startedRole;
+export function roleAwaitsRestart({ role, startedRole, feed, away }: Pick<AgentRow, "role" | "startedRole" | "feed" | "away">): boolean {
+  return feed === "live" && away !== true && role !== undefined && startedRole !== undefined && role !== startedRole;
 }
 
 // A resume takes the set role for these kinds.

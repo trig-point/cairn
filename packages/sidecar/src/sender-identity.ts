@@ -279,10 +279,14 @@ export class SenderIdentityStore {
   }
 
   /** Every role on a machine that is stored under a Cairn ID, the board's director included. */
-  public cairnRoles(nodeId: string): Readonly<Record<string, AgentRole>> {
+  public cairnRoles(nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> {
     const designated = this.#readDesignatedDirector?.();
     const stored = [...(designated === null || designated === undefined ? [] : [{ ref: designated.ref, role: "director" as const }]), ...this.listRoles()];
-    return Object.fromEntries(stored.filter(({ ref }) => ref.kind === "cairn" && ref.node === nodeId).map(({ ref, role }) => [ref.value, role]));
+    const conversation = refKeyOf({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) });
+    // The operator's choice for this conversation outranks a director's role under a Cairn ID.
+    const operatorChose = stored.some(row => !("setByDirector" in row) && refKeyOf(row.ref) === conversation);
+    return Object.fromEntries(stored.filter(row => row.ref.kind === "cairn" && row.ref.node === nodeId
+      && !(operatorChose && "setByDirector" in row)).map(({ ref, role }) => [ref.value, role]));
   }
 
   public effectiveRoleForAgent(agent: FleetResolvableAgent): AgentRole {
@@ -755,9 +759,9 @@ export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (messa
 
 /** A resume knows only its conversation; the machine's connector finds the Cairn ID and picks from these. */
 export function resumeRolesLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
-  return (nodeId: string): Readonly<Record<string, AgentRole>> | undefined => {
+  return (nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> | undefined => {
     try {
-      return store.cairnRoles(nodeId);
+      return store.cairnRoles(nodeId, kind, sessionId);
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the roles for a resume on ${nodeId}: ${detail}`);

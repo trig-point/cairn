@@ -2174,6 +2174,7 @@ void test("a resume takes the role set for the agent its conversation is recorde
 
 void test("a role taken back is gone for a resume", async (context) => {
   assert.equal(await resumedKind(context, "claude", "orchestrator", { resumeRoles: { [MINTED_ID]: "orchestrator" } }), "lane");
+  assert.equal(await resumedKind(context, "claude", "lane", { resumeRoles: { [MINTED_ID]: "director" }, agentRole: "orchestrator" }), "orchestrator");
 });
 
 const savedLaunch = { model: "gpt-saved", effort: "low", permissionMode: "default" } as const;
