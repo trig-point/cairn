@@ -20,22 +20,44 @@ export function availableAgentKinds(
     && machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 
-export function effortOptionsForKind(
-  kind: string,
-  model?: string,
-  machineFeed?: Pick<MachineFeed, "launchModels" | "codexModelEfforts">,
-): readonly AgentEffortLevel[] {
-  if (usesGeminiModelEffort(kind, model, machineFeed)) return [];
-  if (model !== undefined && followsModelCatalog(kind, machineFeed)) {
-    return machineFeed?.codexModelEfforts?.find((entry) => entry.model === model)?.efforts ?? [];
-  }
-  const agentKind = supportedKind(kind);
-  return agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
+type EffortFeed = Pick<MachineFeed, "launchModels" | "codexModelEfforts">;
+/** One machine's feed, or the feeds of every machine an automatic start may reach. */
+type EffortFeeds = EffortFeed | readonly EffortFeed[] | undefined;
+
+const feedList = (feeds: EffortFeeds): readonly EffortFeed[] => feeds === undefined ? [] : [feeds].flat();
+
+/** The lists the chosen model is checked against. None for a resume without a model, or before any list arrived. */
+function modelCatalogs(kind: string, model: string, feeds: EffortFeeds, resuming: boolean): readonly EffortFeed[] {
+  if (kind !== "codex" || (resuming && model === "")) return [];
+  return feedList(feeds).filter((feed) => feed.launchModels?.codex !== undefined);
 }
 
-/** Until the machine's list arrives, nothing is known about a model and its kind's levels stand. */
-export function followsModelCatalog(kind: string, machineFeed: Pick<MachineFeed, "launchModels"> | undefined): boolean {
-  return kind === "codex" && machineFeed?.launchModels?.codex !== undefined;
+/** The one rule for which levels are offered, sent and saved. */
+export function effortOptionsForKind(
+  kind: string,
+  model = "",
+  feeds?: EffortFeeds,
+  resuming = false,
+): readonly AgentEffortLevel[] {
+  if (usesGeminiModelEffort(kind, model, feedList(feeds)[0])) return [];
+  const agentKind = supportedKind(kind);
+  const levels = agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
+  const catalogs = modelCatalogs(kind, model, feeds, resuming);
+  return levels.filter((level) => catalogs.every((feed) =>
+    feed.codexModelEfforts?.find((entry) => entry.model === model)?.efforts.includes(level) === true));
+}
+
+export function followsModelCatalog(kind: string, model: string, feeds: EffortFeeds, resuming: boolean): boolean {
+  return modelCatalogs(kind, model, feeds, resuming).length > 0;
+}
+
+/** The feeds a start on that machine may reach; "" is Automatic, where the host chooses. */
+export function reachableFeeds(
+  machine: string,
+  options: readonly Readonly<{ machine: string; disabled: boolean; feed: MachineFeed | undefined }>[],
+): readonly MachineFeed[] {
+  return options.flatMap(({ machine: name, disabled, feed }) => feed !== undefined
+    && (machine === "" ? !disabled && availableAgentKinds(feed).includes("codex") : name === machine) ? [feed] : []);
 }
 
 export function usesGeminiModelEffort(
@@ -50,11 +72,11 @@ export function usesGeminiModelEffort(
 }
 
 /** The draft as it is sent and saved: a level its model doesn't take is left to the agent. */
-export function withModelEffort<Draft extends Readonly<{ kind: string; model: string; effort: string }>>(
+export function withModelEffort<Draft extends Readonly<{ kind: string; model: string; effort: string; resumeSessionId?: string }>>(
   draft: Draft,
-  machineFeed: Pick<MachineFeed, "launchModels" | "codexModelEfforts"> | undefined,
+  feeds: EffortFeeds,
 ): Draft {
-  const offered: readonly string[] = effortOptionsForKind(draft.kind, draft.model.trim(), machineFeed);
+  const offered: readonly string[] = effortOptionsForKind(draft.kind, draft.model.trim(), feeds, draft.resumeSessionId !== undefined);
   return draft.effort === "" || offered.includes(draft.effort) ? draft : { ...draft, effort: "" };
 }
 

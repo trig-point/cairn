@@ -473,13 +473,28 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
   }
 });
 
-void test("codex effort levels are read per model, hidden ones too, and a model without them is left out", () => {
-  const stdout = readFileSync(new URL("./fixtures/codex-debug-models-efforts.json", import.meta.url), "utf8");
-  assert.deepEqual(parseCodexEfforts(stdout), [
-    { model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
-    { model: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "max"] },
-    { model: "gpt-5.5", efforts: ["low", "xhigh"] },
-  ]);
-  assert.deepEqual(parseCodexCatalog(stdout), ["gpt-6-astra", "gpt-6-luna", "gpt-unreadable"]);
-  assert.equal(parseCodexEfforts('{"models":[{"slug":"a","visibility":"list","priority":1}]}'), undefined);
+void test("the captured catalog yields each model's effort levels, hidden models too", () => {
+  const stdout = capturedCatalog("mac-efforts");
+  const efforts = new Map(parseCodexEfforts(stdout)?.map((entry) => [entry.model, entry.efforts]));
+  assert.deepEqual(efforts.get("gpt-6-astra"), ["low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.deepEqual(efforts.get("gpt-6-luna"), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(efforts.get("gpt-5.5"), ["low", "medium", "high", "xhigh"]);
+  const catalog = JSON.parse(stdout) as { models: Array<{ slug: string; supported_reasoning_levels?: unknown }> };
+  delete catalog.models.find((model) => model.slug === "gpt-6-luna")?.supported_reasoning_levels;
+  const without = parseCodexEfforts(JSON.stringify(catalog))?.map((entry) => entry.model);
+  assert.ok(without?.includes("gpt-6-astra") === true && !without.includes("gpt-6-luna"));
+});
+
+void test("a catalog with names but no effort levels keeps the last levels and says so", async () => {
+  const listed = { slug: "gpt-6-luna", visibility: "list", priority: 1 };
+  const outputs = [{ ...listed, supported_reasoning_levels: [{ effort: "low" }] }, listed];
+  const diagnostics: string[] = [];
+  const probe = new LaunchModelProbe({
+    runCodex: () => Promise.resolve({ kind: "output", stdout: JSON.stringify({ models: [outputs.shift()] }) }),
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  await probe.refresh();
+  await probe.refresh();
+  assert.deepEqual(probe.codexEfforts(), [{ model: "gpt-6-luna", efforts: ["low"] }]);
+  assert.deepEqual(diagnostics, ["codex debug models named no effort levels; keeping the last codex effort levels"]);
 });

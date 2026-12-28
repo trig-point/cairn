@@ -6,7 +6,7 @@ import { parseServerMessage } from "@cairn/contract";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { effortOptionsForKind, knownModelsForKind, withModelEffort } from "../src/features/spawn/launchOptions.ts";
+import { effortOptionsForKind, knownModelsForKind, reachableFeeds, withModelEffort } from "../src/features/spawn/launchOptions.ts";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -98,4 +98,57 @@ void test("the effort field reads Agent decides when the model does not take the
     kind: "codex", draft: { model: "gpt-6-luna", effort: "ultra" }, machineFeed: codexFeed(), disabled: false, onChange: () => undefined,
   }));
   assert.match(markup, /<option value="" selected="">Agent decides<\/option>/u);
+});
+
+const allCodexLevels = ["low", "medium", "high", "xhigh", "max", "ultra"];
+function machineOption(machine: string, levels: readonly string[] | undefined) {
+  const status = levels === undefined ? feedStatus(machine)
+    : feedStatus(machine, { codex: ["gpt-6-luna"] }, [{ model: "gpt-6-luna", efforts: levels }]);
+  const feed = feedOf(reduceFleetMessage(emptySnapshot(), status, OBSERVED_AT), machine);
+  assert.ok(feed);
+  return { machine, disabled: false, feed: { ...feed, agentCliPresence: { codex: "present" as const } } };
+}
+
+void test("every cell of the Codex effort table: new start, resume and confirmation by named machine, Automatic and no list", () => {
+  const listed = [machineOption("a", ["low", "medium"]), machineOption("b", ["medium", "high"]), machineOption("late", undefined)];
+  const unread = [machineOption("a", undefined), machineOption("b", undefined)];
+  const columns = [reachableFeeds("a", listed), reachableFeeds("", listed), reachableFeeds("", unread)];
+  const rows = [
+    ["new start and template", "gpt-6-luna", false, [["low", "medium"], ["medium"], allCodexLevels]],
+    ["resume without a model", "", true, [allCodexLevels, allCodexLevels, allCodexLevels]],
+    ["resume with a typed model", "gpt-6-luna", true, [["low", "medium"], ["medium"], allCodexLevels]],
+    ["a model no machine knows", "gpt-9", false, [[], [], allCodexLevels]],
+  ] as const;
+  for (const [row, model, resuming, cells] of rows) {
+    cells.forEach((offered, column) => {
+      assert.deepEqual(effortOptionsForKind("codex", model, columns[column], resuming), offered, `${row}, column ${String(column)}`);
+      const draft = { ...codexDraft(model, "high"), ...(resuming ? { resumeSessionId: "session" } : {}) };
+      const kept = (offered as readonly string[]).includes("high") ? "high" : "";
+      assert.equal(withModelEffort(draft, columns[column]).effort, kept, `${row}, column ${String(column)}`);
+    });
+  }
+  // Confirm and start: the host has named the machine, whatever the form said.
+  assert.equal(withModelEffort(codexDraft("gpt-6-luna", "high"), listed[1]?.feed).effort, "high");
+  assert.equal(withModelEffort(codexDraft("gpt-6-luna", "high"), listed[0]?.feed).effort, "");
+  assert.equal(withModelEffort(codexDraft("gpt-6-luna", "high"), listed[2]?.feed).effort, "high");
+});
+
+void test("a template on Automatic is started and saved with no level one possible machine would refuse", async () => {
+  const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
+    [{ templateHandlers: (input: Record<string, unknown>) => { start: (template: unknown) => void; save?: (id: string) => void } }];
+  const sent: Array<{ effort: string }> = [];
+  const saved: Array<{ effort?: string }> = [];
+  const draft = { machine: "", name: "lane", kind: "codex", workingDirectory: "work", model: "gpt-6-luna", effort: "high", parentAgentId: null, parentNodeId: null };
+  const handlers = form.templateHandlers({
+    formLocked: false, draft, snapshot: emptySnapshot(),
+    machineOptions: [machineOption("a", ["low", "medium"]), machineOption("b", ["medium", "high"])],
+    onSubmit: (record: { effort: string }) => sent.push(record), onSaveTemplate: (template: { effort?: string }) => saved.push(template),
+    setLocalError: () => undefined, showDraft: () => undefined, confirmBypass: () => undefined,
+  });
+  const template = { id: "lane", kind: "codex", folder: "work", model: "gpt-6-luna", effort: "high" };
+  handlers.start(template);
+  handlers.save?.("lane");
+  assert.deepEqual(sent.map((record) => record.effort), [""]);
+  assert.deepEqual(saved.map((entry) => entry.effort), [undefined]);
+  assert.equal(template.effort, "high");
 });

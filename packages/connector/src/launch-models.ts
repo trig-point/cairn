@@ -685,12 +685,21 @@ export class LaunchModelProbe {
     this.#agyUnavailableReason = reason;
   }
 
+  #takeCodexEfforts(efforts: CodexModelEfforts | undefined): void {
+    if (efforts !== undefined) {
+      this.#codexEfforts = efforts;
+      return;
+    }
+    const kept = this.#codexEfforts === undefined ? "codex effort levels absent" : "keeping the last codex effort levels";
+    this.#onDiagnostic(`codex debug models named no effort levels; ${kept}`);
+  }
+
   async #probe(): Promise<void> {
     const run = await this.#runCodex();
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
       this.#codex = codex;
-      this.#codexEfforts = run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined;
+      this.#takeCodexEfforts(run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined);
       return;
     }
     if (run.kind === "missing") {

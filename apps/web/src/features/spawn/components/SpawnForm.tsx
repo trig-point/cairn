@@ -12,6 +12,7 @@ import {
 import {
   clearStoredSpawnDraft,
   draftFromRecentLane,
+  draftWithoutResume,
   resumesAtSessionSettings,
   draftFromTemplate,
   orchestratorRefusal,
@@ -36,7 +37,7 @@ import {
   type SpawnRecord,
 } from "../state.js";
 import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
-import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, knownModelsForKind, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
+import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, knownModelsForKind, reachableFeeds, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
@@ -301,19 +302,22 @@ function OneShotField({ checked, refusal, isPending, error, onChange }: Readonly
   );
 }
 
-export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onChange }: Readonly<{
+export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, disabled, onChange }: Readonly<{
   kind: string;
   draft: Pick<SpawnDraft, "model" | "effort" | "resumeSessionId">;
   machineFeed: MachineFeed | undefined;
+  /** Given on Automatic, where more than one machine may take the start. */
+  effortFeeds?: readonly MachineFeed[];
   disabled: boolean;
   onChange: (fieldName: "model" | "effort", value: string) => void;
 }>): React.JSX.Element {
   const model = draft.model.trim();
-  const effortOptions = effortOptionsForKind(kind, model, machineFeed);
+  const feeds = effortFeeds ?? machineFeed;
+  const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined);
   const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
   const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
   const unsetLabel = resuming ? "Use session setting" : "the harness default";
-  const effortLeftToAgent = !resuming && followsModelCatalog(kind, machineFeed);
+  const effortLeftToAgent = followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined);
   return (
     <>
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
@@ -531,7 +535,8 @@ function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
           <LaunchRouteNotice view={offeredLaunchRoute(offer, snapshot.feeds.find((feed) => feed.machine === offer.nodeId))} />
         </>
       )}
-      <button className="button-primary" type="button" onClick={() => onSubmit?.(record, record.requestId)}>
+      <button className="button-primary" type="button" onClick={() => onSubmit?.(offer === undefined ? record
+        : withModelEffort(record, snapshot.feeds.find((feed) => feed.machine === offer.nodeId)), record.requestId)}>
         {offer === undefined ? "Retry start" : "Confirm and start"}
       </button>
       {offer !== undefined || record.status === "reusable" ? (
@@ -600,6 +605,7 @@ function prepareSpawnDraft(
   machine: SpawnMachineOption | undefined,
   kindAvailable: boolean,
   bypass: BypassAvailability,
+  effortFeeds: readonly MachineFeed[],
 ): SpawnDraft | string {
   const normalized = normalizedSpawnDraft(draft);
   if (normalized.name === "" || normalized.kind === "" || normalized.workingDirectory === "") {
@@ -613,12 +619,12 @@ function prepareSpawnDraft(
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
   // An orchestrator's start sends no parent, so the one kept for a lane is not looked up.
-  if (startsOrchestrator(normalized)) return withModelEffort(normalized, machine?.feed);
+  if (startsOrchestrator(normalized)) return withModelEffort(normalized, effortFeeds);
   const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
   if (resolvedParent.kind === "ambiguous") {
     return `Parent agent ${resolvedParent.parentAgentId} is live on multiple machines (${resolvedParent.machines.join(", ")}). Choose one from the list.`;
   }
-  return withModelEffort(resolvedParent.draft, machine?.feed);
+  return withModelEffort(resolvedParent.draft, effortFeeds);
 }
 
 /** A saved setup or recent lane holds no ticket, so the typed one goes with it. */
@@ -640,7 +646,8 @@ function prepareTemplateStart(
     ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
-  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed),
+    reachableFeeds(templateDraft.machine, machineOptions));
   if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
   return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
 }
@@ -668,8 +675,8 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
     else onSubmit?.(prepared);
   };
   const save = onSaveTemplate === undefined ? undefined : (id: string): void => {
-    const feed = machineOptions.find((option) => option.machine === draft.machine)?.feed;
-    const template = templateFromDraft(id, withModelEffort(draft, feed));
+    // A template never resumes, so it is checked as a new start.
+    const template = templateFromDraft(id, withModelEffort(draftWithoutResume(draft), reachableFeeds(draft.machine, machineOptions)));
     setLocalError(template === undefined ? "Choose a type and working directory before saving." : null);
     if (template !== undefined) onSaveTemplate(template);
   };
@@ -949,7 +956,7 @@ export function SpawnForm({
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
     if (formLocked || readingSavedChoice) return;
-    const prepared = prepareSpawnDraft(sends, snapshot, selectedMachineOption, kindAvailable, bypass);
+    const prepared = prepareSpawnDraft(sends, snapshot, selectedMachineOption, kindAvailable, bypass, reachableFeeds(sends.machine, machineOptions));
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -969,7 +976,7 @@ export function SpawnForm({
       return;
     }
     if (bypassToConfirm !== null && spawnSubmitStep(bypassToConfirm, true) === "send") {
-      onSubmit?.(withModelEffort(bypassToConfirm, machineFeed), ...retryArgs);
+      onSubmit?.(withModelEffort(bypassToConfirm, reachableFeeds(bypassToConfirm.machine, machineOptions)), ...retryArgs);
     }
     setBypassToConfirm(null);
   };
@@ -1050,7 +1057,7 @@ export function SpawnForm({
 
         {pendingRecord?.status === "confirm" ? null : <LaunchRouteNotice view={routeView} />}
 
-        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} disabled={isPending} onChange={updateDraft} />
+        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} effortFeeds={reachableFeeds(draft.machine, machineOptions)} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
           key={draft.machine}

@@ -536,7 +536,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
   return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
-function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
+export function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
   return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
