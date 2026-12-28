@@ -10,7 +10,7 @@ import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMM
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {type ReviewHistoryOperation, decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
-import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
@@ -610,6 +610,18 @@ async function readReviewReport(options: DirectorToolOptions, date: string, data
 	return "kind" in reply ? reportAnswer(reply, data) : reply;
 }
 
+async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
+	const reply = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
+	if (!("kind" in reply)) return reply;
+	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
+	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
+	const {result} = reply;
+	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
+	const parsed = result.outcome === "tool-result" ? reportReplyText.safeParse(result.result) : undefined;
+	if (!parsed?.success) return reportFailure("invalid-reply");
+	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
+}
+
 function workflowChangeAnswer(reply: ServerMessage, read: readonly string[], lost: "no-answer" | "unconfirmed") {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
@@ -818,6 +830,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: panelRunReadToolInput,
 		annotations: {readOnlyHint: true},
 	}, input => readStoredRuns(options, input));
+	registrar.registerTool("review_risk_read", {
+		roles: LANE_STARTERS,
+		title: "Read how much review a commit needs",
+		description: "Returns as JSON the recorded risk answer for one commit: none, quick or full with its reasons and score, " +
+			"could-not-decide with the input that was not read, or calculating, after which ask again. " +
+			"It records only and is no permission to skip a panel. repo is owner/name and commit the full 40 characters.",
+		inputSchema: riskReadInput,
+		annotations: {readOnlyHint: true},
+	}, question => readRiskAnswer(options, question));
 	registrar.registerTool("agent_command", {
 		roles: LANE_STARTERS,
 		title: "Run an approved command in another agent's session",

@@ -15,6 +15,7 @@ import {
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { storeApproachCheck } from "../review-request.ts";
+import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
@@ -115,9 +116,10 @@ function requestedBilling(): Billing["requested"] | undefined {
 }
 
 async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGit> | undefined, routes: ApiRoutes,
-  override: Billing["requested"] | undefined, museBound: boolean): Promise<Billing> {
+  override: Billing["requested"] | undefined, museBound: boolean, originRead: (url: string) => void): Promise<Billing> {
   let remote = "";
   try { remote = await git?.("remote", "get-url", "origin") ?? ""; } catch { /* A checkout can have no origin. */ }
+  originRead(remote);
   const parsedRemote = URL.parse(remote);
   const workOrg = process.env.CAIRN_WORK_GITHUB_ORG?.trim().toLowerCase();
   const workRemote = workOrg
@@ -232,7 +234,7 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
-  storeApproach?: typeof storeApproachCheck };
+  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -420,7 +422,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     patchRefusal: (signal: AbortSignal) => patchRefusal(options.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, notSetUp, exclusion, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, exclusion, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -663,11 +665,18 @@ async function endOfPinnedRun(options: PanelOptions, execution: { calibration: b
   return { stored, problem: `${words}; finished reviews are in ${run.sidecarDir}` };
 }
 
+function watchCalibration(calibration: boolean, admission: ReviewAdmission, runId: string, abort: AbortController) {
+  return !calibration ? undefined : setInterval(() => {
+    try { admission.assertCalibrationRunning(runId); }
+    catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
+  }, 250).unref();
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
-    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
+    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -695,10 +704,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   let settled = 0;
   const progress = () => process.stderr.write(`Review panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`);
   const interval = setInterval(progress, 15_000).unref();
-  const calibrationWatcher = calibration ? setInterval(() => {
-    try { admission.assertCalibrationRunning(runId); }
-    catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
-  }, 250).unref() : undefined;
+  const calibrationWatcher = watchCalibration(calibration, admission, runId, abort);
+  const riskQuestion = new AbortController();
   try {
     let snapshot: Checkout | null = null;
     let baseCommit: string | undefined;
@@ -721,8 +728,14 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
+    let originUrl = "";
     const billed = await sharedStep("Review origin", abort,
-      () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null));
+      () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null, url => { originUrl = url; }));
+    // Not awaited: the seats start as before. With files left out the panel doesn't review the whole commit.
+    if (context && !exclusion && !calibration) {
+      void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, baseCommit: context.baseRef, originUrl },
+        AbortSignal.any([signal, riskQuestion.signal]), execution.askRisk);
+    }
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
@@ -803,6 +816,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const stopped = stoppedLine(roundStopReason(signal));
     return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize, stored };
   } finally {
+    // An unanswered question must not hold the command open.
+    riskQuestion.abort();
     clearInterval(interval);
     clearInterval(calibrationWatcher);
   }
