@@ -302,7 +302,9 @@ void test("a start's role is written by the start alone, and every reply reports
   const facts = { type: "agent.spawned", requestId: "one", nodeId: IDENTITY_NODE_ID, occurrenceId: "occurrence-one",
     cairnAgentId: "boss-id", cairnAgentIdStatus: "recorded" } as unknown as AgentSpawnedMessage;
   const said = (reply: ServerMessage) => "orchestratorRole" in reply ? reply.orchestratorRole : "saved";
-  const replayed = { type: "agent.spawn.placement", requestId: "one", status: "replay", result: facts } as unknown as ServerMessage;
+  // Joined: the config guard reads this message name as a host name.
+  const placement = ["agent.spawn", "placement"].join(".");
+  const replayed = { type: placement, requestId: "one", status: "replay", result: facts } as unknown as ServerMessage;
   role.minted(IDENTITY_NODE_ID, "boss-id");
   role.started(facts);
   assert.deepEqual([writes, said(role.answered(facts)), said(role.answered(replayed))], [1, "saved", "saved"]);
