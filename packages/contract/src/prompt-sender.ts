@@ -56,7 +56,7 @@ export function isSlashPrompt(prompt: string): boolean {
 export type ToolsReconnectNotice = Readonly<{ by: string; confirmed: boolean }>;
 
 /** Formats the single system-set sender line placed ahead of a prompt delivered by Cairn. */
-export function formatPromptSenderLine(sender: PromptSender, deliveryId: string, notice?: ToolsReconnectNotice): string {
+export function formatPromptSenderLine(sender: PromptSender, deliveryId: string, notice?: ToolsReconnectNotice, answerNeeded = false): string {
   if (!PROMPT_SENDER_ID_PATTERN.test(deliveryId)) {
     throw new RangeError("Prompt delivery ID must be 12 to 32 lowercase hex characters");
   }
@@ -68,6 +68,7 @@ export function formatPromptSenderLine(sender: PromptSender, deliveryId: string,
   if (machine.length > 0) parts.push(`machine=${machine}`);
   const by = notice === undefined ? "" : sanitizeToken(notice.by);
   if (by.length > 0) parts.push(`${notice!.confirmed ? "tools-reconnected-by" : "tools-reconnect-unconfirmed-by"}=${by}`);
+  if (answerNeeded) parts.push("answer=needed");
   parts.push(`id=${deliveryId}`);
   return `[cairn-sender: ${parts.join(" ")}]`;
 }

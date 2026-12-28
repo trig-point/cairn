@@ -1684,3 +1684,12 @@ void test("a stranger's pull request of the same number under a former name gets
   assert.deepEqual([stranger!.name, stranger!.url, stranger!.reviewRound], ["trig-point/cairn#1", `https://${GITHUB_HOST}/trig-point/cairn/pull/1`, undefined]);
   assert.match(pulls.get("CAI-2")!.reviewRound ?? "", /SHIP/u);
 });
+
+void test("a failed read of a renamed repository's pull request is listed under its present address, an unjoined one as written", () => {
+  const done = member("CAI-1", "done");
+  const prs = ["trig-point/cairn#5", unjoinedExternalId("trig-point/cairn#6", "mismatch")];
+  const merges = prs.map((pr) => ({ subject: ref(pr, "github"), rows: [failed(row({ role: "merge", memberRef: done.issueRef, completion: done.completion!, linkGeneration: 1 }, "absent"), "rate-limited")] }));
+  const body = detail(buildTrackedWorkPage({ ...reviewInput(renamedReviews()),
+    items: [{ item: item("a"), evidence: { ...evidence([done], [["CAI-1", prs]]), merges } }] }));
+  assert.deepEqual(body.failedReads?.map(({ subject }) => subject), ["new-owner/engine#5", "trig-point/cairn#6"]);
+});
