@@ -542,7 +542,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "--version") console.log("codex-cli 0.179.0");
 else if (args.includes("login")) console.log("Logged in using ChatGPT");
-else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
 else require("node:stream/consumers").text(process.stdin).then(prompt => {
   fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: prompt + "\\nVERDICT: SHIP" }));
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
