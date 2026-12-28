@@ -3440,14 +3440,7 @@ export class ActionExecutor {
   }
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
-    const failed = payload.requireFailedTurn;
-    if (failed !== undefined) {
-      await this.requestDaemon(entry, "agent.prompt", { target: payload.paneId, text: payload.text }, "agent_prompted", undefined, {
-        writeWithConnect: true,
-        beforeWrite: async () => { await this.refuseUnlessFailedTurnStands(entry, payload.paneId, failed); },
-      });
-      return { accepted: true };
-    }
+    if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
     if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
     const hasImages = payload.attachments !== undefined;
     // Check image-delivery eligibility before staging image files on disk.
@@ -3958,6 +3951,16 @@ export class ActionExecutor {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown" };
     }
+  }
+
+  private async executeFailedTurnPrompt(
+    entry: PendingAction, { paneId, text }: PromptInputActionPayload, failed: NonNullable<PromptInputActionPayload["requireFailedTurn"]>,
+  ): Promise<PromptActionResult> {
+    await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
+      writeWithConnect: true,
+      beforeWrite: async () => { await this.refuseUnlessFailedTurnStands(entry, paneId, failed); },
+    });
+    return { accepted: true };
   }
 
   /**
