@@ -470,6 +470,8 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
     await kill.click();
     await confirm.click();
     await dialog.waitFor({ state: "hidden" });
+    // The Kill button is off now, so the row of buttons takes the focus.
+    await page.waitForFunction(() => document.activeElement?.matches("[data-agent-controls]"));
     assert.equal((await sentOf(page, "agent.kill")).length, 1);
   } finally {
     await page.close();

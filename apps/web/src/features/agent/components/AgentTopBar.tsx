@@ -159,6 +159,7 @@ export function AgentTopBar({
         <div
           className={`flex items-center gap-1 whitespace-nowrap [&_button]:min-h-0! [&_button]:py-0! [&_button]:text-step--1 ${collapsed ? COLLAPSED_COMMANDS : commandSize}`}
           data-agent-controls=""
+          tabIndex={-1}
         >
           <div className={collapsed ? "hidden" : "flex min-w-0 flex-wrap items-center gap-1"}>
             {commands}
