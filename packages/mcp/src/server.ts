@@ -10,6 +10,7 @@
  * in this process; use `console.error` / the stderr audit line.
  */
 import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract";
+import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
 import {withReaderMemory} from "./reader-memory.ts";
 import {canonicalBrowserOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
@@ -101,9 +102,10 @@ server.server.oninitialized = () => {
 async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
-	const send = transport.send.bind(transport);
-	transport.send = (message) => send(server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME
-		? withReaderMemory(message, process.memoryUsage.rss()) : message);
+	const send: Transport["send"] = transport.send.bind(transport);
+	const sendWithMemory: Transport["send"] = (message, options) => send(server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME
+		? withReaderMemory(message, process.memoryUsage.rss()) : message, options);
+	transport.send = sendWithMemory;
 	// After connect, so the SDK's own onmessage is in place to delegate to.
 	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
 	console.error(

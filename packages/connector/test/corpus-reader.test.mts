@@ -6,7 +6,7 @@ import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { settle, waitUntil } from "./support/settle.mts";
-import { CorpusReader, CORPUS_READER_EXIT_WINDOW_MS, CORPUS_READER_MEMORY_LIMIT_BYTES, CORPUS_READER_REPLACE_HOUR_MS,
+import { CorpusReader, CORPUS_READER_CLOSE_MS, CORPUS_READER_EXIT_WINDOW_MS, CORPUS_READER_MEMORY_LIMIT_BYTES, CORPUS_READER_REPLACE_HOUR_MS,
   CORPUS_READER_REPLACE_QUIET_MS, CORPUS_READER_WAIT_MS, type CorpusReaderPort } from "../src/corpus/reader.ts";
 import type { CorpusReaderSession } from "../src/corpus/reader-transport.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -248,4 +248,34 @@ void test("a reader that cannot be ended refuses the reads that wait at once", {
   assert.equal((await waiting).outcome, "refused");
   assert.equal(world.reader.current().state, "failing");
   await assert.rejects(world.reader.stop(), /still running/u);
+});
+
+void test("a helper that does not end in time fails the reader until it has ended", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  world.sessions[0]!.port.onExit();
+  await world.sessions[0]!.closeRequested.promise;
+  const waiting = world.reader.call("aidb_get", {});
+  world.timer.runDelay(CORPUS_READER_CLOSE_MS);
+  assert.equal((await waiting).outcome, "refused");
+  assert.equal(world.reader.current().state, "failing");
+  assert.equal(world.sessions.length, 1);
+  world.sessions[0]!.closed.resolve();
+  await world.restart(1_000);
+  assert.equal(world.reader.current().state, "restarting");
+  world.sessions[1]!.closed.resolve(); await world.reader.stop();
+});
+
+void test("a waiting read ends at once when it is canceled or the reader stops", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  const controller = new AbortController();
+  const canceled = world.reader.call("aidb_get", {}, controller.signal);
+  controller.abort();
+  await assert.rejects(canceled, { name: "AbortError" });
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
+  const stopped = world.reader.call("aidb_get", {});
+  world.sessions[0]!.closed.resolve();
+  await world.reader.stop();
+  assert.equal((await stopped).outcome, "refused");
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
 });

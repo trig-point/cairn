@@ -9,8 +9,11 @@ const CORPUS_READER_BACKOFF_INITIAL_MS = 1_000;
 const CORPUS_READER_BACKOFF_MAX_MS = 30_000;
 export const CORPUS_READER_EXIT_WINDOW_MS = 5 * 60_000;
 const CORPUS_READER_FAILING_EXITS = 3;
-// Under the 30 s the host gives a member's read, so the answer says restarting before the host gives up.
+// Under the 30 s the host gives a member's read, so a refusal says restarting before the host gives up.
+// A read that waits and then runs long can still pass those 30 s.
 export const CORPUS_READER_WAIT_MS = 20_000;
+/** How long ending a helper may take before the reader counts as failing. */
+export const CORPUS_READER_CLOSE_MS = 10_000;
 export const CORPUS_READER_MEMORY_LIMIT_BYTES = 2.5 * 1024 ** 3;
 export const CORPUS_READER_REPLACE_QUIET_MS = 60_000;
 /** Between two replacements, and how long a reader that is never quiet stays over its limit. */
@@ -57,6 +60,8 @@ export class CorpusReader implements CorpusReaderPort {
   #overSince: number | undefined;
   #replacedAt: number | undefined;
   #quiet: unknown;
+  /** Helpers that did not end in time. No successor starts while one may live. */
+  #unended = 0;
   readonly #timer: UplinkTimer;
   readonly #now: () => number;
   readonly #create: () => CorpusReaderSession;
@@ -79,7 +84,7 @@ export class CorpusReader implements CorpusReaderPort {
 
   public current(): CorpusHelperReading {
     this.#exits = this.#recentExits(this.#now());
-    return { state: this.#reapingFailure !== undefined || this.#exits.length >= CORPUS_READER_FAILING_EXITS ? "failing"
+    return { state: this.#reapingFailure !== undefined || this.#unended > 0 || this.#exits.length >= CORPUS_READER_FAILING_EXITS ? "failing"
       : this.#generation?.ready === true ? "ready" : "restarting", exitsInWindow: this.#exits.length };
   }
 
@@ -150,13 +155,27 @@ export class CorpusReader implements CorpusReaderPort {
     }, (error: unknown) => { this.#options.onDiagnostic?.("corpus reader initialize failed", error); this.#retire(generation); });
   }
 
+  /** Settles when the helper has ended; until then, or when ending fails, waiting reads are not held. */
   #close(session: CorpusReaderSession): Promise<void> {
-    const closing = Promise.resolve().then(() => session.close());
+    let overdue = false;
+    let limit: unknown;
+    const closing = Promise.resolve().then(() => {
+      limit = this.#timer.setTimeout(() => {
+        overdue = true;
+        this.#unended += 1;
+        this.#options.onDiagnostic?.("corpus reader did not end in time");
+        this.#wake();
+      }, CORPUS_READER_CLOSE_MS);
+      return session.close();
+    });
     this.#closing.add(closing);
-    void closing.finally(() => this.#closing.delete(closing)).catch((error: unknown) => {
+    void closing.finally(() => {
+      this.#timer.clearTimeout(limit);
+      if (overdue) this.#unended -= 1;
+      this.#closing.delete(closing);
+    }).catch((error: unknown) => {
       this.#reapingFailure = error instanceof Error ? error : new Error("Corpus reader shutdown failed", { cause: error });
       this.#options.onDiagnostic?.("corpus reader shutdown failed", error);
-      // Now failing with no new reader to come, so nobody waits out its time.
       this.#wake();
     });
     return closing;
