@@ -669,9 +669,13 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. The sidecar sends actions down these connections (such as send keys) and matches each reply to the request, with time limits. Connectors send back pane states, spawn requests and action replies. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
+        },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
@@ -972,7 +976,7 @@
       "name": "Transcript reader",
       "technology": "Session file readers, codex app-server",
       "description": "Reads each agent's conversation for the chat view and masks the keys in it.",
-      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, checks for a running Muse before a resume or a Forget.",
+      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, the one a running Muse is in; it also checks for a running Muse before a resume or a Forget.",
       "parent": "connector",
       "pointers": [
         {
@@ -986,6 +990,10 @@
         {
           "path": "packages/connector/src/transcript/muse/file-reader.ts",
           "symbol": "export async function openMuseSessionFile("
+        },
+        {
+          "path": "packages/connector/src/muse-sessions.ts",
+          "symbol": "export class MuseSessions {"
         }
       ]
     }
@@ -1653,7 +1661,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed",
+      "label": "Uplink: actions, replies, feed, disk space",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
@@ -1662,6 +1670,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "const webSocketServer = new WebSocketServer("
+        },
+        {
+          "path": "packages/connector/src/machine-disks.ts",
+          "symbol": "export function machineDiskReader("
         }
       ]
     },
@@ -1929,15 +1941,15 @@
       "from": "connector-executor",
       "to": "agent-sessions",
       "kind": "file",
-      "label": "Reads session model and effort; checks for a running Muse",
+      "label": "Reads session model and effort, and Muse conversations",
       "pointers": [
-        {
-          "path": "packages/connector/src/muse-proof.ts",
-          "symbol": "export async function readMuseConversationHeld("
-        },
         {
           "path": "packages/connector/src/session-settings.ts",
           "symbol": "export function createSessionSettingsReader("
+        },
+        {
+          "path": "packages/connector/src/muse-sessions.ts",
+          "symbol": "export function createMuseSessionSync("
         }
       ]
     },
@@ -2215,7 +2227,7 @@
       "from": "mcp-server",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads the daily review report and stored review runs",
+      "label": "Reads review reports and runs, and records decisions",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2232,7 +2244,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run",
+      "label": "Stores each review panel run and the decisions about it",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

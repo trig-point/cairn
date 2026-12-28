@@ -192,6 +192,7 @@ export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./messag
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
+export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";
 export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
@@ -205,8 +206,11 @@ export {
 } from "./agent-effort.ts";
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
+export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
+export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
@@ -222,6 +226,10 @@ export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
 export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
+export {
+  ORCHESTRATOR_NOT_SET,
+  orchestratorStartRefusal,
+} from "./orchestrator-start.ts";
 export { RECENT_FOLDERS_LIMIT, recentFolderKey, requestRecentLaneHistory, type RecentLaneHistory, RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, type RecentClosedLane } from "./recent-lanes.ts";
 export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,

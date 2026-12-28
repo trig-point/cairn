@@ -6,10 +6,20 @@ import { once } from "node:events";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { SIDECAR_TOKEN_SUBPROTOCOL_PREFIX } from "@cairn/contract";
+import { SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ServerMessage } from "@cairn/contract";
 
 export const FIXTURE_EMAIL = "cairn-fixture-operator@example.test";
 const KEY_ID = "cairn-install-fixture";
+
+const OPERATOR_REFUSAL = "Operator sign-in required";
+/** The journey prints it once the host refused a start without the operator; the stage requires it. */
+export const RED_CONTROL_LINE = `INSTALLED_RED_CONTROL refused="${OPERATOR_REFUSAL}"`;
+
+/** Passes only the host's refusal of a start without the operator. Worded without "passphrase", which the failure line's filter cuts. */
+export function requireOperatorRefusal(reply: ServerMessage): void {
+  if (reply.type === "error" && reply.code === "unauthorized" && reply.message === OPERATOR_REFUSAL) return;
+  throw new Error(`A start without the operator was not refused: got ${reply.type} "${"message" in reply ? String(reply.message) : "no message"}"`);
+}
 
 export type FixtureIdentity = { email: string; assertion: string; certsUrl: string; jwks: string };
 
