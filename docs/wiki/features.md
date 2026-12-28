@@ -625,5 +625,8 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   `sidecar.lowDisk` in the host's config and restart the host. **Not read** means that the machine is
   offline, sends no reading, or could not read the disk. It never counts as enough space. A virtual
   machine shows its own disk, not the disk of the computer it runs on. The director reads the same
-  values with the MCP tool `machines_read`. Cairn itself sends no phone alert for a low disk: only a
-  [deploy watchdog](../ARCHITECTURE.md) on another machine does.
+  values with the MCP tool `machines_read`. Without a
+  [deploy watchdog](../ARCHITECTURE.md) on another machine, no phone alert is sent for a low disk.
+  With one, each low disk sends one alert with the machine's name and its free space. The next alert
+  for that disk comes only after its free space rises to 10 percent above the limit. An unread disk
+  neither sends an alert nor ends one.
