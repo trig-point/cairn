@@ -237,6 +237,17 @@ function offeredRoute(label: string | undefined) {
   return { switchRoute: () => ({ managed: { label, revision: "f".repeat(64) }, current: { route: "configured" as const, label } }) };
 }
 
+/** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
+function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true }>, sent: readonly string[], keys: readonly string[]): string {
+  const rule = "─".repeat(40);
+  const typed = sent.length > 0 && !(agy.emptiesOnEnter === true && keys.length > 0);
+  const box = typed ? ` ${agy.box ?? sent[0]!}` : "";
+  const below = agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
+    "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
+    "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
+  return `  done\n${rule}\n>${box}\n${rule}\n${below}`;
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -302,14 +313,7 @@ async function switchEndFixture(context: test.TestContext, options: {
         sent.push((params as { text: string }).text);
         return Promise.resolve({});
       }
-      if (method === "pane.read" && options.agy !== undefined) {
-        const rule = "─".repeat(40);
-        const box = sent.length === 0 || options.agy.emptiesOnEnter === true && keys.length > 0 ? "" : ` ${options.agy.box ?? sent[0]!}`;
-        const below = options.agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
-          "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
-          "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
-        return Promise.resolve({ read: { text: `  done\n${rule}\n>${box}\n${rule}\n${below}` } });
-      }
+      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
