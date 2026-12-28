@@ -160,6 +160,17 @@ async function readPage(source: ReadinessSource, address: CommitAddress, after: 
   return reply.errors.length > 0 ? { failure: "read-error" } : headCommit(reply.data, address);
 }
 
+/** Adds one page of the rollup, and says how long the whole list is and where the next page starts. */
+function addPage(rollup: unknown, runs: CommitCheckRun[], statuses: CommitStatus[], cursors: Set<string>): Readonly<{ total: number; after: string | null }> | UnreadCommit {
+  const contexts = fields(fields(rollup)?.contexts);
+  const info = fields(contexts?.pageInfo);
+  const total = contexts?.totalCount;
+  if (!Array.isArray(contexts?.nodes) || typeof total !== "number" || typeof info?.hasNextPage !== "boolean") return { failure: "malformed-response" };
+  if (!addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
+  const after = info.hasNextPage ? newCursor(info.endCursor, cursors) : null;
+  return after === undefined ? { failure: "malformed-response" } : { total, after };
+}
+
 type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
 
 /**
@@ -170,10 +181,10 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
-  let after: string | null | undefined = null;
+  let after: string | null = null;
   const cursors = new Set<string>();
   let pages = 0;
-  let total: unknown;
+  let total: number | undefined;
   do {
     if (++pages > MAX_PAGES) return { failure: "too-many-pages" };
     const found = await readPage(source, address, after);
@@ -182,14 +193,10 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
     const { commit } = found;
     // No rollup is a commit with no check and no status.
     if (commit.statusCheckRollup === null) break;
-    const contexts = fields(fields(commit.statusCheckRollup)?.contexts);
-    const info = fields(contexts?.pageInfo);
-    if (!Array.isArray(contexts?.nodes) || typeof info?.hasNextPage !== "boolean" || !addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
-    if (typeof contexts.totalCount !== "number") return { failure: "malformed-response" };
-    if (total !== undefined && total !== contexts.totalCount) return again ? readHead(source, address, false) : { failure: "incomplete" };
-    total = contexts.totalCount;
-    after = info.hasNextPage ? newCursor(info.endCursor, cursors) : null;
-    if (after === undefined) return { failure: "malformed-response" };
+    const page = addPage(commit.statusCheckRollup, runs, statuses, cursors);
+    if ("failure" in page) return page;
+    if (total !== undefined && total !== page.total) return again ? readHead(source, address, false) : { failure: "incomplete" };
+    ({ total, after } = page);
   } while (after !== null);
   return { pull, runs, statuses };
 }
