@@ -540,6 +540,43 @@ const reviewTokensListSchema = zod.object({
 export type ReviewTokensList = zod.output<typeof reviewTokensListSchema>;
 export type ReviewTokenRow = ReviewTokensList["rows"][number];
 
+export const READINESS_STARTS_MAX_ROWS = 100;
+/** Asks for the recorded agent starts, newest first. It goes the way of a project's longer lists. */
+export const readinessStartsRequestSchema = zod.object({
+  list: zod.literal("starts"),
+  /** The host's start ID or the request's own, which a pending start still has. */
+  startId: label(200).optional(),
+  ticket: label(40).optional(),
+  wouldRefuse: zod.literal(true).optional(),
+}).strict();
+const readinessStartSchema = zod.object({
+  startId: zod.string(), requestId: zod.string().nullable(), startedAt: timestamp, endedAt: timestamp.nullable(),
+  via: zod.enum(["web", "command", "host", "service", "setup", "unknown"]),
+  requesterNode: zod.string().nullable(), requesterName: zod.string().nullable(),
+  nodeId: zod.string(), agentName: zod.string(), agentKind: zod.string(), resumed: zod.boolean(),
+  ticket: zod.string().nullable(), ticketFrom: zod.enum(["named", "session", "attempt"]).nullable(),
+  /** Null while the start is still open. */
+  outcome: zod.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(),
+  answer: zod.enum(["no-ticket", "clear", "waits", "not-read"]).nullable(),
+  wouldRefuse: zod.boolean().nullable(),
+  reasons: zod.array(zod.object({ kind: zod.string() }).catchall(zod.string())),
+  unreadCauses: zod.array(zod.object({ kind: zod.string() }).catchall(zod.string())),
+  factsAt: timestamp.nullable(),
+}).strict();
+export type ReadinessStart = zod.output<typeof readinessStartSchema>;
+export const readinessStartsSchema = zod.object({
+  readAt: timestamp,
+  /** "not-read" says nothing about whether any start was recorded. */
+  state: zod.enum(["read", "not-read"]),
+  rows: zod.array(readinessStartSchema).max(READINESS_STARTS_MAX_ROWS),
+  leftOut: count,
+  /** Starts counted as never written, and writes still waiting for the file. */
+  lost: count, waiting: count,
+  /** When each host start began to record, newest first, so a crash shows as a gap. */
+  recordingSince: zod.array(timestamp),
+}).strict();
+export type ReadinessStarts = zod.output<typeof readinessStartsSchema>;
+
 export const BOARD_WINDOW_DAYS = 7;
 /** A project the setting lists but the limit cuts, in the words the setting and the answer share. */
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
@@ -1287,7 +1324,7 @@ export const decodeTrackedWorkSummaryTolerant = (json: string) => decodeWith(tra
 export const decodeTrackedWorkSliceTolerant = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
 export const encodeTrackedWorkSlice = (slice: unknown) => encodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, slice);
 export const decodeTrackedWorkSlice = (json: string) => decodeWith(trackedWorkSliceSchema, TRACKED_WORK_SLICE_MAX_BYTES, json);
-const anySliceRequestSchema = zod.union([trackedWorkSliceRequestSchema, reviewTokensListRequestSchema, boardListRequestSchema]);
+const anySliceRequestSchema = zod.union([trackedWorkSliceRequestSchema, reviewTokensListRequestSchema, boardListRequestSchema, readinessStartsRequestSchema]);
 export const encodeTrackedWorkSliceRequest = (request: unknown) =>
   encodeWith(anySliceRequestSchema, TRACKED_WORK_REQUEST_MAX_BYTES, request);
 export const decodeTrackedWorkSliceRequest = (json: string) =>
@@ -1295,5 +1332,7 @@ export const decodeTrackedWorkSliceRequest = (json: string) =>
 /** The answer to the list request, in the slice's frame and under its caps. */
 export const encodeReviewTokensList = (list: unknown) => encodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
 export const decodeReviewTokensListTolerant = (json: string) => decodeWith(reviewTokensListSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
+export const encodeReadinessStarts = (list: unknown) => encodeWith(readinessStartsSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
+export const decodeReadinessStartsTolerant = (json: string) => decodeWith(readinessStartsSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
 export const encodeBoardList = (list: unknown) => encodeWith(boardListSchema, TRACKED_WORK_SLICE_MAX_BYTES, list);
 export const decodeBoardListTolerant = (json: string) => decodeWith(boardListSchema, TRACKED_WORK_SLICE_MAX_BYTES, json, true);
