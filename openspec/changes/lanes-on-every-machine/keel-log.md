@@ -100,9 +100,9 @@
 - 2026-12-27 | 15.7 | removed | operator | CAI-7637 is a duplicate in Linear.
 - 2026-12-27 | 14.1 | removed | split | CAI-4634 is now only the parent of the five tickets that build it.
 - 2026-12-27 | 12.22 | removed | operator | CAI-4790 is canceled in Linear.
-- 2026-12-28 | 12.15, 12.23, 12.34, 12.35, 12.63, 12.86 | removed | operator | The ticket stands in Known issues, which has triggers instead of a plan.
-- 2026-12-28 | 12.11, 12.12, 12.88, 12.92 | removed | operator | The ticket is in the project Agent status, connections and moving lanes; its row belongs in that plan.
-- 2026-12-28 | 12.64 | removed | operator | The ticket is in the project Director tier; its row belongs in that plan.
+- 2026-12-28 | 12.15, 12.23, 12.34, 12.35, 12.63, 12.86 | removed | operator | CAI-6180, CAI-6676, CAI-6701, CAI-6706, CAI-6933 and CAI-7050, in this order, stand in Known issues, which has triggers instead of a plan.
+- 2026-12-28 | 12.11, 12.12, 12.88, 12.92 | removed | operator | CAI-5875, CAI-5872, CAI-7058 and CAI-7068, in this order, are in the project Agent status, connections and moving lanes; their rows belong in that plan.
+- 2026-12-28 | 12.64 | removed | operator | CAI-6935 is in the project Director tier; its row belongs in that plan.
 
 The lines above use the numbers from before the plan was sorted by the work on Dec 27, 2026. The lines below use the new ones. Each row, as new number = old number:
 

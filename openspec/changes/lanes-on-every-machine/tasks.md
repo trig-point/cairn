@@ -90,7 +90,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 2.17 CAI-5622 A live lane start whose pane gets a new terminal is credited again
 - [x] 2.18 CAI-6094 A Codex lane start on the M5 delivers its brief, instead of every start refusing with "Agent CLI resolved to a script" because the only codex on the connector PATH is the npm codex.js
   - Done (cairn #3142 merged, ae0598af8).
-- [x] 2.19 CAI-6128 After the host publishes an agent profile, a direct agent.spawn of Codex on a Windows or Linux member starts instead of being refused with profile-unsupported
+- [x] 2.19 CAI-6128 After the host publishes an agent profile, a direct start of Codex on a Windows or Linux member works instead of being refused with profile-unsupported
   - Done (cairn #3143 merged, b0f7184fd).
 - [x] 2.20 CAI-6146 SPIKE (no PR): why cairn lane start on the Windows host prints "brief not delivered" for a brief that was submitted
   - Related to 2.18 (CAI-6094), no edge. Done: the investigation led to CAI-6306 (cairn #24 merged, 77e92d745).
@@ -107,8 +107,8 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 2.26 CAI-3874 `cairn lane start` names an expired Codex sign-in instead of timing out
 - [x] 2.27 CAI-5675 A GitHub lane start logs how long its shell setup took
   - Waits for its trigger: the next start that runs into the 10-second limit.
-- [x] 2.28 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 2.15)
-  - Also waits for CAI-6529. Covered by the approach gate of 2.15.
+- [x] 2.28 CAI-6684 A start-up ask says whether the brief arrived, the parent hears when the lane is ready without it, and a start that still moves gets more time (depends on: 1.23, 2.15)
+  - Covered by the approach gate of 2.15.
 - [x] 2.29 CAI-6681 The director lists open start-up asks through an MCP tool (depends on: 2.15, 2.28)
 - [x] 2.30 CAI-6683 The operator stops a stuck lane from its start-up ask, and an open one refreshes without a review step (depends on: 2.15)
 - [x] 2.31 CAI-6781 A lane start works when agent-config's launch shim is first on the pane's PATH, and a refused script is named with its path
@@ -624,7 +624,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "2.25", "ticket": "CAI-5310", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.26", "ticket": "CAI-3874", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.27", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.28", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["2.15"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.28", "ticket": "CAI-6684", "noPr": null, "dependsOn": ["1.23", "2.15"], "complexity": "judgment", "gate": "none" },
     { "task": "2.29", "ticket": "CAI-6681", "noPr": null, "dependsOn": ["2.15", "2.28"], "complexity": "standard", "gate": "none" },
     { "task": "2.30", "ticket": "CAI-6683", "noPr": null, "dependsOn": ["2.15"], "complexity": "standard", "gate": "none" },
     { "task": "2.31", "ticket": "CAI-6781", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
