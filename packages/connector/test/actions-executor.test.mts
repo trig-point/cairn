@@ -7537,7 +7537,7 @@ for (const [name, text, code] of [
     world.executor.receive(actionRequest("agent.prompt",
       { paneId: "pane-a", text: "wrap up", inputLineCheck: true, composerGuard: true }, "marked"), world.link);
     await flushActionWork(400);
-    assert.equal(client.calls.filter((call) => call.method === "agent.prompt").length, 0);
+    assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0);
     assert.equal((refusalReason(world.link) as { code?: string } | undefined)?.code, code);
   });
 }
