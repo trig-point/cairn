@@ -26,7 +26,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { AgentCliPresence, CorpusHelperReading, CorpusPublicationSample } from "@cairn/contract";
 
-import type { MachineLoadSample, PushCheckSample, SignInPairRequest } from "@cairn/contract/fleet";
+import type { MachineLoadSample, SignInPairRequest } from "@cairn/contract/fleet";
 
 type HeartbeatFields = Readonly<{
   agentCliPresence?: AgentCliPresence;
@@ -44,7 +44,6 @@ type HeartbeatFields = Readonly<{
   corpusHelper?: CorpusHelperReading;
   laneCalibration?: LaneCalibrationSample;
   machineLoad?: MachineLoadSample;
-  pushChecks?: PushCheckSample;
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;

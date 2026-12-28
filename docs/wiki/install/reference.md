@@ -9,7 +9,7 @@ accepts, and what it prints. The install pages link here for details.
 
 `cairn setup` runs setup's parts in order. If setup stops during bootstrap, rerun the same installer command from the unpacked bundle. After the installer succeeds, you can use `cairn setup` from a new terminal. You can also run one part on its own, such as `cairn setup connect`, and it tells you which part to run first if an earlier one hasn't finished.
 
-- `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md).
+- `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md). It turns on reviews too, and says why if it can't.
 - `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
 - `agents` adds Cairn's MCP server to the agents you chose for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to Claude Code and Codex yourself on every machine before you run the final check.
 - `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
@@ -139,6 +139,24 @@ permission prompts unless someone picks bypass for it. Install or rerun with `--
 to take it off a machine, and with `--allow-bypass` to put it back. A machine with no saved bypass choice stays protected until you rerun it with `--allow-bypass`. A rerun with
 neither flag keeps what the machine has.
 
+## Lane hidden skills
+
+By default, every lane sees all skills installed on its machine. To hide selected skills from
+connector-started coding lanes on a machine, set `connector.laneHiddenSkills` in its config
+(empty by default; standalone `cairn lane direct start` runs keep the full list):
+
+- `skills`: list of skill names to hide for Claude Code and Codex `lane` sessions.
+- `keepInRepositories`: list of GitHub repositories (`owner/repo`) where those skills stay listed.
+
+A lane that starts outside a repository gets the short list. Resuming a recorded session as a
+lane keeps the list it started with, while orchestrators, directors, standalone agents and
+Gemini starts keep the full list (resuming under a non-lane role shows all skills while
+leaving the saved list intact for a later lane resume). Static Claude routes that supply their
+own `--settings` flag, and Claude Code plugin skills (names with a colon), also keep the full
+list because Claude skillOverrides only hides user and project skills on connector-composed
+settings. Remove `connector.laneHiddenSkills` from the config before rolling back to an older
+Cairn release, and restart the connector after editing the config.
+
 ## Admission from a macOS host
 
 The member asks for browser approval by default. Open the host's Cairn web app and approve the
@@ -253,6 +271,9 @@ To add an agent kind, rerun the host install with every kind you want in
 hostname flags. If the gateway is a member, rerun its install with `--model-gateway` next. The
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
+
+The steps for each way of installing are in
+[Include another agent kind in the gateway](day-two.md#include-another-agent-kind-in-the-gateway).
 
 To take a kind out, leave it out at setup's gateway question, or rerun the host install with
 `--overwrite` and the kinds that stay. The installer leaves that kind's balancer container as it is
@@ -444,6 +465,7 @@ cairn model-gateway stop
 It asks, closes every gateway and waits until each one has saved its data. Stop WSL only when it says
 `You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
 starts the closed gateways again.
+During a move of the gateways, `stop` starts nothing again, and `cairn model-gateway start` is refused.
 
 To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
 WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's
@@ -609,6 +631,10 @@ If a host update left a Windows host broken, follow [Go back after a Windows hos
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
+A release from before the **Checks for** line under **Failed reads in this
+project** may not read a board status that the newer one stored. If Tracked Work
+fails to load after you go back, update the host again.
+
 If the machine you move back runs the Gemini gateway, first run `cairn model-gateway close gemini` on it, before you stop the sidecar or install the older release. It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
@@ -656,7 +682,8 @@ are stopped. The folder holds keys: delete it when you no longer need it.
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
 pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
 restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
-lane starts or the machine list changed after the save. What Cairn itself writes there does not count, and neither
+lane starts, credentials or the machine list changed after the save, or if you set up a corpus since. It names every
+changed table, and each deleted file that would come back. What Cairn itself writes there does not count, and neither
 does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
 
 The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
@@ -678,7 +705,16 @@ host's own files are both there. Delete neither, and open an issue in Cairn's Gi
 restore printed. Never attach files from those folders.
 
 A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
-the new release. `--replace-changed` does not help there: it only goes on with a restore that stopped.
+the new release. If the new release does not start, run the command that the restore printed, with `--replace-changed`.
+It puts the saved files back and keeps each one that it replaces or removes beside it as `<file>.changed-1`, a damaged
+store and an edited `config.json` too. Only the `cairn` commands, the task launchers and what the host writes again by
+itself have no copy. The pictures of answers from after the save go into the folder `<store>.changed-1.sent-images`, and
+the restore names it. Cairn does not read those copies: enter again what you still need from them. Messages between agents
+are never put back, so none is sent twice. The saved machine list and credentials come back as well, so a machine that
+you removed after the save can connect again until you remove it again.
+
+A store that another program still has open, an empty one, and one that cannot be compared stop the restore with
+`--replace-changed` too. Stop Cairn's tasks and run it again.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
@@ -739,6 +775,8 @@ version 16 store, so tracked work reads stay off until you restore the backup ab
 backup is then gone.
 
 A release that reads leading "Waits for:" and "Trigger:" lines from ticket descriptions stores them on each tracked member and outside ticket on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
+
+A release that leaves an archived repository's pull requests out of open work marks each such open pull request on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 
@@ -844,7 +882,7 @@ before the host when rolling back.
 ## Claude corpus registration on macOS
 
 Run `cairn mcp install` to save the `cairn-corpus` user registration through mcp-mux.
-It finds Claude Code in your login shell and requires version 2.1.302 or newer.
+It finds Claude Code in your login shell and requires version 2.1.330 or newer. An existing registration is renewed on an older version too.
 Use `--claude-executable <absolute path>` to select another copy. Rerunning repairs interrupted
 writes. An existing registration with no Cairn ownership record needs
 `--adopt-claude-registration` to replace it; adoption can't restore its unknown definition.

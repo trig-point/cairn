@@ -13,6 +13,8 @@ export interface ChatReadFailure {
   readonly code: ErrorMessage["code"] | "wrong-session";
   readonly message: string;
   readonly transcriptRefusal?: ErrorMessage["transcriptRefusal"];
+  /** Set when a Muse conversation could not be read. */
+  readonly museDown?: true;
 }
 
 export interface ChatSessionState {
@@ -31,6 +33,8 @@ export interface ChatSessionState {
   /** Why the last read never reached the machine; the next read retries it. */
   readonly connectionNote: string | null;
   readonly newestRecordedAt: string | null;
+  /** The send IDs waiting at the agent, when every waiting message is the operator's own. */
+  readonly waiting?: readonly string[] | undefined;
 }
 
 /** A prompt the composer sent, as the chat echoes it until the session records it. */
@@ -42,6 +46,8 @@ export interface ChatSentPrompt {
   readonly statusLabel?: "Not sent" | "Not confirmed";
   /** The browser's own copy of each image sent, as a `data:` URL, in the order sent. */
   readonly images?: readonly string[];
+  /** Offered while the message waits at the agent and can be taken back. */
+  readonly cancel?: Readonly<{ label: "Cancel" | "Cancel all"; press(): void }> | undefined;
 }
 
 /**

@@ -45,6 +45,7 @@ export type {
   RawAgentSnapshot,
   RawFeedEvent,
   OpenSwitch,
+  RawLiveLaunch,
   RawObservedLaunch,
   RawCairnAgentIdStatus,
   RawPaneAgentDetected,
@@ -123,6 +124,7 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
@@ -156,7 +158,6 @@ export {
   type AgentNotBack,
   parseAgentSwitch,
   type AgentRestartsResult,
-  type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
@@ -302,6 +303,8 @@ export {
   type MarkedAgentKind,
   type StartLaunchProof,
   type ManagedStartSettlement,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,
@@ -311,6 +314,7 @@ export {
   type FleetSettings,
   isFleetRelayUrl,
   isRefusalLastFolder,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
 } from "./fleet/uplink-wire.ts";
 export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
@@ -346,7 +350,9 @@ export {
   CODEX_VERSION_NONE,
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
+  MINIMUM_CLAUDE_VERSION,
   REVIEW_CODEX_FLOOR,
+  claudeVersionRefusalLine,
   cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
@@ -370,7 +376,6 @@ export {
   type AgentProfileRequestFrame,
   type AgentProfileResult,
 } from "./fleet/agent-profile-wire.ts";
-export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
   REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,

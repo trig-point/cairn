@@ -358,3 +358,11 @@ void test("a canceled prompt without its sends never leaves the host, even when 
   const served = await thrown.reader.read(readRequest(), {});
   assert.deepEqual(served.type === "transcript.page" && served.items, []);
 });
+
+void test("only a live operator's page names the sends waiting at the agent", async () => {
+  const { reader, settleWith } = world();
+  settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, waiting: ["waiting-send"] } });
+  const mine = await reader.read(readRequest(), { operatorAuthenticated: true });
+  const other = await reader.read(readRequest(), {});
+  assert.deepEqual([mine, other].map((page) => page.type === "transcript.page" ? page.waiting : page.type), [["waiting-send"], undefined]);
+});

@@ -88,6 +88,10 @@ the oldest message go first.
   It sends `/compact`, which frees context and keeps the same conversation. It is off while the
   agent works, while a question or approval is open, and whenever the message box cannot send.
   The page says `Compacted` once the conversation shows the new compaction.
+- Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
+  `Session changed` line once the agent reports the new conversation. After a reload only the new
+  conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
+  the message box. It is off whenever **Compact** is.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -138,11 +142,18 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
   still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
-  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+  command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
+  old role until it restarts.
+
+When a running agent's role differs from the one it was started with, its row says **Restart to apply**.
+Nothing restarts by itself. To apply the role, end the agent and resume its conversation from the page
+or with `cairn lane start --resume`. A resume takes the role set for the agent. Switching a Claude or
+agy agent's permissions applies it too.
+An agent whose starting role Cairn does not know shows no note.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
-so under the agent's row and in **Set role**, with the time, and you change it there.
+so in **Set role**, with the time, and you change it there.
 
 ### The director adds a crew it started
 
@@ -166,6 +177,7 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  It runs in zsh, or in Windows PowerShell on Windows, whatever your own shell is.
   While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
   there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
   until the run ends.
@@ -241,10 +253,16 @@ the host (port 8424 unless `--relay-port` changes it). Setup asks
 `Which model gateways (claude, codex, gemini or none)?`, then which machine runs them. [Model routes](install/reference.md#member-model-routes)
 and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
+- When one Claude account is close to its limit and another still has room, agents don't see that
+  account's limit warning. To show it again, run this on the gateway machine:
+  `docker exec --user 1000:1000 teamclaude node -e "require('/app/src/config.js').atomicConfigUpdate(c => { c.poolQuotaHeaders = false; c.cairnSetPoolQuotaHeaders = true })"`.
+  On Windows with Docker in WSL, start the command with `wsl.exe --exec docker exec`. It takes
+  effect within about a minute, and Cairn leaves it off.
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
-  puts the old one back if the new one fails. Run it again if it was stopped partway.
+  puts the old one back if the new one fails. Run it again if it was stopped partway. If Docker
+  can't give a new container a network that reaches Anthropic, it says so and changes nothing.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
@@ -304,6 +322,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+It also refuses a section with an open task whose name is a date or a catch-all such as `Later` or
+`The rest`, and names the line: put each ticket into the section of the work it is part of.
 
 ### Keel log
 
@@ -351,6 +371,28 @@ To read a day's report yourself:
 cairn review-report              # yesterday
 cairn review-report 2026-12-23
 ```
+
+## After a repository is renamed
+
+Right after you rename a repository on GitHub, record the rename so its reviews stay one history:
+
+```sh
+cairn repository renamed old-owner/old-name new-owner/new-name
+```
+
+Do it before you change a name in your configuration and before the old name is used again. The host
+asks GitHub for both names with its access for the new owner, and records nothing unless both give
+the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
+review data host (`reviewHistory.dataHostNodeId`).
+
+Reviews are then found under every recorded name, and reports show the present one. A new review is
+filed under the name it was given. No stored review changes. Whoever takes the old name later shares
+the history of reviews that are written by name. Tracked work and the architecture pages do not yet
+follow the link, so wait before renaming a repository they use.
+
+`cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
+other names stay one history. Reviews keep the name they were written under, and a saved correction
+stays.
 
 ## Managed lanes
 
@@ -413,6 +455,12 @@ The checkout has to contain the pushed head, with no open merge conflict in a wo
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 
+**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address,
+with your sign-in. A change's page shows the commit message, each file against the branch and the
+default branch, and the other differences under the workflow and action folders. Hidden characters
+are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
+host can send.
+
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
@@ -445,8 +493,11 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
-they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
+again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
+and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
+Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while
+agents are coming back. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
 non-zero with the names of those that are not back. Agents started outside Cairn come
 back as a shell.
@@ -484,7 +535,9 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 **Settings** has these sections, in order:
 
-- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval.
+- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
+  a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
+  can't confirm the setting, documents keep waiting and the section says why.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.

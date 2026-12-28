@@ -23,13 +23,14 @@ const isWithin = (age: number, limit: number) => age >= 0 && age < limit;
 async function readMoveView(environment: ConfigEnvironment, clock: () => number): Promise<MoveView> {
   const move = await readHostMove(environment);
   if (move === undefined) return { kind: "none" };
-  const { plan, seenAt, lastRefusal } = move;
+  const { plan, seenAt, lastRefusal, checkFailed } = move;
   const digest = movePlanDigest(plan);
   const yes = await readMoveYes(environment);
   // Taken after both reads, so a sign of life written during them is not in the future.
   const now = clock();
   const programSilent = !isWithin(now - Date.parse(seenAt), MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS);
   if (yes?.digest === digest) return { kind: "given", plan, at: yes.at, programSilent };
+  if (checkFailed !== undefined && isWithin(now - Date.parse(checkFailed.at), MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS)) return { kind: "waiting", plan, reason: "check-failed", because: checkFailed.reason };
   if (programSilent) return { kind: "waiting", plan, reason: "program-silent" };
   const age = now - Date.parse(plan.madeAt);
   if (!isWithin(age, MOVE_PLAN_VALID_MILLISECONDS)) return { kind: "waiting", plan, reason: "time-over" };

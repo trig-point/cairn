@@ -11,7 +11,9 @@ export { generalRiskEntries, parseRiskMap } from "./risk-map.ts";
 export type { RiskMap, RiskMapEntry } from "./risk-map.ts";
 export { readPullFiles } from "./read-pull.ts";
 export type { GitHubRequest, PullMissing, PullReading, PullTarget } from "./read-pull.ts";
-export { parseRiskModel, riskScore } from "./score.ts";
+export { parseRiskModel, riskScore, SCORE_VERSION } from "./score.ts";
+export type { RiskAnswerKey, StoredRiskAnswer } from "./answers.ts";
+export type { RoundHistory } from "./score-pull.ts";
 export type { RiskFacts, RiskModel } from "./score.ts";
 export type { DiffFacts } from "./diff-facts.ts";
 

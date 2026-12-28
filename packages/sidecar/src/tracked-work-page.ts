@@ -36,12 +36,12 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { openBlockers } from "./tracked-work-readiness.ts";
-import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead, type TicketName } from "./tracked-work-plan-reading.ts";
@@ -67,8 +67,8 @@ export function neglectWindows(): ReadonlyMap<string, number> {
   }));
 }
 
-/** Every section still waits on its producer; one leaves this list when that producer's first real read lands. */
-const SECTIONS_NOT_SET_UP: readonly TrackedWorkSection[] = ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge"];
+/** Every section still waits on its producer; one leaves this list when that producer's first real read lands. A mirror is not listed: unused is not missing. */
+const SECTIONS_NOT_SET_UP: readonly TrackedWorkSection[] = ["lanes", "assignments", "asks", "keel", "reviewRounds", "merge"];
 
 /** How one item's connection is read. A null interval never makes that read stale. */
 export type ConnectionPolicy = Readonly<{ derive: DerivePolicy; staleAfterMs: number | null }>;
@@ -422,7 +422,7 @@ class PullReads {
   add(prRef: ExternalRef, row: PullRead, limitMs: number): void {
     const confirmed = row !== undefined && "latest" in row ? row.confirmed : null;
     const snapshot = confirmed?.snapshot ?? null;
-    const open = snapshot?.state === "open";
+    const open = snapshot?.state === "open" && !isClosedByArchive(snapshot);
     // Access is the operator's to give, so waiting for the next read would not complete the number.
     const noAccess = confirmed === null && row !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS;
     if (!noAccess && (snapshot === null || open)) this.cover(row, limitMs);
@@ -446,7 +446,7 @@ class PullReads {
       const known = readsOf(prRef).flatMap((row) => row !== undefined && "latest" in row ? row.confirmed?.snapshot ?? [] : []);
       const key = pullKey(linkedPull(prRef, known[0]));
       if (known.length === 0) ticket.unread.add(key);
-      else if (!known.every(({ state }) => isClosedUnmerged(state))) ticket.pulls.add(key);
+      else if (!known.every((read) => isClosedByArchive(read) || isClosedUnmerged(read.state))) ticket.pulls.add(key);
     }
   }
 
@@ -916,28 +916,47 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
   return planNextStep({ ...order, held });
 }
 
-/** The other plans on the connection that were never read: while one is, a ticket it may name cannot be judged. */
-function unreadPlansElsewhere(own: TrackedItem, items: readonly KeelItem[]): NonNullable<ProjectDetail["failedReads"]> {
-  return items.flatMap(({ item, evidence }) => {
-    if (item.itemId === own.itemId || item.abandonment !== null || item.projectRef.connectionId !== own.projectRef.connectionId) return [];
-    const { unread } = planNames(item, evidence);
-    // Only a failed read of a known plan has something to name.
-    if (unread === null || unread === "unread") return [];
-    const project = newestConfirmed(evidence.project);
-    const name = project?.outcome === "read" ? project.snapshot.name : item.words;
-    const plan = keelSourceOf(item, project)?.changeId;
-    return [{ read: "keel" as const, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: oneLine(unread) }];
+/** The reads elsewhere on the board that the judge took as reasons for doubt, each under its project's name. */
+function causesElsewhere({ item: own }: Selection, input: PageInput): NonNullable<ProjectDetail["failedReads"]> {
+  return (input.readyWaits?.get(own.itemId)?.causes ?? []).flatMap(({ itemId, read, failure }) => {
+    const found = input.items.find((entry) => entry.item.itemId === itemId);
+    if (found === undefined) return [];
+    const project = newestConfirmed(found.evidence.project);
+    const name = project?.outcome === "read" ? project.snapshot.name : found.item.words;
+    const plan = read === "membership" ? undefined : keelSourceOf(found.item, project)?.changeId;
+    return [{ read, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: failure === null ? null : oneLine(failure) }];
+  });
+}
+
+/** The project's open pull requests whose checks were decided without their workflow runs, over the status read's own tickets. */
+function unreadChecksOf({ item, evidence }: Derived, input: PageInput): { role: "checks"; subject: ExternalRef; failure: string }[] {
+  const outsideOf = (connectionId: string): OutsideEntries => input.outsideTickets?.(connectionId) ?? new Map();
+  const answersOf = (connectionId: string) => outsideCategories(outsideOf(connectionId), input.evaluatedAt, input.policyFor(connectionId).staleAfterMs);
+  const outside: ExternalRef[] = [];
+  const ready = readyTickets(input.items, answersOf, (other, planKey) => {
+    const found = other.itemId === item.itemId ? outsideMemberOf(outsideOf(item.projectRef.connectionId), item.projectRef.connectionId, planKey) : undefined;
+    if (found !== undefined) outside.push(found.issueRef);
+  }, outsideOf);
+  const own = membersToRead(evidence.membership[0] ?? { outcome: "unread" }, ready);
+  const pulls = new Map([...own, ...outside].flatMap((issueRef) => {
+    const links = input.openTicketReads?.(issueRef).links;
+    return links !== undefined && "latest" in links ? (links.confirmed?.snapshot?.links ?? []).map(({ prRef }) => [refKey(prRef), prRef] as const) : [];
+  }));
+  return [...pulls.values()].flatMap((subject) => {
+    const status = input.prStatusOf === undefined ? undefined : confirmedPrStatus(input.prStatusOf(subject))?.snapshot;
+    return status?.state !== "open" || status.checksUnread === undefined ? [] : [{ role: "checks" as const, subject, failure: status.checksUnread }];
   });
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
-function failedReadsOf({ item, byRef }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
-  const unreadPlans = unreadPlansElsewhere(item, input.items);
-  if (reads.length + unreadPlans.length === 0) return {};
+function failedReadsOf(selection: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
+  const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecksOf(derived, input)];
+  const { item, byRef } = selection;
+  const causes = causesElsewhere(selection, input);
+  if (reads.length + causes.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
-    failedReads: [...unreadPlans, ...reads.map(({ role, subject, failure }) => ({
+    failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null
@@ -1387,7 +1406,8 @@ export function deliveryReader(evidence: ItemEvidence): (member: PresentMember) 
 function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<PullRequestRow, "merge" | "title"> {
   if (confirmed === null) return { merge: null };
   if (confirmed.outcome === "absent") return { merge: { state: "missing" } };
-  const { title, ...merge } = confirmed.snapshot;
+  const { title, archived, ...stored } = confirmed.snapshot;
+  const merge = isClosedByArchive({ ...stored, archived }) ? { ...stored, state: "closed-unmerged" as const } : stored;
   delete merge.openedAt;
   if ("headOid" in merge) delete merge.headOid;
   return title === undefined ? { merge } : { merge, title };

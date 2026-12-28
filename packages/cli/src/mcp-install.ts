@@ -18,12 +18,14 @@ export type InstalledCorpus = Readonly<{
   record: RegistrationRecord | undefined; publisher: CorpusConfig;
 }>;
 
+const registrationRecordPath = (environment: MuxContext["environment"]) => join(resolveHostInstallPaths(environment, "").cairnState, "mcp-registration.json");
+
 /** Reads the installed config, ownership record and publisher config; `check` runs between the record and publisher reads. */
 export async function readInstalledCorpus(context: MuxContext, check: (record: RegistrationRecord | undefined) => void = () => undefined): Promise<InstalledCorpus> {
   const configPath = resolveConfigFilePath(context.environment);
   const config = parseExistingConfig(await readFile(configPath, "utf8"), configPath);
   const paths = resolveHostInstallPaths(context.environment, config.daemon.nodeId);
-  const recordPath = join(paths.cairnState, "mcp-registration.json");
+  const recordPath = registrationRecordPath(context.environment);
   const record = await readRegistrationRecord(recordPath);
   check(record);
   const publisher = parseCorpusConfig(await readFile(paths.publisherConfigPath, "utf8"));
@@ -41,7 +43,10 @@ export function deriveInstalledCorpus(context: MuxContext, installed: InstalledC
 export async function installClaudeCorpus(context: McpInstallContext, options: Readonly<{ executable?: string; adopt: boolean }>, heldLock?: RunLock): Promise<void> {
   const lock = await installWait(context, "Acquiring MCP install lock", context.progressClock ?? admissionClock, () => takeMuxInstallLock(context, heldLock));
   try {
-    const write = await installWait(context, "Checking Claude registration command", context.progressClock ?? admissionClock, () => claudeWriter(context.environment, options.executable));
+    const recordPath = registrationRecordPath(context.environment);
+    // An update renews a registration Cairn owns, so an older Claude Code keeps it.
+    const write = await installWait(context, "Checking Claude registration command", context.progressClock ?? admissionClock, async () =>
+      claudeWriter(context.environment, options.executable, (await readRegistrationRecord(recordPath))?.owned !== undefined));
     const target = claudeTarget(context.environment);
     const installed = await installWait(context, "Reading installed corpus", context.progressClock ?? admissionClock, () => readInstalledCorpus(context, found => assertRegistrationTarget(found, target)));
     await installWait(context, "Preparing MCP mux", context.progressClock ?? admissionClock, () => preparePinnedMux(context));

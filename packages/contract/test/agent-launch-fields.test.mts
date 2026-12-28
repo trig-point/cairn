@@ -43,7 +43,7 @@ void test("staged browser report fields validate independently and downgrade to 
       const current = { ...legacyState, unknownReason: reason, ...observation };
       const parsed = agentStateSchema.parse(current);
       assert.deepEqual(parsed, current);
-      assert.deepEqual(projectAgentReportBrowserMessage(Object.freeze(parsed), PROTOCOL_VERSION_MAX), legacyState);
+      assert.deepEqual(projectAgentReportBrowserMessage(Object.freeze(parsed), PROTOCOL_VERSION_MAX), { ...legacyState, ...observation });
       assert.equal(projectAgentReportBrowserMessage(parsed, AGENT_REPORT_BROWSER_VERSION_MIN), parsed);
     }
   }
@@ -172,5 +172,11 @@ void test("the agent.start action frame carries the start's role and parent Cair
 
 void test("version 58 peers receive projected agent reports", () => {
   const state = agentStateSchema.parse({ ...stateBase, modelObservation: { value: "sonnet-4.6", source: "live" } });
-  assert.deepEqual(projectAgentReportBrowserMessage(state, 58), stateBase);
+  assert.deepEqual(projectAgentReportBrowserMessage(state, 58), state);
+});
+
+void test("the agent.start action frame carries a resume's stored roles", () => {
+  const resumeRoles = { "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d": "orchestrator" };
+  assert.deepEqual(parsedStartPayload({ resumeRoles }).resumeRoles, resumeRoles);
+  assert.throws(() => parsedStartPayload({ resumeRoles: { agent: "captain" } }), /resumeRoles/u);
 });

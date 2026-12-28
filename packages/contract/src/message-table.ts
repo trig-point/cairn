@@ -57,6 +57,14 @@ const inputLineRowsField = {
   kind: "array", maxItems: MAX_INPUT_LINE_ROWS, maxJsonBytes: MAX_INPUT_LINE_JSON_BYTES, items: { kind: "string" },
 } as const;
 
+/** The most waiting messages one Cancel takes back. */
+export const MAX_WAITING_SENDS = 32;
+/** "canceled" only when the agent's record names every send; "partly" when it took back something else too. */
+export const CANCEL_OUTCOMES = ["canceled", "partly", "already-received", "refused", "unknown"] as const;
+export type CancelOutcome = (typeof CANCEL_OUTCOMES)[number];
+
+const waitingSendIdsField = { kind: "array", maxItems: MAX_WAITING_SENDS, items: { kind: "string" } } as const;
+
 const slashCommandListField = {
   kind: "array",
   maxItems: MAX_SLASH_COMMANDS,
@@ -256,7 +264,7 @@ const askDeliveryFields = {
   deliveryInputLine: {
     kind: "object", optional: true,
     // The conversation that refused: Clear line is offered only while the pane still holds it.
-    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true }, unread: { kind: "literal", value: true, optional: true },
       clearable: { kind: "literal", value: false, optional: true },
       sessionId: { ...nonEmptyStringField, optional: true }, occurrenceId: { ...nonEmptyStringField, optional: true } },
   },
@@ -335,6 +343,7 @@ const agentRoleEntryField = {
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
+const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -682,6 +691,7 @@ const actionCapabilitiesField = {
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
       "terminal.run",
+      "terminal.run.read",
     ],
   },
   optional: true,
@@ -933,7 +943,7 @@ const corpusInboxEntryField = {
 
 // The chat view's page of a provider session, as the agent's connector returned it (browser
 // protocol 24). The item shapes mirror the uplink's transcript.read result.
-const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini"] } as const;
+const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini", "muse"] } as const;
 const transcriptClipField = {
   kind: "object",
   fields: {
@@ -994,6 +1004,7 @@ const transcriptItemField = {
       text: { kind: "string", nullable: true },
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
+      noFullOutput: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -1358,6 +1369,33 @@ export const wireMessageTable = {
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
       reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  // The host checks the two names with GitHub before it records them, so the sender needs no proof of its own.
+  "repository.rename.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.request" },
+      requestId: requestIdField,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          renamed: { from: nonEmptyStringField, to: nonEmptyStringField },
+          forget: { name: nonEmptyStringField },
+        },
+      },
+    },
+  },
+  "repository.rename.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: nonEmptyStringField,
     },
   },
   "director.inbox.request": {
@@ -2375,6 +2413,8 @@ export const wireMessageTable = {
       guardedStop: { kind: "boolean", optional: true },
       // The operator's Clear line: the rows of the input line he was shown.
       clearLine: { kind: "object", optional: true, fields: { rows: inputLineRowsField } },
+      // The operator's Cancel: the sends they were told are waiting, all of them.
+      cancelWaiting: { kind: "object", optional: true, fields: { sendIds: waitingSendIdsField } },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },
@@ -2766,7 +2806,7 @@ export const wireMessageTable = {
       inputLine: {
         kind: "object", optional: true,
         fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
-          clearable: { kind: "literal", value: false, optional: true } },
+          clearable: { kind: "literal", value: false, optional: true }, unread: { kind: "literal", value: true, optional: true } },
       },
       operationId: corpusOperationIdField,
       code: {
@@ -3026,6 +3066,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.
@@ -3111,6 +3162,8 @@ export const wireMessageTable = {
       parentLinksUnavailable: { kind: "boolean", optional: true },
       parentLabel: parentLabelField,
       role: agentRoleField,
+      // The role the running session was started with; its hooks and MCP tools keep it until a restart.
+      startedRole: agentRoleField,
       agentKind: agentKindField,
       harness: reportedHarnessField,
       model: reportedModelField,
@@ -3125,6 +3178,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
       reviewPullRequest: { kind: "integer", min: 1, optional: true },
+      // Whether Linear calls the lane's ticket done or canceled, from a recent stored read. Absent when not known.
+      ticketFinished: { kind: "boolean", optional: true },
       // The lane's saved start is one-shot. Stamped by the host; absent for every other row.
       oneShot: { kind: "boolean", optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },
@@ -3171,7 +3226,7 @@ export const wireMessageTable = {
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: reportObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.
@@ -3492,6 +3547,8 @@ export const wireMessageTable = {
       items: { kind: "array", items: transcriptItemField },
       cursor: nonEmptyStringField,
       reachedEnd: { kind: "boolean" },
+      // Only for a live operator, and only when everything waiting at the agent is their own sends.
+      waiting: { ...waitingSendIdsField, optional: true },
     },
   },
   // A chunk never splits a character, so its text decodes on its own; nextOffset is where the next
@@ -3595,11 +3652,13 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // Answers a cancelWaiting request.
+      cancel: { kind: "enum", values: CANCEL_OUTCOMES, optional: true },
       // Answers a clearLine request: the rows that stand in the input line now.
       inputLine: {
         kind: "object", optional: true,
         fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
-          clearable: { kind: "literal", value: false, optional: true } },
+          clearable: { kind: "literal", value: false, optional: true }, unread: { kind: "literal", value: true, optional: true } },
       },
     },
     variants: [
@@ -3884,12 +3943,12 @@ export const wireMessageTable = {
       result: {
         kind: "union", discriminator: "outcome",
         variants: {
-          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" } },
+          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" }, unproved: { kind: "string", optional: true } },
           "invalid-policy": {},
           "operator-session-required": {},
           unsupported: {},
           "wrong-root": {},
-          refused: {},
+          refused: { reason: { kind: "string", optional: true } },
           "audit-failed": {},
           unknown: {},
         },
@@ -4085,6 +4144,7 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
       startCode: { ...nonEmptyStringField, optional: true },
       droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },

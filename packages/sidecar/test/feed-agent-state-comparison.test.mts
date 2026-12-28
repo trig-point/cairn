@@ -22,6 +22,7 @@ const baseMessage: AgentStateMessage = {
   parentLabel: "parent label",
   parentLinksUnavailable: false,
   role: "lane",
+  startedRole: "lane",
   agentKind: "claude",
   agentName: "agent-base",
   harness: "claude",
@@ -57,6 +58,8 @@ const baseMessage: AgentStateMessage = {
   activeRun: { label: "web tests", startedAt: "2026-12-17T12:10:04.512Z" },
   replaces: { occurrenceId: "occurrence-replaced", sessionId: "session-replaced" },
   githubRepo: "owner/name",
+  modelObservation: { value: "opus", source: "at-start" },
+  effortObservation: { value: "low", source: "at-start" },
   state: "starting",
 };
 
@@ -75,6 +78,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   restoredName: { compared: true, changed: "agent-restored-other" },
   cwd: { compared: true, changed: "/srv/lane-moved" },
   githubRepo: { compared: true, changed: "owner/other" },
+  startedRole: { compared: true, changed: "orchestrator" },
   sessionId: { compared: true, changed: "session-new" },
   paneId: { compared: true, changed: "pane-other" },
   parentAgentId: { compared: true, changed: "parent-id" },
@@ -86,8 +90,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   harness: { compared: true, changed: "codex" },
   model: { compared: true, changed: "sonnet" },
   effort: { compared: true, changed: "high" },
-  modelObservation: { compared: false, why: "staged, not published", changed: { value: "sonnet", source: "live" } },
-  effortObservation: { compared: false, why: "staged, not published", changed: { value: "high", source: "live" } },
+  modelObservation: { compared: true, changed: { value: "sonnet", source: "live" } },
+  effortObservation: { compared: true, changed: { value: "high", source: "live" } },
   launchSource: { compared: true, changed: "observed" },
   questionId: { compared: true, changed: "question-1" },
   // Test contract corrected because: CAI-2416 adds questionAcceptsText, which changes the composer.
@@ -140,9 +144,11 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   // Test contract corrected because: CAI-6962 adds reviewPullRequest, which no mapped row holds.
   reviewPullRequest: {
     compared: false,
-    why: "added at delivery, and setReviewPullRequests re-sends the rows it changes",
+    why: "added at delivery, and setTicketStamps re-sends the rows it changes",
     changed: 798,
   },
+  // Test contract corrected because: CAI-7664 adds ticketFinished, which no mapped row holds.
+  ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.
   oneShot: { compared: false, why: "added at delivery from the saved start, which is fixed before the lane appears", changed: true },
   state: { compared: true, changed: "waiting" },
@@ -185,5 +191,11 @@ void test("a change to a field left out of the comparison alone is not republish
       continue;
     }
     assert.equal(sameAgentState(baseMessage, withField(field, comparison.changed)), true, field);
+  }
+});
+
+void test("a change to where a model or effort came from alone is republished", () => {
+  for (const [field, value] of [["modelObservation", "opus"], ["effortObservation", "low"]] as const) {
+    assert.equal(sameAgentState(baseMessage, withField(field, { value, source: "live" })), false, field);
   }
 });

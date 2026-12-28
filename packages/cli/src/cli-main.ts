@@ -1,4 +1,5 @@
 import { signedInGithub } from "./uninstall-legacy-corpus.ts";
+import { eraseUninstallVaults } from "@cairn/sidecar/credential-vault";
 import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
@@ -29,9 +30,6 @@ import { MACHINE_RENAME_USAGE, runMachineRenameCommand } from "./machine-rename.
 import { SETTINGS_USAGE, runSettingsCommand } from "./settings.ts";
 import { parseGatewayKinds } from "./gateway-kind-selection.ts";
 import { INSTALL_OPTIONS } from "./install-command.ts";
-import { runModelGatewayLoginCommand } from "./commands.ts";
-import { runModelGatewayStopCommand } from "./model-gateway-stop.ts";
-import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
@@ -45,16 +43,19 @@ import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
+import { runModelGatewayCli } from "./model-gateway-cli.ts";
 import { KEEL_USAGE, runKeelCommand } from "./keel-command.ts";
 import { ARCHITECTURE_USAGE, runArchitectureCommand } from "./architecture-command.ts";
 import { HOST_STATE_USAGE, runHostStateCommand } from "./host-state-command.ts";
 import { ROLE_MOVE_USAGE, runRoleMoveCommand } from "./role-move-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
+import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
 const USAGE = [
   "usage:",
@@ -81,6 +82,7 @@ const USAGE = [
   USAGE_COMMAND_HELP,
   ASK_USAGE,
   DIRECTOR_USAGE,
+  REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
@@ -99,6 +101,7 @@ const USAGE = [
   TRACKED_WORK_USAGE,
   HOST_STATE_USAGE,
   ROLE_MOVE_USAGE,
+  PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
@@ -323,43 +326,6 @@ async function reviewPanel(args: string[]): Promise<number> {
   return runReviewPanelCommand(args);
 }
 
-async function runModelGatewayUsageCli(argumentList: readonly string[], adapter: ReturnType<typeof createConfiguredGatewayDockerAdapter>, signal: AbortSignal): Promise<number> {
-  if (argumentList.length !== 2 || argumentList[1] !== "gemini") {
-    process.stderr.write("Usage: cairn model-gateway usage gemini\n");
-    return 2;
-  }
-  const { runGeminiUsageCommand } = await import("./cliproxy-usage-command.ts");
-  return runGeminiUsageCommand({
-    environment: process.env, signal, progress: bindInstallProgress(),
-    adapter,
-    print: line => { process.stdout.write(`${line}\n`); },
-    warn: line => { process.stderr.write(`${line}\n`); },
-  });
-}
-
-async function runModelGatewayEndpointCli(argumentList: readonly string[], adapter: ReturnType<typeof createConfiguredGatewayDockerAdapter>, signal: AbortSignal): Promise<number> {
-  const { runEndpointCommand } = await import("./cliproxy-endpoint-command.ts");
-  return runEndpointCommand(argumentList, { environment: process.env, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
-}
-
-async function runModelGatewayCli(argumentList: readonly string[], signal: AbortSignal): Promise<number> {
-  const adapter = createConfiguredGatewayDockerAdapter(process.platform, process.env);
-  if (argumentList[1] === "endpoint") return runModelGatewayEndpointCli(argumentList.slice(2), adapter, signal);
-  if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal);
-  const print = (line: string) => { process.stdout.write(`${line}\n`); };
-  if (argumentList[1] === "open" || argumentList[1] === "close") {
-    const { runGeminiPageCommand } = await import("./cliproxy-open-command.ts");
-    return runGeminiPageCommand(argumentList.slice(1), { environment: process.env, platform: process.platform, adapter, signal, print });
-  }
-  if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), { environment: process.env, platform: process.platform, adapter, print });
-  if (argumentList[1] === "stop" || argumentList[1] === "start") return runModelGatewayStopCommand(argumentList.slice(1), { environment: process.env, adapter, print });
-  return runModelGatewayLoginCommand(argumentList.slice(1), {
-    environment: process.env, platform: process.platform, adapter, print,
-    dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
-    warn: (line) => { process.stderr.write(`${line}\n`); },
-  });
-}
-
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -377,6 +343,11 @@ async function runCli(): Promise<number> {
     case "host-state": return runHostStateCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "paths": return runPathsCommand(argumentList.slice(1), {
+      environment: process.env, platform: process.platform,
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
@@ -477,14 +448,14 @@ async function runCli(): Promise<number> {
     gatewayDocker: (endpoint) => createLoggedDockerAdapter(commandContext, undefined, () => endpoint),
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
-    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
+    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext), eraseVaultEntries: eraseUninstallVaults,
     progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
   if (argumentList[0] === "corpus") return runCorpus(argumentList.slice(1), commandContext.signal);
   if (argumentList[0] === "backup") return runBackup(argumentList.slice(1));
-  if (argumentList[0] === "knowledge") return runKnowledgeCommand(argumentList.slice(1), {
-    environment: process.env, print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "knowledge" || argumentList[0] === "repository") {
+    return runRecordCommand(argumentList[0], argumentList.slice(1), commandContext.signal);
+  }
   if (argumentList[0] === "sign-herdr") return runSignHerdrCommand(argumentList.slice(1), (line) => { process.stdout.write(`${line}\n`); }, undefined,
     { progress: bindInstallProgress(), signal: commandContext.signal });
   if (argumentList[0] === "admit") return runAdmitCli(argumentList.slice(1));
@@ -494,6 +465,15 @@ async function runCli(): Promise<number> {
     warn: (line) => { process.stderr.write(`${line}\n`); },
   });
   return runInstallCli(argumentList);
+}
+
+function runRecordCommand(command: "knowledge" | "repository", args: string[], signal: AbortSignal | undefined) {
+  const io = {
+    environment: process.env, print: (line: string) => { process.stdout.write(`${line}\n`); },
+    warn: (line: string) => { process.stderr.write(`${line}\n`); },
+  };
+  return command === "knowledge" ? runKnowledgeCommand(args, io)
+    : runRepositoryCommand(args, { ...io, signal, progress: bindInstallProgress() });
 }
 
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {

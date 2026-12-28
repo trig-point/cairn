@@ -14,7 +14,7 @@ export {
   redactTransportDiagnostic,
   resolveSidecarWebSocketUrl,
 } from "./sidecar.ts";
-export { unavailablePublishApproval, type PublishApprovalControl } from "./publish-approval.ts";
+export { unavailablePublishApproval, type PublishApprovalControl, type PublishApprovalReading } from "./publish-approval.ts";
 export { probeLoginCredential } from "./loginProbe.ts";
 export { DEFAULT_RECONNECT_DELAY_MS } from "./hooks/useAgentSocket.ts";
 export type { AgentSocketStatus } from "./hooks/useAgentSocket.ts";

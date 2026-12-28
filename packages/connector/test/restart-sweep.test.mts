@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,11 +31,13 @@ import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
+import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
+import { geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -146,6 +149,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
+    agyCommandLines: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
@@ -157,7 +161,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-      complete: async (switchId) => await completeAgentSwitch(path, switchId),
+      complete: async (switchId, launched) => await completeAgentSwitch(path, switchId, launched),
       readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
@@ -225,10 +229,20 @@ function without(field: "lastName" | "launchSettings"): AgentIdentityRecord {
   return made;
 }
 
+const windows: Partial<RestartSweepOptions> = { platform: "win32", processInfo: () => Promise.resolve(front(10)) };
 const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
-  { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
+  { name: "a Windows Gemini whose conversation another agy names", records: [gemini()], panes: [geminiPane()],
+    options: { ...windows, agyCommandLines: () => Promise.resolve([`"C:\\agy\\agy.exe" --conversation="${sessionOf(1)}"`]) }, reason: "running elsewhere" },
+  { name: "a Windows Gemini in a busy pane", records: [gemini()], panes: [geminiPane()],
+    options: { ...windows, processInfo: () => Promise.resolve(front(10, 11)) }, reason: "waiting" },
+  { name: "a Windows Gemini whose folder is gone", records: [gemini()], panes: [geminiPane()],
+    options: { ...windows, folderExists: () => Promise.resolve(false) }, reason: "folder gone" },
+  { name: "a Windows Gemini whose pane is in another folder", records: [gemini()], panes: [pane(1, { session: geminiTuple, cwd: "/work/two" })],
+    options: windows, reason: "another folder" },
+  { name: "a Windows Gemini with no saved settings", records: [{ ...without("launchSettings"), agentKind: "gemini", tuple: geminiTuple }],
+    panes: [geminiPane()], options: windows, reason: "no name or settings recorded" },
   { name: "a Claude refused for a missing route", records: [record(1)], panes: [pane(1)],
     options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, true, true, false, false, "Gateway route missing.")) }, reason: "no login route" },
   { name: "a paid agent whose key is gone", records: [record(1, { launchSettings: { permissionMode: "default", paidKey: "work" } })], panes: [pane(1)],
@@ -352,6 +366,96 @@ void test("a lost Gemini is started in its restored shell and is back only when 
   back = true;
   await made.list([geminiPane()], running);
   assert.deepEqual(made.reasons(), []);
+});
+
+void test("two lost Windows Geminis both come back, the one just started being no stranger to the other", async (context) => {
+  const second = record(2, { agentKind: "gemini", tuple: { ...geminiTuple, value: sessionOf(2) } });
+  const lines: string[] = [];
+  let busy = true;
+  const made = await rig(context, [gemini(), second], { ...windows, agyCommandLines: () => Promise.resolve([...lines]),
+    processInfo: (paneId) => Promise.resolve(paneId === "w1:p2" && busy ? front(10, 11) : front(10)) });
+  made.state.answer = () => {
+    lines.push(`agy.exe --conversation ${made.state.started.at(-1)!.sessionId}`);
+    return Promise.resolve(undefined);
+  };
+  const panes = [geminiPane(), pane(2, { session: second.tuple })];
+  await made.list(panes);
+  assert.equal(made.state.started.length, 1);
+  busy = false;
+  made.state.now += 60_000;
+  await made.list(panes);
+  assert.deepEqual(made.state.started.map((target) => target.sessionId), [sessionOf(1), sessionOf(2)]);
+});
+
+void test("a Windows Gemini waits while an agy of unknown conversation runs, and nothing is typed once one appears", async (context) => {
+  for (const [lines, reason] of [
+    [["agy.exe"], "another Gemini agent runs here"],
+    [["agy.exe -c"], "another Gemini agent runs here"],
+    [[`agy.exe --conversation ${sessionOf(9)}`], "another Gemini agent runs here"],
+    [undefined, "agy processes unreadable"],
+  ] as const) {
+    let running: readonly string[] | undefined = lines;
+    const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => Promise.resolve(running) });
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    assert.deepEqual([made.state.started.length, made.reasons()], [0, [reason]], String(lines));
+    running = [];
+    made.state.now += 60_000;
+    await made.list([geminiPane()]);
+    const [target] = made.state.started;
+    assert.equal(await target!.stillFree!(), true);
+    running = ["agy.exe"];
+    assert.equal(await target!.stillFree!(), false);
+  }
+});
+
+void test("on Windows a Gemini is back when the pane's agy names its conversation", async () => {
+  const running = (session: string) => ({ shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, name: "agy.exe", argv: ["C:\\agy\\agy.exe", "--conversation", session] }] });
+  const back = async (info: unknown) => await geminiIsBack({ attempts: undefined, daemonIdentity: () => undefined,
+    lock: { platform: "win32" } }, { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1));
+  assert.deepEqual([await back(running(sessionOf(1))), await back(running(sessionOf(9))), await back(SHELL)], [true, false, false]);
+});
+
+void test("on Windows a gateway Gemini is back by the identity its start recorded, not a socket's", async () => {
+  const argv = ["C:\\agy\\agy.exe", "--conversation", sessionOf(1)];
+  const info = { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "agy.exe", argv }] };
+  const marker = { link: argv[0]!, argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
+  let read: number | undefined;
+  const reader = { readGeminiDaemonIdentity: (generation: number) => { read = generation; return Promise.resolve(); },
+    geminiDaemonIdentity: (generation: number) => read === generation ? "herdr-1" : undefined };
+  const attempts = { geminiConversationRoute: () => "gateway",
+    geminiTerminalLane: (_terminal: string, identity: string) => identity === "herdr-1" ? { id: "lane", marker } : undefined,
+  } as unknown as NonNullable<Parameters<typeof geminiIsBack>[0]["attempts"]>;
+  const daemonIdentity = geminiRunningHerdr("win32", () => undefined, () => reader, () => 3);
+  assert.equal(await geminiIsBack({ attempts, daemonIdentity, lock: { platform: "win32" } },
+    { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1)), true);
+});
+
+void test("the read right before a Windows Gemini is typed joins no other one", async (context) => {
+  let reads = 0;
+  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => { reads += 1; return Promise.resolve([]); } });
+  await made.list([geminiPane()]);
+  const [target] = made.state.started;
+  reads = 0;
+  await Promise.all([target!.stillFree!(), target!.stillFree!()]);
+  assert.equal(reads, 2);
+});
+
+void test("a Windows Gemini whose agent records cannot be read at its start is asked again", async (context) => {
+  let stored: string | undefined;
+  let path = "";
+  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => {
+    if (stored === undefined) { stored = readFileSync(path, "utf8"); writeFileSync(path, "not json"); }
+    return Promise.resolve([]);
+  } });
+  path = made.path;
+  await made.list([geminiPane()]);
+  assert.equal(made.state.started.length, 0);
+  writeFileSync(path, stored!);
+  made.state.now += 60_000;
+  await made.list([geminiPane()]);
+  assert.equal(made.state.started.length, 1);
 });
 
 void test("a Gemini refusal that passes is tried again and a final one is named in its own words", async (context) => {
@@ -787,6 +891,11 @@ void test("the Windows command lines are not read where a codex.exe shows none o
   assert.deepEqual([said.length, said.join().includes("hidden")], [1, false]);
 });
 
+void test("the Windows command lines are not read where an agy.exe shows none", () => {
+  const rows = JSON.stringify([{ name: "agy.exe", line: null }]);
+  assert.equal(parseWindowsCommandLines(rows, 4_096, () => undefined, "agy"), undefined);
+});
+
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {
   let asked = 0;
   const made = await rig(context, [record(1)], {
@@ -1173,7 +1282,8 @@ for (const row of TEXTS) {
 
 void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
   assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting", "gateway unreachable", "gateway port not ready",
-    "mode change pending", "Herdr config unchecked", "agy reader unavailable", "lock unreadable"]);
+    "mode change pending", "Herdr config unchecked", "agy reader unavailable", "lock unreadable",
+    "agy processes unreadable", "another Gemini agent runs here"]);
   const starting = await rig(context, [record(1)]);
   starting.state.answer = () => new Promise(() => undefined);
   starting.send([pane(1)]);
@@ -1193,7 +1303,14 @@ void test("the reasons the page reads again on are the words the sweep sends", a
   const unread = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(undefined) });
   await unread.list([geminiPane()]);
   await unread.list([geminiPane()]);
-  assert.deepEqual([...sent, ...unread.reasons()], RESTART_UNFINISHED_REASONS);
+  sent.push(...unread.reasons());
+  for (const lines of [undefined, ["agy.exe"]]) {
+    const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => Promise.resolve(lines) });
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    sent.push(...made.reasons());
+  }
+  assert.deepEqual(sent, RESTART_UNFINISHED_REASONS);
 });
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
@@ -1415,12 +1532,12 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
     waiting: {
       restart: "2 waiting marked", "ended by hand": "2 waiting unmarked", clear: "2 closed:conversation-changed marked",
       "resume of another record": "3,2 closed:conversation-changed unmarked", "another agent": "1,2 closed:conversation-changed tried",
-      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+      cancel: "2 waiting marked", dismiss: "2 waiting marked",
     },
     "waiting, process gone": {
       restart: "1,2 starting marked", "ended by hand": "1,2 starting unmarked", clear: "2 stopped:conversation-changed marked",
       "resume of another record": "3,2 stopped:conversation-changed unmarked", "another agent": "2 stopped:conversation-changed marked",
-      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+      cancel: "1,2 starting marked", dismiss: "1,2 starting marked",
     },
     stopped: {
       restart: "2 stopped:start-unconfirmed marked", "ended by hand": "2 stopped:start-unconfirmed unmarked",
@@ -1470,7 +1587,11 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       if (event === "cancel" || event === "dismiss") {
         made.state.ready = false;
         await made.list(panes);
-        if (event === "cancel") assert.ok(typeof await made.sweep.cancelSwitch(idOf(1), () => undefined) === "object", state);
+        if (event === "cancel") {
+          const answer = await made.sweep.cancelSwitch(idOf(1), () => undefined);
+          // A missing agent counts as gone, so a waiting switch cannot be cancelled.
+          assert.equal(typeof answer === "object" ? "cancelled" : answer, state.startsWith("waiting") ? "running" : "cancelled", state);
+        }
         else await made.sweep.answer(idOf(1));
         made.state.ready = true;
       }
@@ -1514,7 +1635,7 @@ void test("the not-back entry carries the open switch, and neither the paid key'
 });
 
 void test("cancel closes the switch of a missing agent whose mark went while it was being answered", async (context) => {
-  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }),
+  const made = await rig(context, [record(1, { switch: switched({ state: "stopped", reason: "start-unconfirmed", goneAtMs: 5 }),
     launchSettings: { permissionMode: "default", paidKey: "team" } })]);
   made.state.ready = false;
   await made.list([pane(1)]);
@@ -1660,6 +1781,7 @@ void test("five passing refusals in a row stop the switch", async (context) => {
   made.state.answer = refusal("busy");
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started.length, await made.standing()], [5, ["stopped", "start-refused", "start refused"]]);
+  assert.equal(made.state.lines.filter((line) => /^switch \S+: stopped \(start-refused\)$/u.test(line)).length, 1);
 });
 
 void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
@@ -1687,7 +1809,10 @@ void test("a process on the conversation ends the switch: done in the wanted mod
     const { switch: now, launchSettings, permissionMode } = await made.stored();
     assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected);
     // Done removes the switch and records the new mode in the same write.
+    const { launchTerminalId, launchProcess } = await made.stored();
     if (expected === undefined) assert.deepEqual([launchSettings?.permissionMode, permissionMode], ["bypass", "bypass"]);
+    // Without the found launch a resting bypass agent carries no mark.
+    if (expected === undefined) assert.deepEqual([launchTerminalId, launchProcess], ["new-1", { pid: 20, startedAtMs: 500 }]);
     assert.equal(made.state.started.length, 0);
   }
 });
@@ -2106,4 +2231,96 @@ void test("a person's Start types nothing after a reading that failed and then s
   prompt = "busy";
   await made.list([shellPane()]);
   assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
+});
+
+void test("a switch that can start nowhere ends as stopped, so a person can cancel it", async (context) => {
+  for (const [name, options, panes] of [
+    ["the machine is not ready", { ready: () => false }, [shellPane()]],
+    ["the pane folder did not read", {}, [{ paneId: "w1:p1", terminalId: "old-1" }]],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch({}), options);
+    await made.list([...panes]);
+    assert.equal((await made.standing())?.[0], "waiting", name);
+    made.state.now += LOCAL_RESUME_BUDGET_MS;
+    await made.list([...panes]);
+    assert.equal((await made.standing())?.[0], "stopped", name);
+  }
+});
+
+void test("a row that says switching ends as stopped, whatever keeps the switch from going on", async (context) => {
+  const live = () => Promise.resolve(new Set([sessionOf(1)]));
+  for (const [name, options, panes, ends, arrange] of [
+    ["only the old process is read", { liveClaudeSessions: live }, [shellPane()], ["stopped", "other-process", undefined], "old"],
+    ["a Claude outside Herdr has the conversation", { liveClaudeSessions: live }, [], ["stopped", "other-process", undefined], undefined],
+    ["an upgrade holds the lock", {}, [shellPane()], ["stopped", "start-refused", undefined], "lock"],
+    ["judging throws", {}, [shellPane()], ["stopped", "start-refused", undefined], "throws"],
+    ["the sessions are unread", { liveClaudeSessions: () => Promise.resolve(undefined) }, [shellPane()], ["stopped", "start-refused", "Sessions unread"], undefined],
+    ["a reconnect comes in the middle", { ready: () => false }, [shellPane()], ["stopped", "start-refused", "Machine not ready"], "reconnect"],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch(arrange === "old" ? { process: { pid: 20, startedAtMs: 500 } } : {}), options);
+    if (arrange === "old") made.state.processes.set("w1:p1", inPane("bypass"));
+    const lock = arrange === "lock" ? await takeHerdrUpgradeLock(made.root) : undefined;
+    if (arrange === "throws") made.state.prompt = () => Promise.reject(new Error("unread"));
+    await made.list([...panes]);
+    assert.equal((await made.standing())[0], "waiting", name);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    if (arrange === "reconnect") made.sweep.reset();
+    await made.list([...panes], [], 2);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    await made.list([...panes], [], 2);
+    lock?.release();
+    assert.deepEqual(await made.standing(), ends, name);
+  }
+});
+
+void test("a saved switch that needs a gateway isn't tried while the gateways move, and its Start stays good", async (context) => {
+  let moving = true;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => moving });
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0], (await made.stored()).switch?.byPerson], [0, "waiting", true]);
+  assert.equal(made.state.lines.some((line) => line.includes("switch")), false);
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a move that begins while the prompt is read leaves a person's Start unused", async (context) => {
+  let asked = 0;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => asked++ > 0 });
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.stored()).switch?.byPerson], [0, true]);
+});
+
+void test("a saved switch on its own sign-in goes on while the gateways move", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { gatewaysMoving: () => true });
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a restore the move refuses is tried again until it works", async (context) => {
+  const made = await rig(context, [record(1)]);
+  // The connector's own refusal, so the retry rests on what the move refuses with.
+  const follower = new FleetGatewayFollower({ route: undefined, recordPath: join(tmpdir(), "cairn-no-fleet-mode"), onDiagnostic: () => undefined });
+  follower.hostMove(true);
+  const refused = follower.launchRoute(() => assert.fail("launched during a move"))(null, "gemini", "w1:p1", 1, undefined, undefined, true);
+  assert.ok(!(refused instanceof Promise) && !refused.accepted);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal(refused.reason, refused.code!, true, refused.gatewayFailure === "configuration", false, false, false, refused.startCause));
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 3_600_000) await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 8);
+  made.state.answer = () => Promise.resolve(undefined);
+  await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 9);
+});
+
+void test("a switch that can start nowhere is not timed while the gateways move", async (context) => {
+  let moving = true;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work" }), { gatewaysMoving: () => moving, ready: () => false });
+  for (let tries = 0; tries < 4; tries += 1, made.state.now += LOCAL_RESUME_BUDGET_MS) await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "waiting", "during the move");
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "waiting", "just after");
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "stopped");
 });

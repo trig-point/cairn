@@ -1,3 +1,4 @@
+import type { ClaudeQueue } from "./claude/waiting.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -62,6 +63,8 @@ export type TranscriptReaderPage = Readonly<{
   entries: readonly TranscriptReaderEntry[];
   cursor: string;
   reachedEnd: boolean;
+  /** The send ID of each message waiting at the agent, undefined for one that is not the operator's own. */
+  waiting?: readonly (string | undefined)[];
 }>;
 
 export type TranscriptItemReadRequest = Readonly<{
@@ -84,6 +87,8 @@ export type TranscriptItemReadRequest = Readonly<{
 export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: number }>;
 
 export interface TranscriptReader {
+  /** Present only for a kind whose record proves a take-back. */
+  readQueue?(sessionId: string): Promise<ClaudeQueue | undefined>;
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;
   readItem?(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput>;
 }
@@ -99,16 +104,28 @@ export class TranscriptReadRefusal extends Error {
   }
 }
 
+/** Marks a reader's tool calls, so the page offers no full output it cannot read. */
+function withoutItemReads(reader: TranscriptReader): TranscriptReader {
+  return {
+    ...(reader.readQueue === undefined ? {} : { readQueue: reader.readQueue.bind(reader) }),
+    read: async (request) => {
+      const page = await reader.read(request);
+      return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
+        ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
+    },
+  };
+}
+
 /** The vendor readers this connector serves transcript.read with. */
 export class TranscriptReaderRegistry {
   private readonly readers: ReadonlyMap<TranscriptVendor, TranscriptReader>;
 
   public constructor(readers: Readonly<Partial<Record<TranscriptVendor, TranscriptReader>>> = {}) {
     const registered = new Map<TranscriptVendor, TranscriptReader>();
-    for (const vendor of ["claude", "codex", "gemini"] as const) {
+    for (const vendor of ["claude", "codex", "gemini", "muse"] as const) {
       const reader = readers[vendor];
       if (reader !== undefined) {
-        registered.set(vendor, reader);
+        registered.set(vendor, reader.readItem === undefined ? withoutItemReads(reader) : reader);
       }
     }
     this.readers = registered;

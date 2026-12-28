@@ -7,16 +7,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
+import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, seconds, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
+import { CI_WORKFLOW } from "./main-ci-runs.mts";
 import { isMainModule } from "./main-module.mts";
-import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readPushRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
+import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
-const CI_WORKFLOW = "ci.yml";
 /** Private result files are deleted after 7 days. */
 const RUN_DAYS = 7;
 const DAY_MS = 86_400_000;
@@ -35,7 +35,7 @@ export type ProofSources = Readonly<{
 
 /** The private runs on main that passed in their first attempt, newest first, whatever started them. A list that cannot be read throws. */
 async function passedRuns({ command, now, report }: ProofSources, { file }: PrivateWorkflow): Promise<PrivateRun[]> {
-  const created = `>=${new Date(now() - RUN_DAYS * DAY_MS).toISOString().slice(0, 19)}Z`;
+  const created = `>=${seconds(now() - RUN_DAYS * DAY_MS)}`;
   const query = new URLSearchParams({ branch: "main", created, per_page: "100" });
   const passed: PrivateRun[] = [];
   for (const row of await completeList(command, `repos/${runRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs")) {
@@ -121,7 +121,7 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   const installOf = installFinder(sources, files);
   const reasons: [commit: string, reason: string][] = [];
   for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
-    const ci = (await readPushRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
+    const ci = (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
     if (ci === undefined) { reasons.push([commit, "CI has not passed"]); continue; }
     const install = await installOf(commit);
     if (install === undefined) { reasons.push([commit, "no install run of this build passed on both Windows and macOS"]); continue; }

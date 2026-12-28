@@ -32,3 +32,33 @@
 - 2026-12-27 | 4.6 | dependency | operator | It takes in 4.7 and with it the wait for CAI-7365.
 - 2026-12-27 | 5.3 | removed | operator | It goes into 5.2, which handles the app's keys anyway.
 - 2026-12-27 | 7.1 | removed | operator | It goes into 2.2, whose proof already ran old merges through the same rules.
+- 2026-12-28 | 2.4 | added | split | The reading and its command are two pull requests.
+- 2026-12-28 | 4.2 | dependency | split | It shows the ledger's answer in the command of 2.4, so 4.1 doesn't wait for that.
+- 2026-12-28 | 9.1 | added | operator | A design decision was turned around without asking the operator, and nothing noticed.
+- 2026-12-28 | 9.2 | added | operator | Work against such a decision stops at a start, from the first day.
+- 2026-12-28 | 9.3 | added | operator | The same by hand until 9.1 is on every machine.
+- 2026-12-28 | 9.4 | added | operator | A pull request can leave the way its ticket follows.
+- 2026-12-28 | 3.2 | dependency | other | "After the first version" stood only in the sentence, so the board would have shown it as ready.
+- 2026-12-28 | 6.2 | dependency | other | The same.
+- 2026-12-28 | 8.3 | dependency | other | Linear had it waiting for CAI-7597; the plan didn't say so.
+- 2026-12-28 | 5.4 | dependency | operator | The required check has to know this reason too.
+- 2026-12-28 | 3.5 | added | split | The design check cut recording a start and judging it into two pull requests.
+- 2026-12-28 | 3.2 | dependency | split | The form shows the judgment, which is 3.5 now, and its field for the ticket comes with CAI-7561.
+- 2026-12-28 | 3.3 | dependency | split | The switch refuses by the judgment of 3.5.
+- 2026-12-28 | 6.1 | dependency | split | It lifts a stop that only 3.5 can name.
+- 2026-12-28 | 9.1 | dependency | review | The entries stand beside the questions to the operator, so they need nothing from 3.1.
+- 2026-12-28 | 9.5 | added | split | The entry and the question about another way are two pull requests.
+- 2026-12-28 | 9.2 | dependency | operator | A stop rests only on words that were found, and its way out is the question of 9.5.
+- 2026-12-28 | 10.1 | added | operator | Agents typed in rulings that nobody compared with the operator's words.
+- 2026-12-28 | 10.2 | added | operator | Without the ID the host has nothing to look for.
+- 2026-12-28 | 10.3 | added | operator | A ruling counts only with its receipt.
+- 2026-12-28 | 10.4 | added | operator | Agents claim decisions in tickets and messages too, not only in rulings.
+- 2026-12-28 | 10.5 | added | operator | The rulings already in force were never compared.
+- 2026-12-28 | 10.6 | added | review | The design check wants the words kept where they pass by, and first.
+- 2026-12-28 | 10.1 | dependency | review | It compares with the text that 10.6 keeps.
+- 2026-12-28 | 10.7 | added | split | A ruling holds up to three texts, and each one needs its message.
+- 2026-12-28 | 10.2 | dependency | split | The command needs the field that 10.7 adds.
+- 2026-12-28 | 10.8 | added | split | The last message of a turn needs a hook of its own.
+- 2026-12-28 | 11.1 | added | operator | Reviews were paid for pull requests nobody worked on.
+- 2026-12-28 | 11.2 | added | operator | A pull request without a lane has to be seen.
+- 2026-12-28 | 11.3 | added | operator | A review nobody acts on should not start.

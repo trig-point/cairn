@@ -18,6 +18,7 @@ export { readGatewayModels, SeatRouteUnavailable, type SeatProviderRoute } from 
 export { readFleetCredential } from "./fleet-credential-source.ts";
 export { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential } from "./credential-owner-files.ts";
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";
+export type { ReviewSetUpVariable } from "./seat-credential.ts";
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
@@ -38,7 +39,7 @@ export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, Re
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
-export { launchNeonReviewSeat, neonHostRefusal } from "./seat-neon.ts";
+export { launchNeonReviewSeat } from "./seat-neon.ts";
 export { defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
