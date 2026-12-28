@@ -71,7 +71,7 @@ void test("the page never scrolls, however long the Fleet list or the rail is", 
           // Stands for the next hidden element at the end of a row, in the list and in the rail.
           const probes = [...document.querySelectorAll("main, [data-rail-scroller]")].map((scroller) => {
             const probe = scroller.appendChild(document.createElement("span"));
-            probe.className = "sr-only";
+            probe.style.cssText = "position: absolute; top: 200vh; width: 1px; height: 1px";
             return probe;
           });
           const withHiddenText = excess(document.documentElement);
