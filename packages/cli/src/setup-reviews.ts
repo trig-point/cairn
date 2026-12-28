@@ -6,6 +6,8 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
+import { withOutsideCommandStepFallback } from "./outside-command.ts";
+import { REVIEWER_REPORT_MILLISECONDS } from "./outside-command-limits.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
 import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
 import { companiesLine, recordSetUp, type AddReviewer, type SetUpRecord } from "./review-request.ts";
@@ -24,7 +26,6 @@ const isActive = (context: ReviewContext) => ReviewAdmission.isActive(context.an
 
 const ACTIVATE = "Run cairn review-panel activate.";
 const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.replace(/[:.]$/u, "");
-const SET_UP_LIMIT_MILLISECONDS = 10_000;
 /** The reason keeps its first line only, so the line names the command that prints all of it. */
 const notActive = (reason: string) => `Reviews are not active: ${reason}. ${ACTIVATE}`;
 
@@ -38,15 +39,18 @@ export async function reviewsNotActiveLine(context: ReviewContext, progress = bi
 export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
   add: AddReviewer, signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
   try {
-    const ended = AbortSignal.any([signal, AbortSignal.timeout(SET_UP_LIMIT_MILLISECONDS)]);
-    const stopped = new Promise<never>((_resolve, reject) => {
-      const stop = () => { reject(ended.reason as Error); };
-      ended.addEventListener("abort", stop, { once: true });
-      if (ended.aborted) stop();
-    });
-    const companies = await installWait({ progress }, "checking reviewers", admissionClock, () => Promise.race([stopped, record(
-      reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
-      ended, environment)]));
+    const companies = await installWait({ progress }, "checking reviewers", admissionClock,
+      () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, limit => {
+        const ended = AbortSignal.any([signal, limit]);
+        const stopped = new Promise<never>((_resolve, reject) => {
+          const stop = () => { reject(ended.reason as Error); };
+          ended.addEventListener("abort", stop, { once: true });
+          if (ended.aborted) stop();
+        });
+        return Promise.race([stopped, record(
+          reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
+          ended, environment)]);
+      }));
     return companies.state === "not-read" ? undefined : companiesLine(companies, add);
   } catch (error) {
     signal.throwIfAborted();
