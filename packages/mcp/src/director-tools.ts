@@ -256,6 +256,17 @@ function startupAsksAnswer(reply: ServerMessage) {
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
 
+function liftedStopsAnswer(reply: ServerMessage) {
+	if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+	if (reply.type !== "tracked-work.lifted-stops.result") return failure("invalid-reply");
+	const {result} = reply;
+	if (result.kind === "list") return line(result.json);
+	return failure(result.code === "not-allowed" ? "refused" : "no-answer");
+}
+
+const readLiftedStops = (options: SessionToolOptions) => askAsSession(
+	paneId => ({type: "tracked-work.lifted-stops.get", requestId: randomUUID(), paneId}), liftedStopsAnswer, "no-answer", {undoable: true}, options);
+
 type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>["operation"];
 
 function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
@@ -1101,13 +1112,21 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
 		});
 	});
+	registrar.registerTool("lifted_stops", {
+		roles: LANE_STARTERS,
+		title: "Read the lifted stops",
+		description: "Returns as JSON every stop the operator lifted, newest first, with who, when, why, what it covers and whether it was taken back, " +
+			"and the tickets whose newest start waits. Only the operator can lift a stop or take a lift back, on the Operator asks page.",
+		inputSchema: agentRestartsRequestSchema.pick({}),
+		annotations: {readOnlyHint: true},
+	}, () => readLiftedStops(options));
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-blocker, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
 			"waits-for-blocker lists the open Linear blockers; heldBy on waits-for-event says whether the plan or the ticket's description holds the wait. " +
-			"not-read says nothing about the ticket. On ready, first names a ticket the board would start before this one.",
+			"not-read says nothing about the ticket. On ready, lifted names the operator's lift and who gave it, and first names a ticket the board would start before this one.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

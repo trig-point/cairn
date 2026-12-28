@@ -1,6 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer } from "@cairn/contract";
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
+import { reasonsLeft, type Lift, type StartReason, type StopSubject } from "@cairn/contract/lifted-stops";
 import { KEEL_NOT_FOUND, scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
@@ -9,6 +10,7 @@ import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { START_JUDGE_LIMITS, type ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -21,6 +23,39 @@ type Plan = StoredSnapshot<"keel">;
 type Task = Plan["tasks"][number];
 /** Runs the host's own work, so the caller can charge its time and leave out the waiting. */
 export type Meter = <Value>(work: () => Value) => Value;
+/** A waiting answer, after what the operator lifted. A ticket without a lift keeps its answer as it was. */
+export async function withLifts(key: string, answer: MayStartAnswer, readReasons: ReadStartReasons | undefined,
+  lifts: Readonly<{ list(subject?: StopSubject): readonly Lift[] }> | undefined, diagnostics: (message: unknown) => void,
+  deadline: () => AbortSignal = () => AbortSignal.timeout(START_JUDGE_LIMITS.ms)): Promise<MayStartAnswer> {
+  if (!isHold(answer) || readReasons === undefined || lifts === undefined) return answer;
+  try {
+    // No lift anywhere means no second read of Linear.
+    if (!lifts.list().some(({ takenBack }) => takenBack === undefined)) return answer;
+    const facts = await readReasons(key, deadline());
+    if (facts.issue === undefined) return answer;
+    const { left, lifted } = reasonsLeft(facts.reasons.filter(({ holds }) => holds), lifts.list({ kind: "start", ...facts.issue }));
+    const by = lifted.at(-1)?.lift;
+    if (by === undefined) return answer;
+    if (left.length > 0) return stillWaits(answer, left);
+    if (facts.unread.length > 0) return mayStartNotRead(`Lifted, but not everything could be read: ${facts.unread.map(({ kind }) => kind).join(", ")}`);
+    return { kind: "ready", lifted: { id: by.id, by: by.by } };
+  } catch (error: unknown) {
+    diagnostics(error);
+    return answer;
+  }
+}
+
+/** Names something that still holds, never what was lifted. */
+function stillWaits(answer: MayStartAnswer, left: readonly StartReason[]): MayStartAnswer {
+  const blockers = left.flatMap((reason) => reason.kind === "blocker" ? [reason.ticket] : []);
+  if (blockers.length > 0) return { kind: "waits-for-blocker", blockers };
+  const [first] = left;
+  if (first?.kind === "wait") return { kind: "waits-for-event", event: first.words, heldBy: first.where === "plan" ? "plan" : "ticket" };
+  if (first?.kind !== "plan-task") return answer;
+  if (answer.kind === "waits-for-task" && answer.task === first.task) return answer;
+  return { kind: "waits-for-task", task: first.task, ticket: first.ticket ?? null, title: first.ticket ?? first.task };
+}
+
 /** `busy` when too many questions are being read. */
 export type MayStart = (key: string, meter: Meter) => Promise<MayStartAnswer | "busy">;
 

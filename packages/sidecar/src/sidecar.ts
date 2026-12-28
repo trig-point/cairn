@@ -61,6 +61,7 @@ import {
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
+import type { LiftedStopsRoute } from "./lifted-stops-route.ts";
 import type { HostMoveRoute } from "./host-move.ts";
 import type { WorkflowChangeRoute } from "./workflow-change-route.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
@@ -140,6 +141,7 @@ export type StartSidecarOptions = Readonly<{
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
+  liftedStops?: LiftedStopsRoute | undefined;
   workflowChanges?: WorkflowChangeRoute | undefined;
   githubAccess?: GitHubAccessRoutes | undefined;
   githubApps?: GitHubAppRoutes | undefined;
@@ -285,7 +287,7 @@ export async function startSidecar(
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
-    if ([options.hostMove, options.workflowChanges].some((route) => route?.(request, response, accessVerifier) === true)) return;
+    if ([options.hostMove, options.liftedStops, options.workflowChanges].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { accessEnabled: accessVerifier !== undefined, operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,

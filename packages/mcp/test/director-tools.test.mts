@@ -42,6 +42,7 @@ const DIRECTOR_TOOLS = [
 	"gateway_keys_read",
 	"lane_copies_read",
 	"machines_read",
+	"lifted_stops",
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",

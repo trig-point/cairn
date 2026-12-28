@@ -24,7 +24,8 @@ import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { DirectorCheck, NamedDirector } from "./named-director.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
-import type { MayStart, Meter } from "./tracked-work-may-start.ts";
+import { withLifts, type MayStart, type Meter } from "./tracked-work-may-start.ts";
+import type { LiftedStopStore } from "./lifted-stops.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { readBoardAfter, type AfterSources } from "./tracked-work-board-after.ts";
 import type { BoardListDraft } from "./tracked-work-board-record.ts";
@@ -325,7 +326,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; lifts?: Pick<LiftedStopStore, "list">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -391,7 +392,8 @@ export function createTrackedWorkDispositions(
     if (overLaneBudget(context)) return tooSoon(requestId);
     if (access?.mayStart === undefined) return unavailable(requestId, access);
     const meter = meterFor(context);
-    const answer = await access.mayStart(key, meter);
+    const read = await access.mayStart(key, meter);
+    const answer = read === "busy" ? read : await withLifts(key, read, access.startReasons, options.lifts, diagnostics);
     if (!mayRead(context)) return denied(requestId);
     if (answer === "busy") return tooSoon(requestId);
     return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };

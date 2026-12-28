@@ -44,7 +44,7 @@ type RosterEntry = ReturnType<FeedConsumer["getRoster"]>[number];
 
 const herdrName = ({ message }: RosterEntry) => message.agentName ?? message.restoredName;
 /** The feed carries only a saved role. Orchestrators mostly have none and are known by their name, as `cairn lane` reads it. */
-const roleOf = (entry: RosterEntry) => entry.message.role ?? roleForAgentName(herdrName(entry) ?? "");
+export const roleOf = (entry: RosterEntry) => entry.message.role ?? roleForAgentName(herdrName(entry) ?? "");
 
 /**
  * Who may send: an orchestrator to the agents under it, or the named director to a crew the operator ticked and the

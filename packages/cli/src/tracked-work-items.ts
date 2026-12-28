@@ -284,7 +284,10 @@ async function readMayStart({ environment, warn }: ItemsContext, key: string, cl
 
 function mayStartText(answer: MayStartAnswer): string {
   switch (answer.kind) {
-    case "ready": return answer.first === undefined ? "ready" : `ready, but ${answer.first.ticket} comes first (${answer.first.title})`;
+    case "ready": {
+      const ready = answer.lifted === undefined ? "ready" : `ready, lifted by ${answer.lifted.by} (lift ${answer.lifted.id})`;
+      return answer.first === undefined ? ready : `${ready}, but ${answer.first.ticket} comes first (${answer.first.title})`;
+    }
     case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
     case "waits-for-event": return `waits for: ${answer.event}`;
     case "waits-for-blocker": return `waits for ${answer.blockers.join(", ")}`;

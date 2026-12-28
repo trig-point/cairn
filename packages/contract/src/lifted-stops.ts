@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /** Why a ticket's start is held, as the host reads it. Each one that holds has an identity or says it has none. */
 export type StartReason = Readonly<{ holds: boolean }> & (
   | Readonly<{ kind: "plan-task"; repository: string; change: string; task: string; ticket?: string | undefined }>
@@ -68,3 +70,51 @@ export function reasonsLeft<Lift extends CoveringLift>(reasons: readonly StartRe
   }
   return { left, lifted };
 }
+
+export const LIFTED_STOPS_API_PATH = "/cairn/stops";
+export const LIFT_TICKET_API_PATH = "/cairn/stops/ticket";
+export const LIFT_STOP_API_PATH = "/cairn/stops/lift";
+export const TAKE_BACK_LIFT_API_PATH = "/cairn/stops/take-back";
+export const LIFT_WHY_MAX_CHARS = 1_000;
+
+const subjectSchema = z.strictObject({ kind: z.literal("start"), connectionId: z.string(), issueId: z.string() });
+/** One lift as the host keeps it. Only `takenBack` is ever added later. */
+export const liftSchema = z.strictObject({
+  id: z.string(),
+  subject: subjectSchema,
+  /** The ticket's key when the lift was given. */
+  ticket: z.string(),
+  reasons: z.array(z.strictObject({ reason: z.custom<StopReason>((value) => typeof value === "object" && value !== null), text: z.string() })),
+  why: z.string(),
+  by: z.string(),
+  at: z.iso.datetime(),
+  takenBack: z.strictObject({ at: z.iso.datetime(), by: z.string() }).optional(),
+});
+export type Lift = z.infer<typeof liftSchema>;
+
+const shownSchema = z.strictObject({ text: z.string(), liftable: z.boolean() });
+/** One ticket's stops, read fresh. `subject` and `digest` go back unchanged with a lift. */
+export const ticketStopsSchema = z.strictObject({
+  ticket: z.string(),
+  subject: subjectSchema.optional(),
+  digest: z.string().optional(),
+  holds: z.array(shownSchema),
+  unread: z.array(z.string()),
+  lifted: z.array(liftSchema),
+});
+export type TicketStops = z.infer<typeof ticketStopsSchema>;
+
+export const liftedStopsSchema = z.strictObject({
+  /** "not-read" says nothing about whether a start waits. */
+  starts: z.enum(["read", "not-read"]),
+  waiting: z.array(z.strictObject({
+    ticket: z.string(), outcome: z.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(), reasons: z.array(z.string()),
+  })),
+  lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean() })),
+});
+export type LiftedStops = z.infer<typeof liftedStopsSchema>;
+
+export const liftRequestSchema = z.strictObject({
+  ticket: z.string(), subject: subjectSchema, digest: z.string(), why: z.string().trim().min(1).max(LIFT_WHY_MAX_CHARS),
+});
+export const takeBackRequestSchema = z.strictObject({ id: z.string() });
