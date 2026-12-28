@@ -390,7 +390,7 @@ describe("the lost update the lock exists to prevent", () => {
 		const holderEnd = endOf(holder);
 		await waitForLine(holder, "READ");
 		const refused = startChild(["append", RESOURCE, target, "C", "locked"], {CAIRN_TEST_BUSY_TIMEOUT_MS: "0"});
-		expect(await endOf(refused)).toMatch(/^exit 1: [^]*another writer held the corpus write lock/u);
+		expect(await endOf(refused)).toMatch(/^exit 1: [^]*another writer held the corpus write lock for 0ms/u);
 		expect(readFileSync(target, "utf8")).toBe("A");
 		holder.stdin.write("CONTINUE\n");
 		expect(await holderEnd).toBe("exit 0");
