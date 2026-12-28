@@ -336,13 +336,14 @@ export function SettingsPage(): React.JSX.Element {
   };
 
   if (fleetQuery.isPending) {
-    return <Shell backToAgents center={settingsContent()} />;
+    return <Shell backToAgents rememberCenterScroll={location.hash === ""} center={settingsContent()} />;
   }
 
   if (fleetQuery.isError) {
     return (
       <Shell
         backToAgents
+        rememberCenterScroll={location.hash === ""}
         center={
           <>
             <p className="m-0 p-5 text-caution" role="alert">Fleet state is unavailable.</p>
@@ -376,6 +377,7 @@ export function SettingsPage(): React.JSX.Element {
   return (
     <Shell
       backToAgents
+      rememberCenterScroll={location.hash === ""}
       railHandle={<RailResizeHandle {...railWidthControls} />}
       railWidth={railWidthControls.width}
       menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}

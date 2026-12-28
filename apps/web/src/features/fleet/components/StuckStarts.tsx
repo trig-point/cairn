@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { STUCK_STARTS_SECTION_ID, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage } from "@cairn/contract";
 import type { StuckStartsClient } from "../../../shared/fleet/stuck-starts.ts";
 import { ageLabel } from "../health/model.ts";
@@ -19,27 +19,33 @@ export function StuckStarts({ machines, atAddress = false }: {
   const request = useContext(StuckStartsContext);
   const [connectedOnce, setConnectedOnce] = useState(false);
   const section = useRef<HTMLElement>(null);
+  const [listed, setListed] = useState(false);
+  const markListed = useCallback(() => setListed(true), []);
   if (request !== undefined && !connectedOnce) setConnectedOnce(true);
   // Stays mounted through a disconnect, so an open Release question is not lost.
   const shown = (request !== undefined || connectedOnce) && machines.length > 0;
-  // The router looks for the address before the fleet has loaded, so the section scrolls itself.
-  useEffect(() => { if (shown && atAddress) section.current?.scrollIntoView(); }, [shown, atAddress]);
+  // The router looks for the address before the fleet has loaded, so the section scrolls itself,
+  // and again once a list has made it taller.
+  useEffect(() => { if (shown && atAddress) section.current?.scrollIntoView(); }, [shown, atAddress, listed]);
   if (!shown) return null;
   return (
     <section ref={section} id={STUCK_STARTS_SECTION_ID} aria-labelledby="stuck-starts-heading" className="grid gap-3 border border-border-strong p-5 sm:p-7">
       <h2 id="stuck-starts-heading" className="m-0 text-step-1 font-semibold">Stuck starts</h2>
-      {machines.map(({ machine }) => <MachineStarts key={machine} nodeId={machine} request={request} />)}
+      {machines.map(({ machine }) => <MachineStarts key={machine} nodeId={machine} request={request} onListed={markListed} />)}
     </section>
   );
 }
 
-function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStartsClient | undefined }): React.JSX.Element {
+function MachineStarts({ nodeId, request, onListed }: { nodeId: string; request: StuckStartsClient | undefined; onListed: () => void }): React.JSX.Element {
   const [starts, setStarts] = useState<Starts>();
   const [preview, setPreview] = useState<Preview>();
   // A reload clears only its own error, never that of a Release or a Check pane.
   const [errors, setError] = useState<{ load?: string | undefined; run?: string | undefined }>({});
   const error = errors.run ?? errors.load;
   const [busy, setBusy] = useState(false);
+
+  const hasList = starts !== undefined;
+  useEffect(() => { if (hasList) onListed(); }, [hasList, onListed]);
 
   // A reload changes only the list: it leaves an open Release question and its buttons alone.
   useEffect(() => {
@@ -64,11 +70,12 @@ function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStar
     if (request === undefined) return;
     setBusy(true);
     setError({});
-    setPreview(undefined);
+    if (command.type !== "agent.spawn.stuck.list") setPreview(undefined);
     try {
       const reply = await request(command);
       if (command.type === "agent.spawn.stuck.list" && reply.type === "agent.spawn.stuck.listed") {
         setStarts(reply.starts);
+        setPreview((current) => reply.starts.some((start) => start.startAttemptId === current?.startAttemptId) ? current : undefined);
       } else if (command.type === "agent.spawn.release" && reply.type === "agent.spawn.release.result"
         && command.confirmed && reply.outcome === "operator-release") {
         // A message on the release reply means the launch slot was not freed.
