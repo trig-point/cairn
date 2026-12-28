@@ -124,7 +124,7 @@ export type NextWhy = "listed" | number;
 export const nextStepText = (why: NextWhy): string =>
   why === "listed" ? "first in the plan's list" : why === 0 ? "next in the plan" : why === 1 ? "1 task waits behind it" : `${why} tasks wait behind it`;
 
-export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? "not read"
+export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? `${none.ticket === undefined ? "" : `${none.ticket} `}not read`
   : `Nothing ready: ${none.task} waits for${none.event === undefined ? ` ${none.after.join(", ")}` : `: ${none.event}`}`;
 
 export const readyTicketText = (ticket: ReadyTicket, formatTime: (timestamp: string) => string): string =>
@@ -424,7 +424,8 @@ export const projectDetailSchema = zod.object({
   nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200), why: zod.union([zod.literal("listed"), count]).optional() }).strict().nullable(),
   /** Why a project with a plan names no next step. Absent when it names one, or has none to name. */
   noNextStep: zod.discriminatedUnion("state", [
-    zod.object({ state: zod.literal("not-read") }).strict(),
+    /** `ticket` is the first in order that could not be judged, `why` the reason; absent when the plan itself is unread. */
+    zod.object({ state: zod.literal("not-read"), ticket: label(200).optional(), why: label(200).optional() }).strict(),
     /** `after` is the open earlier tasks `task` waits for; `event` is its outside event when there are none. */
     zod.object({ state: zod.literal("nothing-ready"), task: taskNumber, after: zod.array(taskNumber), event: label(KEEL_WAITS_FOR_MAX).optional() }).strict(),
   ]).optional(),

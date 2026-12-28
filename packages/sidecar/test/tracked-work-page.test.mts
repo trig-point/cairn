@@ -1115,17 +1115,17 @@ void test("a ticket that waits for an earlier task is never next, and ready tick
   assert.equal(nextOf(members, { plan: across, outsideTickets: () => outside }), "PER-1 0", "a ready ticket that no tracked project holds");
 });
 
-void test("a next step that could not be checked names no ticket", () => {
+void test("a ticket that could not be checked hides no certain next step, and with none it is named", () => {
   const members = [step("CAI-1", 1), step("CAI-2", 2), step("CAI-3", 3)];
   const plan = planOf(["1.1", "CAI-1"], ["1.2", "CAI-2"], ["1.3", "CAI-3"]);
   const notRead = { state: "not-read" } as const;
   assert.deepEqual(nextOf(members, { plan: [], ready: answer(["CAI-1"]) }), notRead, "a plan never read");
   assert.deepEqual(nextOf(members, { ...oldPlan(plan), plan: oldPlan(plan).plan! }), notRead, "an old read of the plan");
   assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], [], "lanes-not-read") }), notRead);
-  assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), notRead, "one it cannot judge is ahead");
-  assert.deepEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), notRead, "not everything is read");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), "CAI-2 0", "one it cannot judge is ahead");
+  assert.partialDeepStrictEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), { state: "not-read", ticket: "CAI-3" }, "none is certain");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-3"]) }), "CAI-2 0", "one behind changes nothing");
-  assert.deepEqual(nextOf(members, { plan: planOf(["1.1", "PER-9"], ["1.2", "CAI-1"]) }), notRead, "without lanes, an unread ticket ahead");
+  assert.equal(nextOf(members, { plan: planOf(["1.1", "PER-9"], ["1.2", "CAI-1"]) }), "CAI-1 0", "without lanes, an unread ticket ahead");
   assert.equal(nextOf(members, { plan: planOf(["1.1", "CAI-1"], ["1.2", "PER-9"]) }), "CAI-1 0", "without lanes, an unread ticket behind");
 });
 
@@ -1153,7 +1153,7 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
   const cases = [
     ["open blocker", [member("CAI-1", "todo", [blockedByLink("CAI-9")]), member("CAI-9", "todo")], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "CAI-9" }]],
     ["leading wait", [{ ...member("CAI-1", "todo"), descriptionWait: "next release" }], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "next release" }]],
-    ["unread blockers", [], "PER-1", unreadBlockers, ["not-read", "never-read", { state: "not-read" }]],
+    ["unread blockers", [], "PER-1", unreadBlockers, ["not-read", "never-read", { state: "not-read", ticket: "PER-1", why: "not read yet" }]],
     ["free", [member("CAI-1", "todo")], "CAI-1", new Map(), ["ready", undefined, "CAI-1 0"]],
   ] as const;
   for (const [name, members, ticket, outside, expected] of cases) {
