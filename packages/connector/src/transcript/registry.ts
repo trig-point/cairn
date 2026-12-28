@@ -108,15 +108,19 @@ export class TranscriptReadRefusal extends Error {
 
 /** Marks a reader's tool calls, so the page offers no full output it cannot read. */
 function withoutItemReads(reader: TranscriptReader): TranscriptReader {
-  return {
-    ...(reader.readQueue === undefined ? {} : { readQueue: reader.readQueue.bind(reader) }),
-    ...(reader.tookBack === undefined ? {} : { tookBack: reader.tookBack.bind(reader) }),
-    read: async (request) => {
-      const page = await reader.read(request);
-      return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
-        ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
-    },
+  const read: TranscriptReader["read"] = async (request) => {
+    const page = await reader.read(request);
+    return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
+      ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
   };
+  // Every other function of the reader stays, whatever it comes to have.
+  return new Proxy(reader, {
+    get: (target, key) => {
+      if (key === "read") return read;
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) as unknown : value;
+    },
+  });
 }
 
 /** The vendor readers this connector serves transcript.read with. */
