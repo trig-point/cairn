@@ -429,6 +429,20 @@ default branch, and the other differences under the workflow and action folders.
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
 
+## A lane's own copy
+
+A new lane with a ticket works in its own copy of the repository: a Git worktree on a new branch,
+made from the latest default branch on GitHub. This happens when the folder you name is in the main
+checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
+same subfolder. Resuming a conversation makes no copy.
+
+`.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
+folder and branch, and the folders of other copies for the same ticket. To start in one of those,
+pass it as `--cwd`.
+
+When no copy can be made, for example because the fetch fails, nothing starts and the answer says
+why. A failed start removes its copy only while the copy holds no work.
+
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
