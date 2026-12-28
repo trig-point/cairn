@@ -3,7 +3,7 @@ import { access, lstat, open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { ConfigResolutionError } from "@cairn/contract/config";
-import { WEB_CONTENT_SECURITY_POLICY } from "@cairn/contract/web-content-policy";
+import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 
 const HTML_CONTENT_TYPE = "text/html; charset=utf-8";
 
@@ -87,7 +87,7 @@ export async function createStaticWebHandler(buildDirectory: string | undefined)
       response.writeHead(200, {
         "content-length": body.byteLength,
         "content-type": contentType,
-        ...(contentType === HTML_CONTENT_TYPE ? { "content-security-policy": WEB_CONTENT_SECURITY_POLICY } : {}),
+        ...(contentType === HTML_CONTENT_TYPE ? { "content-security-policy": WEB_CONTENT_SECURITY_POLICY, "referrer-policy": WEB_REFERRER_POLICY } : {}),
         "cache-control": cacheControlFor(root, file, indexFile),
         "x-content-type-options": "nosniff",
       });

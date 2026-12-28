@@ -45,7 +45,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
@@ -689,6 +689,12 @@ function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
 function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): string | undefined {
   if (message.kind === "muse" && route?.route === "configured") return "Muse requires its own login";
   return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
+}
+
+function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
+  // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
+  return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
+    ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}` : undefined;
 }
 
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
@@ -1624,7 +1630,9 @@ export class SpawnHandler {
       ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
     if (typeof checked === "string") {
       const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;
-      return { kind: "error", response: this.startRefusal(message, checked, thisMachine) };
+      const response = this.startRefusal(message, checked, thisMachine);
+      return { kind: "error", response: message.kind === "gemini" && checked === unusableRoute(message, route)
+        ? { ...response, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE } : response };
     }
     const paidRoute = checked?.paidRoute;
     const parentResolution = this.resolveParent(message);
@@ -1666,10 +1674,7 @@ export class SpawnHandler {
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
-    // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
-    return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
-      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
-      : this.#accountRefusalFor(message.nodeId, message.kind);
+    return unusableRoute(message, route) ?? this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
