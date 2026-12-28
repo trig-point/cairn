@@ -1,4 +1,5 @@
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
+import type { StartReason } from "@cairn/contract/lifted-stops";
 import { KEEL_NOT_FOUND, type ExternalRef, type KeelSource, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
@@ -12,12 +13,6 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 /** Counted from the start's acceptance; what is not read by then is "not read". */
 export const START_JUDGE_LIMITS = Object.freeze({ running: 2, waiting: 100, ms: 10_000 });
 
-export type StartReason = Readonly<{ holds: boolean }> & (
-  | Readonly<{ kind: "plan-task"; repository: string; change: string; task: string; ticket?: string }>
-  | Readonly<{ kind: "wait"; words: string; where: "plan"; repository: string; change: string; task: string }>
-  | Readonly<{ kind: "wait"; words: string; where: "description" }>
-  | Readonly<{ kind: "blocker"; connectionId: string; issueId?: string; ticket: string }>
-  | Readonly<{ kind: "finished" }>);
 type StartUnread = Readonly<{ kind: string; [detail: string]: string }>;
 /** Every reason a ticket has now and every source that could not be read. Nothing is recorded. */
 export type StartReasons = Readonly<{
