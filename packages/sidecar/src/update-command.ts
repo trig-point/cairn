@@ -19,8 +19,6 @@ export type MachineUpdateOptions = Readonly<{
   cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
   feed: () => Readonly<{ versionMismatchOf: (nodeId: string) => AgentFeedStatusMessage["versionMismatch"] }> | undefined;
   lastUpdateFailed: (nodeId: string) => boolean;
-  /** Whether the check after the last update blamed the build the machine is now on. */
-  buildAtFault?: ((nodeId: string) => boolean) | undefined;
 }>;
 
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
@@ -60,8 +58,7 @@ export function updateCommands(options: MachineUpdateOptions): (nodeId: string) 
     if (mismatch !== undefined) return mismatch.connector.protocolVersion < mismatch.plane.protocolVersion;
     // An unknown order offers nothing: after a host restart, an offline machine's saved build may be the newer one.
     const state = options.cairnDriftFor(nodeId)?.state;
-    return state === "behind" || (state === "current" && options.lastUpdateFailed(nodeId)
-      && (reported !== build || options.buildAtFault?.(nodeId) === true));
+    return state === "behind" || (state === "current" && reported !== build && options.lastUpdateFailed(nodeId));
   };
   return (nodeId) => {
     if (nodeId === hostNodeId || bootstrapUrl === undefined || build === undefined || !FULL_COMMIT.test(build)) return undefined;

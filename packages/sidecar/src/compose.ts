@@ -1134,7 +1134,6 @@ async function composeStartedSidecar(
     cairnDriftFor: harnessStatus.cairnDriftFor,
     feed: () => composedConsumer.current,
     lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
-    buildAtFault: (nodeId) => machineUpdates.current?.buildAtFault(nodeId) === true,
   });
   const restateHost = (): void => composedConsumer.current?.restateStatuses([config.daemon.nodeId]);
   const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
@@ -1950,7 +1949,7 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
@@ -2354,6 +2353,9 @@ async function composeStartedSidecar(
         trackedWork.stopLookups();
         lookupsStopping.abort();
         laneAutoClose?.close();
+        // While the router still answers: a check's helper needs its connection to end the agent it started.
+        const checksStopped = updates.stopChecks();
+        if (checksStopped !== undefined) await checksStopped;
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.

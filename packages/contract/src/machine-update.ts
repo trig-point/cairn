@@ -62,9 +62,9 @@ type MachineUpdateStanding =
   | Readonly<{ kind: "updated" }>
   | Readonly<{ kind: "offer"; offered: boolean; failure?: MachineUpdateRun }>;
 
-/** Whether the check alone can be run again. After a fault of the build the offer is a new update. */
+/** Whether the check alone can be run again. Installing the same build once more would repair nothing. */
 export const checkOffered = (run: MachineUpdateRun): boolean =>
-  machineUpdateOutcome(run) === "failed" && run.check?.state === "failed" && run.check.fault !== "build";
+  machineUpdateOutcome(run) === "failed" && run.check?.state === "failed";
 
 const isGoing = (outcome: ReturnType<typeof machineUpdateOutcome>): boolean => outcome === "unfinished" || outcome === "checking";
 

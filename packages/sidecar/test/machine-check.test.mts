@@ -10,8 +10,9 @@ const passedFor = (...kinds: string[]) => JSON.stringify({ version: 1, ok: true,
 
 /** A check whose program and timers are the test's. */
 function started() {
-  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => { killed.push(true); child.emit("close", null); } });
-  const killed: boolean[] = [];
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+    kill: (signal?: string) => { killed.push(signal); child.emit("close", null); } });
+  const killed: (string | undefined)[] = [];
   const timers = new Set<() => void>();
   const launches: (readonly string[])[] = [];
   const logs: string[] = [];
@@ -29,7 +30,7 @@ function started() {
     child.emit("close", code);
     return verdict;
   };
-  return { child, launches, killed, tick, ends, verdict };
+  return { child, launches, killed, logs, tick, ends, verdict };
 }
 
 void test("CAI-7329: the check names the host, the machine, its build and its kinds, and passes only on a full pass", async () => {
@@ -39,7 +40,10 @@ void test("CAI-7329: the check names the host, the machine, its build and its ki
   assert.match(args[0]!, /cli[/\\]dist[/\\]setup-plane-check\.js$/u);
   assert.deepEqual(args.slice(1), ["--machine", "host", "--host", "host", "--only", "member-a", "--build", TARGET.build,
     "--expect-kinds", "claude,gemini", "--cancel-via-stdin"]);
-  assert.deepEqual(await run.ends(`{"version":1,"progress":{}}\n${passedFor("claude", "gemini")}\n`, 0), { state: "passed" });
+  const report = { ...JSON.parse(passedFor("claude", "gemini")) as object, notices: ["Gemini is signed out."] };
+  assert.deepEqual(await run.ends(`{"version":1,"progress":{}}\n${JSON.stringify(report)}\n`, 0), { state: "passed" });
+  assert.deepEqual(run.logs, [`Machine check of member-a started: build ${TARGET.build}, kinds claude, gemini`,
+    "Machine check of member-a: passed. Gemini is signed out."]);
 });
 
 void test("CAI-7329: a helper that dies, prints rubbish or reaches the limit is uncertain, never a pass", async () => {
@@ -63,7 +67,7 @@ void test("CAI-7329: a helper that dies, prints rubbish or reaches the limit is 
   slow.child.stdout.write(passedFor("claude", "gemini"));
   await settle();
   slow.tick();
-  assert.deepEqual([slow.killed, (await slow.verdict).code], [[true], "time-limit"]);
+  assert.deepEqual([slow.killed, (await slow.verdict).code], [["SIGKILL"], "time-limit"]);
 });
 
 void test("CAI-7329: a Gemini is expected only where the machine says its route is configured", () => {

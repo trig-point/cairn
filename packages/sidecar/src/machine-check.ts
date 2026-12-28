@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, type MachineUpdateCheck } from "@cairn/contract";
+import { unrefTimer } from "./ask-run.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { AttributedAgentFeedStatusMessage } from "./feed/types.ts";
 
@@ -25,19 +26,30 @@ type Report = Readonly<{
   ok?: unknown;
   results?: readonly Readonly<{ machine?: unknown; kind?: unknown; ok?: unknown }>[];
   failure?: Readonly<{ fault?: unknown; code?: unknown; reason?: unknown }>;
+  notices?: unknown;
 }>;
+
+type Read = Readonly<{ verdict: MachineUpdateCheck; notices?: readonly string[] }>;
 
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-/** A pass needs a zero exit and a passed result for the machine and for every expected kind. */
-function verdictOf(output: string, exitCode: number | null, { nodeId, kinds }: CheckTarget, diagnostics: (message: string) => void): MachineUpdateCheck {
-  let report: Report | null;
+function readOutput(output: string, exitCode: number | null, target: CheckTarget, diagnostics: (message: string) => void): Read {
+  const report = reportOf(output, diagnostics);
+  const notices = Array.isArray(report?.notices) ? report.notices.filter(isText) : [];
+  return { verdict: verdictOf(report, exitCode, target), notices };
+}
+
+function reportOf(output: string, diagnostics: (message: string) => void): Report | null {
   try {
-    report = JSON.parse(output.trimEnd().split("\n").at(-1) ?? "") as Report | null;
+    return JSON.parse(output.trimEnd().split("\n").at(-1) ?? "") as Report | null;
   } catch (error: unknown) {
     diagnostics(`Machine check output unreadable: ${String(error)}`);
-    return NO_RESULT;
+    return null;
   }
+}
+
+/** A pass needs a zero exit and a passed result for the machine and for every expected kind. */
+function verdictOf(report: Report | null, exitCode: number | null, { nodeId, kinds }: CheckTarget): MachineUpdateCheck {
   if (report?.ok === true) {
     const results: NonNullable<Report["results"]> = Array.isArray(report.results) ? report.results : [];
     const passed = results.filter(result => result.ok === true && result.machine === nodeId).map(result => result.kind);
@@ -62,12 +74,6 @@ type CheckOptions = Readonly<{
 const startHelper = (args: readonly string[], env: NodeJS.ProcessEnv) =>
   spawn(process.execPath, [...args], { env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
 
-const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
-  const timeout = setTimeout(callback, delayMs);
-  timeout.unref();
-  return () => { clearTimeout(timeout); };
-};
-
 /** Runs the setup check of one machine in its own program, the one `cairn setup check --machine` runs. */
 export function createMachineCheck(options: CheckOptions): MachineCheck {
   const { hostNodeId, environment, ready, diagnostics, timer = unrefTimer, start = startHelper } = options;
@@ -88,6 +94,7 @@ export function createMachineCheck(options: CheckOptions): MachineCheck {
     const flags = ["--machine", hostNodeId, "--host", hostNodeId, "--only", nodeId, "--build", build,
       ...(kinds.length === 0 ? [] : ["--expect-kinds", kinds.join(",")]), "--cancel-via-stdin"];
     return new Promise(resolve => {
+      diagnostics(`Machine check of ${nodeId} started: build ${build}, kinds ${kinds.join(", ") || "none"}`);
       const child = start([HELPER, ...flags], environment);
       let output = "";
       let stopped: MachineUpdateCheck | undefined;
@@ -98,13 +105,17 @@ export function createMachineCheck(options: CheckOptions): MachineCheck {
         stopped = why;
         cancel();
         child.stdin.end();
-        cancel = timer(() => { child.kill(); }, CLEANUP_MS);
+        // SIGTERM only asks the helper to stop, which the closed stdin already did.
+        cancel = timer(() => { child.kill("SIGKILL"); }, CLEANUP_MS);
       };
       const abort = () => stop(uncertain("check-stopped", "The check was stopped"));
-      const finish = (verdict: MachineUpdateCheck) => {
+      const finish = ({ verdict, notices = [] }: Read) => {
         cancel();
         signal.removeEventListener("abort", abort);
-        resolve(stopped ?? verdict);
+        const result = stopped ?? verdict;
+        const said = result.state === "passed" ? "passed" : `${String(result.fault)} ${String(result.code)}`;
+        diagnostics([`Machine check of ${nodeId}: ${said}`, ...notices].join(". "));
+        resolve(result);
       };
       child.stdin.on("error", error => diagnostics(`Machine check input failed: ${error.message}`));
       cancel = timer(() => stop(uncertain("time-limit", "The check reached its time limit")), LIMIT_MS);
@@ -114,8 +125,8 @@ export function createMachineCheck(options: CheckOptions): MachineCheck {
         output = "";
         stop(uncertain("output-limit", "The check said too much"));
       });
-      child.once("error", error => finish(uncertain("check-failed", `The check did not start: ${error.message}`)));
-      child.once("close", code => finish(verdictOf(output, code, target, diagnostics)));
+      child.once("error", error => finish({ verdict: uncertain("check-failed", `The check did not start: ${error.message}`) }));
+      child.once("close", code => finish(readOutput(output, code, target, diagnostics)));
       signal.addEventListener("abort", abort, { once: true });
     });
   }

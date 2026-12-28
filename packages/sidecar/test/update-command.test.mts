@@ -31,7 +31,6 @@ type Machine = Readonly<{
   /** The refused connector's protocol number; the host's is 60. */
   refusedAt?: number;
   failed?: boolean;
-  buildAtFault?: true;
   release?: Pick<MachineUpdateOptions, "build" | "bootstrapUrl">;
   updateNeedsPassword?: true;
 }>;
@@ -56,7 +55,6 @@ function updateOf(machine: Machine) {
         : { connector: { protocolVersion: refusedAt, build: savedBuild }, plane: { protocolVersion: 60, build: BUILD } },
     }),
     lastUpdateFailed: () => machine.failed === true,
-    buildAtFault: () => machine.buildAtFault === true,
   })(nodeId);
 }
 
@@ -74,7 +72,6 @@ void test("a machine gets a command only while it is behind or its update failed
     ["not heard since the host restarted, a newer saved build", { ...unordered, savedBuild: "c".repeat(40) }, undefined],
     ["last update failed, reads as current", { failed: true }, "win32"],
     ["last update failed, its hello named the host's build", { failed: true, savedBuild: BUILD }, undefined],
-    ["the check blamed the host's build", { failed: true, savedBuild: BUILD, buildAtFault: true }, "win32"],
     ["last update failed, not heard since the host restarted", { ...unordered, failed: true }, undefined],
     ["last update failed, another build without an order", { failed: true, drift: { state: "differs" } }, undefined],
     ["last update failed, behind", { ...behind, failed: true }, "win32"],

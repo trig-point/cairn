@@ -29,7 +29,7 @@ void test("CAI-7329: a run with a check says what the check says, and the direct
     ["passed", { state: "passed" }, {}, "Updated", false],
     ["outside, with nothing to update to", failed("outside"), {}, "Claude is signed out", true],
     ["uncertain", failed("uncertain"), {}, "Claude is signed out", true],
-    ["the build, offered again", failed("build"), { updateCommand: "install" }, "Claude is signed out", false],
+    ["the build, not installed again", failed("build"), {}, "Claude is signed out", true],
   ] as const) {
     assert.deepEqual([machineUpdateLine(machine, { ...run, check }), checkOffered({ ...run, check })], [line, again], name);
   }
