@@ -1,6 +1,6 @@
 import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
-import { githubOwnerRepositoryKey } from "../backup/git.ts";
+import { repositoryOf } from "./repository-of.ts";
 
 type Git = (...args: string[]) => Promise<string>;
 type Ask = (question: { repo: string; commit: string; base: string }, signal: AbortSignal) => Promise<void>;
@@ -21,8 +21,7 @@ const askHost: Ask = async (question, signal) => {
 export async function askRiskQuestion(git: Git, checkout: { head: string; remote: string; base: string },
   signal: AbortSignal, ask: Ask = askHost): Promise<void> {
   try {
-    const repo = githubOwnerRepositoryKey((await git("remote", "get-url", checkout.remote)).trim());
-    if (repo === undefined) return;
+    const repo = await repositoryOf(git, checkout.remote);
     // GitHub doesn't know a commit that no remote branch holds; the recorded round asks with the real one.
     if ((await git("for-each-ref", "--count=1", "--contains", checkout.head, "refs/remotes")).trim() === "") return;
     await ask({ repo, commit: checkout.head, base: checkout.base }, AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MILLISECONDS)]));
