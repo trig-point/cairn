@@ -7,7 +7,7 @@ import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sa
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
-import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { GEMINI_GATEWAY_SETTINGS, mergeClaudeExtraSettings, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
 import { PAID_KEY_SETTING, PAID_MARKER_SETTING, settingsPaid, type PaidPort } from "./paid-panes.ts";
@@ -297,6 +297,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   public async launchArgs(
     account: LaunchAccount, kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs();
@@ -314,13 +315,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
-    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse, extraSettings);
     return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
   }
 
   private async claudeLaneLaunch(
     port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
     refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
@@ -336,7 +338,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
-    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
+    const settings = { ...mergeClaudeExtraSettings(profileSettings, extraSettings), ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {
@@ -369,7 +371,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   /** Muse's paths go through this machine's Gemini port, with the same client key. */
   private museProblem(): LaunchRouteUnusableReason | undefined {
-    return this.unusable("gemini") ?? this.cachedWindowsKeyReason() ?? this.geminiRouteProblem();
+    return this.unusable("gemini") ?? this.cachedWindowsKeyReason() ?? this.geminiRouteProblem() ?? this.geminiRestoreProblem();
   }
 
   private async museLaunchArgs(): Promise<LaunchRouteOutcome> {
@@ -384,10 +386,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (route === undefined) return refuse("gateway-key-unsafe");
     const muse = museLaunch(baseUrl);
     return { accepted: true, flags: muse.flags, muse, managedRoute: route,
-      verify: () => {
-        const problem = this.unusable("gemini") ?? (baseUrl !== this.geminiBaseUrl ? "port-not-ready" as const : undefined)
+      verify: async () => {
+        const restore = await this.geminiRestoreRefusal();
+        const problem = restore ?? this.unusable("gemini") ?? (baseUrl !== this.geminiBaseUrl ? "port-not-ready" as const : undefined)
           ?? (sameManagedRoute(this.managedRoute("muse"), route) ? undefined : "route-changed" as const);
-        return Promise.resolve(problem === undefined ? undefined : this.refusedAtLaunch(problem, "muse"));
+        return problem === undefined ? undefined : this.refusedAtLaunch(problem, "muse");
       } };
   }
 
@@ -409,8 +412,8 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (agy !== undefined) return refuse(agy);
     const unusable = this.unusable("gemini");
     if (unusable !== undefined) return refuse(unusable);
-    // The restore gate is about agy, which Herdr would bring back without its gateway.
-    const restore = kind === "gemini" ? await this.geminiRestoreRefusal() : undefined;
+    // Herdr resumes agy and Muse by itself, and would do it without the gateway's settings.
+    const restore = await this.geminiRestoreRefusal();
     if (restore !== undefined) return refuse(restore);
     await waitForPort?.();
     return this.geminiBaseUrl === undefined ? refuse("port-not-ready") : undefined;

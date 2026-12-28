@@ -677,6 +677,23 @@ void test("a paid Codex start needs the Gemini balancer and nothing of Codex's o
   assert.equal(await start(undefined, { mode: "own-logins" }), false);
 }));
 
+void test("FleetGatewayFollower.launchRoute forwards extraSettings for Gemini and Claude gateway starts", () => scratch(async (directory) => {
+  const route = { ...clientRoute(join(directory, "ca.pem")), gemini: { port: 18317 } };
+  await writeRecord(fleetModeRecordPath(directory), gatewayFleet("gateway-a"));
+  writeGatewayCaFile(join(directory, "ca.pem"), { bundle: bundle(CA_A), gatewayNodeId: "gateway-a" });
+  const follower = follow(directory, route, { now: () => CA_A_EXPIRED - 2_000 });
+  follower.acknowledged({ ...gatewayFleet("gateway-a"), balancers: ["claude", "codex", "gemini"] });
+  const extraSettings = { skillOverrides: { "alpha-skill": "off" } };
+  const forwarded: unknown[] = [];
+  const wrapped = follower.launchRoute((_account, kind, _paneId, _waitMs, _workingDirectory, _managed, _requireGateway, extra) => {
+    forwarded.push([kind, extra]);
+    return accepted;
+  });
+  assert.equal((await wrapped(null, "gemini", "pane-1", 1_000, directory, true, true, extraSettings)).accepted, true);
+  assert.equal((await wrapped(null, "claude", "pane-2", 1_000, directory, true, false, extraSettings)).accepted, true);
+  assert.deepEqual(forwarded, [["gemini", extraSettings], ["claude", extraSettings]]);
+}));
+
 void test("while the gateways move every start through them is refused with the reason, and all start after", () => scratch(async (directory) => {
   let recorded = false;
   const follower = follow(directory, clientRoute(join(directory, "ca.pem")), { recordedMove: () => recorded });

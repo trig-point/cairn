@@ -45,6 +45,7 @@ export type {
   RawAgentSnapshot,
   RawFeedEvent,
   OpenSwitch,
+  RawLiveLaunch,
   RawObservedLaunch,
   RawCairnAgentIdStatus,
   RawPaneAgentDetected,

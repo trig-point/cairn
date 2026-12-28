@@ -1144,12 +1144,20 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
     { accepted: false, startCause: "Gemini gateway needs macOS, Linux or Windows." });
 });
 
-void test("a Muse start with no Gemini port yet says the port is not ready, and needs nothing of agy", async (context) => {
+void test("a Muse start with no Gemini port yet says the port is not ready, or that Herdr restores, and needs no agy", async (context) => {
   const paths = scratch(context);
+  const configPath = join(paths.root, "herdr.toml");
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
+  const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  restore.generationChanged(1);
   const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
-    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port") });
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore });
   context.after(() => route.stop());
   assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Muse gateway port not ready." });
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = true\n");
+  restore.generationChanged(2);
+  assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Herdr still restores agents itself." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
@@ -2172,4 +2180,70 @@ void test("on Windows the Gemini settings sit in the protected launch folder and
   assert.equal(await launch.verify(), undefined);
   settingsArePrivate = false;
   assert.equal(await launch.verify(), GEMINI_GATEWAY_REFUSALS["route-target-invalid"]);
+});
+
+void test("launchArgsWith passes lane skillOverrides on gateway, paid, own-login, and managed static routes without pinning, and skips static --settings with one log line", async (context) => {
+  const paths = scratch(context);
+  const extraSettings = { skillOverrides: { "alpha-skill": "off", "beta-skill": "off" } };
+  const privacy = fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
+  const files = new ClaudeSettingsFiles({
+    routeDirectory: join(paths.root, "state", "claude-settings-fake"),
+    windowsPrivacy: privacy,
+  });
+  const route = new GatewayLaunchRoute({
+    ports: { claude: 18456, codex: 18455 },
+    claudeHome: paths.root,
+    clientKeyPath: paths.keyPath,
+    claudeCaCertPath: paths.caPath,
+    routeDirectory: paths.routeDirectory,
+    paidConversationsPath: paidConversationsPath(join(paths.root, "state")),
+    windowsPrivacy: privacy,
+  });
+  context.after(() => route.stop());
+  const gateway = { route, probe: () => Promise.resolve({ reachable: true } as const) };
+
+  const gatewayOutcome = await launchArgsBilling(null, new LaunchRouteTable(undefined), gateway, "claude", "w1:p1", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(gatewayOutcome.accepted && gatewayOutcome.verifySettings === undefined);
+  const gatewayJson = JSON.parse(readFileSync(gatewayOutcome.flags[1]!, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(gatewayJson.skillOverrides, extraSettings.skillOverrides);
+  assert.equal(gatewayJson.tui, "default");
+
+  const paidOutcome = await launchArgsBilling("work", new LaunchRouteTable(undefined), gateway, "claude", "w1:p2", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(paidOutcome.accepted && paidOutcome.verifySettings === undefined);
+  const paidJson = JSON.parse(readFileSync(paidOutcome.flags[1]!, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(paidJson.skillOverrides, extraSettings.skillOverrides);
+
+  const ownOutcome = await launchArgsBilling(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p3", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, extraSettings);
+  assert.ok(ownOutcome.accepted && ownOutcome.verifySettings === undefined);
+  assert.deepEqual(JSON.parse(readFileSync(ownOutcome.flags[1]!, "utf8")), { ...extraSettings, tui: "default" });
+
+  writeFileSync(paths.settingsPath, JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "default", "other-skill": "off" },
+  }));
+  const staticTable = new LaunchRouteTable({ claude: { label: "Static route", settingsFile: paths.settingsPath } });
+  const managedStatic = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p4", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(managedStatic.accepted && managedStatic.managedRoute?.label === "Static route");
+  assert.deepEqual(JSON.parse(readFileSync(managedStatic.flags[1]!, "utf8")), {
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "off", "beta-skill": "off", "other-skill": "off" },
+  });
+
+  const diagnostics: string[] = [];
+  const staticDirect = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p5", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, extraSettings, (message) => diagnostics.push(message));
+  assert.deepEqual(staticDirect, { accepted: true, flags: ["--settings", paths.settingsPath] });
+  assert.equal(diagnostics.length, 1);
+
+  const emptyOwn = await launchArgsBilling(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p6", 1000, files, paths.root);
+  assert.ok(emptyOwn.accepted);
+  assert.deepEqual(JSON.parse(readFileSync(emptyOwn.flags[1]!, "utf8")), { tui: "default" });
+  const emptyStatic = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p7", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, undefined, (message) => diagnostics.push(message));
+  assert.deepEqual(emptyStatic, { accepted: true, flags: ["--settings", paths.settingsPath] });
+  assert.equal(diagnostics.length, 1);
 });
