@@ -3,6 +3,7 @@ import type {ServerMessage} from "@cairn/contract";
 import {expect, userEvent, waitFor, within} from "storybook/test";
 
 import {InboxView} from "./inbox-view.tsx";
+import type {PublishApprovalControl} from "../transport/index.ts";
 import {corpusInboxCapturedFrames} from "./inbox-captured-frames.ts";
 import {CorpusInboxProvider, CorpusInboxStore, type CorpusInboxTransport} from "./inbox-state.ts";
 
@@ -61,13 +62,14 @@ function replayTransport(replies: Readonly<{
 	};
 }
 
-function renderInbox(transport: CorpusInboxTransport, viewNodeId: string | undefined): React.JSX.Element {
+function renderInbox(transport: CorpusInboxTransport, viewNodeId: string | undefined,
+	publishApproval?: PublishApprovalControl): React.JSX.Element {
 	return (
 		<CorpusInboxProvider value={transport}>
 			{/* Mirrors InboxPage: the desktop main panel's padding around a full-height view. */}
 			<div className="corpus-desktop flex h-screen flex-col">
 				<main className="min-h-0 flex-1 overflow-hidden p-4">
-					<InboxView nodeId={viewNodeId} />
+					<InboxView nodeId={viewNodeId} publishApproval={publishApproval} />
 				</main>
 			</div>
 		</CorpusInboxProvider>
@@ -77,6 +79,22 @@ function renderInbox(transport: CorpusInboxTransport, viewNodeId: string | undef
 export const Empty: Story = {
 	args: {nodeId},
 	render: () => renderInbox(replayTransport({listing: "listingEmpty"}), nodeId),
+};
+
+function approvalControl(approvalRequired: boolean): PublishApprovalControl {
+	const reading = {kind: "ready", rootId: "a".repeat(64), approvalRequired} as const;
+	return {activate: () => () => undefined, read: () => reading, subscribe: () => () => undefined,
+		save: () => undefined, refresh: () => undefined};
+}
+
+export const EmptyApprovalOn: Story = {
+	args: {nodeId},
+	render: () => renderInbox(replayTransport({listing: "listingEmpty"}), nodeId, approvalControl(true)),
+};
+
+export const EmptyApprovalOff: Story = {
+	args: {nodeId},
+	render: () => renderInbox(replayTransport({listing: "listingEmpty"}), nodeId, approvalControl(false)),
 };
 
 export const Entries: Story = {
