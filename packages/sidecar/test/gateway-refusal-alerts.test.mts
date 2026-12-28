@@ -7,8 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { operatorAskRequestSchema, PROTOCOL_VERSION_MAX, type AskOperation, type ServerMessage } from "@cairn/contract";
 import type { RoleHolder, RoleReport } from "@cairn/contract/fleet";
-import { readClosingGatewayMachine, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { GatewayRefusalAlerts } from "../src/gateway-refusal-alerts.ts";
+import { resolveMachineReportsPath } from "@cairn/contract/config";
+import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { GatewayRefusalAlerts, judgeByHostRecord } from "../src/gateway-refusal-alerts.ts";
 import { operatorAskDisposition, type StartupAskWords } from "../src/operator-asks.ts";
 import { startRoleFaultAlerts } from "../src/role-fault-alerts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
@@ -26,11 +27,11 @@ async function host(context: TestContext) {
   const file = join(directory, "asks.sqlite");
   const clock = { now: 0, broken: false, storeCalls: 0 };
   const errors: Error[] = [];
-  const owners = new Map([["member", "credential"], ["other", "other-credential"]]);
+  const owners = new Map([["member", "credential"], ["other", "other-credential"], ["third", "third-credential"]]);
   const names = new Map<string, string>();
   /** The machine that closes each machine's gateways; none unless a test names one. */
   const closing = new Map<string, string>();
-  let closedBy = (nodeId: string) => Promise.resolve(closing.get(nodeId));
+  let closedBy: ConstructorParameters<typeof GatewayRefusalAlerts>[0]["closedBy"] = (nodeId) => Promise.resolve(closing.get(nodeId));
   const fleet = { admission: (nodeId: string) => owners.has(nodeId) ? { owner: owners.get(nodeId)! } : null,
     nameOf: (nodeId: string) => names.get(nodeId) ?? `${nodeId} Mac`, onError: (error: Error) => { errors.push(error); } };
   function start() {
@@ -41,7 +42,7 @@ async function host(context: TestContext) {
     };
     const store = new Proxy({ ...asks, endRoleFaults }, { get: (target, name) => { clock.storeCalls += 1; return target[name as keyof typeof target]; } });
     const alerts = new GatewayRefusalAlerts({ ...fleet, asks: store, announced: () => announced, now: () => clock.now,
-      closedBy: (nodeId) => closedBy(nodeId), date: () => new Date("2027-01-15T18:30:00.000Z"), timeZone: "America/New_York" });
+      closedBy: (...asked) => closedBy(...asked), date: () => new Date("2027-01-15T18:30:00.000Z"), timeZone: "America/New_York" });
     return { asks, alerts };
   }
   let current = start();
@@ -55,11 +56,15 @@ async function host(context: TestContext) {
       await mkdir(join(environment.HOME, ".local", "state", "cairn"), { recursive: true, mode: 0o700 });
       await writeFile(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
       if (stopped !== undefined) await writeFile(gatewayFaultPath, JSON.stringify({ version: 1, machine: stopped, number: 9, at: "2027-01-15T18:30:00.000Z" }), { mode: 0o600 });
-      closedBy = (nodeId) => readClosingGatewayMachine(nodeId, environment);
+      closedBy = judgeByHostRecord(join(environment.HOME, ".local", "state", "cairn", "fleet-state.json"), environment);
     },
+    /** Writes what the host saved of one machine: the newest entry that machine knows. */
+    saved: (nodeId: string, number: number, machine: string) => realpath(directory).then((home) => writeFile(
+      resolveMachineReportsPath(join(home, ".local", "state", "cairn", "fleet-state.json")),
+      JSON.stringify({ machines: [{ nodeId, credentialGeneration: 1, build: "made-up", roles: [{ role: "gateways", number, machine }] }] }), { mode: 0o600 })),
     /** Hears one report and waits until it is judged. */
-    judge: async (sender: string, runs?: RoleReport["runs"]) => {
-      current.alerts.hear(sender, [{ ...followed, ...(runs === undefined ? {} : { runs }) }]);
+    judge: async (sender: string, runs?: RoleReport["runs"], number?: number) => {
+      current.alerts.hear(sender, [{ role: "gateways", machine: "new", ...(number === undefined ? {} : { number }), ...(runs === undefined ? {} : { runs }) }]);
       await current.alerts.judged();
     },
     keepAdmitted: () => {
@@ -279,11 +284,11 @@ void test("two long machine names still fit an ask's title", async (context) => 
 });
 
 void test("a machine the record closes raises one ask for offering itself and one for its running containers, each until its own case ends", async (context) => {
-  const { judge, hear, open, closing, restart, asks, errors } = await host(context);
+  const { judge, hear, open, closing, restart, asks, errors, owners } = await host(context);
   closing.set("member", "new");
   const both = { gateway: true, containers: ["teamclaude", "codex-lb"] } as const;
   hear("member", refusing("not-saved"));
-  await judge("member", { ...both, containers: [...both.containers] });
+  await judge("member", { ...both, containers: [...both.containers] }, 3);
   const raised = open();
   assert.deepEqual(raised.map(({ title, body }) => [title, body]), [
     ["member Mac offers itself as the gateway machine", "The record names new Mac; seen since Jan 15, 2027, 1:30 PM EST."],
@@ -303,6 +308,14 @@ void test("a machine the record closes raises one ask for offering itself and on
   closing.delete("member");
   await judge("member", { containers: ["teamclaude"] });
   assert.deepEqual(open(), [], "the record names it again");
+  closing.set("member", "new");
+  await judge("member", { gateway: true, containers: ["teamclaude"] });
+  await judge("member");
+  assert.deepEqual(open(), [], "it holds nothing of the gateways any more");
+  const removed = judge("member", { gateway: true });
+  owners.set("member", "new-credential");
+  await removed;
+  assert.deepEqual(open(), [], "joined again while the record was read");
   assert.deepEqual(asks().openRoleFaultAsks(), []);
   assert.deepEqual(errors, []);
 });
@@ -319,5 +332,23 @@ void test("a planned move raises no ask, even beside the host's saved stop, and 
   await judge("other", { ...running, containers: [...running.containers] });
   await judge("member", { ...running, containers: [...running.containers] });
   assert.deepEqual(open(), [], "both machines of the move");
+  assert.deepEqual(errors, []);
+});
+
+void test("a host restored from an old copy asks nothing and ends nothing while a machine knows a newer entry", { skip: process.platform === "win32" }, async (context) => {
+  const { judge, open, record, saved, errors } = await host(context);
+  await record([{ role: "gateways", number: 5, machine: "studio", previousMachine: "other", at: "2027-01-15T18:30:00.000Z",
+    by: "operator", how: "button", outcome: "done" }]);
+  await judge("member", { containers: ["teamclaude"] }, 5);
+  assert.deepEqual(open(), [], "another machine under the same number");
+  await judge("other", { containers: ["teamclaude"] });
+  const [raised] = open();
+  assert.equal(raised!.machine, "other");
+  await judge("member", { gateway: true, containers: ["teamclaude"] }, 6);
+  await judge("other", undefined, 6);
+  await saved("member", 6, "member");
+  await judge("other");
+  await judge("third", { containers: ["teamclaude"] });
+  assert.deepEqual(open(), [raised]);
   assert.deepEqual(errors, []);
 });

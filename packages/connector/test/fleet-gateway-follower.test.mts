@@ -751,42 +751,53 @@ void test("the role report names the recorded containers that run, and says noth
   const environment = { HOME: directory };
   const { recordPath } = resolveHostInstallPaths(environment, "member");
   await mkdir(dirname(recordPath), { recursive: true });
-  const container = (name: string, containerId?: string) => ({ kind: "container", name, ...(containerId === undefined ? {} : { containerId }) });
+  const container = (name: string, containerId: string, created = true) => ({ kind: "container", name, containerId, created });
+  const long = "c".repeat(200);
   await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [
-    { resources: [container("teamclaude", "id-paused"), container("codex-lb", "id-exited"), { kind: "volume", name: "data" }] },
-    { resources: [container("cliproxyapi")], dockerHost: "ssh://operator@elsewhere" },
+    { resources: [container("teamclaude", "id-paused"), container("codex-lb", "id-gone"), container("owned", "id-replaced", false), { kind: "volume", name: "data" }] },
+    { resources: [container("cliproxyapi", "id-remote")], dockerHost: "ssh://operator@elsewhere" },
   ] }));
-  const states = new Map([["id-paused", "paused /teamclaude-moving"], ["id-exited", "exited /codex-lb"]]);
+  // Cairn's codex-lb is gone and another took its name; the owner replaced theirs.
+  const listed = ["id-paused\tteamclaude-moving\tpaused", "id-new\tcodex-lb\trunning", "id-other\towned\trunning"];
   const asked: string[] = [];
   const lines: string[] = [];
   let answers = true;
+  let remote = "";
   const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: (line) => { lines.push(line); },
     serves: () => false, docker: (dockerHost) => (args) => {
-      if (args[0] !== "container") return Promise.resolve({ exitCode: answers ? 0 : 1, stdout: "" });
-      asked.push(`${dockerHost ?? "local"} ${args.at(-1)!}`);
-      const state = states.get(args.at(-1)!);
-      return Promise.resolve(state === undefined || !answers ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${state}\n` });
+      asked.push(`${dockerHost ?? "local"} ${args[1]!}`);
+      return Promise.resolve({ exitCode: answers ? 0 : 124, stdout: (dockerHost === undefined ? listed.join("\n") : remote) });
     } });
   const follower = follow(directory, undefined, { nodeId: "member", runs: () => look.runs() });
+  const reported = (containers?: string[]) => [{ role: "gateways", machine: "member", runs: containers === undefined ? {} : { containers } }];
+  await look.readRecord();
+  assert.deepEqual(follower.roles(false), reported(), "recorded and not looked at, before any call to Docker");
+  assert.deepEqual(asked, []);
   await look.look();
-  assert.deepEqual(follower.roles(false), [{ role: "gateways", machine: "member", runs: { containers: ["teamclaude-moving"] } }]);
-  assert.deepEqual(asked, ["local id-paused", "local id-exited", "ssh://operator@elsewhere cliproxyapi"]);
+  assert.deepEqual(follower.roles(false), reported(["teamclaude-moving", "owned"]));
+  assert.deepEqual(asked, ["local ls", "ssh://operator@elsewhere ls"]);
+  remote = `id-remote\t${long}\trunning`;
+  await look.look();
+  assert.deepEqual(follower.roles(false), reported(["teamclaude-moving", "owned", long.slice(0, 128)]));
 
   answers = false;
   await look.look();
   await look.look();
-  assert.deepEqual(follower.roles(false), [], "silence is no empty list");
+  assert.deepEqual(follower.roles(false), reported(), "silence is no empty list");
   assert.deepEqual(lines, ["model gateway: Docker doesn't answer, old gateway containers not checked"]);
 
   answers = true;
   for (const emptied of [() => writeFile(recordPath, JSON.stringify({ version: 1 })), () => rm(recordPath)]) {
     await emptied();
     await look.look();
-    assert.deepEqual(follower.roles(false), [{ role: "gateways", machine: "member", runs: { containers: [] } }], "looked, and nothing runs");
+    assert.deepEqual(follower.roles(false), [], "nothing of the gateways is held here");
+    const fresh = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => false });
+    await fresh.readRecord();
+    assert.equal(fresh.runs(), undefined, "known before any call to Docker");
   }
   await writeFile(recordPath, "{");
   await look.look();
-  assert.deepEqual(follower.roles(false), [], "a record that can't be read is not looked at");
+  assert.deepEqual(follower.roles(false), reported(), "a record that can't be read is not looked at");
   assert.equal(lines.length, 2);
   look.stop();
 }));
@@ -803,13 +814,13 @@ void test("a machine that doesn't serve looks again until nothing runs, and a se
     let status: "silent" | "running" | "exited" = "silent";
     const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => serves,
       clock: { now: () => 0, setTimeout: (callback) => { due = callback; return {}; }, clearTimeout: () => { due = undefined; } },
-      docker: () => (args) => {
-        if (args[0] === "container") looks += 1;
-        return Promise.resolve({ exitCode: status === "silent" ? 1 : 0, stdout: `${status} /teamclaude\n` });
+      docker: () => () => {
+        looks += 1;
+        return Promise.resolve({ exitCode: status === "silent" ? 124 : 0, stdout: `id\tteamclaude\t${status}\n` });
       } });
     const step = async () => { const fire = due; due = undefined; fire?.(); await look.settled(); };
     await look.look();
-    assert.equal(look.runs(), undefined);
+    assert.deepEqual(look.runs(), {}, "recorded, and not known to run");
     status = "running";
     await step();
     assert.deepEqual(look.runs()?.containers, serves ? undefined : ["teamclaude"]);

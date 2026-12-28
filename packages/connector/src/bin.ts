@@ -466,6 +466,7 @@ export async function buildConnector(
   await finishFleetGatewayChange(gatewayPlaces);
   const leftovers = new GatewayLeftoverLook({ environment, nodeId: credential.nodeId, route: connectorConfig.modelGateway, onDiagnostic: writeDiagnostic,
     serves: () => connectorConfig.modelGateway?.mode === "gateway" && modelGateway?.held() === undefined });
+  await leftovers.readRecord();
   leftovers.watchRecord();
   const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces, runs: () => leftovers.runs(),
     recordedMove: () => readGatewaysMovingSync(environment, (error) => onDiagnostic("The host record can't be read.", error)) });

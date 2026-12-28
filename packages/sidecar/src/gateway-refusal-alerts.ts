@@ -1,12 +1,15 @@
-import type { RoleHolder, RoleReport } from "@cairn/contract/fleet";
+import { compareRoleNumber, type RoleHolder, type RoleReport } from "@cairn/contract/fleet";
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { readAnnouncedRole, readClosingGatewayMachine, readMoveRefusal } from "@cairn/contract/host-record";
 import type { RoleFaultAskPost, RoleFaultCase } from "./operator-asks.ts";
-import { roleFaultAskId } from "./role-fault-alerts.ts";
+import { askDate, roleFaultAskId } from "./role-fault-alerts.ts";
 
 const CERTIFICATE_WAIT_MILLISECONDS = 10 * 60_000;
 const RETRY_MILLISECONDS = 60_000;
 /** Two names of this length and the words between them fit a title, which takes 120 characters (askLabelField). */
 const TITLE_NAME_CHARACTERS = 44;
 const FOLLOWED = "followed";
+const CASES = ["gateway-offer", "gateway-containers"] as const;
 
 type Refusal = NonNullable<RoleReport["refused"]>;
 
@@ -20,8 +23,8 @@ type Options = Readonly<{
   }>;
   /** The gateways' machine and number as this host announces them; undefined while it announces none. */
   announced: () => RoleHolder | undefined;
-  /** The machine that closes this one's gateways by the host's record; undefined where the record closes nothing. Throws while unread. */
-  closedBy: (nodeId: string) => Promise<string | undefined>;
+  /** The machine that closes this one's gateways by the host's record; undefined where the record closes nothing, null where the record can't be trusted. */
+  closedBy: (nodeId: string, reported: RoleHolder | undefined) => Promise<string | null | undefined>;
   /** The credential a machine is admitted under now, null once it is not, undefined while that can't be told. */
   admission: (nodeId: string) => Readonly<{ owner: string }> | null | undefined;
   nameOf: (nodeId: string) => string;
@@ -33,6 +36,19 @@ type Options = Readonly<{
   /** The host's own zone unless a test names one. */
   timeZone?: string;
 }>;
+
+/**
+ * `closedBy` by the host's record. A host restored from an old copy would close the machine that really runs the
+ * gateways, so nothing is judged while any machine, this report included, knows a newer entry or another one of the same number.
+ */
+export function judgeByHostRecord(statePath: string, environment: ConfigEnvironment): Options["closedBy"] {
+  return async (nodeId, reported) => {
+    if (await readMoveRefusal("gateways", statePath, environment) !== undefined) return null;
+    // The report is judged before it is saved, so its own number is counted here.
+    if (reported?.number !== undefined && ["newer", "same-number"].includes(compareRoleNumber(await readAnnouncedRole("gateways", environment), reported))) return null;
+    return readClosingGatewayMachine(nodeId, environment);
+  };
+}
 
 /** What a machine reports now, and when it needs work next: never again once its ask is saved or ended. */
 type Standing = { readonly key: string; due: number; failure?: string };
@@ -52,7 +68,7 @@ export class GatewayRefusalAlerts {
     const report = reports.find(({ role }) => role === "gateways");
     const admitted = this.options.admission(sender);
     if (admitted === undefined || admitted === null) return;
-    this.turn = this.turn.then(() => this.judge(sender, admitted.owner, report?.runs))
+    this.turn = this.turn.then(() => this.judge(sender, admitted.owner, report))
       .catch((error: unknown) => { this.unjudged(error); });
     if (report === undefined) return;
     const { refused } = report;
@@ -81,22 +97,23 @@ export class GatewayRefusalAlerts {
     return this.turn;
   }
 
-  private async judge(sender: string, owner: string, runs: RoleReport["runs"]): Promise<void> {
+  private async judge(sender: string, owner: string, report: RoleReport | undefined): Promise<void> {
+    // No `runs`: the machine holds nothing of the gateways.
+    const runs = report?.runs;
+    // Spares a read of the record at each heartbeat of a machine whose two asks are already ended.
+    if (runs === undefined && CASES.every((faultCase) => this.isEnded(sender, faultCase))) return;
+    const machine = await this.options.closedBy(sender, report);
+    this.saidUnjudged = undefined;
+    // The machine may have been removed or joined again while the record was read.
+    if (machine === null || this.options.admission(sender)?.owner !== owner) return;
     const offers = runs?.gateway === true;
     const containers = runs?.containers;
-    if (!offers) this.end(sender, "gateway-offer");
-    if (containers?.length === 0) this.end(sender, "gateway-containers");
-    if (!offers && !containers?.length) return;
-    const machine = await this.options.closedBy(sender);
-    this.saidUnjudged = undefined;
-    if (machine === undefined) {
-      this.end(sender, "gateway-offer");
-      this.end(sender, "gateway-containers");
-      return;
-    }
+    if (machine === undefined || !offers) this.end(sender, "gateway-offer");
+    if (machine === undefined || runs === undefined || containers?.length === 0) this.end(sender, "gateway-containers");
+    if (machine === undefined) return;
     const { nameOf } = this.options;
     if (offers) this.open(sender, owner, "gateway-offer", machine, `${this.short(sender)} offers itself as the gateway machine`,
-      () => `The record names ${nameOf(machine)}; seen since ${this.since()}.`);
+      () => `The record names ${nameOf(machine)}; seen since ${askDate(this.options.date?.() ?? new Date(), this.options.timeZone)}.`);
     if (containers?.length) this.open(sender, owner, "gateway-containers", machine, `An old gateway runs on ${this.short(sender)}`,
       () => `${containers.join(", ")} still ${containers.length === 1 ? "runs" : "run"} on ${nameOf(sender)}: run cairn model-gateway stop there.`);
   }
@@ -108,6 +125,11 @@ export class GatewayRefusalAlerts {
     this.options.onError(new Error(`Gateway ask not judged: ${said}`));
   }
 
+  private isEnded(sender: string, faultCase: RoleFaultCase): boolean {
+    const standing = this.standing.get(`${sender}\0${faultCase}`);
+    return standing?.key === FOLLOWED && standing.due === Infinity;
+  }
+
   private end(sender: string, faultCase: RoleFaultCase): void {
     this.settle(`${sender}\0${faultCase}`, FOLLOWED, 0, () => { this.options.asks.endRoleFaults("gateways", sender, faultCase); return undefined; });
   }
@@ -116,11 +138,6 @@ export class GatewayRefusalAlerts {
     const parts = [owner, recorded];
     this.settle(`${sender}\0${faultCase}`, JSON.stringify(parts), 0,
       () => this.post([sender, "gateways", faultCase, ...parts], { machine: sender, owner, faultCase, title, body: body() }));
-  }
-
-  private since(): string {
-    return (this.options.date?.() ?? new Date()).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
-      timeZoneName: "short", timeZone: this.options.timeZone });
   }
 
   /** Does the work for what a machine reports once, or once a minute while it fails. */

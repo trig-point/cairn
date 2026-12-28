@@ -18,6 +18,11 @@ type Options = Readonly<{
   onError: (error: Error) => void;
 }>;
 
+/** A date as an ask's text names it; in the host's own zone without `timeZone`. */
+export function askDate(date: Date, timeZone: string | undefined): string {
+  return date.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
+}
+
 /** The same ID for the same case, so a repeated report finds the ask that is already there. */
 export function roleFaultAskId(parts: readonly unknown[]): string {
   const digest = createHash("sha256").update(JSON.stringify(["role-fault", ...parts])).digest("hex");
@@ -42,8 +47,7 @@ export class RoleFaultAlerts {
     if (admitted === undefined || admitted === null) return { taken: false, reason: "not-saved" };
     // The host is part of the case, so a new host raises its own ask.
     const id = roleFaultAskId([sender, report.role, report.at, host.nodeId, host.number]);
-    const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
-      timeZoneName: "short", timeZone: this.options.timeZone });
+    const since = askDate(new Date(host.since), this.options.timeZone);
     const refusal = asks.postRoleFaultAsk({ id, role: "host", machine: sender, owner: admitted.owner, hostNumber: host.number, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
     if (refusal !== undefined) {

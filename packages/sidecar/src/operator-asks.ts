@@ -56,8 +56,8 @@ export type StartupAskPost = Readonly<{ id: string; machine: string; owner: stri
   startup: NonNullable<OperatorAsk["startup"]> }>;
 /** `hostNumber` belongs to a host stop only. */
 export type RoleFaultCase = NonNullable<StoredAsk["roleFaultCase"]>;
-export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined; faultCase?: RoleFaultCase | undefined }>;
-export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string }>;
+export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined }>;
+export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string; faultCase?: RoleFaultCase | undefined }>;
 export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
