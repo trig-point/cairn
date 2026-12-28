@@ -2583,7 +2583,7 @@ void test("a Gemini list client reads from Cairn's own agy folder, with no route
   context.after(() => rm(root, { recursive: true, force: true }));
   const started: (readonly string[])[] = [];
   const environments: NodeJS.ProcessEnv[] = [];
-  const inherited = { HOME: root, GOOGLE_API_KEY: "a-key-of-this-shell", GEMINI_API_KEY: "another-key-of-this-shell", HTTPS_PROXY: "http://proxy.invalid" };
+  const inherited = { HOME: root, GOOGLE_API_KEY: "a-key-of-this-shell", GEMINI_API_KEY: "another-key-of-this-shell", HTTPS_PROXY: "http://127.0.0.1:8" };
   const client = await createGeminiAcpClient(root, () => {}, inherited, undefined, { listing: true,
     readHelp: () => Promise.resolve("--cli_dir_name"),
     startChild: (args, env) => { started.push(args); environments.push(env); throw new Error("no child in this test"); } });
