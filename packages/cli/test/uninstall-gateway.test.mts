@@ -17,7 +17,7 @@ import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.t
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
+import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
 
 async function gatewayHost(fixture: Fixture) {
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
@@ -675,13 +675,13 @@ void test("a container Cairn only uses is left out of the removal commands, and 
   assert.ok(fixture.output.includes("  codex-lb will not start again by itself after a restart."), fixture.output.join("\n"));
   assert.ok(notes.split("\n").includes(`rm -rf '${keptFolder(fixture)}'`), notes);
   assert.match(keptFolder(fixture), / /u);
-  assert.equal(quoted("/Users/a b/o'k", "darwin"), `'/Users/a b/o'\\''k'`);
-  assert.equal(quoted("C:\\Users\\a b\\o'k", "win32"), `'C:\\Users\\a b\\o''k'`);
+  assert.equal(quoted("/srv/a b/o'k", "darwin"), `'/srv/a b/o'\\''k'`);
+  assert.equal(quoted("D:\\a b\\o'k", "win32"), `'D:\\a b\\o''k'`);
   }, spaced); } finally { await rm(spaced, { recursive: true, force: true }); }
 });
 
 for (const [name, arrange, line] of [
-  ["a member", (record: InstallRecord) => { record.member = { nodeId: "member", reviewResearchHostNodeId: "research-node", uplinkUrl: "wss://uplink.example.test", credentialPath: "/unused", adopted: false }; }, "--keep-gateways works only on the host."],
+  ["a member", (record: InstallRecord) => { record.member = { nodeId: "member", reviewResearchHostNodeId: "research-node", uplinkUrl: `wss://uplink.${domain}`, credentialPath: "/unused", adopted: false }; }, "--keep-gateways works only on the host."],
   ["moved gateways", (record: InstallRecord) => { record.movedGateways = [{ resources: record.modelGateway!.resources }]; delete record.modelGateway; }, "The gateways moved to another machine. Run: cairn uninstall"],
   ["no gateway", (record: InstallRecord) => { delete record.modelGateway; }, "There are no model gateways to keep."],
   ["an unfinished sign-in", (record: InstallRecord) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; }, "The sign-in or setup of claude is not finished."],

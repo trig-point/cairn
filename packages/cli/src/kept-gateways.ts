@@ -227,7 +227,9 @@ async function isPrivate(path: string, platform: NodeJS.Platform): Promise<boole
   const entry = await lstat(path, { bigint: true });
   if (!entry.isFile()) return false;
   if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, "file"), path, nativeHandleIdentity(entry));
-  return entry.uid === BigInt(process.getuid?.() ?? -1) && (entry.mode & 0o077n) === 0n;
+  // A Windows process has no user ID or mode to compare.
+  const user = process.getuid?.();
+  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
 }
 
 async function readKeptFolder(folder: string, platform: NodeJS.Platform): Promise<KeptFolder> {
