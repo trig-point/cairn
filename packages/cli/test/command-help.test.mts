@@ -31,7 +31,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "director role": [["director-role-command.ts", compared("action")]],
   "director crew": [["director-crew-command.ts", compared("action")]],
   "ruling": [["ruling-command.ts", listed(/OPERATIONS = new Set\(\[/u)]],
-  "ask": [["ask-command.ts", compared(String.raw`action|args\[0\]`)]],
+  "ask": [["ask-command.ts", compared("action"), "readOperation"], ["ask-command.ts", compared(String.raw`args\[0\]`), "runAskCommand"]],
   "answer": [["ask-command.ts", compared("action"), "readAnswerOperation"]],
   "repository": [["repository-command.ts", compared("action")]],
   "workflow-change": [["workflow-change-command.ts", compared("action")]],
