@@ -52,7 +52,7 @@ export function createPaneReaders(options: Readonly<{
   agentRoutes: AgentRoutesConfig | undefined;
   claudeReader: Readonly<{ readLive: ReturnType<typeof claudeTranscriptReaderFromConfig>["readLive"] }>;
   /** Masks an API error's text in a Codex file; without it only known key shapes are masked. */
-  openMask?: OpenMask;
+  openMask: OpenMask | undefined;
   /** Undefined where no session files are read; a Claude live mode is then sent whatever its age. */
   claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined finds a Codex session's file by its ID. */

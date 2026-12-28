@@ -8,7 +8,7 @@ import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
-import { isKnownErrorCode, turnFromCodexRecord, type LastTurn } from "./last-turn.ts";
+import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, type LastTurn } from "./last-turn.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 import type { LiveReading } from "./transcript/claude/mapping.ts";
 
@@ -85,12 +85,12 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
 type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined };
 
 /** Moves the state's launch and turn along the records, and returns the mode after the last one. */
-function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined, openMask: OpenMask): LivePermissionMode | undefined {
+function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
   let mode = before;
   for (const line of lines) {
     let record: unknown;
-    try { record = JSON.parse(line); } catch { mode = undefined; continue; }
-    const turn = turnFromCodexRecord(record, openMask);
+    try { record = JSON.parse(line); } catch { mode = undefined; state.lastTurn = undefined; continue; }
+    const turn = turnFromCodexRecord(record);
     if (turn !== undefined) state.lastTurn = turn ?? undefined;
     if (isModelReply(record)) {
       state.launch = state.pending ?? state.launch;
@@ -156,7 +156,7 @@ export class CodexPermissionModeReader {
       if (completeEnd >= 0) {
         const lines = buffer.subarray(0, completeEnd).toString("utf8").split("\n");
         if (boundedStart > start || (reset && boundedStart > 0)) lines.shift();
-        mode = followRecords(state, lines, mode, this.#openMask);
+        mode = followRecords(state, lines, mode);
         state.offset = boundedStart + completeEnd + 1;
       } else if (reset || boundedStart > start) {
         state.offset = boundedStart;
@@ -190,7 +190,7 @@ export class CodexPermissionModeReader {
 
   /** The newest ended turn, from the records `read` has followed. */
   public lastTurn(sessionId: string): LastTurn | undefined {
-    return this.#states.get(sessionId)?.lastTurn;
+    return maskedTurn(this.#states.get(sessionId)?.lastTurn, this.#openMask);
   }
 
   public retain(sessionIds: ReadonlySet<string>): void {
@@ -236,6 +236,8 @@ export class LivePermissionModeReader {
   readonly #options: PermissionReaderOptions;
   readonly #readings = new Map<string, LiveReading>();
   readonly #reportedCodes = new Set<string>();
+  /** How many lists showed each agent working, so that a read begun before one hands out no turn. */
+  readonly #worked = new Map<string, number>();
   readonly #pending = new Map<string, Promise<void>>();
   readonly #inFlight = new Set<Promise<void>>();
 
@@ -266,28 +268,43 @@ export class LivePermissionModeReader {
         return withoutReading;
       }
       keys.add(key);
-      if (!this.#pending.has(key)) {
-        // Settles only its own key: a lane that left and returned has a newer read in flight.
-        const reading: Promise<void> = read().then((found) => {
-          if (this.#pending.get(key) !== reading) return;
-          this.#readings.set(key, found);
-          this.#reportUnknownCode(found.lastTurn);
-        }, (error: unknown) => {
-          if (this.#pending.get(key) === reading) this.#readings.delete(key);
-          this.#options.onDiagnostic("Live permission mode unreadable", error);
-        }).finally(() => {
-          if (this.#pending.get(key) === reading) this.#pending.delete(key);
-          this.#inFlight.delete(reading);
-        });
-        this.#pending.set(key, reading);
-        this.#inFlight.add(reading);
-      }
+      const working = agent.agent_status === "working";
+      if (working) this.#dropTurn(key);
+      this.#startReading(key, read, working);
       return withReading(withCodexLaunch(withoutReading, codex), this.#readings.get(key));
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
     for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);
+    for (const key of this.#worked.keys()) if (!keys.has(key)) this.#worked.delete(key);
     this.#options.codex?.retain(codexSessions);
     return { ...event, agents };
+  }
+
+  // A turn that began takes the last end away at once, before the file shows it.
+  #dropTurn(key: string): void {
+    this.#worked.set(key, (this.#worked.get(key) ?? 0) + 1);
+    const held = this.#readings.get(key);
+    if (held !== undefined) this.#readings.set(key, { permissionMode: held.permissionMode });
+  }
+
+  #startReading(key: string, read: () => Promise<LiveReading>, working: boolean): void {
+    if (this.#pending.has(key)) return;
+    const seen = this.#worked.get(key);
+    // Settles only its own key: a lane that left and returned has a newer read in flight.
+    const reading: Promise<void> = read().then((found) => {
+      if (this.#pending.get(key) !== reading) return;
+      const stale = working || this.#worked.get(key) !== seen;
+      this.#readings.set(key, stale ? { permissionMode: found.permissionMode } : found);
+      this.#reportUnknownCode(found.lastTurn);
+    }, (error: unknown) => {
+      if (this.#pending.get(key) === reading) this.#readings.delete(key);
+      this.#options.onDiagnostic("Live permission mode unreadable", error);
+    }).finally(() => {
+      if (this.#pending.get(key) === reading) this.#pending.delete(key);
+      this.#inFlight.delete(reading);
+    });
+    this.#pending.set(key, reading);
+    this.#inFlight.add(reading);
   }
 
   #reportUnknownCode(turn: LastTurn | undefined): void {

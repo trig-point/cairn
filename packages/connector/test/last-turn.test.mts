@@ -7,7 +7,7 @@ import test from "node:test";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 
 import { createPaneReaders } from "../src/agent-readings.ts";
-import { turnFromClaudeRecord, turnFromCodexRecord } from "../src/last-turn.ts";
+import { maskedTurn, turnFromClaudeRecord, turnFromCodexRecord } from "../src/last-turn.ts";
 import { claudePermissionModeReaderFromConfig } from "../src/transcript/claude/mapping.ts";
 import { transcriptMask } from "../src/transcript/mask.ts";
 
@@ -20,7 +20,9 @@ const codex = await recorded("codex");
 
 type Listed = Readonly<{
   write: (records: readonly unknown[]) => Promise<void>;
-  lastTurn: () => Promise<RawAgentSnapshot["last_turn"]>;
+  lastTurn: (status?: "idle" | "working") => Promise<RawAgentSnapshot["last_turn"]>;
+  list: (status: "idle" | "working") => RawAgentSnapshot["last_turn"];
+  writeText: (text: string) => Promise<void>;
   diagnostics: string[];
 }>;
 
@@ -38,23 +40,31 @@ async function listedAgent(harness: "claude" | "codex", run: (agent: Listed) => 
   const { livePermissionMode } = createPaneReaders({
     transcript, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: claudePermissionModeReaderFromConfig(transcript, root, onDiagnostic),
-    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic,
+    claudeProcesses: undefined, openMask: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic,
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
     agent_status: "idle", agent: harness, agent_session: { agent: harness, source: `herdr:${harness}`, kind: "id", value: sessionId } }] };
+  const listedAs = (status: "idle" | "working"): RawFeedEvent => event.event !== "agent.list" ? event
+    : { ...event, agents: event.agents.map((agent) => ({ ...agent, agent_status: status })) };
+  const list = (status: "idle" | "working") => {
+    const listed = livePermissionMode.apply(listedAs(status));
+    assert.equal(listed.event, "agent.list");
+    return listed.event === "agent.list" ? listed.agents[0]?.last_turn : undefined;
+  };
   await mkdir(folder, { recursive: true });
   await writeFile(path, "");
   try {
     await run({
       diagnostics,
+      writeText: (text) => appendFile(path, text),
       write: (records) => appendFile(path, records.map((record) => `${JSON.stringify(record)}\n`).join("")),
-      lastTurn: async () => {
-        livePermissionMode.apply(event);
+      list,
+      lastTurn: async (status = "idle") => {
+        list(status);
         await livePermissionMode.settled();
-        const listed = livePermissionMode.apply(event);
+        const turn = list(status);
         await livePermissionMode.settled();
-        assert.equal(listed.event, "agent.list");
-        return listed.event === "agent.list" ? listed.agents[0]?.last_turn : undefined;
+        return turn;
       },
     });
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -102,8 +112,7 @@ const failedCodex = (info: unknown, message = "failed") => ({ type: "event_msg",
   payload: { type: "task_complete", turn_id: "turn-1", error: { message, codex_error_info: info } } });
 
 void test("a message in markup starts a turn after an error, and a local command's record does not", () => {
-  const openMask = transcriptMask([]);
-  const after = (content: string) => turnFromClaudeRecord({ type: "user", uuid: "record-2", timestamp: "2026-12-28T08:01:00.000Z", message: { content } }, openMask);
+  const after = (content: string) => turnFromClaudeRecord({ type: "user", uuid: "record-2", timestamp: "2026-12-28T08:01:00.000Z", message: { content } });
   for (const content of ["<task-notification>\n<task-id>a</task-id>", "<pasted_content id=\"ab\">\ncontinue\n</pasted_content>"]) {
     assert.equal(after(content), null, content);
   }
@@ -122,28 +131,65 @@ void test("an unknown error code is kept as not curable and logged once by its n
 });
 
 void test("only the fixed list of codes is curable", () => {
-  const openMask = transcriptMask([]);
-  const curable = (record: unknown) => turnFromCodexRecord(record, openMask)?.error?.curable;
+  const curable = (record: unknown) => turnFromCodexRecord(record)?.error?.curable;
   assert.equal(curable(failedCodex({ http_connection_failed: {} })), true);
   assert.equal(curable(failedCodex({ http_connection_failed: { http_status_code: 502 } })), true);
   assert.equal(curable(failedCodex({ http_connection_failed: { http_status_code: 401 } })), false);
   assert.equal(curable(failedCodex({ response_stream_disconnected: { http_status_code: null } })), true);
+  const dropped = "stream disconnected before completion: ";
+  assert.equal(curable(failedCodex("other", `${dropped}stream closed before response.completed`)), true);
+  assert.equal(curable(failedCodex("other", `${dropped}Rate limit reached for the model. Please try again in 11s.`)), false);
   assert.equal(curable(failedCodex("other", "something else")), false);
   assert.equal(curable(failedCodex("usage_limit_exceeded", "stream disconnected")), false);
-  assert.equal(turnFromClaudeRecord(failedClaude("rate_limit", "limit"), openMask)?.error?.curable, false);
+  assert.equal(turnFromClaudeRecord(failedClaude("rate_limit", "limit"))?.error?.curable, false);
 });
 
 void test("an error's text is masked before it is cut short", () => {
   const secret = "s3cret-value-of-this-machine";
-  const turn = turnFromClaudeRecord(failedClaude("server_error", `${"x".repeat(190)} ${secret}`), transcriptMask([secret]));
+  const turn = maskedTurn(turnFromClaudeRecord(failedClaude("server_error", `${"x".repeat(190)} ${secret}`)) ?? undefined, transcriptMask([secret]));
   assert.equal(turn?.error?.message.includes("s3cret"), false);
   assert.equal(turn?.error?.message.length, 200);
 });
 
 void test("an end with no usable ID or time is not known, never a clean turn", () => {
-  const openMask = transcriptMask([]);
   const failed = failedClaude("server_error", "x");
   for (const broken of [{ ...failed, uuid: undefined }, { ...failed, timestamp: "soon" }]) {
-    assert.equal(turnFromClaudeRecord(broken, openMask), undefined);
+    assert.equal(turnFromClaudeRecord(broken), undefined);
   }
 });
+
+void test("an agent shown working has no last turn until one is read while it rests", async () => {
+  await listedAgent("claude", async ({ write, lastTurn, list }) => {
+    await write(claude.refused);
+    assert.ok(await lastTurn());
+    assert.equal(list("working"), undefined);
+    assert.equal(await lastTurn("working"), undefined);
+    assert.equal(list("idle"), undefined);
+    assert.ok(await lastTurn());
+  });
+});
+
+void test("only Claude Code's own record of an interrupt ends a turn", () => {
+  const turn = (text: string, fields: Record<string, unknown>) => turnFromClaudeRecord({ type: "user", uuid: "record-3",
+    timestamp: "2026-12-28T08:02:00.000Z", message: { content: [{ type: "text", text }] }, ...fields });
+  assert.equal(turn("[Request interrupted by user]", {}), null);
+  assert.ok(turn("[Request interrupted by user]", { interruptedMessageId: "msg-1" }));
+  assert.ok(turn("[Request interrupted by user for tool use]", { rowSource: "harness" }));
+  assert.equal(turn("[Request interrupted by user for tool use]", {}), null);
+});
+
+void test("a prompt queued while the agent worked starts a turn", () => {
+  assert.equal(turnFromClaudeRecord({ type: "attachment", attachment: { type: "queued_command", prompt: "continue" } }), null);
+  assert.equal(turnFromClaudeRecord({ type: "attachment", attachment: { type: "file" } }), undefined);
+});
+
+for (const [harness, turns] of [["claude", claude], ["codex", codex]] as const) {
+  void test(`a ${harness} line that cannot be read leaves the last turn unknown`, async () => {
+    await listedAgent(harness, async ({ writeText, write, lastTurn }) => {
+      await write(turns.refused);
+      assert.ok(await lastTurn());
+      await writeText("{not json\n");
+      assert.equal(await lastTurn(), undefined);
+    });
+  });
+}

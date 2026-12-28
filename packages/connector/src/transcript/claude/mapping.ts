@@ -14,7 +14,7 @@ import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
-import { turnFromClaudeRecord, type LastTurn } from "../../last-turn.ts";
+import { maskedTurn, turnFromClaudeRecord, type LastTurn } from "../../last-turn.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
   boundedLine,
@@ -491,9 +491,9 @@ function permissionState(state: SessionState): SessionState {
   return { ...state, permissionOnly: true, index };
 }
 
-/** With no mask the records are read for their live readings alone; only an API error's text is mapped. */
-function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined, openMask: OpenMask): ParsedRecord[] {
-  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask, openMask));
+/** With no mask the records are read for their live readings alone; an API error's text is masked when handed out. */
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask));
   return mask === undefined ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
@@ -546,7 +546,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       if (chat !== undefined) this.sessions.set(sessionId, state);
       const { permissionMode, permissionModeAt = -Infinity } = state.index;
       const current = processStartedAt === undefined || permissionModeAt >= processStartedAt;
-      return { permissionMode: current ? permissionMode : undefined, lastTurn: state.index.lastTurn };
+      return { permissionMode: current ? permissionMode : undefined, lastTurn: maskedTurn(state.index.lastTurn, this.options.openMask) };
     });
   }
 
@@ -722,7 +722,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }
       if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
-      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask, this.options.openMask));
+      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
       if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
@@ -768,7 +768,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       throw refusalFor(error);
     }
     const kindsBefore = new Set(state.index.drops.keys());
-    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask, this.options.openMask));
+    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask));
     applyAll(state.index, parsed, result.cursor.offset);
     state.followCursor = result.cursor;
     state.heldBytes = result.heldBytes;
@@ -911,7 +911,7 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
 }
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
-function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined, openMask: OpenMask): ParsedRecord {
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
   const base = {
     startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex"),
     ...(mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
@@ -923,7 +923,7 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
     record = undefined;
   }
   if (!isRecord(record)) {
-    return { ...base, permissionMode: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"], sentIdProblems: [] };
+    return { ...base, permissionMode: null, turn: null, uuid: undefined, parentKey: undefined, recordedAt: null, body: { kind: "none" }, drops: ["unparseable"], sentIdProblems: [] };
   }
   const shared = {
     ...base,
@@ -936,7 +936,7 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
   const body: ParsedBody = mask === undefined
     ? { kind: "none" }
     : record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems, mask);
-  const turn = turnFromClaudeRecord(record, openMask);
+  const turn = turnFromClaudeRecord(record);
   return {
     ...shared, body, drops, sentIdProblems: problems,
     ...(turn === undefined ? {} : { turn }),

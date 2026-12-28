@@ -233,7 +233,7 @@ async function resumedSession(run: (lane: Readonly<{
   const { livePermissionMode } = createPaneReaders({
     transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
-    claudeProcesses: status, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+    claudeProcesses: status, openMask: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
     agent_status: "idle", agent: "claude", permission_mode: "bypass", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } }] };
@@ -350,7 +350,7 @@ void test("without a Codex server, a Codex agent's session file is found by its 
     `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort: "high" } })}\n${JSON.stringify({ type: "response_item", payload: { type: "reasoning" } })}\n`);
   const { livePermissionMode } = createPaneReaders({
     transcript: { codexHome, inlineClipBytes: 1024 }, stateRoot: codexHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
-    claudeReader: { readPermissionMode: () => Promise.resolve(undefined) },
+    claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined,
     claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
   });
   const list: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",

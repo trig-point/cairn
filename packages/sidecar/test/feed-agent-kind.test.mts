@@ -89,3 +89,20 @@ void test("an agent's last turn reaches the browser feed", () => {
     consumer.close();
   }
 });
+
+void test("a working agent sends no last turn to the browser feed", () => {
+  const source = new CapturedFeedSource();
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+  const messages: Parameters<FeedMessageListener>[0][] = [];
+  consumer.subscribe((message) => messages.push(message));
+  try {
+    source.open();
+    source.emit(parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+      agent: "claude", agent_status: "working", last_turn: { id: "turn-1", at: "2026-12-28T08:00:00.000Z" } }] }));
+    const state = messages.find((message) => message.message.type === "agent.state")?.message;
+    assert.equal(state?.type, "agent.state");
+    assert.equal(state.lastTurn, undefined);
+  } finally {
+    consumer.close();
+  }
+});
