@@ -60,9 +60,9 @@ export function geminiRunningHerdr(
   };
 }
 
-export type AgyPane = Readonly<{ paneId: string; conversation: string }>;
+type AgyPane = Readonly<{ paneId: string; conversation: string }>;
 
-export type AgyLook = Readonly<{
+type AgyLook = Readonly<{
   conversation: string;
   otherSaved: ReadonlySet<string>;
   /** The process that is being switched; its children are its own. */

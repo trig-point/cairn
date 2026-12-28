@@ -30,7 +30,7 @@ export interface SavedSwitchPort {
 
 export type SwitchTarget = Readonly<{ paneId: string; terminalId: string; sessionId: string }>;
 
-export type SwitchKind = "claude" | "gemini";
+type SwitchKind = "claude" | "gemini";
 
 export type SavedSwitchRequest = Readonly<{
   kind: SwitchKind;
