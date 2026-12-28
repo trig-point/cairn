@@ -6,6 +6,9 @@ import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from ".
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "onAuthoritativeList" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
+  messageSources?: readonly Pick<ReportPrompts, "onReportAttempts">[] | undefined;
+  /** Whether a message this lane sent still waits to be delivered. */
+  messageWaiting?: ((nodeId: string, lane: ListedLane) => boolean) | undefined;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
 }>;
@@ -51,6 +54,8 @@ type Finish = {
   readonly recovered: boolean;
   shell: "running" | "ended" | "expired";
   undecided: number;
+  /** Held back because a message of the lane waits; each list asks again. */
+  held?: boolean;
   /** Nothing more is sent for this finish. */
   done: boolean;
   cancelParentWait: (() => void) | undefined;
@@ -132,7 +137,8 @@ export class LaneFinishedNotices {
       options.feed.subscribe(({ nodeId, message }) => {
         if (message.type !== "agent.feed.status" && message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
       }),
-      options.reports.onReportAttempts({ queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) }),
+      ...[options.reports, ...options.messageSources ?? []].map(source => source.onReportAttempts({
+        queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) })),
     ];
   }
 
@@ -156,7 +162,7 @@ export class LaneFinishedNotices {
       // Another terminal on the session says nothing about this one's background shell.
       if (finish?.shell === "running" && finish.terminalId === turn.terminalId && !finish.done && !turn.completed) this.observeShell(state, finish, turn);
       if (turn.completed && turn.lane.role === "lane") this.completed(state, turn, at);
-      else if (moved) this.decide(state);
+      else if (moved || finish?.held === true) this.decide(state);
       this.observeBlock(state, turn, at.getTime());
     }
     // A partial successor list omits agents that are still running; only a list that proves absence prunes.
@@ -218,6 +224,8 @@ export class LaneFinishedNotices {
       finish.cancelShellWait ??= this.timer(() => { finish.shell = "expired"; this.decide(state); }, SHELL_HOLD_MS);
       return;
     }
+    finish.held = state.lane !== undefined && this.options.messageWaiting?.(state.nodeId, state.lane) === true;
+    if (finish.held) return;
     this.end(finish);
     state.telling = true;
     this.options.reports.submitNotice(parent.target, this.finishedText(state, parent.target, finish), {

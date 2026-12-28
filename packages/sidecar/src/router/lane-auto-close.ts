@@ -10,7 +10,7 @@ import type { RouterDiagnostics } from "./router.ts";
 
 const CLOSE_DELAY_MS = 30_000;
 /** Skips the parent is not told about: the lane is working or gone, or there is no parent to tell. */
-const QUIET_SKIPS = new Set(["not-one-shot", "not-parent", "awaiting-follow-up", "lane-changed", "parent-departed", "parent-blocked", "shutdown"]);
+const QUIET_SKIPS = new Set(["not-one-shot", "not-parent", "awaiting-follow-up", "lane-changed", "parent-departed", "parent-blocked", "shutdown", "not-typed"]);
 const WHY_OPEN: ReadonlyMap<string, string> = new Map(Object.entries({
   "unsupported-kind": "this kind cannot be closed",
   "not-reopenable": "it could not be reopened",
@@ -24,6 +24,8 @@ const WHY_OPEN: ReadonlyMap<string, string> = new Map(Object.entries({
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "laneCountInventory" | "locateOccurrence" | "lookupKillTarget" | "onAuthoritativeList" | "registerPendingKill" | "subscribe">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
+  /** Messages between agents, whose try that typed nothing is repeated later. */
+  messageSources?: readonly Pick<ReportPrompts, "onReportAttempts">[] | undefined;
   reservations: Pick<LaneReservations, "autoCloseAttempt" | "settleAutoClose"> | undefined;
   leases: Pick<LeaseRegistry, "claim" | "release" | "authorizeSessionMutation">;
   input: Pick<SessionInputHandler, "runInAgentOrder">;
@@ -86,12 +88,17 @@ export class LaneAutoClose {
       } else if (lane.turn !== "running" && active(options.feed.locateOccurrence(nodeId, message.occurrenceId)?.agentStatus)) {
         this.laterTurn(lane);
       }
-    }), options.reports.onReportAttempts({ queued: report => this.queued(report), written: (id, occurrence) => this.written(id, occurrence),
+    }), this.follow(options.reports, false), ...(options.messageSources ?? []).map(source => this.follow(source, true))];
+  }
+
+  private follow(source: Pick<ReportPrompts, "onReportAttempts">, repeats: boolean): () => void {
+    return source.onReportAttempts({ queued: report => this.queued(report), written: (id, occurrence) => this.written(id, occurrence),
       settled: (id, outcome) => {
         const lane = this.pending.get(id);
         this.pending.delete(id);
-        if (lane !== undefined && outcome !== "written") this.clear(lane, "skip", "report-unconfirmed");
-      } })];
+        if (lane === undefined || outcome === "written") return;
+        this.clear(lane, "skip", repeats && outcome === "not-written" ? "not-typed" : "report-unconfirmed");
+      } });
   }
 
   public inputWritten(nodeId: string, occurrenceId: string, startedAfterWrite = false): void {

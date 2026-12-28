@@ -8,14 +8,14 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import {
-  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, LINEAR_WEB_ORIGIN, parseServerMessage,
+  DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, directorInboxRequestSchema, LINEAR_WEB_ORIGIN, parseServerMessage,
   type AskOperation, type DirectorGatewayRequestMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type ProviderEndpointsRequest, type ProviderEndpointsResult, type TrackedWorkDirectorRequestMessage,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
-import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { directorInboxDisposition, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
@@ -170,7 +170,9 @@ async function fixture(context: TestContext) {
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write };
+  return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+    postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
+    openEntries: () => inbox.openEntries(director) };
 }
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
@@ -639,4 +641,47 @@ void test("an endpoint change that fails or is refused is logged with its outcom
   await rename(["https:", "", ["models", "example", "test"].join("."), "v1"].join("/"));
   assert.deepEqual(recorded, ['Director "lead": endpoint rename "local" to "spare": unconfirmed',
     'Director "lead": endpoint rename "local" to (name not valid): unavailable (name-invalid)']);
+});
+
+const message = (text = "DONE is near", id = randomUUID()): DirectorInboxMessage => ({ id, sender, name: "lane-a", machine: host, text });
+
+void test("a stored message is one unread entry with its text and sender, also when stored again after a restart", { timeout }, async context => {
+  const { postMessage, openEntries, reopen, request } = await fixture(context);
+  const sent = message();
+  const first = postMessage(sent);
+  assert.ok(first.kind === "entry");
+  assert.deepEqual(first.entry.body, { kind: "message", text: sent.text, from: { name: "lane-a", machine: host } });
+  // The host stopped between storing and answering, so the same message comes again.
+  reopen();
+  assert.deepEqual(postMessage(sent), first);
+  assert.equal(openEntries().length, 1);
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.body), [first.entry.body]);
+  assert.deepEqual(postMessage({ ...sent, text: "another" }), { kind: "error", code: "conflict", detail: "Entry ID already used" });
+});
+
+void test("a message over the limit, or too large once quoted, is refused with its own words and blocks no reading", { timeout }, async context => {
+  const { postMessage, request } = await fixture(context);
+  assert.deepEqual(postMessage(message("a".repeat(6_001))),
+    { kind: "error", code: "invalid", detail: "A message holds at most 6000 bytes. For a longer one use cairn director post" });
+  assert.deepEqual(postMessage(message('\n"'.repeat(2_900))), { kind: "error", code: "invalid",
+    detail: "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" });
+  assert.equal(postMessage(message("a".repeat(6_000))).kind, "entry");
+  assert.equal((await request({ action: "read" }, "unread", member)).entries.length, 1);
+});
+
+void test("a message never becomes a question to the operator", { timeout }, async context => {
+  const { postMessage, request, listAsks } = await fixture(context);
+  const sent = message();
+  postMessage(sent);
+  assert.deepEqual(await request({ action: "escalate", id: sent.id }, "error", member),
+    { kind: "error", code: "invalid", detail: "A message cannot become a question" });
+  assert.deepEqual(await listAsks(), []);
+  assert.notEqual((await request({ action: "ack", id: sent.id }, "entry", member)).entry.acknowledgedAt, null);
+});
+
+void test("no request can post a message entry", () => {
+  const frame = { type: "director.inbox.request", requestId: "post", paneId: "pane-orch", operation: { action: "post", id: randomUUID(),
+    body: { kind: "message", text: "hello", from: { name: "lane-a", machine: host } } } };
+  const parsed = directorInboxRequestSchema.safeParse(frame);
+  assert.match(parsed.error?.issues[0]?.message ?? "", /^kind: Use decision, blocked, or named-result\./u);
 });

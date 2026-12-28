@@ -5,12 +5,14 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
-  directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, validateDirectorReport,
-  type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport,
+  DIRECTOR_MESSAGE_MAX_BYTES, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, validateDirectorReport,
+  type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
 } from "@cairn/contract";
+import { readCompletionReport } from "@cairn/contract/fleet";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
+import { completionHeadline, type NoticeTarget, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 
@@ -29,8 +31,20 @@ type Options = {
   asks: Pick<ReturnType<typeof operatorAskDisposition>, "readDirectorDesignation" | "postInboxAsk">;
   crewFor(node: string): string | undefined;
   onError(error: unknown): void;
+  /** Told of every message stored here, as of any other delivered report. */
+  attempts?: ReportAttemptSource | undefined;
   now?: () => Date;
 };
+
+export type DirectorInboxMessage = Readonly<{
+  id: string;
+  sender: AgentRoleRef;
+  name: string;
+  machine: string;
+  text: string;
+  /** The proven sending lane and the parent it has now, when the sender is a lane. */
+  report?: Readonly<{ sender: ReportSender; target: NoticeTarget }> | undefined;
+}>;
 
 export type DirectorInboxEntry = Entry;
 /** What the wake reads and writes of the inbox. A closed inbox has nothing waiting. */
@@ -169,23 +183,35 @@ export function inTransaction<Value>(database: DatabaseSync, write: () => Value)
 
 function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }>,
   sender: AgentRoleRef, director: AgentRoleRef, directorKeys: DirectorKeys, crew: string | undefined, now: Date): Result {
-  const id = operation.id;
+  return storeEntry(db, operation.id, operation.body, sender, director, directorKeys, crew, now, () => {
+    const checked = validateDirectorReport(operation.body, now);
+    return checked.ok ? checked.entry
+      : refuse("invalid", checked.field === "blockedSince" ? "Block must last at least 30 minutes" : "Invalid report");
+  });
+}
+
+/** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
+function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal): Result {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const entry = entrySchema.parse(JSON.parse(String(existing.record)));
-    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, operation.body)
+    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
       ? entryResult(entry) : refuse("conflict", "Entry ID already used");
   }
-  const checked = validateDirectorReport(operation.body, now);
-  if (!checked.ok) return refuse("invalid", checked.field === "blockedSince" ? "Block must last at least 30 minutes" : "Invalid report");
+  const checked = check();
+  if (checked.kind === "error") return checked;
   const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1`).get(JSON.stringify(directorKeys));
   if (Number(counts?.unread) >= maxUnread) return refuse("inbox-full", "Too many unread entries");
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
-  const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked.entry, acknowledgedAt: null, askId: null };
+  const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null };
   const askKey = randomUUID();
   // Room for what a read and a wake add later, so a saved entry always fits a page.
   const fullest = { ...entry, askId: askKey, readAt: entry.postedAt, wakeProblem: "x".repeat(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) };
-  if (jsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) return refuse("invalid", "Entry exceeds unread limit");
+  if (jsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) {
+    return refuse("invalid", checked.kind === "message"
+      ? "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" : "Entry exceeds unread limit");
+  }
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, JSON.stringify(entry));
   return entryResult(entry);
@@ -205,10 +231,11 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
     .get(operation.id, JSON.stringify(directorKeys));
   if (row === undefined) return refuse("not-found", "Entry not found");
   const entry = entrySchema.parse(JSON.parse(String(row.record)));
+  if (operation.action === "escalate" && entry.body.kind === "message") return refuse("invalid", "A message cannot become a question");
   if (operation.action === "ack") {
     if (entry.acknowledgedAt !== null) return entryResult(entry);
     entry.acknowledgedAt = now().toISOString();
-  } else {
+  } else if (entry.body.kind !== "message") {
     const askId = String(row.ask_key);
     // An asks restore can remove the original ask while leaving the link intact.
     const failure = options.asks.postInboxAsk(lane.node, lane.owner, lane.paneId, {
@@ -224,7 +251,22 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-export function directorInboxDisposition(options: Options): Handler & DirectorInboxWaiting & { close(): void } {
+function announceStored(attempts: ReportAttemptSource, { id, text, report }: DirectorInboxMessage): void {
+  if (report === undefined) return;
+  const attemptId = randomUUID();
+  const headline = readCompletionReport(text) === undefined ? undefined : completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
+  attempts.announce(listener => listener.queued({ attemptId, sendId: id.slice(0, 8), senderNodeId: report.sender.nodeId,
+    sender: report.sender, target: report.target, completionHeadline: headline }));
+  const { occurrenceId } = report.target;
+  attempts.announce(listener => listener.written?.(attemptId, occurrenceId));
+  attempts.announce(listener => listener.settled(attemptId, "written", false));
+}
+
+export function directorInboxDisposition(options: Options): Handler & DirectorInboxWaiting & {
+  /** Puts a message into the named director's inbox. Stored counts as delivered; nothing is typed. */
+  postMessage(message: DirectorInboxMessage): Result;
+  close(): void;
+} {
   let db: DatabaseSync | undefined;
   let closed = !options.hosted;
   const now = options.now ?? (() => new Date());
@@ -311,6 +353,30 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           else write.run(problem.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS), id);
         }
       });
+    },
+    postMessage(message) {
+      let result: Result;
+      try {
+        const director = options.asks.readDirectorDesignation()?.ref;
+        if (closed) return refuse("unavailable", "Director inbox unavailable");
+        if (director === undefined) return directorRefusals["no-director-named"];
+        if (Buffer.byteLength(message.text) > DIRECTOR_MESSAGE_MAX_BYTES) {
+          return refuse("invalid", `A message holds at most ${String(DIRECTOR_MESSAGE_MAX_BYTES)} bytes. For a longer one use cairn director post`);
+        }
+        const database = store();
+        const keys = keysOf(database, director);
+        const body: DirectorMessage = { kind: "message", text: message.text, from: { name: message.name, machine: message.machine } };
+        result = inTransaction(database, () => storeEntry(database, message.id, body, message.sender, director, keys,
+          options.crewFor(message.sender.node), now(), () => body));
+      } catch (error) {
+        options.onError(error);
+        return refuse("unavailable", "Director inbox unavailable");
+      }
+      if (result.kind !== "entry") return result;
+      for (const listener of listeners) listener("changed");
+      // A repeat announces again: the host may have stopped between storing and answering.
+      if (options.attempts !== undefined) announceStored(options.attempts, message);
+      return result;
     },
     close() { closed = true; db?.close(); db = undefined; },
   };
