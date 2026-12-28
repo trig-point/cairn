@@ -79,6 +79,13 @@ void test("only the asked machine gets the question, with the program's entries 
   assert.deepEqual((await createMoveRecordRoute(environment)("new"))?.message, { question: null });
 });
 
+void test("a move that a higher entry replaced hands out none of its questions", async (context) => {
+  const { environment, record } = await host(context);
+  await record([{ ...ENTRY, outcome: "went-back" }, { ...ENTRY, number: 8, outcome: "done" }]);
+  await saveMoveQuestion({ question: 41, machine: "new", save: { role: "gateways", number: 7, entries: [{ ...ENTRY, outcome: "started" }] } }, environment);
+  assert.deepEqual((await createMoveRecordRoute(environment)("new"))?.message, { question: null });
+});
+
 void test("a late answer to an ended question leaves the newer answer where it is", async (context) => {
   const { environment, record } = await host(context);
   await record([ENTRY]);
@@ -98,13 +105,17 @@ void test("a journal that can't be read is a fault and not a closed move", async
   await assert.rejects(createMoveRecordRoute(environment)("new"), /Can't read/u);
 });
 
-void test("a move of the host reaches done, with the new machine told before the host", async (context) => {
+void test("a move whose old machine is the host reaches done for both roles, with the new machine told before the host", async (context) => {
+  for (const role of ["host", "gateways"] as const) await reachesDone(context, role);
+});
+
+async function reachesDone(context: TestContext, role: "host" | "gateways") {
   const { environment } = await host(context);
-  await writeHostMove({ plan: { ...PLAN, role: "host" }, seenAt: ENTRY.at }, environment);
+  await writeHostMove({ plan: { ...PLAN, role }, seenAt: ENTRY.at }, environment);
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-new-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const newMachine = { HOME: root };
-  const entry: HostRecordEntry = { ...ENTRY, role: "host" };
+  const entry: HostRecordEntry = { ...ENTRY, role };
   const move = { role: entry.role, number: entry.number };
   const route = createMoveRecordRoute(environment);
   /** The new machine's side, each time the program waits for it. */
@@ -126,10 +137,10 @@ void test("a move of the host reaches done, with the new machine told before the
     entry: () => Promise.resolve(entry), prepare: [], startOldAgain: ran, move: [], start: [], isOldGivenUp: () => Promise.resolve(false), forgetPlan: ran,
     report: () => undefined };
   await removeProgramRun("role-move", environment);
-  await openProgramRun({ run: "role-move", id: "host-7", steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
+  await openProgramRun({ run: "role-move", id: `${role}-7`, steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
   assert.equal(await continueRoleMove(parts, { environment, clock }), "completed");
-  for (const machine of [environment, newMachine]) assert.deepEqual((await readRecordEntries(machine)).map(({ outcome }) => outcome), ["done"]);
-});
+  for (const machine of [environment, newMachine]) assert.deepEqual((await readRecordEntries(machine)).map(({ outcome }) => outcome), ["done"], role);
+}
 
 void test("the uplink serves a move only to its machines by their credential, and takes the answer on the same socket", async (context) => {
   const { environment, record, close } = await host(context);

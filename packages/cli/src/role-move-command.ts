@@ -1,5 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
+import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
 import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -60,8 +60,7 @@ async function withoutProgram(environment: ConfigEnvironment): Promise<string> {
 
 type Entries = readonly HostRecordEntry[];
 const ownEntry = ({ id }: ProgramRun, entries: Entries) => entries.find(({ role, number }) => `${role}-${String(number)}` === id);
-/** A newer entry of the role is a person's word or a later move, so nothing of this one counts any more. */
-const isReplaced = ({ id }: ProgramRun, entries: Entries) => entries.some(({ role, number }) => id.startsWith(`${role}-`) && number > Number(id.slice(role.length + 1)));
+const isReplaced = ({ id }: ProgramRun, entries: Entries) => isMoveReplaced(id, entries);
 
 /** Whether the step the run is at has failed. A run that turned back has a reason too, but that one doesn't stop it. */
 const isStuck = (run: ProgramRun) => run.end === null && run.steps.some(({ name, reason }) => reason !== null && name === programRunProgress(run).step);

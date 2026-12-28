@@ -5,7 +5,7 @@ import type { ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
-import { hostRecordEntrySchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
+import { hostRecordEntrySchema, type HostRecordEntry, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
 import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
 
 /** The move program keeps the plan here from preparation on, and uses `seenAt` to show it is still waiting for the yes. */
@@ -94,6 +94,10 @@ export const saveMoveAnswer = (answer: MoveAnswer, environment: ConfigEnvironmen
 export const readMoveAnswer = (environment: ConfigEnvironment = process.env): Promise<MoveAnswer | undefined> =>
   readHostFile(pathOf(MOVE_ANSWER_FILE_NAME, environment), answerSchema);
 export const removeMoveAnswer = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(MOVE_ANSWER_FILE_NAME, environment));
+
+/** A newer entry of the role is a person's word or a later move, so nothing of the run with this id counts any more. */
+export const isMoveReplaced = (id: string, entries: readonly HostRecordEntry[]): boolean =>
+  entries.some(({ role, number }) => id.startsWith(`${role}-`) && number > Number(id.slice(role.length + 1)));
 
 /**
  * The machines of the open move, from its entry while one is running and else from its plan: before the first entry,
