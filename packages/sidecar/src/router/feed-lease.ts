@@ -84,6 +84,7 @@ import {
   type LeaseClaimResult,
   type LeaseKey,
   type LeaseTransitionEvent,
+  type LeaseTakeover,
 } from "../lease/index.ts";
 import {
   OwnerIdentityRegistry,
@@ -1207,6 +1208,11 @@ export class FeedLeaseRouterController {
     return { epoch: result.epoch };
   }
 
+  /** The operator's click takes control as their typing does; an agent program's takes it from nobody. */
+  private clickTakeover(requestId: string, context: RouterHandlerContext): LeaseTakeover | undefined {
+    return isAutomationConnection(context) ? undefined : (key) => this.claimForTakeover(requestId, key, context);
+  }
+
   #terminals: TerminalProtection | undefined;
 
   public useTerminalProtection(terminals: TerminalProtection): void {
@@ -1793,7 +1799,8 @@ export class FeedLeaseRouterController {
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
       return;
     }
-    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current, () => isLiveOperator(context))
+    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current, () => isLiveOperator(context),
+      this.clickTakeover(message.requestId, context))
       .catch((error: unknown): ServerMessage => ({
         type: "error",
         requestId: message.requestId,
@@ -1912,7 +1919,7 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.parentHandler === undefined) return;
     let response: ServerMessage;
-    try { response = await this.parentHandler.handle(message, context.ownerId, current); }
+    try { response = await this.parentHandler.handle(message, context.ownerId, current, this.clickTakeover(message.requestId, context)); }
     catch { response = { type: "error", requestId: message.requestId, code: "internal", message: "Parent assignment unavailable" }; }
     if (this.isLiveConnection(context)) context.send(response);
   }
@@ -1939,7 +1946,8 @@ export class FeedLeaseRouterController {
     }
     let response: ServerMessage;
     try {
-      response = await this.renameHandler.handle(message, context.ownerId, current);
+      response = await this.renameHandler.handle(message, context.ownerId, current,
+        this.clickTakeover(message.requestId, context));
     } catch (error: unknown) {
       response = {
         type: "error",

@@ -606,3 +606,14 @@ void test("a Claude click saves a switch and never types or relaunches", async (
   assert.equal(reply.message, "A switch is already open");
   assert.deepEqual(target.port.calls.map((call) => call.write), ["switch"]);
 });
+
+void test("a switch takes over an agent another browser holds and is saved once", async () => {
+  const target = world({ claimLease: false });
+  target.leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, "other-browser", "claim-other");
+  await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, undefined, (key) => {
+    const grant = target.leases.claim(key, OPERATOR, "restart-1", { takeover: true });
+    assert.ok(grant.type === "lease.granted");
+    return { epoch: grant.epoch };
+  });
+  assert.equal(switchSteps(target.port).length, 1);
+});

@@ -2,7 +2,7 @@ import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import { isGroupLeader, fleetParentRefFromWire, fleetParentRefToWire, resolveFleetParentRef, stableAgentRef, walkFleetGroupingParent, type AgentParentLink, type AgentParentSetMessage, type AgentParentSetResultMessage, type ErrorMessage, type FleetGroupableAgent, type ServerMessage } from "@cairn/contract";
 import { withCurrentFenceReadiness } from "../connector-uplink/fence-readiness.ts";
 import type { AuthorityOutcome } from "../connector-uplink/machine-authority.ts";
-import { occurrenceLeaseKey, type LeaseKey } from "../lease/index.ts";
+import { afterTakeover, occurrenceLeaseKey, type LeaseKey, type LeaseTakeover } from "../lease/index.ts";
 import { refusalCode, type RenameHandlerOptions } from "../rename/index.ts";
 
 export type ParentAgentRecord = FleetGroupableAgent;
@@ -68,13 +68,16 @@ export class AgentParentHandler {
     return { parent: { ref, label: parent.name } };
   }
 
-  public handle(message: AgentParentSetMessage, ownerId: string, operatorCurrent?: () => boolean): Promise<ServerMessage> {
-    const operation = this.tail.then(() => this.handleCurrent(message, ownerId, operatorCurrent));
+  public handle(message: AgentParentSetMessage, ownerId: string, operatorCurrent?: () => boolean,
+    takeover?: LeaseTakeover): Promise<ServerMessage> {
+    const operation = this.tail.then(() => this.handleCurrent(message, ownerId, operatorCurrent, takeover));
     this.tail = operation.catch(() => undefined);
     return operation;
   }
 
-  private async handleCurrent(message: AgentParentSetMessage, ownerId: string, operatorCurrent?: () => boolean): Promise<ServerMessage> {
+  private async handleCurrent(request: AgentParentSetMessage, ownerId: string, operatorCurrent: (() => boolean) | undefined,
+    takeover: LeaseTakeover | undefined): Promise<ServerMessage> {
+    let message = request;
     const result = (outcome: Outcome): AgentParentSetResultMessage => ({ type: "agent.parent.set.result", requestId: message.requestId,
       nodeId: message.nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId, outcome, feedDueMs: this.options.feedDueMs });
     const error = (code: ErrorMessage["code"]): ServerMessage => ({ type: "error", requestId: message.requestId, code, message: "Parent assignment unavailable" });
@@ -91,6 +94,9 @@ export class AgentParentHandler {
     const record = this.options.feed.lookupKillTarget(message.nodeId, message.agentId);
     if (record === undefined || record.occurrenceId !== message.occurrenceId) return error("target-not-found");
     const key: LeaseKey = record.sessionId === undefined ? occurrenceLeaseKey(message.nodeId, record.occurrenceId) : { nodeId: message.nodeId, sessionId: record.sessionId };
+    const taken = afterTakeover(message, key, takeover);
+    if ("code" in taken) return taken;
+    message = taken;
     const authorization = this.options.leases.authorizeSessionMutation(key, ownerId, message.epoch);
     if (!authorization.ok) return error(authorization.reason);
     if (!this.options.isConnectedFor(message.nodeId)) return error("machine-not-connected");

@@ -88,7 +88,7 @@ function world(options: Readonly<{
     callDeadlineMs: 5_000,
     feedDueMs: FEED_DUE_MS,
   });
-  return { actionLeg, dispatcher, feed, handler, sentFrames };
+  return { actionLeg, dispatcher, feed, handler, leases, sentFrames };
 }
 
 async function untilSent(target: ReturnType<typeof world>): Promise<ConnectorActionRequestFrame> {
@@ -173,4 +173,23 @@ void test("herdr's refusals come back as results the rename field can show", asy
     });
     assert.equal(renameResult(await pending).outcome, outcome, code);
   }
+});
+
+void test("a rename takes over an agent another browser holds and is dispatched once", async () => {
+  const target = world({ leaseKey: "none" });
+  const key = { nodeId: NODE_ID, sessionId: SESSION_ID };
+  target.leases.claim(key, "other-browser", "claim-other");
+  const pending = target.handler.handle(renameMessage(), OPERATOR, undefined, (leaseKey) => {
+    const grant = target.leases.claim(leaseKey, OPERATOR, "rename-1", { takeover: true });
+    assert.ok(grant.type === "lease.granted");
+    return { epoch: grant.epoch };
+  });
+  // A refused rename answers without sending a frame, so whichever comes first is judged.
+  const frame = await Promise.race([untilSent(target), pending]);
+  assert.ok("action" in frame, JSON.stringify(frame));
+  target.dispatcher.replyReceived(target.actionLeg, {
+    type: "connector.action.reply", requestId: frame.requestId, action: "agent.rename", outcome: "ok", result: { name: "web-lane" },
+  });
+  assert.equal(renameResult(await pending).outcome, "renamed");
+  assert.equal(target.sentFrames.length, 1);
 });

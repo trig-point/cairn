@@ -2,10 +2,9 @@ import { isSlashPrompt, resolvePromptDelivery, type EncodedPromptAttachment, typ
 import type { CancelReply } from "../../features/send/index.ts";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
-import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
+import { inputEpoch, occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
 import type { ClearLineReply, SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
 import type { KillRecord, KillTarget } from "../../features/kill/state.js";
-import { inputEpoch } from "../../features/agent/sendKeysForAgent.ts";
 import {
   canSendToAgent,
   formatTerminalAge,

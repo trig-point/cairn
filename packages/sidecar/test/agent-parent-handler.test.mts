@@ -91,3 +91,15 @@ void test("parent assignment refuses unknown starting self cyclic and unauthoriz
     assert.deepEqual(target.harness.dispatcher.actions, [], name);
   }
 });
+
+void test("a parent choice takes over an agent another browser holds and is dispatched once", async () => {
+  const target = world(undefined, false);
+  target.leases.claim({ nodeId: "child-node", sessionId: "child-session" }, "other-browser", "claim-other");
+  const response = await target.handler.handle(message, "owner", undefined, (key) => {
+    const grant = target.leases.claim(key, "owner", message.requestId, { takeover: true });
+    assert.ok(grant.type === "lease.granted");
+    return { epoch: grant.epoch };
+  });
+  assert.equal(response.type === "agent.parent.set.result" ? response.outcome : response.type, "updated");
+  assert.deepEqual(target.harness.dispatcher.actions, ["agent.parent.set"]);
+});
