@@ -12,6 +12,7 @@ import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/age
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
+import { RELAY_REPLY_RESERVE_MS, STARTUP_READ_BUDGET_MS } from "./spawn/own-copy.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 import { fleetBrief, type FleetBrief, type ReadFleet } from "./spawn-relay-fleet.ts";
@@ -51,7 +52,6 @@ type Options = Readonly<{
   /** Whether no connected Linear workspace has the team. */
   lacksTeam: (teamKey: string) => Promise<boolean>;
 }>;
-const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 const orchestratorField = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? {} : { orchestrator };
@@ -318,7 +318,7 @@ export class SpawnRelay {
     const refusal = orchestratorRefusal(request, director);
     if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
     const leaseLost = new AbortController();
-    const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
+    const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - RELAY_REPLY_RESERVE_MS - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
     const ownerId = `node:${source}`;
     const target = "placement" in request ? ("nodeId" in request.placement ? request.placement.nodeId : undefined) : request.nodeId;

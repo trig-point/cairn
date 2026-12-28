@@ -1940,13 +1940,17 @@ void test("a Muse resume whose check failed says so instead of naming the conver
 
 void test("a fresh ticket start runs in its own copy, and a resume, a refusal or a machine without copies opens nothing new", async () => {
   const copy = { kind: "copy", root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a", others: ["/copies/b"] };
-  const start = async (answers: readonly unknown[], change: Partial<AgentSpawnMessage> = {}, offered = true, failStart = false) => {
+  const start = async (answers: readonly unknown[], change: Partial<AgentSpawnMessage> = {}, offered = true, failStart = false, startTakes = 0) => {
     const time = manualSpawnTime();
     const harness = spawnHarness(SPAWN_NODE_ID, time);
     if (offered) harness.capabilities.add("lane.copy");
     for (const result of answers) harness.dispatcher.queue("lane.copy", { outcome: "ok", result });
     if (failStart) harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
-    else harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
+    harness.dispatcher.onDispatch = action => {
+      if (action !== "agent.start") return;
+      if (startTakes > 0) time.advanceTo(startTakes);
+      if (!failStart) harness.records.emit(harness.observation());
+    };
     const response = await remoteStartHandler(harness, time).handleClientMessage({ ...spawnMessage(), ...change },
       { ...SPAWN_REQUESTER, ticket: "CAI-1" });
     const sent = harness.dispatcher.actions.map((action, at) => [action, harness.dispatcher.payloads[at] as Record<string, unknown>] as const);
@@ -1971,6 +1975,10 @@ void test("a fresh ticket start runs in its own copy, and a resume, a refusal or
   const failed = await start([copy, { kind: "kept", line: "It holds changes or files." }], {}, true, true);
   assert.partialDeepStrictEqual(failed.sent.at(-1), ["lane.copy", { op: "remove" }]);
   assert.match((failed.response as { message: string }).message, /Own copy kept: It holds changes or files\. \/copies\/a\/sub$/u);
+
+  const late = await start([copy], {}, true, true, 170_000);
+  assert.equal(late.actions.filter(action => action === "lane.copy").length, 1);
+  assert.match((late.response as { message: string }).message, /Own copy may remain: \/copies\/a\/sub$/u);
 
   for (const run of [await start([], {}, false), await start([copy], { kind: "claude", resumeSessionId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3" })]) {
     assert.equal(run.actions.includes("lane.copy"), false);

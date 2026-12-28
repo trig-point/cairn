@@ -55,6 +55,8 @@ void describe("a lane's own copy", () => {
     const { base, main, commit, store, copies } = await fixture(context);
     assert.deepEqual(store.list(), []);
     assert.equal(existsSync(join(base, "copies.sqlite")), false);
+    await writeFile(join(base, "file"), "");
+    if (process.platform !== "win32") assert.throws(() => new LaneCopyStore(join(base, "file", "copies.sqlite")).list(), { code: "ENOTDIR" });
     const copy = await made(copies(), join(main, "sub"));
     assert.equal(git(copy.startFolder, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"), `${commit}\n${copy.branch}`);
     assert.equal(copy.startFolder, join(copy.root, "sub"));

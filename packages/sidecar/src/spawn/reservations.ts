@@ -66,8 +66,9 @@ type Row = {
   principal: string;
   digest: string;
   id: string;
-  /** `copy`: the machine is making the start's own worktree; nothing was opened. */
-  phase: "held" | "copy" | "create" | "start" | "live" | "done";
+  phase: "held" | "create" | "start" | "live" | "done";
+  /** A held start whose own worktree the machine was asked for; a restart keeps its ID. */
+  copying?: true;
   binding?: WorkspaceCreateActionResult;
   start?: StartEvidence;
   position?: InventoryPosition;
@@ -107,8 +108,6 @@ export type RecoveredAttempt = Readonly<{
   paneGone?: true;
 }>;
 
-const undispatched = (phase: Row["phase"] | undefined): boolean => phase === "held" || phase === "copy";
-
 export class ReservationRefused extends Error {}
 export class StartIdUsed extends ReservationRefused {}
 export class StartAlreadyPending extends ReservationRefused {
@@ -132,6 +131,8 @@ export const PANE_GONE_REASON = "Terminal closed before the start was confirmed"
 export const UNCONFIRMED_REASON = `Start unconfirmed after ${SPAWN_RELAY_TIMEOUT_MS / 60_000} minutes`;
 /** How long the list keeps a start that a gone pane settled, so a restart does not hide it. */
 const SETTLED_LISTED_MS = 24 * 60 * 60 * 1000;
+/** A start cut off while its copy was made can be repeated for this long with the same ID. */
+const COPYING_KEPT_MS = 24 * 60 * 60 * 1000;
 export const START_RELEASED_REASON = "Reservation released by operator";
 
 function knownFailure(row: Pick<Row, "failure">): StartFailure | undefined {
@@ -296,7 +297,7 @@ export class LaneReservations {
     const records = database.prepare("SELECT request_id, state FROM lane_attempts ORDER BY rowid ASC").all();
     for (const record of records) {
       const row = JSON.parse(String(record.state)) as Row;
-      if (record.request_id !== row.request.requestId || !["held", "copy", "create", "start", "live", "done"].includes(row.phase)
+      if (record.request_id !== row.request.requestId || !["held", "create", "start", "live", "done"].includes(row.phase)
         || typeof row.id !== "string" || typeof row.digest !== "string" || typeof row.principal !== "string"
         || (row.ticketOnly !== undefined && (row.ticketOnly !== true || row.placement !== undefined))
         || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))
@@ -308,11 +309,10 @@ export class LaneReservations {
       if (row.phase === "live" && row.live?.confirmed !== true && row.reply === undefined
         && (row.placement === undefined || row.replyFields === undefined)) {
         this.index({ ...row, phase: "start" });
-      } else if (row.phase === "copy") this.#copying.set(row.placement!.startId, row);
-      else if (row.phase !== "held") this.index(row);
+      } else if (row.phase !== "held") this.index(row);
+      else if (row.copying === true && Date.parse(row.createdAt!) > Date.now() - COPYING_KEPT_MS) this.#copying.set(row.placement!.startId, row);
+      else database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(String(record.request_id));
     }
-    // Only the fleet-state lock holder can revoke holds left before any dispatch intent.
-    database.prepare("DELETE FROM lane_attempts WHERE json_extract(state, '$.phase') = 'held'").run();
   }
 
   public static open(path: string, policy: ReservationPolicy | undefined, occupancy: () => ReturnType<typeof readFleetOccupancy>): LaneReservations {
@@ -392,7 +392,7 @@ export class LaneReservations {
     const existing = this.#rows.get(key);
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
-      if (!undispatched(existing.phase)) return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
+      if (existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
     }
     this.checkActive(key, requester, request);
     this.requireStorage();
@@ -425,7 +425,7 @@ export class LaneReservations {
     const { requestId, name, kind } = request;
     const key = rowKey(requestId, managed);
     const existing = this.#rows.get(key);
-    if (managed && (existing === undefined || undispatched(existing.phase))) this.checkActive(key, requester, request);
+    if (managed && (existing === undefined || existing.phase === "held")) this.checkActive(key, requester, request);
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
@@ -434,7 +434,7 @@ export class LaneReservations {
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
-      if (managed && !undispatched(existing.phase)) return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
+      if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
       throw this.repeatRefusal(existing);
     }
@@ -479,11 +479,11 @@ export class LaneReservations {
     };
     const reservation: LaneReservation = {
       id: earlier?.id ?? randomUUID(),
-      dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && !undispatched(phase); },
-      beforeCopy: () => { transition({ phase: "copy" }); },
+      dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
+      beforeCopy: () => { transition({ copying: true }); },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
-        if (!undispatched(this.#rows.get(key)?.phase)) throw new ReservationRefused("Create already attempted");
+        if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
         this.checkCapacity(selectedNode(), 0);
         transition({
           phase: "create",
@@ -543,7 +543,7 @@ export class LaneReservations {
         try {
           const current = this.#rows.get(key);
           if (current?.operatorRelease !== undefined) return current.reply === undefined ? "released" : undefined;
-          if (current !== undefined && undispatched(current.phase) && current.id === row?.id) {
+          if (current?.phase === "held" && current.id === row?.id) {
             this.write(() => this.database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(current.request.requestId));
             this.#charged.get(current.request.nodeId)?.delete(key);
             this.#rows.delete(key);
@@ -568,7 +568,7 @@ export class LaneReservations {
       reserve: (nodeId = request.nodeId, route, numberTakenName) => {
         if (finished || nodeId === undefined || managed !== (route !== undefined) || !this.#active.has(key) || requester.isCurrent?.() === false) throw new ReservationRefused("Reservation changed");
         if (row !== undefined) {
-          if (!undispatched(this.#rows.get(key)?.phase)) throw new ReservationRefused("Reservation changed");
+          if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Reservation changed");
           return reservation;
         }
         const { onboarding } = requester;
@@ -582,7 +582,7 @@ export class LaneReservations {
         // No await between this choice and the store, so two starts cannot both take one name.
         const claimedName = numberTakenName === true ? this.freeName(nodeId, name, key) : name;
         row = { request: { requestId: storageId, nodeId, name: claimedName, kind }, ticket, principal, digest, id: reservation.id,
-          phase: "held", createdAt: new Date().toISOString(),
+          phase: "held", createdAt: new Date().toISOString(), ...(earlier === undefined ? {} : { copying: true as const }),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
           ...(onboarding === undefined ? {} : { onboarding }) };
@@ -899,7 +899,7 @@ export class LaneReservations {
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       let row = this.#rows.get(requestId)!;
       const { binding, phase } = row;
-      if (binding === undefined || undispatched(phase)) continue;
+      if (binding === undefined || phase === "held") continue;
       const held = row.switch;
       row = this.followSwitch(row, observation);
       const matches = laneAgents(row, observation, row.switch?.sessionId ?? held?.sessionId);

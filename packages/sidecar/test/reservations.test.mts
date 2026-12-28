@@ -2001,4 +2001,9 @@ void test("a start cut off while its copy was made keeps its ID after a restart,
   again.beforeCopy();
   again.finish();
   assert.deepEqual(edit("SELECT request_id FROM lane_attempts"), []);
+  const left = hold(reopen());
+  left.beforeCopy();
+  context.mock.timers.tick(24 * 60 * 60 * 1000);
+  reopen();
+  assert.deepEqual(edit("SELECT request_id FROM lane_attempts"), []);
 });
