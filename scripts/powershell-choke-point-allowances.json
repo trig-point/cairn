@@ -3796,8 +3796,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 5,
-      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
+      "count": 8,
+      "reason": "askReviewHistory in askRiskStore; askReviewHistory in readReviewReport; askRiskStore in readRiskAnswer; askRiskStore in writeRiskWrong; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory; writeRiskWrong in registerDirectorTools"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,

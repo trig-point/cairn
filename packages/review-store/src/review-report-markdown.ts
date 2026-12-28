@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
 import type { TokenSum } from "./report-tokens.ts";
 import { reportTimeZone } from "@cairn/contract/review-report";
+import { riskMarkdown } from "./risk/daily-markdown.ts";
 import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {
@@ -133,6 +134,7 @@ function reportMarkdown(report: ReviewReport): string {
     ...section("Last 7 days", report.week),
     ...section("7 days before", report.previousWeek),
     ...roundTokenLines(report),
+    ...riskMarkdown(report.risk),
     "",
   ].join("\n");
 }

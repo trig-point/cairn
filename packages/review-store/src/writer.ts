@@ -2,7 +2,7 @@ import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
-import { recordRiskAnswerWithin, type StoredRiskAnswer } from "./risk/answers.ts";
+import { recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -239,6 +239,11 @@ function writeReceipted(
       verifyWriterSchema(database, "legacy");
       return recordReviewReceipt(database, identity, operation, targetBatchId,
         () => reactivateLegacyWithin(database, targetBatchId, timestamp));
+    }
+    case "risk-wrong": {
+      const { input } = request;
+      verifyWriterSchema(database);
+      return recordReviewReceipt(database, identity, operation, input, () => recordWrongCallWithin(database, input, timestamp));
     }
     default:
       throw new ReviewHistoryError("invalid-use", "This operation does not support review receipts");

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { RiskWrongInput } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "../judge-owner.ts";
 import { changeOneReviewRow } from "../write-round.ts";
 import type { Assessment } from "./assess.ts";
@@ -59,6 +60,7 @@ export function readRiskAnswerWithin(database: DatabaseSync, key: RiskAnswerKey)
 /** Inside the caller's write transaction; the first write adds the table. */
 export function recordRiskAnswerWithin(database: DatabaseSync, row: StoredRiskAnswer): void {
   if (!tableExists(database)) database.exec(definition);
+  numberChanges(database, row);
   const stored = readRiskAnswerWithin(database, row);
   if (stored !== undefined && stored.level !== null) return;
   changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -74,4 +76,64 @@ export function earliestRoundTime(database: DatabaseSync, commit: string): strin
       UNION ALL SELECT started_at FROM main.review_seat WHERE round_key IN (SELECT round_key FROM on_commit) AND started_at IS NOT NULL)`)
     .get(commit);
   return typeof row?.at === "string" ? row.at : undefined;
+}
+
+// A change's number is its row ID here, so it stays the same for good.
+const numbers = "review_risk_change";
+const numbersDefinition = `CREATE TABLE ${numbers} (
+  number INTEGER PRIMARY KEY,
+  repo TEXT NOT NULL,
+  pr INTEGER NOT NULL,
+  UNIQUE (repo, pr)
+) STRICT`;
+const wrong = "review_risk_wrong";
+const wrongDefinition = `CREATE TABLE ${wrong} (
+  number INTEGER PRIMARY KEY,
+  level TEXT NOT NULL,
+  words TEXT NOT NULL,
+  said_at TEXT NOT NULL
+) STRICT`;
+const present = (database: DatabaseSync, name: string, sql: string) => exactTableExists(database, name, sql, `${name} is incompatible`);
+
+function numberChanges(database: DatabaseSync, row: StoredRiskAnswer): void {
+  if (!present(database, numbers, numbersDefinition)) {
+    database.exec(numbersDefinition);
+    database.exec(`INSERT OR IGNORE INTO main.${numbers} (repo, pr) SELECT repo, pr FROM main.${table} WHERE pr IS NOT NULL ORDER BY answered_at`);
+  }
+  if (row.pr !== null) database.prepare(`INSERT OR IGNORE INTO main.${numbers} (repo, pr) VALUES (?, ?)`).run(row.repository, row.pr);
+}
+
+/** By \`repo#pr\`. */
+export function readChangeNumbers(database: DatabaseSync): Map<string, number> {
+  if (!present(database, numbers, numbersDefinition)) return new Map();
+  const rows = database.prepare(`SELECT number, repo, pr FROM main.${numbers}`).all() as { number: number; repo: string; pr: number }[];
+  return new Map(rows.map((row) => [`${row.repo}#${row.pr}`, row.number]));
+}
+
+/** Every stored answer, the newest rules last. */
+export function readRiskAnswers(database: DatabaseSync): StoredRiskAnswer[] {
+  if (!tableExists(database)) return [];
+  const rows = database.prepare(`SELECT repo, commit_sha, score_version, rules_version FROM main.${table}
+    ORDER BY score_version DESC, rules_version DESC, cut_off`).all() as { repo: string; commit_sha: string; score_version: number; rules_version: number }[];
+  return rows.map((row) => readRiskAnswerWithin(database,
+    { repository: row.repo, commit: row.commit_sha, scoreVersion: row.score_version, rulesVersion: row.rules_version })!);
+}
+
+export type WrongCall = Readonly<{ number: number; level: string; words: string; saidAt: string }>;
+
+export function readWrongCalls(database: DatabaseSync): WrongCall[] {
+  if (!present(database, wrong, wrongDefinition)) return [];
+  return database.prepare(`SELECT number, level, words, said_at AS saidAt FROM main.${wrong} ORDER BY number`).all() as WrongCall[];
+}
+
+/** A second call for a change replaces the first; without a level it is taken back. */
+export function recordWrongCallWithin(database: DatabaseSync, call: RiskWrongInput, saidAt: string) {
+  const { number } = call;
+  if (!present(database, numbers, numbersDefinition) || !database.prepare(`SELECT 1 FROM main.${numbers} WHERE number = ?`).get(number)) {
+    return { ok: false as const, code: "NO_SUCH_CHANGE" as const, problems: [`No change has the number ${number}`] };
+  }
+  if (!present(database, wrong, wrongDefinition)) database.exec(wrongDefinition);
+  if (call.takeBack) database.prepare(`DELETE FROM main.${wrong} WHERE number = ?`).run(number);
+  else database.prepare(`INSERT OR REPLACE INTO main.${wrong} VALUES (?, ?, ?, ?)`).run(number, call.level!, call.words!, saidAt);
+  return { ok: true as const, status: call.takeBack ? "taken-back" as const : "recorded" as const, number };
 }

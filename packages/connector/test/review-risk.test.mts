@@ -162,6 +162,26 @@ void test("with GitHub away the round is recorded, and only the unread answer is
   assert.deepEqual([host.github.asked.length, host.rows().length], [asked, 1]);
 });
 
+void test("reading the daily report asks again for an answer that GitHub failed, and not for a repository it can't read", async (context) => {
+  const host = setup(context);
+  host.github.away = true;
+  await host.record(commit("a"));
+  await host.until(() => host.rows().length === 1);
+  host.github.away = false;
+  await host.send({ name: "review_report", arguments: { date: "2026-12-22" } });
+  await host.until(() => host.rows()[0]!.level !== null);
+  assert.equal(host.rows().length, 1);
+});
+
+void test("a tree under a fixed ID is asked for once across calculations", async (context) => {
+  const host = setup(context);
+  await host.record(commit("a"));
+  await host.until(() => host.rows().length === 1);
+  await host.record(commit("b"));
+  await host.until(() => host.rows().length === 2);
+  assert.equal(host.github.asked.filter((request) => request.url.includes(`/git/trees/${mergeBase}`)).length, 1);
+});
+
 void test("an input that is no commit is named, and nothing is calculated", async (context) => {
   const host = setup(context);
   assert.deepEqual(await host.ask({ commit: "main" }), { state: "could-not-decide", input: "no commit", note });

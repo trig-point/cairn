@@ -185,7 +185,11 @@ export function createReviewHistoryHost(
   };
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
     result: ReviewHistoryResult) => {
-    if (operation.name !== "review_record" || riskAccess === undefined) return;
+    if (riskAccess === undefined) return;
+    if (operation.name === "review_report") {
+      void riskService(store, riskAccess).then((risk) => risk.retryUnread()).catch((cause: unknown) => riskAccess.report("Risk answers were not retried", cause));
+    }
+    if (operation.name !== "review_record") return;
     startRiskAnswer(operation.arguments, result, () => riskService(store, riskAccess), riskAccess.report);
   };
   return {

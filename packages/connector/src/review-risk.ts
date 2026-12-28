@@ -8,9 +8,14 @@ import type { RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/revie
 const BUDGET_MS = 10_000;
 const AT_ONCE = 2;
 const MAX_WAITING = 100;
+// A report retries this many at a time, so a day of failures asks GitHub in small parts.
+const RETRY_AT_ONCE = 25;
+// Trees and blobs are asked for by object ID, so an answer never changes.
+const KEPT_ANSWERS = 200;
+const fixedObject = /\/git\/(trees|blobs)\/[0-9a-f]{40}(\?|$)/u;
 const NOTE = "recording only, this is no permission to skip a panel";
 
-type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "earliestRoundTime" | "readTransaction">;
+type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "readRiskAnswers" | "earliestRoundTime" | "readTransaction">;
 
 export type ReviewRiskOptions = Readonly<{
   /** Each call opens the store, runs and closes it. */
@@ -61,10 +66,19 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
   const keyOf = (repository: string, commit: string): RiskAnswerKey =>
     ({ repository: repository.toLowerCase(), commit, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version });
 
+  const kept = new Map<string, unknown>();
+  const keep = (endpoint: string, answer: unknown) => {
+    if (!fixedObject.test(endpoint)) return answer;
+    if (kept.size >= KEPT_ANSWERS) kept.delete(kept.keys().next().value!);
+    kept.set(endpoint, answer);
+    return answer;
+  };
+
   function github(repository: string, signal: AbortSignal) {
     const owner = repository.split("/")[0]!;
     let token: Promise<GitHubTokenResult> | undefined;
     return async (endpoint: string): Promise<unknown> => {
+      if (kept.has(endpoint)) return kept.get(endpoint);
       const access = await untilAborted(token ??= options.requestToken(owner, signal), signal);
       if (access.kind !== "available") throw new Error(`No GitHub token for ${owner}: ${access.kind}`);
       const response = await untilAborted((options.fetch ?? fetch)(`${GITHUB_API_ORIGIN}/${endpoint}`, {
@@ -72,7 +86,7 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         headers: { accept: "application/vnd.github+json", authorization: `Bearer ${access.token}`, "user-agent": "cairn" },
       }), signal);
       if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
-      return untilAborted(response.json(), signal);
+      return keep(endpoint, await untilAborted(response.json(), signal));
     };
   }
 
@@ -158,6 +172,15 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       const commit = fullCommit(round.targetRef);
       if (commit === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
       start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording" });
+    },
+    /** Asks again for answers that an input failed, unless this computer can't read the repository. */
+    retryUnread(): void {
+      const unread = options.read((reader) => reader.readRiskAnswers()).filter((stored) => stored.level === null &&
+        stored.scoreVersion === SCORE_VERSION && stored.rulesVersion === RISK_RULES.version &&
+        !stored.answer.causes.some((cause) => /No GitHub token|GitHub answered 40[134]/u.test(cause)));
+      for (const stored of unread.slice(-RETRY_AT_ONCE)) {
+        start({ key: keyOf(stored.repository, stored.commit), base: stored.base, pr: stored.pr ?? undefined, askedBy: stored.askedBy });
+      }
     },
     close(): void {
       closing.abort(new Error("The connector is closing"));
