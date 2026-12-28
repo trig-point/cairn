@@ -11,7 +11,7 @@ export type GitHubAppReturn = {
   readonly started: StartedGitHubApp | undefined;
 };
 /** What a reloaded page still needs for a link; never the code. */
-export type StartedGitHubApp = GitHubAppName & Readonly<{ settings: string }>;
+type StartedGitHubApp = GitHubAppName & Readonly<{ settings: string }>;
 
 const STARTED_KEY = "cairn.github-app.started";
 let returned: GitHubAppReturn | undefined;
