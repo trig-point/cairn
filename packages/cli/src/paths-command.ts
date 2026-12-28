@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CLI_ONLY_RECEIPT_WRITER, readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
-import { launcherDigests, launcherHashes } from "./launcher-source.ts";
+import { launcherDigests, launcherHashes, launcherManifestPath } from "./launcher-source.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { pathRulesFor } from "./path-identity.ts";
 import { bootstrapPaths, type UninstallEnvironment } from "./uninstall-layout.ts";
@@ -27,6 +27,7 @@ type PathsReport = Readonly<{
   stateFolder: string | null;
   toolsFolder: string | null;
   commands: Readonly<Record<string, string>>;
+  /** What the install record confirms registered; a planned service and a task only the receipt names are left out. */
   services: readonly string[];
 }>;
 
@@ -64,21 +65,23 @@ export async function runPathsCommand(args: readonly string[], context: PathsCon
 async function readPaths(context: PathsContext): Promise<PathsReport | undefined> {
   const { environment, platform } = context;
   const paths = resolveHostInstallPaths(environment, "");
-  const tools = bootstrapPaths(environment, platform, paths.home)?.tools;
-  const toolsFolder = tools !== undefined && await present(tools) ? tools : null;
+  const bootstrap = bootstrapPaths(environment, platform, paths.home);
+  if (bootstrap === undefined) throw new Error("LOCALAPPDATA is not set, so Cairn's tools folder is unknown.");
+  const toolsFolder = await present(bootstrap.tools) ? bootstrap.tools : null;
   const commands = toolsFolder === null ? {} : await installedCommands(toolsFolder, platform);
   const found = { version: PATHS_VERSION, toolsFolder, commands } as const;
 
   if (!await present(paths.recordPath)) {
     if (Object.keys(commands).length === 0 || !await cliOnlyReceipt(context)) return undefined;
-    const config = await present(paths.configPath);
+    const config = await readOptionalText(paths.configPath) !== undefined;
     return { ...found, role: "cli", configFolder: config ? dirname(paths.configPath) : null, configFile: config ? paths.configPath : null, stateFolder: await present(paths.cairnState) ? paths.cairnState : null, services: [] };
   }
   const problems: string[] = [];
   const record = await readInstallRecord(paths.recordPath, problems);
   if (problems.length > 0) throw new Error(problems.join("; "));
   const config = await loadConfig({ environment, onWarning: context.warn });
-  const services = [...Object.keys(record.services), ...record.corpusSyncService === undefined ? [] : [serviceName(record.corpusSyncService.target)]];
+  const saved = [...Object.values(record.services), ...record.corpusSyncService === undefined ? [] : [record.corpusSyncService]];
+  const services = saved.filter((entry) => entry.recorded !== null).map((entry) => serviceName(entry.target));
   return {
     ...found,
     role: record.member === undefined && config.sidecar.fleet?.uplink !== undefined ? "host" : "member",
@@ -92,12 +95,16 @@ async function readPaths(context: PathsContext): Promise<PathsReport | undefined
 async function cliOnlyReceipt({ environment, platform }: PathsContext): Promise<boolean> {
   const path = receiptPath(environment, platform);
   if (path === undefined) return false;
-  return (await readReceipt(path))?.entries.some((entry) => entry.writer === CLI_ONLY_RECEIPT_WRITER) === true;
+  const receipt = await readReceipt(path);
+  if (receipt === undefined) return false;
+  if (receipt.entries.some((entry) => entry.writer === CLI_ONLY_RECEIPT_WRITER)) return true;
+  if (receipt.torn || receipt.unreadable.length > 0) throw new Error(`damaged install receipt ${path}`);
+  return false;
 }
 
 /** The commands the bootstrap recorded that are still as it wrote them; a replaced one is the person's. */
 async function installedCommands(tools: string, platform: NodeJS.Platform): Promise<Record<string, string>> {
-  const manifest = join(tools, "launcher.json");
+  const manifest = launcherManifestPath(tools);
   const text = await readOptionalText(manifest);
   if (text === undefined) return {};
   let recorded: unknown;
