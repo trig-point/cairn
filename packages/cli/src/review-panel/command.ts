@@ -663,7 +663,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
       preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
-    const logins = openSeatLogins(login, context ? options.seats : [], signal);
+    const logins = openSeatLogins(login, context ? options.seats : [], signal, context?.repo);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {

@@ -82,9 +82,8 @@ export async function openReviewGeminiRoute(
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
   const platform = options.platform ?? process.platform;
-  // The only seat on this route refuses on Windows, so no key file is judged there.
-  if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
   return await new GatewayLaunchRoute({
+    ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiRoute(options);

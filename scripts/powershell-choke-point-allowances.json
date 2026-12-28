@@ -1726,6 +1726,14 @@
       "arguments": "launch",
       "reason": "openReviewGeminiKey: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiRoute": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewGeminiRoute: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
         ""
@@ -2988,6 +2996,7 @@
     "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
     "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
     "packages/connector/src/index.ts#openReviewGeminiKey": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey",
+    "packages/connector/src/index.ts#openReviewGeminiRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiRoute",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#prepareMemberClaudeProfile": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeProfile",
     "packages/connector/src/index.ts#prepareMemberClaudeResume": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeResume",
@@ -3288,8 +3297,8 @@
       "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 9,
-      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; unlessMoving in openSeatLogins (4)"
+      "count": 10,
+      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; openReviewGeminiRoute in openSeatLogins; unlessMoving in openSeatLogins (4)"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3624,8 +3633,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/launch-route.ts": {
-      "count": 3,
-      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey"
+      "count": 4,
+      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey; powershellPrivacy in openReviewGeminiRoute"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 5,

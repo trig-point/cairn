@@ -1,14 +1,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, win32 } from "node:path";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
-import type { GeminiGatewayRoute } from "./seat-cli-profile.ts";
+import { windowsSeatVariables, type GeminiGatewayRoute } from "./seat-cli-profile.ts";
 import { classifyCompletedReview } from "./seat-cli-output.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
 import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
 import { reviewPreparation, runSeatCli, type CliSeatCapture, type SignedInReviewResult } from "./seat-cli-process.ts";
 import { NEON_LIST_FILE, NEON_PATCH_FILE, NEON_USES_FILE, writeNeonContext } from "./seat-neon-context.ts";
-import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, type SignedInReviewSeatInput } from "./seat-signed-in.ts";
+import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, snapshotPreparationGate, type SignedInReviewSeatInput } from "./seat-signed-in.ts";
 import { createReviewSnapshot, excludedNotice, omittedNotice, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 
@@ -17,11 +17,10 @@ const NEON_AGY_MODEL = "gemini-4-neon-medium";
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
 const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
-// Linux caps one argument at 128 KiB, and the prompt is one.
-const PROMPT_ARGUMENT_LIMIT = 100 * 1024;
+const AGY_MISSING = "agy CLI is unavailable";
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
-  | "processGate" | "preparationGate" | "drainClock" | "exclusion"> & { readonly geminiRoute?: GeminiGatewayRoute };
+  | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "unverifiedDrain"> & { readonly geminiRoute?: GeminiGatewayRoute };
 
 type Line = {
   readonly init?: { readonly model?: unknown };
@@ -54,8 +53,12 @@ function gatewayFailure(logPath: string | undefined, ownError: string, stillFail
   return status === undefined ? undefined : unavailable(`The Gemini gateway answered with status ${status}`);
 }
 
+// On Windows one file has many spellings, and the model picks one.
+const samePath = (value: unknown, path: string, platform: NodeJS.Platform): boolean => value === path || (platform === "win32"
+  && typeof value === "string" && win32.normalize(value).toLowerCase() === win32.normalize(path).toLowerCase());
+
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
+export function captureNeonOutput(patchPath: string, logPath?: string, platform = process.platform): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
   let patchRead = false;
   // A later finished step means a retry got past the last failed request.
   let stillFailing = false;
@@ -75,7 +78,7 @@ export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatC
       const step = line.step_update;
       if (step && step.state !== "ACTIVE" && step.step_type !== "user_input") stillFailing = step.step_type === "error_message";
       if (step?.step_type === "tool" && step.state !== "ACTIVE" && typeof step.tool_name === "string") {
-        patchRead ||= step.state === "DONE" && Object.values(step.tool_info?.parameters ?? {}).includes(patchPath);
+        patchRead ||= step.state === "DONE" && Object.values(step.tool_info?.parameters ?? {}).some(value => samePath(value, patchPath, platform));
         toolCalls.set(step.tool_name, (toolCalls.get(step.tool_name) ?? 0) + 1);
       }
     },
@@ -105,8 +108,13 @@ function neonSettings(folder: string) {
 }
 
 /** An allowlist: no Google or proxy variable of this process reaches agy, only the round's own route. */
-function neonEnvironment(home: string, route: GeminiGatewayRoute, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...route.env, HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR, USER: source.USER, LANG: "en_US.UTF-8",
+export function neonEnvironment(home: string, route: GeminiGatewayRoute, source: NodeJS.ProcessEnv = process.env,
+  platform = process.platform): NodeJS.ProcessEnv {
+  const windows = windowsSeatVariables(home, home, source);
+  // The machine's own AppData can hold a Google sign-in, so agy gets the seat's folder instead.
+  const system = platform === "win32" ? { ...windows, APPDATA: home, LOCALAPPDATA: home, PATH: win32.join(windows.SystemRoot ?? "", "System32") }
+    : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR };
+  return { ...route.env, ...system, HOME: home, USER: source.USER, LANG: "en_US.UTF-8",
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
     // An update in the middle of a review would change what the permissions mean.
     AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
@@ -128,14 +136,15 @@ function removeScratch(scratch: string): void {
 }
 
 /** Why this machine can never run the seat, asked before any listener opens. */
-export function neonHostRefusal(): string | undefined {
-  return process.platform === "win32" ? "The Neon seat is unavailable on Windows" : undefined;
+export function neonHostRefusal(repo: string): string | undefined {
+  return resolveReviewExecutable(repo, trustedSeatPath(repo, process.env.PATH), "agy") === undefined ? AGY_MISSING : undefined;
 }
+
+/** One message of agy's stream-json input: an argument could not hold the prompt on Windows. */
+const promptLine = (prompt: string): string => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`;
 
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
   const done = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({ outcome, timedOut });
-  const cannotRun = neonHostRefusal();
-  if (cannotRun !== undefined) return done(unavailable(cannotRun));
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -144,7 +153,10 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     ? unavailable(`The Neon seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`) : undefined;
   let scratch: string | undefined;
   let preserveScratch = false;
-  const unverified = () => { preserveScratch = true; };
+  const unverified = (words: string) => {
+    preserveScratch = true;
+    if (words) input.unverifiedDrain?.(words);
+  };
   try {
     signal.throwIfAborted();
     const repo = realpathSync.native(input.repo);
@@ -152,19 +164,19 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const git = resolveReviewExecutable(repo, paths, "git");
     if (!git) return done(unavailable("Git is unavailable for the Neon seat"));
     const gitEnv = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
-    const preparation = reviewPreparation(input.preparationGate, signal);
+    const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
     const route = input.geminiRoute;
     if (!route) return done(unavailable("This machine's config has no Gemini gateway route"));
     const command = resolveReviewExecutable(repo, paths, "agy");
-    if (!command) return done(unavailable("agy CLI is unavailable"));
-    await resolveCheckout(input, deadline, gitEnv, git, preparation);
+    if (!command) return done(unavailable(AGY_MISSING));
+    await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal));
     // The shared prefix lets the next round remove this folder if the process is killed.
     scratch = mkdtempSync(join(separateSeatRoots(repo).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
     const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef, gitEnv, deadline, signal, git, undefined,
-      input.preparationGate, input.exclusion);
+      preparationGate, input.exclusion);
     if (snapshot.patchOver !== undefined) return done({ status: "truncated", reason: "Committed patch exceeds the review limit", usage: null });
     const view = await createApproachView({ path: repo, commit: input.head }, scratch, signal,
-      input.preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true });
+      preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true });
     setViewDirectories(view.root, 0o700);
     await writeNeonContext(view.root, snapshot.patch, signal);
     const agents = join(view.root, ".agents", "agents");
@@ -177,14 +189,14 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const log = join(scratch, "agy.log");
     writeFileSync(settings, JSON.stringify(neonSettings(view.root)), { mode: 0o600 });
     const prompt = neonPrompt(input, view.root, snapshot.omitted, snapshot.excluded);
-    if (Buffer.byteLength(prompt) > PROMPT_ARGUMENT_LIMIT) return done({ status: "truncated", reason: "The prompt exceeds the argument limit", usage: null });
     signal.throwIfAborted();
     const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log);
     const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
+      windowsDeadline: deadline, unverifiedDrain: unverified, input: promptLine(prompt),
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
       args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", NEON_AGY_MODEL,
-        "--output-format", "stream-json", "--log-file", log,
-        "--print-timeout", `${Math.max(1, Math.floor((deadline - PRINT_MARGIN_MS - Date.now()) / 1000))}s`, `--print=${prompt}`] },
+        "--input-format", "stream-json", "--output-format", "stream-json", "--log-file", log,
+        "--print-timeout", `${Math.max(1, Math.floor((deadline - PRINT_MARGIN_MS - Date.now()) / 1000))}s`] },
     signal, capture, input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };

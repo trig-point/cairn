@@ -163,7 +163,6 @@ void test("a local Gemini review route needs a config, a safe key file and an ac
   status = "401 Unauthorized";
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The Gemini gateway refused this machine's key" });
   const before = heads.length;
-  assert.deepEqual(await openReviewGeminiRoute(connector, { platform: "win32" }), { refusal: "The Neon seat is unavailable on Windows" });
   assert.deepEqual(await openReviewGeminiRoute({ paths: connector.paths }), { refusal: "This machine's config has no Gemini gateway route" });
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The pool route is unusable: gateway-key-unsafe" });
@@ -241,6 +240,29 @@ void test("on Windows a Codex review route sends the key only after judging its 
   const before = heads.length;
   assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
   assert.equal(heads.length, before);
+});
+
+void test("on Windows a Gemini review route sends the key only after judging its file private", async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const connector = { paths: { stateRoot: join(paths.root, "state") }, modelGateway: { mode: "gateway" as const, relayUrl: "wss://127.0.0.1",
+    clientKeyPath: paths.keyPath, gemini: { port: (gateway.address() as AddressInfo).port } } };
+  const calls: PrivacyCalls = { files: [], directories: [] };
+  const open = (file: boolean) => openReviewGeminiRoute(connector,
+    { platform: "win32", windowsPrivacy: fakePrivacy({ file, directory: true }, calls) });
+  assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
+  assert.deepEqual([heads.length, calls.files], [0, [paths.keyPath]]);
+  const opened = await open(true);
+  assert.ok("env" in opened, JSON.stringify(opened));
+  opened.release();
+  assert.match(heads[0]!, /authorization: Bearer clk-gateway-key/iu);
 });
 
 void test("on Windows a Claude review route judges the key file once, then opens only when the pool answers", async context => {

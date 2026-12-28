@@ -104,9 +104,8 @@ async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof open
 }
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
-export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
+export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal, repo?: string): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
-  const geminiRefusal = neonHostRefusal();
   // The panel doesn't hear the host; its connector does. No answer starts as before.
   // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
   let asked: ReturnType<typeof askGatewaysMoving> | undefined;
@@ -115,8 +114,10 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
   const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
   const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
-  const gemini = geminiConnector && geminiRefusal === undefined && seats.some(seat => seat.kind === "neon")
-    ? unlessMoving(geminiConnector, () => openReviewGeminiRoute(geminiConnector, { signal })) : undefined;
+  const neonConnector = seats.some(seat => seat.kind === "neon") ? geminiConnector : undefined;
+  const neonRefusal = neonConnector && repo !== undefined ? neonHostRefusal(repo) : undefined;
+  const gemini = neonConnector && neonRefusal === undefined
+    ? unlessMoving(neonConnector, () => openReviewGeminiRoute(neonConnector, { signal })) : undefined;
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
     ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
   return {
@@ -124,9 +125,9 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
     async for(seat) {
       if (!usesLogin(seat)) return {};
       if (seat.kind === "gemini") return geminiSeatLogin(login, geminiSeat);
-      if (usesGemini(seat) && geminiRefusal !== undefined) return { refusal: geminiRefusal, cannotRunHere: true };
       if (login.kind === "unreadable") return { refusal: login.reason };
       if (usesGemini(seat)) {
+        if (neonRefusal !== undefined) return { refusal: neonRefusal, cannotRunHere: true };
         const opened = await gemini;
         if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route", cannotRunHere: true };
         return "refusal" in opened ? { refusal: opened.refusal } : { geminiRoute: { env: opened.env } };
