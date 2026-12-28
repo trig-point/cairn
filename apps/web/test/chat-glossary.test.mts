@@ -490,6 +490,14 @@ void test("a term that renders or scrolls under a still mouse opens nothing and 
   assert.deepEqual(await openAndSent(page), [false, 0]);
 }));
 
+void test("a click that ends a text selection opens nothing", () => withPage(async (page) => {
+  await term(page, 2).evaluate((node) => {
+    window.getSelection()?.selectAllChildren(node);
+    (node as HTMLElement).click();
+  });
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+}));
+
 void test("moving the mouse on a term that rendered under it opens the box once", () => withPage(async (page) => {
   const at = await renderUnderStillMouse(page);
   await page.mouse.move(at.x + 1, at.y);
