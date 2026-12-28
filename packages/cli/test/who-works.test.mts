@@ -23,8 +23,8 @@ void test("a pull request nobody works on is refused with the command that names
   assert.ok(found.kind === "nobody");
   const [first, name, start] = found.message.split("\n");
   assert.deepEqual([first, name], ["Nobody works on owner/repo#5.", "Name an agent: cairn lane pull-request 5 <agent> --repository owner/repo"]);
-  const filled: Record<string, string> = { "<name>": "builder-1", "<node>": "m1", "<model>": "claude-model", "<effort>": "high", "<checkout>": "/tmp/checkout", "<file>": "brief.md" };
-  const words = start!.split("cairn lane ")[1]!.split(" ").map((word) => filled[word] ?? word);
+  const filled = new Map([["<name>", "builder-1"], ["<node>", "m1"], ["<model>", "claude-model"], ["<effort>", "high"], ["<checkout>", "/tmp/checkout"], ["<file>", "brief.md"]]);
+  const words = start!.split("cairn lane ")[1]!.split(" ").map((word) => filled.get(word) ?? word);
   assert.partialDeepStrictEqual(parseLaneStartArguments(words, {}), { name: "builder-1", nodeId: "m1", briefPath: "brief.md" });
 });
 

@@ -34,10 +34,10 @@ const foundNumber = async (find: FindOpenPullRequest, base = "main") => {
 };
 
 void test("one commit is told apart by the base branch, and each ask reads GitHub again", async () => {
-  const open: Record<string, Row[]> = { main: [row(1)], release: [row(3, "b".repeat(40))] };
-  const find = github((base) => page(open[base]!));
+  const open = new Map<string, Row[]>([["main", [row(1)]], ["release", [row(3, "b".repeat(40))]]]);
+  const find = github((base) => page(open.get(base)!));
   assert.deepEqual([await foundNumber(find), await foundNumber(find, "release")], ["1", "none"]);
-  open.release = [row(2)];
+  open.set("release", [row(2)]);
   assert.equal(await foundNumber(find, "release"), "2");
 });
 
