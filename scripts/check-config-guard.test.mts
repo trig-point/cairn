@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listSourcePaths, scanSourceTexts } from "./check-config-guard.mts";
+import { fileScanFindings, listSourcePaths, parseBaseline, scanSourceTexts, unscannedAllowlist } from "./check-config-guard.mts";
 
 const host = ["relay", "example", "com"].join(".");
 const workflow = ".github/workflows/install-windows.yml";
@@ -68,4 +68,23 @@ void test("a path git lists twice is listed once", () => {
 
 void test("an untracked nested checkout is left out", () => {
   assert.deepEqual(listSourcePaths(true, () => "package.json\0scripts/\0"), ["package.json"]);
+});
+
+void test("a config guard finding names file, line and class, never the text", () => {
+  const home = ["", "Users", "someone"].join("/");
+  const scan = scanSourceTexts([{ path: "fixture.mts", sourceText: `const folder = "${home}";\n` }], false);
+  assert.deepEqual(fileScanFindings(scan, []), ["fixture.mts:1: config guard: home path"]);
+});
+
+void test("only a pushed allowlist path is named for leaving the scan", () => {
+  const found = unscannedAllowlist(["pushed.mts", "moved-here.mts", "kept.mts"], new Set(["kept.mts"]), new Set(["pushed.mts", "kept.mts"]));
+  assert.deepEqual(found, ["pushed.mts: config guard: allowlist path is not scanned"]);
+});
+
+void test("an unreadable baseline is reported without its matched text", () => {
+  const detectedValue = ["", "Users", "someone"].join("/");
+  const row = { path: "a.mts", className: "home path", detectedValue, lineHash: "0".repeat(64), count: 1 };
+  for (const content of [JSON.stringify({ entries: [row, row] }), `${detectedValue} is not JSON`]) {
+    assert.throws(() => parseBaseline(content), (error: Error) => /config guard baseline/u.test(error.message) && !error.message.includes("someone"));
+  }
 });
