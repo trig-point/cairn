@@ -198,9 +198,6 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     assert.equal(lines[lines.indexOf("Setup complete.") + 2],
       role === "host" ? `${alone}: https://${recorded.dns.name}/settings#providers` : `${alone}: Settings on the host, under Providers`);
     assert.ok(told.length === 1 && told[0]! > 0, "setup tells the host what is set up here");
-    lines.length = 0;
-    assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp: () => Promise.reject(new Error("host down")) }), 0, lines.join("\n"));
-    assert.ok(!lines.some(line => line.startsWith("Reduced:") || line.includes("not read")), lines.join("\n"));
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
     assert.equal(reviewsLine(), notActive);
     afterSteps = undefined;
@@ -209,6 +206,9 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     assert.deepEqual(observed, role === "host" ? [...START, "setup-probe-directory", "tool-herdr", "tool-cloudflared", ...readiness, ...CLOUDFLARE, ...HOST_CORPUS, "host-install", "install-finished", "host-reachability",
       "connect-finished", "setup-mcp-codex", "agents-finished"]
       : [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "review-activation", "install-finished", "setup-mcp-codex", "agents-finished"]);
+    lines.length = 0;
+    assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp: () => Promise.reject(new Error("host down")) }), 0, lines.join("\n"));
+    assert.ok(!lines.some(line => line.startsWith("Reduced:") || line.includes("not read")), lines.join("\n"));
     if (role === "member") {
       assert.deepEqual(lines.slice(-2), ["To finish, run this on the host:", "cairn setup check --machine test-member"]);
       delete answers.destination.corpusRepository;
