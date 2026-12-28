@@ -1,4 +1,4 @@
-import type { ClaudeQueue } from "./claude/waiting.ts";
+import type { WaitingQueue } from "./waiting.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -87,8 +87,10 @@ export type TranscriptItemReadRequest = Readonly<{
 export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: number }>;
 
 export interface TranscriptReader {
-  /** Present only for a kind whose record proves a take-back. */
-  readQueue?(sessionId: string): Promise<ClaudeQueue | undefined>;
+  /** Present only for a kind whose record says what waits. */
+  readQueue?(sessionId: string): Promise<WaitingQueue | undefined>;
+  /** For a kind whose record keeps a taken-back message: what was taken back, so it stops waiting. */
+  tookBack?(sessionId: string, sendIds: readonly string[]): void;
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;
   readItem?(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput>;
 }
@@ -106,14 +108,19 @@ export class TranscriptReadRefusal extends Error {
 
 /** Marks a reader's tool calls, so the page offers no full output it cannot read. */
 function withoutItemReads(reader: TranscriptReader): TranscriptReader {
-  return {
-    ...(reader.readQueue === undefined ? {} : { readQueue: reader.readQueue.bind(reader) }),
-    read: async (request) => {
-      const page = await reader.read(request);
-      return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
-        ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
-    },
+  const read: TranscriptReader["read"] = async (request) => {
+    const page = await reader.read(request);
+    return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
+      ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
   };
+  // Every other function of the reader stays, whatever it comes to have.
+  return new Proxy(reader, {
+    get: (target, key) => {
+      if (key === "read") return read;
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) as unknown : value;
+    },
+  });
 }
 
 /** The vendor readers this connector serves transcript.read with. */

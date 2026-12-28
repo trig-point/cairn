@@ -966,7 +966,7 @@ function failedReadsOf(selection: Selection, derived: Derived, input: PageInput)
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null
-        : (role === "links" ? byRef.get(refKey(subject))?.identifier ?? subject.externalId : subject.externalId).slice(0, 200),
+        : (role === "links" ? byRef.get(refKey(subject))?.identifier ?? subject.externalId : presentAddress(subject.externalId, selection.names)).slice(0, 200),
       failure: oneLine(failure),
     }))],
   };

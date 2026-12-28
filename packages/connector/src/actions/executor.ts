@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
-import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
+import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
@@ -15,7 +15,7 @@ import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, mayBeOpenCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { commandShell, readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -53,6 +53,7 @@ import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
 import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -181,6 +182,7 @@ import {
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
 import type { SessionTokensReader } from "../sessions/tokens.ts";
+import { samePath } from "../sessions/aliases.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
 import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
@@ -219,6 +221,7 @@ import {
   readDeliveryScreen,
   readClaudeStopScreen,
   readIdleEmptyComposer,
+  readAgentInputLine,
   readInputLine,
   type InputLineReading,
   type PromptLineState,
@@ -228,7 +231,10 @@ import {
   readTextPromptScreen,
   type ClaudeImagePrompt,
   type PromptBaseline,
-  type PromptScreenReading, readBackgroundWorkQuestion } from "./claude-prompt-input.ts";
+  type PromptScreenReading,
+  QUEUED_MESSAGES_TEXT,
+  readBackgroundWorkQuestion,
+} from "./claude-prompt-input.ts";
 import type { PromptAttachmentPort, PromptImage } from "./prompt-attachment-store.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
@@ -780,6 +786,16 @@ type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 // Running holds the start number of each resize still in flight; each settle calls every listener.
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
 
+/** agy's footer under its box; an answer that quotes it stands above. */
+function showsQueuedFooter(screen: string): boolean {
+  const rows = stripVTControlCharacters(screen).split("\n");
+  const under = rows.slice(rows.findLastIndex((row) => row.startsWith("─".repeat(20))) + 1);
+  return under.some((row) => row.trim().startsWith(QUEUED_MESSAGES_TEXT));
+}
+type CancelTarget = Readonly<{ paneId: string; sessionId: string; terminalId: string; kind: "claude" | "gemini" }>;
+/** Row wrapping moves spacing, so it is left out of a comparison. */
+const compactText = (parts: readonly string[]): string => parts.join("").replace(/\s+/gu, "");
+
 class CancelHeld extends Error {
   public readonly outcome: CancelOutcome;
   public readonly line: InputLineRows;
@@ -847,7 +863,7 @@ function lineOf(reading: InputLineReading | undefined): InputLineRows {
  * Why no key may be pressed. "already-received" only when the record shows the agent took one, and
  * "canceled" again for sends an earlier press already took back.
  */
-function heldFromCancel(queue: ClaudeQueue | undefined, sendIds: readonly string[]): CancelOutcome | undefined {
+function heldFromCancel(queue: WaitingQueue | undefined, sendIds: readonly string[]): CancelOutcome | undefined {
   if (queue === undefined) return "unknown";
   if (queue.waiting.some(({ sendId }) => sendId === undefined || !sendIds.includes(sendId))) return "refused";
   if (sendIds.every((id) => queue.waiting.some(({ sendId }) => sendId === id))) return undefined;
@@ -1265,6 +1281,8 @@ export class ActionExecutor {
   private readonly startingClaudeSessions = new Set<string>();
   /** Panes made for a resume and not yet started in; lost on restart, when such a start is not refused. */
   private readonly resumePanes = new Set<string>();
+  /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
+  private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
   private accepting = true;
 
@@ -1995,8 +2013,8 @@ export class ActionExecutor {
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
     }
-    if (kind === "muse" || kind === "gemini") {
-      throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
+    if (kind === "muse") {
+      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -2029,6 +2047,7 @@ export class ActionExecutor {
       return { ...result, entries };
     } catch (error: unknown) {
       if (error instanceof SessionListRefusal) {
+        this.onDiagnostic(error.message, error.cause ?? error);
         throw new ActionRefusalError(error.code, error.message);
       }
       throw error;
@@ -2423,6 +2442,7 @@ export class ActionExecutor {
       this.checkedTerminals.delete(paneId);
       this.panesWithImageDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
+      this.unstartedPanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
@@ -2492,13 +2512,17 @@ export class ActionExecutor {
     const answer = (rows: readonly string[]): AcceptedActionResult => ({ accepted: true, inputLine: inputLineRows(rows) });
     let shown = clearLine.rows;
     let pressed = false;
+    // Told by the first check of the pane, before any key.
+    let kind: CancelTarget["kind"] | undefined;
+    // agy takes two presses for some rows: one that only removes the row's end changes nothing that is read.
+    let spare = 1;
     try {
       for (;;) {
         await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok", undefined, {
           writeWithConnect: true,
           beforeWrite: async () => {
-            await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
-            const line = await this.inputLineOf(entry, paneId);
+            kind = await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId, kind });
+            const line = await this.inputLineOf(entry, paneId, kind);
             if (line.state === "unclear") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
             const rows = line.state === "text" ? line.rows : [];
             if (rows.length === 0 || !sameRows(rows, shown)) throw new InputLineStands(rows);
@@ -2506,10 +2530,12 @@ export class ActionExecutor {
           },
         });
         pressed = true;
-        const after = await this.inputLineAfterPress(entry, paneId, shown);
+        const after = await this.inputLineAfterPress(entry, { paneId, kind: kind! }, shown);
         // Another occupant's rows, or its empty box, say nothing about the line that was cleared.
-        await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
+        await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId, kind });
+        if (kind === "gemini" && sameRows(shown, after) && spare > 0 && this.hasTimeToClear(entry)) { spare -= 1; continue; }
         if (!gotShorter(shown, after) || !this.hasTimeToClear(entry)) return answer(after);
+        spare = 1;
         shown = after;
       }
     } catch (error: unknown) {
@@ -2532,10 +2558,21 @@ export class ActionExecutor {
     }
     const { sessionId, sendIds } = cancelWaiting;
     const registry = this.transcripts?.registry;
-    const reader = registry === undefined ? undefined : this.transcriptReaderFor(registry, "claude");
-    if (reader?.readQueue === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
-    const target = { paneId, sessionId, terminalId };
-    const held = heldFromCancel(await reader.readQueue(sessionId), sendIds);
+    if (registry === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
+    const claudeRecord = await this.transcriptReaderFor(registry, "claude")?.readQueue?.(sessionId);
+    let kind: ReturnType<typeof deliveryKindOfAgent> = "claude";
+    if (claudeRecord === undefined) {
+      try { kind = deliveryKindOfAgent(await this.paneAgent(entry, paneId, { readOnly: true })); } catch (error: unknown) {
+        this.onDiagnostic("Cancel could not tell which agent the pane holds", error);
+        return cancelAnswer("unknown", { unread: true });
+      }
+    }
+    const reader = kind !== "claude" && kind !== "gemini" ? undefined : this.transcriptReaderFor(registry, kind);
+    if (reader?.readQueue === undefined || (kind !== "claude" && kind !== "gemini")) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
+    const target = { paneId, sessionId, terminalId, kind };
+    let expected = "";
+    const first = kind === "claude" ? claudeRecord : await reader.readQueue(sessionId);
+    const held = heldFromCancel(first, sendIds);
     if (held !== undefined) return cancelAnswer(held, await this.currentLine(entry, target));
     let pressedAt = 0;
     try {
@@ -2543,12 +2580,16 @@ export class ActionExecutor {
         writeWithConnect: true,
         beforeWrite: async () => {
           await this.requireClearTarget(entry, target);
-          const line = await this.inputLineOf(entry, paneId);
+          const screen = await this.screenOf(entry, paneId);
+          const line = readAgentInputLine(kind, screen);
           if (line.state === "unclear") throw new CancelHeld("refused", lineOf(line));
           if (line.state !== "empty") throw new InputLineStands(line.state === "text" ? line.rows : []);
           // The first reading is old by now; something else may have joined the queue since.
           const since = heldFromCancel(await reader.readQueue!(sessionId), sendIds);
           if (since !== undefined) throw new CancelHeld(since, lineOf(line));
+          // With nothing queued, Up in agy brings back typed history instead.
+          if (kind === "gemini" && !showsQueuedFooter(screen)) throw new CancelHeld("unknown", lineOf(line));
+          expected = compactText((first?.waiting ?? []).map(({ content }) => content));
           pressedAt = Date.now();
         },
       });
@@ -2557,16 +2598,70 @@ export class ActionExecutor {
       if (error instanceof CancelHeld) return cancelAnswer(error.outcome, error.line);
       throw error;
     }
-    return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
+    if (kind === "claude") return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
+    return await this.settleByLine(entry, { ...target, sendIds, expected }, reader);
+  }
+
+  /**
+   * For a record that names no take-back: "canceled" needs the line to hold exactly the asked texts and the
+   * record to show none of them delivered. Anything less leaves the line alone.
+   */
+  private async settleByLine(entry: PendingAction, target: CancelTarget & Readonly<{ sendIds: readonly string[]; expected: string }>,
+    reader: Readonly<{ readQueue?(sessionId: string): Promise<WaitingQueue | undefined>; tookBack?(sessionId: string, sendIds: readonly string[]): void }>): Promise<AcceptedActionResult> {
+    const reading = await this.readingAfterTakeBack(entry, target);
+    let queue: WaitingQueue | undefined;
+    const askedAtMs = this.clock();
+    // agy may have taken a message just before Up, which then brings its text back from the typed history.
+    do {
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      queue = await reader.readQueue!(target.sessionId);
+    } while (!target.sendIds.some((id) => queue?.taken.includes(id) === true) && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
+    const watched = this.clock() - askedAtMs >= CANCEL_RECORD_WAIT_MS;
+    if (queue !== undefined && target.sendIds.every((id) => queue.taken.includes(id))) {
+      return cancelAnswer("already-received", await this.leaveHistory(entry, target));
+    }
+    if (!watched || queue === undefined || target.sendIds.some((id) => queue.taken.includes(id)) || reading.state !== "text") {
+      return cancelAnswer("unknown", await this.currentLine(entry, target));
+    }
+    const tookBack = () => { reader.tookBack?.(target.sessionId, target.sendIds); };
+    // Compared without spaces, since agy wraps the text.
+    if (compactText(reading.rows) !== target.expected) {
+      tookBack();
+      return cancelAnswer("partly", inputLineRows(reading.rows));
+    }
+    return await this.clearCompared(entry, target, reading.rows, tookBack);
+  }
+
+  /** "canceled" only if the line still holds exactly these rows right before its first key. */
+  private async clearCompared(entry: PendingAction, { paneId, sessionId, terminalId, kind }: CancelTarget,
+    rows: readonly string[], tookBack: () => void): Promise<AcceptedActionResult> {
+    let compared = false;
+    try {
+      const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } },
+        () => {
+          compared = true;
+          tookBack();
+          return Promise.resolve();
+        });
+      if (compared) return cancelAnswer("canceled", cleared.inputLine!);
+      const left = await this.currentLine(entry, { paneId, sessionId, terminalId, kind });
+      // An emptied line may have been sent with Enter.
+      if (!("rows" in left) || !left.rows?.length) return cancelAnswer("unknown", left);
+      tookBack();
+      return cancelAnswer("partly", left);
+    } catch (error: unknown) {
+      this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
+      return cancelAnswer(compared ? "canceled" : "unknown", await this.currentLine(entry, { paneId, sessionId, terminalId, kind }));
+    }
   }
 
   /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */
   private async settleCancel(
     entry: PendingAction,
-    { paneId, sessionId, terminalId, sendIds, pressedAt }: Readonly<{ paneId: string; sessionId: string; terminalId: string; sendIds: readonly string[]; pressedAt: number }>,
-    readQueue: () => Promise<ClaudeQueue | undefined>,
+    { paneId, sessionId, terminalId, kind, sendIds, pressedAt }: CancelTarget & Readonly<{ sendIds: readonly string[]; pressedAt: number }>,
+    readQueue: () => Promise<WaitingQueue | undefined>,
   ): Promise<AcceptedActionResult> {
-    let popped: ClaudeQueue["popped"] = [];
+    let popped: WaitingQueue["popped"] = [];
     let settled = false;
     let taken = false;
     const askedAtMs = this.clock();
@@ -2579,9 +2674,9 @@ export class ActionExecutor {
       settled = sendIds.every((id) => popped.some(({ sendId }) => sendId === id) || queue?.taken.includes(id) === true);
     } while (!settled && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
     if (popped.length === 0) {
-      if (!taken) return cancelAnswer("unknown", await this.currentLine(entry, { paneId, sessionId, terminalId }));
+      if (!taken) return cancelAnswer("unknown", await this.currentLine(entry, { paneId, sessionId, terminalId, kind }));
       // Up with nothing waiting opens the typed history, which Down leaves again.
-      return cancelAnswer("already-received", await this.leaveHistory(entry, { paneId, sessionId, terminalId }));
+      return cancelAnswer("already-received", await this.leaveHistory(entry, { paneId, sessionId, terminalId, kind }));
     }
     const exact = popped.length === sendIds.length && popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
     const more = async (rows: readonly string[]): Promise<void> => {
@@ -2591,23 +2686,23 @@ export class ActionExecutor {
         throw new MoreCameBack(rows);
       }
     };
-    return await this.clearTakenBack(entry, { paneId, sessionId, terminalId }, exact ? "canceled" : "partly", more);
+    return await this.clearTakenBack(entry, { paneId, sessionId, terminalId, kind }, exact ? "canceled" : "partly", more);
   }
 
   /** Down needs what Up needed: the same agent and terminal, and a line read as text. Otherwise nothing is pressed. */
-  private async leaveHistory(entry: PendingAction, target: ClaudeOccupant & Readonly<{ paneId: string; terminalId: string }>): Promise<InputLineRows> {
+  private async leaveHistory(entry: PendingAction, target: CancelTarget): Promise<InputLineRows> {
     let shown: readonly string[] = [];
     try {
       await this.requestDaemon(entry, "pane.send_keys", { pane_id: target.paneId, keys: ["down"] }, "ok", undefined, {
         writeWithConnect: true,
         beforeWrite: async () => {
           await this.requireClearTarget(entry, target);
-          const line = await this.inputLineOf(entry, target.paneId);
+          const line = await this.inputLineOf(entry, target.paneId, target.kind);
           if (line.state !== "text") throw new NothingToLeave(lineOf(line));
           shown = line.rows;
         },
       });
-      const rows = await this.inputLineAfterPress(entry, target.paneId, shown);
+      const rows = await this.inputLineAfterPress(entry, target, shown);
       await this.requireClearTarget(entry, target);
       return inputLineRows(rows);
     } catch (error: unknown) {
@@ -2620,12 +2715,12 @@ export class ActionExecutor {
   /** The line is cleared only when exactly what was asked came back; from here every failure still answers for it. */
   private async clearTakenBack(
     entry: PendingAction,
-    { paneId, sessionId, terminalId }: Readonly<{ paneId: string; sessionId: string; terminalId: string }>,
+    { paneId, sessionId, terminalId, kind }: CancelTarget,
     outcome: "canceled" | "partly",
     beforeFirstKey: (rows: readonly string[]) => Promise<void>,
   ): Promise<AcceptedActionResult> {
     try {
-      const reading = await this.readingAfterTakeBack(entry, paneId);
+      const reading = await this.readingAfterTakeBack(entry, { paneId, kind });
       if (reading.state !== "text") return cancelAnswer(outcome, lineOf(reading));
       const { rows } = reading;
       if (outcome === "partly") return cancelAnswer(outcome, inputLineRows(rows));
@@ -2636,15 +2731,15 @@ export class ActionExecutor {
       if (error instanceof MoreCameBack) return cancelAnswer("partly", inputLineRows(error.rows));
       // The agent no longer holds these, so the page must still put them back.
       this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
-      return cancelAnswer(outcome, await this.currentLine(entry, { paneId, sessionId, terminalId }));
+      return cancelAnswer(outcome, await this.currentLine(entry, { paneId, sessionId, terminalId, kind }));
     }
   }
 
   /** The line as it stands now on the same agent; unread when that cannot be told. */
-  private async currentLine(entry: PendingAction, target: ClaudeOccupant & Readonly<{ paneId: string; terminalId: string }>): Promise<InputLineRows> {
+  private async currentLine(entry: PendingAction, target: CancelTarget): Promise<InputLineRows> {
     try {
       await this.requireClearTarget(entry, target);
-      return lineOf(await this.inputLineOf(entry, target.paneId));
+      return lineOf(await this.inputLineOf(entry, target.paneId, target.kind));
     } catch (error: unknown) {
       this.onDiagnostic("The input line could not be read after Cancel", error);
       return { unread: true };
@@ -2652,25 +2747,35 @@ export class ActionExecutor {
   }
 
   /** Claude records the take-back before its box shows the text, so a box without it is read again while time lasts. */
-  private async readingAfterTakeBack(entry: PendingAction, paneId: string): Promise<InputLineReading> {
+  private async readingAfterTakeBack(entry: PendingAction, { paneId, kind }: Pick<CancelTarget, "paneId" | "kind">): Promise<InputLineReading> {
     for (let reads = 1; ; reads += 1) {
-      const line = await this.inputLineOf(entry, paneId);
+      const line = await this.inputLineOf(entry, paneId, kind);
       if (line.state === "text" || reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return line;
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
   }
 
-  private async requireClearTarget(entry: PendingAction, target: ClaudeOccupant & Readonly<{ terminalId: string }>): Promise<void> {
+  /** The pane still holds the agent the key is meant for; answers its kind, which a first check may not know yet. */
+  private async requireClearTarget(entry: PendingAction, target: Omit<CancelTarget, "kind"> & { kind?: CancelTarget["kind"] | undefined }): Promise<CancelTarget["kind"]> {
     const agent = await this.paneAgent(entry, target.paneId, { readOnly: true });
-    if (classifyPaneAgent(agent) !== "claude" || !sameClaudeOccupant(agent, target)) {
+    const record = asOptionalRecord(agent);
+    const kind = deliveryKindOfAgent(agent) === "gemini" ? "gemini" : "claude";
+    const same = kind === "claude" ? classifyPaneAgent(agent) === "claude" && sameClaudeOccupant(agent, target)
+      : record?.pane_id === target.paneId && asOptionalRecord(record.agent_session)?.value === target.sessionId && record.terminal_id === target.terminalId;
+    if (!same || (target.kind !== undefined && target.kind !== kind)) {
       throw new ActionRefusalError("not-found", "Agent session changed");
     }
+    return kind;
   }
 
-  private async inputLineOf(entry: PendingAction, paneId: string): Promise<InputLineReading> {
+  private async inputLineOf(entry: PendingAction, paneId: string, kind: CancelTarget["kind"]): Promise<InputLineReading> {
+    return readAgentInputLine(kind, await this.screenOf(entry, paneId));
+  }
+
+  private async screenOf(entry: PendingAction, paneId: string): Promise<string> {
     const reply = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
-    return readInputLine(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    return requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
   }
 
   private hasTimeToClear(entry: PendingAction): boolean {
@@ -2678,7 +2783,7 @@ export class ActionExecutor {
   }
 
   /** Reads until the line differs from before the key, for as long as a redraw takes. */
-  private async inputLineAfterPress(entry: PendingAction, paneId: string, before: readonly string[]): Promise<readonly string[]> {
+  private async inputLineAfterPress(entry: PendingAction, { paneId, kind }: Pick<CancelTarget, "paneId" | "kind">, before: readonly string[]): Promise<readonly string[]> {
     for (let reads = 1; ; reads += 1) {
       const pauseStarted = this.clock();
       try {
@@ -2686,7 +2791,7 @@ export class ActionExecutor {
       } finally {
         entry.executionDurationMs += Math.max(0, this.clock() - pauseStarted);
       }
-      const line = await this.inputLineOf(entry, paneId);
+      const line = await this.inputLineOf(entry, paneId, kind);
       const rows = line.state === "text" ? line.rows : [];
       const last = reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry);
       if (line.state !== "unclear" && (last || !sameRows(rows, before))) return rows;
@@ -3801,7 +3906,7 @@ export class ActionExecutor {
     if (reading.state === "blocked") throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");
     if (reading.state === "draft") {
       entry.composerReading = "draft";
-      throw new InputLineRefusalError(reading.rows, lineKind === "claude");
+      throw new InputLineRefusalError(reading.rows, lineKind === "claude" || lineKind === "gemini");
     }
     if (reading.state !== "empty" || screen === undefined) throw new ActionRefusalError("prompt-composer-unconfirmed", "no ready input line was recognised");
     return screen;
@@ -5463,6 +5568,7 @@ export class ActionExecutor {
       ...binding, ...claudeResume, identity, expiresAt: this.clock() + 180_000,
     });
     if (request.payload.resumeSessionId !== undefined) this.resumePanes.add(pane.paneId);
+    this.unstartedPanes.add(pane.paneId);
     if (profile === undefined) return pane;
     const profileReceipt = bindings?.bindProfile(pane, label, cwd, profile.source, this.wallClock().getTime() + 300_000);
     this.codexLaunches.set(pane.paneId, { ...binding, launch: profile.launch, used: false });
@@ -5669,6 +5775,7 @@ export class ActionExecutor {
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
+    const unstartedPane = this.unstartedPanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local !== undefined) await this.checkLocalResumePane(entry, local);
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
@@ -5700,7 +5807,7 @@ export class ActionExecutor {
     requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
-    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early)
+    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
@@ -8013,7 +8120,7 @@ export class ActionExecutor {
   }
 
   private async resumeTarget(entry: PendingAction, verifiedCodex: boolean,
-    route?: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<ResumeTarget | undefined> {
+    route?: Extract<LaunchRouteOutcome, { accepted: true }>, unstartedPane = false): Promise<ResumeTarget | undefined> {
     const request = entry.request;
     if (request.action !== "agent.start" || request.payload.resumeSessionId === undefined) {
       return undefined;
@@ -8025,6 +8132,8 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
+    // In a pane nothing was started in, and not one of this connector's own resumes: a person picked it.
+    if (kind === "gemini" && unstartedPane && !this.localResumes.has(request.requestId)) await this.refuseMaybeOpenGemini(entry, workingDirectory);
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
@@ -8038,6 +8147,24 @@ export class ActionExecutor {
     }
     this.assertRunnable(entry);
     return { kind, sessionId };
+  }
+
+  /**
+   * On Windows nothing tells which conversation a running agy holds after `/resume` or `/clear`, so none
+   * of the folder's is free while one runs there.
+   */
+  private async refuseMaybeOpenGemini(entry: PendingAction, workingDirectory: string): Promise<void> {
+    if (this.platform !== "win32") return;
+    const listing = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
+    if (!Array.isArray(listing.agents)) {
+      throw new HerdrDaemonClientError("malformed-response", "agent.list agents was not an array");
+    }
+    const here = (path: unknown) => typeof path === "string" && samePath(path, workingDirectory, this.platform);
+    const running = listing.agents.map(asOptionalRecord)
+      .find((agent) => agent?.agent === "agy" && (here(agent.foreground_cwd) || here(agent.cwd)));
+    if (running === undefined) return;
+    const name = typeof running.name === "string" && running.name !== "" ? running.name : String(running.pane_id);
+    throw geminiLaunchRefused(mayBeOpenCause(name.replace(/[^A-Za-z0-9._:-]/gu, "-").slice(0, 64)));
   }
 
   /** Shared by a start and the question a switch asks before it closes the agent. */

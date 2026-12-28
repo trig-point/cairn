@@ -30,7 +30,7 @@ const view: WorkflowChangeView = {
 
 const nothing = () => undefined;
 const render = (over: Partial<ChangeDetailsProps> = {}) => renderToStaticMarkup(createElement(page.ChangeDetails,
-  { view, sending: { state: "ready" }, lastPress: null, stale: false, busy: false, onSend: nothing, onRemoved: nothing, ...over }));
+  { view, sending: { state: "ready" }, lastPress: null, stale: false, busy: false, onSend: nothing, onRemoved: nothing, onHandBack: nothing, ...over }));
 const words = (markup: string) => markup.replace(/<[^>]+>/gu, "\n");
 
 void test("the change page compares each file with both branches, shows other differences and names three limits", () => {
@@ -106,9 +106,9 @@ void test("Send is off with one line for each reason", () => {
 
 void test("a press shows sending, commit and handing back apart, with GitHub's link while unproven", () => {
   const settingsUrl = "http://127.0.0.1/settings/applications";
-  const markup = render({ sending: { state: "unproven", settingsUrl }, lastPress: { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: false } });
+  const markup = render({ sending: { state: "unproven", pressId: "press-1", settingsUrl }, lastPress: { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: false } });
   const shown = words(markup);
-  assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "I removed it"].filter((line) => !shown.includes(line)), []);
+  assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "Hand access back", "I removed it"].filter((line) => !shown.includes(line)), []);
   assert.ok(markup.includes(`href="${settingsUrl}"`));
   assert.match(words(render({ lastPress: { outcome: "not-sent", reason: "The branch moved", commit: null, handedBack: true } })),
     /Not sent\n+The branch moved[\s\S]*No commit[\s\S]*Access handed back/u);
@@ -125,4 +125,12 @@ void test("the list says when a newer change for the same branch is open", () =>
     open: (_id, title) => title,
   }));
   assert.deepEqual(markup.split("<li").slice(1).map((row) => row.includes("A newer change")), [true, false, false]);
+});
+
+void test("a sent change offers neither Send nor Discard and says nothing about its branch", () => {
+  const moved = { ...view, complete: false, digest: null, missing: ["The branch has moved."] };
+  const lastPress = { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: true } as const;
+  const shown = words(render({ view: moved, lastPress, children: "Discard" }));
+  assert.deepEqual(["Send to GitHub", "Discard", "The branch has moved."].filter((line) => shown.includes(line)), []);
+  assert.match(words(render({ lastPress: { ...lastPress, handedBack: false, cleared: true } })), /Access cleared/u);
 });
