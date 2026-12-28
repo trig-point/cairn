@@ -146,8 +146,8 @@ void test("agy's Windows environment holds the route and system names only, all 
   const home = "C:\\seat\\home";
   const route = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
   const machine = { SystemRoot: "C:\\Windows", SystemDrive: "C:", WINDIR: "C:\\Windows", ProgramData: "C:\\ProgramData", ProgramFiles: "C:\\Program Files",
-    APPDATA: "C:\\Users\\person\\AppData\\Roaming", LOCALAPPDATA: "C:\\Users\\person\\AppData\\Local", USERPROFILE: "C:\\Users\\person",
-    PATH: "C:\\Users\\person\\bin", GEMINI_API_KEY: "paid-key", GOOGLE_API_KEY: "paid-key", GOOGLE_APPLICATION_CREDENTIALS: "C:\\key.json",
+    APPDATA: "D:\\person\\AppData\\Roaming", LOCALAPPDATA: "D:\\person\\AppData\\Local", USERPROFILE: "D:\\person",
+    PATH: "D:\\person\\bin", GEMINI_API_KEY: "paid-key", GOOGLE_API_KEY: "paid-key", GOOGLE_APPLICATION_CREDENTIALS: "C:\\key.json",
     HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9" };
   assert.deepEqual(JSON.parse(JSON.stringify(neonEnvironment(home, route, machine, "win32"))), {
     ...route.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home, PATH: "C:\\Windows\\System32",
