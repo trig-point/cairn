@@ -3,6 +3,8 @@ export const GITHUB_WEB_ORIGIN = "https://github.com";
 export const GITHUB_API_ORIGIN = "https://api.github.com";
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
+/** The names Cairn's commands are typed with. */
+export const CAIRN_PROGRAMS: readonly string[] = ["cairn"];
 /** The agent rules and tools every machine installs. Its default branch is master. */
 export const AGENT_CONFIG_REPOSITORY = "trig-point/agent-config";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";

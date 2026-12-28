@@ -1,6 +1,6 @@
 import { GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
 
-import { codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
+import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
 
 export interface TreeNode {
   type: string;
@@ -85,8 +85,9 @@ export const DEFINITION: TextRule = {
   kind: "span",
   wrap: (code, block) => {
     const text = textOf(code).trim();
-    if (!isGlossaryTerm(text)) return undefined;
-    const term = clipTerm(text);
+    const command = cairnCommandTerm(text);
+    if (command === undefined && !isGlossaryTerm(text)) return undefined;
+    const term = command ?? clipTerm(text);
     const context = block === undefined ? term : glossaryContext(textOf(block), term, textBefore(block, code) ?? "");
     return { ...code, data: { ...code.data, glossary: { term, context } } };
   },
