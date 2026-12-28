@@ -1,7 +1,7 @@
 import { checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type PromptSender } from "@cairn/contract";
 
-import { listedAgents, mayBeAgent, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
+import { listedAgents, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import type { directorInboxDisposition } from "./director-inbox.ts";
@@ -116,7 +116,7 @@ function directorRelation(fleet: Fleet, agents: readonly ListedAgent[], from: nu
   const director = directorAt(fleet, agents);
   const ref = stableAgentRef(agents[from]!);
   return resolveRelativeAgentSender({ sender: agents[from]!, senderRole: "director", target: to === undefined ? undefined : agents[to], roster: agents,
-    roleOf: (agent) => (agents.indexOf(agent as ListedAgent) === director ? "director" : roleOf(agent as ListedAgent)),
+    roleOf: (agent) => (agents.indexOf(agent) === director ? "director" : roleOf(agent as ListedAgent)),
     primaryDirectorKey: ref === undefined ? undefined : fleetParentRefKey(fleetParentRefFromWire(ref)) }).relation;
 }
 
