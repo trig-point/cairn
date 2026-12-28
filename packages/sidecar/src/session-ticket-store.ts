@@ -88,6 +88,8 @@ export class SessionTicketStore {
   /** The newest row of each session, and the newest row each agent was last seen on. */
   #bySession = new Map<string, Row>();
   #byAgent = new Map<string, Row>();
+  /** Confirmed ticket changes the lists don't show yet, by agent; an older list never writes over one. */
+  readonly #confirmed = new Map<string, TicketReading>();
   /** Per machine, the rows its last current list showed. */
   readonly #listed = new Map<string, ReadonlySet<Row>>();
   readonly #unsaved = new Set<Row>();
@@ -107,11 +109,30 @@ export class SessionTicketStore {
         nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
         name: message.agentName ?? message.restoredName ?? null, reading: readingOf(message, stamping.has(nodeId)),
       }));
-      const seen = this.#seenOn(sightings, nowMs);
+      const seen = this.#seenOn(sightings.map((sighting) => this.#kept(sighting)), nowMs);
       for (const row of this.#listed.get(nodeId) ?? []) if (!seen.has(row) && row.lastSeenMs !== row.savedMs) this.#unsaved.add(row);
       this.#listed.set(nodeId, seen);
     }
     this.#save(nowMs);
+  }
+
+  /** A ticket change the agent's machine confirmed, saved now so that one shorter than a pass is not missed. */
+  public confirmed(agent: Readonly<{ nodeId: string; message: AgentStateMessage }>, ticket: string | undefined, nowMs: number): void {
+    if (this.#open() === undefined) return;
+    const { nodeId, message } = agent;
+    const reading: TicketReading = ticket === undefined ? { kind: "unknown" } : { kind: "ticket", key: ticket.toUpperCase() };
+    this.#confirmed.set(agentKey({ nodeId, agentId: message.agentId } as Sighting), reading);
+    this.#seenOn([{ nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
+      name: message.agentName ?? message.restoredName ?? null, reading }], nowMs);
+    this.#save(nowMs);
+  }
+
+  #kept(sighting: Sighting): Sighting {
+    const reading = this.#confirmed.get(agentKey(sighting));
+    if (reading === undefined) return sighting;
+    if (!sameReading(reading, sighting.reading)) return { ...sighting, reading };
+    this.#confirmed.delete(agentKey(sighting));
+    return sighting;
   }
 
   /** Every row of these tickets, oldest first. */

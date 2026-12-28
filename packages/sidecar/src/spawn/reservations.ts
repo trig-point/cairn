@@ -1,3 +1,4 @@
+import type { EarlierStart, Worked } from "../tracked-work-judge-start.ts";
 import { BulkMoveStore } from "../bulk-moves.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/connector";
@@ -857,6 +858,20 @@ export class LaneReservations {
       } else if (newest === undefined || at > newest.at) newest = { ticket, at: Number.isNaN(at) ? 0 : at };
     }
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
+  }
+
+  /** Whether an attempt got an agent working on these tickets before a start. One never confirmed can't tell. */
+  public workedOn({ keys, beforeMs, attemptId }: EarlierStart): Worked {
+    this.requireStorage();
+    let unread = false;
+    for (const row of this.#rows.values()) {
+      const ticket = row.namedTicket ?? row.ticket;
+      if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
+      const since = Date.parse(row.liveAt ?? (row.reply === undefined ? "" : row.createdAt ?? ""));
+      if (since < beforeMs) return "yes";
+      unread ||= row.phase === "start" && !answeredOrSeen(row) && Date.parse(row.createdAt ?? "") < beforeMs;
+    }
+    return unread ? "unread" : "no";
   }
 
   private store(row: Row, saveLaunch?: () => void, required = false): void {

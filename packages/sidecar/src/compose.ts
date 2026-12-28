@@ -65,6 +65,8 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { createStartJudge } from "./tracked-work-judge-start.ts";
+import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -1703,7 +1705,8 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
-    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock,
+    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); } });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,
@@ -2038,6 +2041,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2997,6 +3001,27 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
+  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
+  starts.judgeWith(createStartJudge({
+    reasons: () => tracked()?.startReasons,
+    earlier: {
+      attempts: attempts ?? { workedOn: () => "unread" },
+      sessions,
+      starts,
+      pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",
+    },
+    save: (start, judgment) => { starts.judged(start, judgment); },
+    schedule: (delayMs, callback) => {
+      const timer = setTimeout(callback, delayMs).unref();
+      return () => clearTimeout(timer);
+    },
+    diagnostics: report,
+  }));
 }
 
 function composedSpawnHandler(options: Readonly<{

@@ -161,3 +161,13 @@ void test("a file of an unknown version or that is no database stays as it is, i
     assert.deepEqual(readFileSync(world.path), content);
   }
 });
+
+void test("a confirmed ticket change is saved at once, and an older list never writes over it", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "cai-2", 2 * MINUTE);
+  world.pass({ at: 3, seen: [{ ticket: "CAI-1" }] });
+  world.pass({ at: 4, seen: [{ ticket: "CAI-2" }] });
+  world.pass({ at: 5, seen: [{ ticket: "CAI-3" }] });
+  assert.deepEqual(stored(world.path).map(row => [row[2], row[3]]), [["CAI-1", 1], ["CAI-2", 2], ["CAI-3", 5]]);
+});

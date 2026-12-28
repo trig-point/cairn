@@ -22,8 +22,10 @@ async function ticketWorld(context: TestContext) {
     cairnAgentId: LANE_ID, deadlineMs: performance.now() + 20_000 }, OWNER);
   await until(() => latestState(harness.states, pane.paneId)?.cairnAgentIdStatus === "bound", "the bound lane");
   let connected = true;
+  const confirmed: (string | undefined)[] = [];
   const handler = new AgentTicketHandler({ authority: harness.authority, feed: harness.consumer, callDeadlineMs: 10_000,
-    capabilitiesFor: harness.capabilitiesFor, isConnectedFor: () => connected });
+    capabilitiesFor: harness.capabilitiesFor, isConnectedFor: () => connected,
+    onConfirmed: (_agent, ticket) => { confirmed.push(ticket); } });
   let sequence = 0;
   const change = async (ticket: string, paneId = pane.paneId, occurrenceId?: string, current = () => true): Promise<string> => {
     const state = latestState(harness.states, paneId);
@@ -34,11 +36,11 @@ async function ticketWorld(context: TestContext) {
     return reply.type === "agent.ticket.set.result" ? reply.outcome : reply.type === "error" ? reply.code : reply.type;
   };
   const claimed = () => claimsFromRoster(harness.consumer.getRoster(), new Set([IDENTITY_NODE_ID]), TRACKED).map(({ lane, ticketKey }) => [lane.name, ticketKey]);
-  return { harness, pane, change, claimed, disconnect: () => { connected = false; } };
+  return { harness, pane, change, claimed, confirmed, disconnect: () => { connected = false; } };
 }
 
 void test("a changed ticket moves the lane's claim to the new ticket while the operator's lease on the lane stays untouched", async (context) => {
-  const { harness, change, claimed, pane } = await ticketWorld(context);
+  const { harness, change, claimed, confirmed, pane } = await ticketWorld(context);
   const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined, schedule: () => () => undefined });
   harness.authority.observeLeases(leases);
   const key = { nodeId: IDENTITY_NODE_ID, sessionId: latestState(harness.states, pane.paneId)?.sessionId ?? "" };
@@ -49,11 +51,12 @@ void test("a changed ticket moves the lane's claim to the new ticket while the o
     assert.deepEqual(claimed(), [["build-1", ticket]]);
   }
   assert.deepEqual(harness.changedTickets(), { [LANE_ID]: "CAI-2" });
+  assert.deepEqual(confirmed, ["CAI-1", "CAI-2"]);
   assert.ok(leases.authorizeSessionMutation(key, "operator", 1).ok, "the operator still holds the first lease epoch");
 });
 
 void test("a ticket change that cannot apply is refused by name and writes nothing", async (context) => {
-  const { harness, pane, change, disconnect } = await ticketWorld(context);
+  const { harness, pane, change, confirmed, disconnect } = await ticketWorld(context);
   const elsewhere = harness.world.resumeElsewhere("claude", "10000000-0000-4000-a000-000000000001");
   await until(() => latestState(harness.states, elsewhere) !== undefined, "the unbound agent");
   assert.equal(await change("CAI-2", elsewhere), "unbound");
@@ -73,7 +76,7 @@ void test("a ticket change that cannot apply is refused by name and writes nothi
   assert.equal(await change("CAI-2"), "target-not-found");
   disconnect();
   assert.equal(await change("CAI-2"), "machine-not-connected");
-  assert.deepEqual(harness.changedTickets(), {});
+  assert.deepEqual([harness.changedTickets(), confirmed], [{}, []]);
   const storeless = await identityHarness();
   context.after(() => storeless.stop());
   assert.equal(storeless.capabilitiesFor(IDENTITY_NODE_ID).includes("agent.ticket.set"), false, "a machine without a start store does not offer it");

@@ -2102,3 +2102,20 @@ void test("a list from a machine that cannot tell leaves the lane held", async (
   rig.pool.observe(nodeId, { position: { sessionId: "feed-later", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
   assert.equal(rig.readFields("req-switch").phase, "live");
 });
+
+void test("an attempt counts as earlier work only once it went live before the start, never the start's own", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const claimed = pool.claim(request, { ...caller, ticket: "CAI-1" });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({ cairnAgentId: agent.cairnAgentId });
+    const ask = (attemptId: string | undefined, beforeMs = Number.MAX_SAFE_INTEGER, keys = ["CAI-1"]) => pool.workedOn({ startId: "s", attemptId, keys, beforeMs });
+    assert.equal(ask(undefined), "unread");
+    hold.finish();
+    observe(pool, 1, true);
+    assert.deepEqual([ask(undefined), ask(hold.id), ask(undefined, 0), ask(undefined, undefined, ["CAI-2"])], ["yes", "no", "no", "no"]);
+  } finally { pool.close(); }
+});
