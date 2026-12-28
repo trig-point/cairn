@@ -82,6 +82,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-identities", root: "besideRoster", path: "agent-identities.json", kind: "file", after: "stays" },
   { name: "agent-parent-links", root: "besideRoster", path: "agent-parent-links.json", kind: "file", after: "stays" },
   { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", after: "stays" },
+  { name: "lane-copies", root: "connector", path: "lane-copies-*.sqlite", kind: "sqlite", after: "stays" },
   { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", after: "stays" },
   // These three are known from the code only: no machine has shown them yet.
   { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", after: "stays", keys: true },

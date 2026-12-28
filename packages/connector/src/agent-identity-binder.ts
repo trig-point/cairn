@@ -187,6 +187,17 @@ function launchRepository(
   return launch?.githubRepo === undefined || launch.githubRepoVerified !== true || others.length > 0 ? {} : { github_repo: launch.githubRepo };
 }
 
+/** The role the session in this terminal was started with; two records claiming the same launch prove neither. */
+function launchStartedRole(
+  agent: RawAgentSnapshot,
+  records: readonly AgentIdentityRecord[],
+  readings: ProcessReadings,
+): Pick<RawAgentSnapshot, "started_role"> {
+  const [launch, ...others] = heldLaunches(agent, records, readings);
+  const role = launch?.launchSettings?.startedRole;
+  return role === undefined || others.length > 0 ? {} : { started_role: role };
+}
+
 /** Each unrecorded launch's process, from a reading taken while its terminal listed the launch's own session. */
 function launchProcessUpdates(
   agents: readonly RawAgentSnapshot[],
@@ -554,6 +565,7 @@ export function stampFeedEvent(
           ...(marks[index] === true ? { permission_mode: "bypass" as const } : {}),
           ...switchStamp(entry.cairnAgentId === null ? undefined : recordsById.get(entry.cairnAgentId)),
           ...launchRepository(agent, records, readings),
+          ...launchStartedRole(agent, records, readings),
         };
       }),
     },

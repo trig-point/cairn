@@ -2117,6 +2117,8 @@ const ROLE_MODEL = { model: "opus", effort: "high" } as const;
 const roleRows: ReadonlyArray<readonly [string, RoleRow]> = [
   ["a wire role wins over the saved one", { saved: { agentRole: "orchestrator" }, wire: { agentRole: "director" }, kind: "director",
     record: { agentRole: "director" } }],
+  ["a resume with a new role replaces the role the session was started with", { saved: { agentRole: "lane", startedRole: "lane" },
+    wire: { agentRole: "orchestrator" }, kind: "orchestrator", record: { agentRole: "orchestrator" } }],
   ["a null wire role is none and uses the name rule", { saved: { agentRole: "director" }, wire: { agentRole: null }, kind: "lane",
     record: { agentRole: null } }],
   ["an absent wire role takes the saved one", { saved: { agentRole: "director" }, wire: {}, kind: "director", record: { agentRole: "director" } }],
@@ -2148,9 +2150,32 @@ for (const [title, row] of roleRows) {
     const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(script)?.[1] ?? (/\bunset CAIRN_AGENT_KIND;/u.test(script) ? "unset" : undefined);
     const [record] = await harness.records();
     assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => /^(?:Saved role|No role was recorded)/u.test(line)) },
-      { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
+      { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record, ...(row.kind === "unset" ? {} : { startedRole: row.kind }) }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
   });
 }
+
+async function resumedKind(context: test.TestContext, kind: "claude" | "codex", saved: "lane" | "orchestrator",
+  wire: Readonly<Record<string, unknown>>) {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true });
+  assert.equal((await recordAgentIdentity(harness.path, keptIdentity(kind, { launchPaneId: "w1:p1", launchId: KEPT_ID,
+    launchTerminalId: "term-before", launchSettings: { permissionMode: "default", agentRole: saved } }), [])).kind, "recorded");
+  harness.receive(startPayload(kind, { workingDirectory: harness.directory, resumeSessionId: kind === "codex" ? THREAD : SESSION, ...ROLE_MODEL, ...wire }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  return (await harness.records())[0]?.launchSettings?.startedRole;
+}
+
+void test("a resume takes the role set for the agent its conversation is recorded to", async (context) => {
+  const set = { resumeRoles: { [KEPT_ID]: "orchestrator" } };
+  assert.equal(await resumedKind(context, "claude", "lane", set), "orchestrator");
+  assert.equal(await resumedKind(context, "codex", "lane", set), "orchestrator");
+  assert.equal(await resumedKind(context, "claude", "lane", { ...set, agentRole: "director" }), "orchestrator");
+});
+
+void test("a role taken back is gone for a resume", async (context) => {
+  assert.equal(await resumedKind(context, "claude", "orchestrator", { resumeRoles: { [MINTED_ID]: "orchestrator" } }), "lane");
+  assert.equal(await resumedKind(context, "claude", "lane", { resumeRoles: { [MINTED_ID]: "director" }, agentRole: "orchestrator" }), "orchestrator");
+});
 
 const savedLaunch = { model: "gpt-saved", effort: "low", permissionMode: "default" } as const;
 
@@ -2249,7 +2274,7 @@ void test("a member upgrade takes no saved effort from a record saved without a 
     legacySettings: { model: "gpt-running", permissionMode: "default" } }, 0);
   const args = JSON.stringify(harness.daemon.starts[0]?.args);
   assert.ok(args.includes('"--model","gpt-running"') && !args.includes("--effort"), args);
-  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
+  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default", startedRole: "lane" });
 });
 
 const paneSettings = { permissionMode: "bypass", model: "opus", effort: "high" } as const;
