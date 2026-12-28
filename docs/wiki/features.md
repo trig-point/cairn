@@ -658,6 +658,16 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
   the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
   is working until its next refused request.
+- `cairn usage` prints one line for each provider and one line for each account. The provider's line
+  says how many accounts can take requests out of those that share the work, the lowest and highest
+  week used, and either when the first full account has room again or, with none full, when the
+  first week resets. While any account is not known, it gives no time for a full one. An account
+  **can take requests** when it is working and both its week and its 5 hours are under 100%; one
+  with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
+  that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
+  does not share the work. A Gemini account or key whose state is not known is counted as such, and
+  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or

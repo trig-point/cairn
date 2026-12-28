@@ -159,7 +159,7 @@ The plane SHALL expire a provider when its last qualifying receipt is older than
 
 ### Requirement: Expose one authenticated usage snapshot
 
-The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page and `cairn usage --json` SHALL consume that same snapshot contract and report both providers' states. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC. When no provider has a configured source, the web page SHALL show only the line `No shared accounts in use`.
+The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page, `cairn usage` and the `account_usage_read` tool of a director or an orchestrator SHALL consume that same snapshot contract and report both providers' states. `cairn usage` SHALL print one summary line per provider, saying how many of the accounts that share the work can take requests, followed by one indented line per account; `cairn usage --json` SHALL print the snapshot alone. The tool SHALL return the same summary beside the JSON, and a lane SHALL NOT be given the tool. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC. When no provider has a configured source, the web page SHALL show only the line `No shared accounts in use`.
 
 #### Scenario: A host without a gateway
 
@@ -169,7 +169,12 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 #### Scenario: Web and CLI read the current snapshot
 
 - **WHEN** authorized clients request the same unchanged plane snapshot
-- **THEN** the browser and CLI report the same labels, windows, timestamps and availability states
+- **THEN** the browser and `cairn usage --json` report the same labels, windows, timestamps and availability states
+
+#### Scenario: An orchestrator reads a pool with one account full
+
+- **WHEN** an orchestrator reads usage while one of a provider's three working accounts is full
+- **THEN** the summary line says that 2 of 3 accounts can take requests and when the full one has room again
 
 #### Scenario: A caller lacks fleet read access
 
@@ -179,18 +184,18 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 #### Scenario: The CLI receives a degraded snapshot
 
 - **WHEN** the plane returns a valid snapshot with an unavailable configured provider, including a provider expired with reason `stale`
-- **THEN** the CLI emits that snapshot as JSON and exits 2
+- **THEN** `cairn usage --json` emits that snapshot as JSON and exits 2
 - **AND** when the plane request fails, it exits 1 with a diagnostic on stderr and no snapshot on stdout
 
 #### Scenario: One account window is unavailable
 
 - **WHEN** all configured providers were read fresh and an account has an unavailable, stale or unknown-age window
-- **THEN** the CLI prints the snapshot with the window state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with the window state and exits 0
 
 #### Scenario: An account is signed out
 
 - **WHEN** all configured providers were read fresh and an account's state is not `active`
-- **THEN** the CLI prints the snapshot with that state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with that state and exits 0
 
 #### Scenario: CLI inputs are malformed
 
