@@ -44,6 +44,8 @@ await test("Access creates ours alongside unrelated application shapes", timeout
 await test("Access refuses exact hostname matches and same-name applications", timeout, async (context) => {
   const address = `https://UPLINK.${fixture.zone.name.toUpperCase()}:443/path`;
   for (const change of [{ domain: address }, { self_hosted_domains: [address] }, { destinations: [{ type: "public", uri: address }] },
+    // Written out, so replacing a former name instead of appending one turns this red.
+    { name: `Cairn (${fixture.dns.name})` }, { name: `Tidewaiter (${fixture.dns.name})` },
     ...PRODUCT_NAMES.map((product) => ({ name: `${product} (${fixture.dns.name})` }))]) {
     await context.test(JSON.stringify(change), async () => {
       const api = harness([success([fixture.zone]), success([{ ...fixture.app, name: "Other", domain: `other.${fixture.zone.name}`,

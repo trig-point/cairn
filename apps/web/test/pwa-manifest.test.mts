@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { build, createServer } from "vite";
 
-import { productNamePlugin } from "../product-name.vite.ts";
+import sharedViteConfig from "../vite.shared.ts";
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const publicDirectory = join(webRoot, "public");
@@ -58,15 +58,23 @@ void test("the built page and manifest and the dev server's manifest carry the p
   const root = mkdtempSync(join(tmpdir(), "cairn-product-name-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, "index.html"), indexHtml.replace(/<script type="module"[^>]*><\/script>/u, ""));
-  const shared = { configFile: false, root, logLevel: "silent", plugins: [productNamePlugin] } as const;
-  await build({ ...shared, plugins: [productNamePlugin] });
-  const server = await createServer({ ...shared, plugins: [productNamePlugin], server: { port: 0, hmr: false, watch: null } });
+  // Beside index.html as in the app, where Vite would take it for an asset.
+  copyFileSync(join(webRoot, "manifest.webmanifest"), join(root, "manifest.webmanifest"));
+  const app = () => ({ configFile: false, root, logLevel: "silent", plugins: sharedViteConfig.plugins ?? [] }) as const;
+  await build(app());
+  const server = await createServer({ ...app(), server: { port: 0, hmr: false, watch: null } });
   context.after(() => server.close());
   await server.listen();
-  const served = await (await fetch(new URL("/manifest.webmanifest", server.resolvedUrls!.local[0]))).text();
-  assert.ok(readFileSync(join(root, "dist", "index.html"), "utf8").includes(`<title>${PRODUCT_NAME}</title>`));
-  for (const text of [readFileSync(join(root, "dist", "manifest.webmanifest"), "utf8"), served]) {
+  const dist = join(root, "dist");
+  const page = readFileSync(join(dist, "index.html"), "utf8");
+  assert.ok(page.includes(`<title>${PRODUCT_NAME}</title>`));
+  const link = /<link rel="manifest" href="([^"]+)"/u.exec(page)?.[1] ?? "";
+  const served = await (await fetch(new URL(link, server.resolvedUrls!.local[0]))).text();
+  for (const text of [readFileSync(join(dist, link), "utf8"), served]) {
     const { name, short_name: shortName } = JSON.parse(text) as { name: string; short_name: string };
     assert.deepEqual([name, shortName], [PRODUCT_NAME, PRODUCT_NAME]);
+  }
+  for (const entry of readdirSync(dist, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) assert.ok(!readFileSync(join(entry.parentPath, entry.name), "utf8").includes("%PRODUCT_NAME%"), entry.name);
   }
 });
