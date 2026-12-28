@@ -8,6 +8,7 @@ import { createLaunchdServiceManager, createSystemdUserServiceManager, createWin
   type ServiceManager, type ServiceSpec, type ToolRun } from "@cairn/host-service";
 import { notificationHostService, requiredHostServices } from "../src/host-install-services.ts";
 import { digest, planService } from "../src/host-install-record.ts";
+import { installPhases } from "../src/install-progress.ts";
 import { planMemberServices } from "../src/member-install-services.ts";
 import { windowsHostConfig } from "../src/windows-host-config.ts";
 import { fixtureCliResolver, fixtureNodeProgram, prepareHostFixture } from "./host-install-fixture.mts";
@@ -127,6 +128,28 @@ for (const role of ["member", "host"] as const) void test(`a ${role} rerun after
     const upgraded = await install(false);
     assert.equal(upgraded.status, "written", upgraded.status === "refused" ? upgraded.reason : "");
     assert.deepEqual(lines.filter((line) => line.startsWith("cairn: restarting ")), ["cairn: restarting connector\n"]);
+  } finally { await fixture.close(); }
+});
+
+void test("a host install reads the release once for all services and times the planning of each", async () => {
+  const fixture = await memberFixture();
+  try {
+    const lines: string[] = [], timings: string[] = [];
+    const { context } = await prepareHostFixture({ ...fixture.context, host: { keyRunner: fixture.keyRunner, windowsKeyCheck: () => Promise.resolve(undefined) } });
+    const host = { ...context.host };
+    delete host.releaseDigest;
+    const install = () => runHostInstall(hostRequest, { ...context, host, progress: { write: (text) => lines.push(text), isTerminal: false },
+      phases: installPhases("install", (line) => timings.push(line.replace(/^.* install /u, ""))) });
+    const first = await install();
+    assert.equal(first.status, "written", first.status === "refused" ? first.reason : "");
+    await writeFile(join(fixture.context.repositoryRoot, "packages", "connector", "dist", "bin.js"), "connector build 2\n");
+    lines.length = 0;
+    timings.length = 0;
+    const upgraded = await install();
+    assert.equal(upgraded.status, "written", upgraded.status === "refused" ? upgraded.reason : "");
+    assert.deepEqual(lines.filter((line) => line.startsWith("cairn: restarting ")), ["cairn: restarting connector\n"]);
+    assert.deepEqual(timings.filter((line) => /release[ -]files/u.test(line)).map((line) => line.replace(/ path=.*$/u, "")), ["release files", "checking release files"]);
+    assert.deepEqual(timings.filter((line) => line.startsWith("planning ")).map((line) => line.replace(/^.*\./u, "")), ["sidecar", "herdr", "connector"]);
   } finally { await fixture.close(); }
 });
 

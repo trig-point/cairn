@@ -1,7 +1,7 @@
 import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ConfigPublicationError, ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { MachineCredential, MemberQualification } from "@cairn/contract/fleet";
-import type { CairnConfig, ModelBalancerId } from "@cairn/contract/config";
+import type { CairnConfig, ModelBalancerId, ReleaseDigests } from "@cairn/contract/config";
 import type { AgentCliResolver, DarwinHerdrVerificationTools, KeyDescriptorReading, NativeFileReading, ServiceManager, ServiceDefinition, ServiceTarget, ToolRunner, UserEnvironmentAnswer, UserEnvironmentChange, VerifiedAntigravityPaths } from "@cairn/host-service";
 import type { HostReadiness } from "./host-install-readiness.ts";
 import type { AdmissionClock, AdmissionProbeInputs, AdmissionResult, AdmissionSocketFactory } from "./admission-probe.ts";
@@ -114,6 +114,8 @@ type HostInstallOptions = Readonly<{
   servicePrefix?: string;
   nodeProgram?: string;
   releaseDigest?: (repositoryRoot: string) => string;
+  /** What this run's single read of the release found. */
+  release?: ReleaseDigests;
   /** The model relay's runtime digest; a test injects one so it needs no built relay. */
   modelRelayDigest?: (repositoryRoot: string) => string;
   /** The connector's runtime digest; a test injects one so it needs no built connector. */

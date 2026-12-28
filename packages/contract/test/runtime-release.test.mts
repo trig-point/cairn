@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { readConnectorRuntimeDigest, readSidecarRuntimeDigest } from "../src/config.ts";
-import { readSidecarRuntimeDigestParallel } from "../src/runtime-release.ts";
+import { readReleaseDigests } from "../src/runtime-release.ts";
+
+const readSidecarRuntimeDigestParallel = async (...[root, observe, readBytes]: [string, undefined?, ((path: string) => Promise<Buffer>)?]) =>
+  (await readReleaseDigests(root, true, observe, readBytes)).sidecar();
 
 type RuntimeFixture = Readonly<{ parent: string; repositoryRoot: string }>;
 
@@ -306,6 +309,26 @@ void test("the sidecar digest follows every web build file, and a missing, empty
   assert.throws(() => readSidecarRuntimeDigest(repositoryRoot), /web build is missing: apps\/web\/dist/u);
   mkdirSync(web);
   assert.throws(() => readSidecarRuntimeDigest(repositoryRoot), /web build is empty/u);
+});
+
+for (const parallel of [true, false]) void test(`one release read serves every service, and a service it cannot read fails alone (parallel ${parallel})`, async (context) => {
+  const { repositoryRoot } = createRuntimeFixture({ context });
+  const connector = join(repositoryRoot, "packages", "connector");
+  writeJson(join(connector, "package.json"), { name: "@cairn/connector", dependencies: { "@cairn/adapter": "workspace:*" } });
+  writeFile(join(connector, "dist", "bin.js"), "export const connector = true;\n");
+  writeFile(join(repositoryRoot, "packages", "mcp", "dist", "server.mjs"), "export const server = 1;\n");
+  mkdirSync(join(connector, "node_modules", "@cairn"), { recursive: true });
+  symlinkSync(join(repositoryRoot, "packages", "adapter"), join(connector, "node_modules", "@cairn", "adapter"), "junction");
+  const read: string[] = [];
+  let files = 0;
+  const digests = await readReleaseDigests(repositoryRoot, parallel, (reading) => { files = reading.files; }, (path) => { read.push(path); return readFile(path); });
+  assert.equal(digests.sidecar(), readSidecarRuntimeDigest(repositoryRoot));
+  assert.equal(digests.connector(), readConnectorRuntimeDigest(repositoryRoot));
+  assert.throws(() => digests.modelRelay(), /ENOENT/u);
+  assert.throws(() => digests.notification(), /ENOENT/u);
+  assert.equal(new Set(read).size, read.length, "no file is read twice");
+  // Seven manifests, seven package files, two page files, the connector's own two files and the MCP bundle.
+  assert.equal(files, 19);
 });
 
 void test("the connector digest follows the corpus MCP bundle it hands agents, and fails without it", (context) => {
