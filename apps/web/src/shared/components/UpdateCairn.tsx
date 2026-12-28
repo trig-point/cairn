@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
-import { machineUpdateOutcome, machineUpdateStanding, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
 
 import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
@@ -98,12 +98,13 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
 }>): React.JSX.Element {
   const client = useMachineUpdateClient();
   const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
+  const blocked = updateBlockedReason(machine);
   const reason = failure === undefined ? undefined : updateReason(failure, machine.updateCommand !== undefined);
   return (
     <div className="inline-flex flex-wrap items-center gap-2">
       {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}
       {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
-      {machine.updateBlocked === "mac-password" ? <span>Needs the Mac password</span> : null}
+      {blocked === undefined ? null : <span>{blocked}</span>}
       {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
         ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
       {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)
