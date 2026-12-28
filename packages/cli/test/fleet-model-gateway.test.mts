@@ -1,3 +1,4 @@
+import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -165,7 +166,7 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
   const context = stopsAt === undefined ? host.context : onHostGateway(host);
   const lines: string[] = [];
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
-  const exit = await runSetupCommand(["install", ...argumentsList], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install", ...argumentsList], { resolveAgentCli: fixtureAgentResolution, windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => { lines.push(`? ${question}`); return Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""); },
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -379,7 +380,7 @@ for (const { fault, recorded, docker, skip } of [
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
-  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { resolveAgentCli: fixtureAgentResolution, windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,

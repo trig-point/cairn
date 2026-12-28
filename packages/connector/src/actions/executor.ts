@@ -1,7 +1,8 @@
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
-import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+import {
+  MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
@@ -39,7 +40,7 @@ import { claudePaidKey } from "../model-gateway/paid-panes.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice, withoutClosingSeparator } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
-import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
+import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
@@ -434,6 +435,11 @@ export type ActionExecutorOptions = Readonly<{
   onDiagnostic?: (message: string, error?: unknown) => void;
   supportsStartRefusalCause?: (link: ActionControlLink) => boolean;
   rosterMutation?: ActionRosterMutation;
+  /** Present on macOS: what Muse processes show, since Herdr lists no Muse conversation. */
+  museProof?: Readonly<{
+    held(conversation: string): Promise<boolean | undefined>;
+    paneRuns(processInfo: unknown): Promise<boolean | undefined>;
+  }>;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
   laneIdentity?: LaneIdentityPort | undefined;
   /**
@@ -755,6 +761,12 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
   const compact = (rows: readonly string[]): string => rows.join("").replace(/\s+/gu, "");
   const [previous, next] = [compact(before), compact(after)];
   return after.length > 0 && previous.includes(next) && (next.length < previous.length || after.length < before.length);
+}
+
+/** The kind of a dropped failure, never its message: that can carry what was typed. */
+function failureTag(failure: unknown): string {
+  if (failure instanceof HerdrDaemonClientError) return ` (${failure.kind})`;
+  return failure instanceof Error ? ` (${safeErrorName(failure)})` : "";
 }
 
 class ActionRefusalError extends Error {
@@ -1112,6 +1124,7 @@ export class ActionExecutor {
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
   private readonly rosterMutation: ActionRosterMutation | undefined;
+  private readonly museProof: ActionExecutorOptions["museProof"];
   private readonly parentAssignment: ActionExecutorOptions["parentAssignment"];
   private readonly laneIdentity: LaneIdentityPort | undefined;
   private readonly seedTrust: ActionExecutorOptions["seedTrust"];
@@ -1250,6 +1263,7 @@ export class ActionExecutor {
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
+    this.museProof = options.museProof;
     this.parentAssignment = options.parentAssignment;
     this.laneIdentity = options.laneIdentity;
     this.seedTrust = options.seedTrust;
@@ -3665,7 +3679,7 @@ export class ActionExecutor {
     if (!herdrNameMatchesForgetTarget(listed.name, agentName)) {
       return { kind: "unknown_agent" };
     }
-    if (hasUsableSession(listed)) {
+    if (hasUsableSession(listed) || await this.museLives(entry, listed, paneId)) {
       return { kind: "live_agent" };
     }
     try {
@@ -3691,6 +3705,22 @@ export class ActionExecutor {
       return { kind: "record_kept" };
     }
     return { kind: "pane_closed" };
+  }
+
+  /** Herdr lists no session for a Muse pane, so its processes say whether closing the pane would end one. */
+  private async museLives(entry: PendingAction, listed: Readonly<Record<string, unknown>>, paneId: string): Promise<boolean> {
+    if (this.museProof === undefined || this.platform !== "darwin" || listed.agent !== herdrAgentKindFor("muse")) return false;
+    let runs: boolean | undefined;
+    try {
+      const reply = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", undefined, { readOnly: true });
+      runs = await this.museProof.paneRuns(reply.process_info);
+    } catch (error: unknown) {
+      // A pane that has gone holds nothing, and the close that follows finds it gone too.
+      if (isDaemonNotFound(error, "pane_not_found")) return false;
+      this.onDiagnostic("Muse pane processes not read", error);
+    }
+    if (runs === undefined) throw new ActionRefusalError("internal", MUSE_UNCHECKED_REFUSALS.forget, MUSE_UNCHECKED_REFUSALS.forget);
+    return runs;
   }
 
   /** The daemon no longer holds the pane, so only the roster entry is left to drop. */
@@ -4879,8 +4909,9 @@ export class ActionExecutor {
         if (launch !== undefined && !signal.aborted && this.matchesLaunchProfile(entry, source, launch)
           && launch.environment.CODEX_HOME && launch.environment.CODEX_SQLITE_HOME
           && launch.environment.CODEX_HOME !== launch.environment.CODEX_SQLITE_HOME) return launch;
-      } catch {
-        this.onDiagnostic("Managed profile verification failed.");
+      } catch (error) {
+        this.onDiagnostic(error instanceof CodexProfileFileTooLargeError
+          ? `Managed profile verification failed: ${error.message}` : "Managed profile verification failed.");
       } finally {
         cancelTimer();
       }
@@ -6309,7 +6340,7 @@ export class ActionExecutor {
       this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
       entry.shellTyped = true;
     } catch (error) {
-      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
+      this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}${failureTag((error as Error).cause)}`);
       throw error;
     }
   }
@@ -6350,7 +6381,8 @@ export class ActionExecutor {
       if (error instanceof HerdrDaemonClientError && refusalCodeFromAdmission(error) === "daemon-refused") {
         cause = GITHUB_LANE_UNAVAILABLE;
       }
-      throw new ActionRefusalError("daemon-refused", cause, cause);
+      // Kept for the log line, which names it; the person still reads only the sentence.
+      throw Object.assign(new ActionRefusalError("daemon-refused", cause, cause), { cause: error });
     } finally {
       if (directory !== undefined && awaitingMarker) this.onDiagnostic("GitHub lane shell setup unconfirmed; its temp folder was kept");
       else if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
@@ -7323,9 +7355,11 @@ export class ActionExecutor {
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
+      ...(this.museProof === undefined || this.platform !== "darwin" ? {} : { museHeld: this.museProof.held }),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
-      refuse: (code, message) => new ActionRefusalError(code, message),
+      refuse: (code, message) => new ActionRefusalError(code, message,
+        message === MUSE_UNCHECKED_REFUSALS.resume ? message : undefined),
       ...(local === undefined ? {} : { onStoreWriteFailure: () => { local.identityWriteFailed = true; } }),
       onDiagnostic: (message) => this.onDiagnostic(message),
     });
@@ -8448,7 +8482,7 @@ export class ActionExecutor {
     }
     const reason = codeOnlyRefusalReason(code);
     // Every sidecar that knows the action reads its words.
-    if (request.action === "agent.switch") {
+    if (request.action === "agent.switch" || request.action === "agent.forget") {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }

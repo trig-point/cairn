@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -26,10 +26,10 @@ import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachi
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease, uninstallEntry } from "../support/install-previous-release.mts";
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
-import { resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { GITHUB_API_ORIGIN, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { bootstrapKeys, publicKeys, RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
 import { teardown } from "../support/install-macos-host-guest.mts";
@@ -143,6 +143,17 @@ void test("Windows browser evidence requires final desktops and names receipt wr
     await assert.rejects(captureOnFailure(() => Promise.reject(primary), root, "browser-codex-spawn", targets), error => error === primary);
     assert.deepEqual(logged.mock.calls[0]?.arguments, [`Could not write ${failureReceipt}: browser-codex-spawn`]);
   });
+});
+
+void test("Windows browser evidence is complete with only Claude's screen when the guest has only Claude", async context => {
+  const root = await mkdtemp(join(tmpdir(), "windows-only-claude-"));
+  process.env.CAIRN_INSTALLED_AGENT = "claude";
+  context.after(() => { delete process.env.CAIRN_INSTALLED_AGENT; return rm(root, { recursive: true, force: true }); });
+  const fixture = await windowsCaptureFixture(root);
+  await writeFile(fixture.base.replace(".log", "-claude.log"), "pane");
+  await saveCapture(root, "browser-claude-spawn", { "desktop.png": (file: string) => writeFile(file, "desktop") });
+  await fixture.publish(fixture.base);
+  assert.equal(await readFile(join(fixture.upload, "bundle-status.txt"), "utf8"), "Complete bundle\n");
 });
 
 void test("Windows evidence publishes only validated capture receipt metadata", async context => {
@@ -748,27 +759,32 @@ void test("pre-build host entry points load in both modes without workspace pack
 });
 
 const releaseCommit = (index: number) => index.toString(16).repeat(40);
-const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIGEST = "d".repeat(64);
+const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIGEST = "d".repeat(64), API = `${GITHUB_API_ORIGIN}/repos/trig-point/cairn`;
 type Listed = { tag: string; commit: string; draft?: boolean; prerelease?: boolean; digest?: string; state?: string };
 
-/** GitHub's answers for a release list; `apart` names the commits that the candidate does not contain. */
-function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", list = "", checksum = DIGEST, served = DIGEST, status = 200 } = {}) {
-  const archive = (commit: string) => `cairn-${commit}.tar.gz`;
-  const request = (_program: string, args: string[]) => {
-    const call = args.join(" ");
-    if (call.endsWith("--slurp repos/trig-point/cairn/releases?per_page=100")) return list ? Promise.reject(new Error(list)) : Promise.resolve(JSON.stringify([listed.map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
-      tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] }))]));
-    const compared = /compare\/([0-9a-f]{40})\.\.\.c{40}$/u.exec(call)?.[1];
-    if (compared) return Promise.resolve(apart.includes(compared) ? `${compare}\n` : "ahead\n");
-    const release = listed.find(({ tag, commit }) => call === `release download ${tag} --repo trig-point/cairn --pattern ${archive(commit)}.sha256 --output -`);
-    if (release) return Promise.resolve(`${checksum}  ${archive(release.commit)}\n`);
-    return Promise.reject(new Error(`Unexpected request: ${call}`));
+/** GitHub's public pages for a release list; `apart` names the commits the candidate does not contain, `refused` answers for one address. */
+function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", checksum = DIGEST, served = DIGEST, status = 200, refused = undefined as readonly [part: string, status: number, headers?: Record<string, string>, body?: string] | undefined, broken = undefined as Error | undefined } = {}) {
+  const read: string[] = [], archive = (commit: string) => `cairn-${commit}.tar.gz`;
+  const answer = (url: string): Response => {
+    if (refused && url.includes(refused[0])) return new Response(refused[3] ?? "{}", { status: refused[1], ...refused[2] && { headers: refused[2] } });
+    const page = Number(url.startsWith(`${API}/releases?per_page=100&page=`) && url.split("&page=")[1]);
+    if (page) return Response.json(listed.slice((page - 1) * 100, page * 100).map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
+      tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] })));
+    const release = listed.find(({ tag, commit }) => url === `${RELEASE_DOWNLOADS}/${tag}/${archive(commit)}.sha256`);
+    if (release) return new Response(`${checksum}  ${archive(release.commit)}\n`);
+    const compared = listed.find(({ commit }) => url === `${API}/compare/${commit}...${CANDIDATE}?per_page=1`);
+    if (compared) return Response.json({ status: apart.includes(compared.commit) ? compare : "ahead" });
+    const installed = listed.find(({ commit }) => url === `${DOWNLOADS}/build-${commit}/${archive(commit)}.sha256`);
+    if (installed) return new Response(`${served}  ${archive(installed.commit)}\n`, { status });
+    throw new Error(`Unexpected request: ${url}`);
   };
-  const fetchFile: typeof fetch = (url) => {
-    const name = /^https:\/\/localhost\/downloads\/build-[0-9a-f]{40}\/(cairn-[0-9a-f]{40}\.tar\.gz)\.sha256$/u.exec(url as string)?.[1];
-    return Promise.resolve(new Response(`${served}  ${name}\n`, { status }));
+  const fetchFile: typeof fetch = (url, options) => {
+    assert.equal(options?.headers, undefined, "read without a sign-in");
+    read.push(url as string);
+    return broken ? Promise.reject(broken) : Promise.resolve(answer(url as string));
   };
-  return { select: () => selectPreviousRelease({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile), choose: () => choosePreviousInstall({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile) };
+  const candidate = { build: CANDIDATE, downloads: DOWNLOADS };
+  return { read, select: () => selectPreviousRelease(candidate, fetchFile), choose: () => choosePreviousInstall(candidate, fetchFile) };
 }
 
 void test("the previous release is the highest public version below the candidate that the candidate contains", async () => {
@@ -785,12 +801,32 @@ void test("the previous release is the highest public version below the candidat
   for (const listed of [[], [builds]]) await assert.rejects(releaseSource(listed).select(), { message: none });
   await assert.rejects(releaseSource([own("v0.1.0"), low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is above the candidate's version; v0.1.0 is the candidate` });
   await assert.rejects(releaseSource([low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is not in the candidate's history` });
+  const list = `${API}/releases?per_page=100&page=1`, limited = `too many requests to ${new URL(API).host} from this address`;
   for (const [name, listed, answers, message] of [
-    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: ; v0.26.11 is the candidate"],
+    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "odd" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: odd; v0.26.11 is the candidate"],
     ["a branch in place of the commit", [{ ...middle, commit: "main" }], {}, "cannot verify v0.26.2: it names no commit"],
-    ["an unreadable list", [middle], { list: "gh api failed" }, "cannot read the public releases: gh api failed"],
+    ["an unreadable list", [middle], { refused: ["/releases?", 500] }, `cannot read the public releases: ${list} answered HTTP 500`],
+    ["an answer that is no list", [middle], { refused: ["/releases?", 200] }, `cannot read the public releases: ${list} is not a list of releases`],
+    ["an empty answer", [middle], { refused: ["/releases?", 200, {}, ""] }, `cannot read the public releases: ${list} did not answer with JSON`],
+    ["no connection", [middle], { broken: new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo"), { code: "ENOTFOUND" }) }) }, `cannot read the public releases: cannot read ${list}: fetch failed (ENOTFOUND)`],
+    ["a timeout", [middle], { broken: new DOMException("The operation was aborted due to timeout", "TimeoutError") }, `cannot read the public releases: cannot read ${list}: The operation was aborted due to timeout`],
+    ["a plain refusal", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57" }] }, `cannot read the public releases: ${list} answered HTTP 403`],
+    ["the second limit with a wait", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57", "x-ratelimit-reset": "1798405604", "retry-after": "60" }] }, `cannot read the public releases: ${limited}, free again in 60 s`],
+    ["the second limit named only in the body", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "57", "x-ratelimit-reset": "1798405604" }, '{"message":"You have exceeded a secondary rate limit."}'] }, `cannot read the public releases: ${limited}`],
+    ["too many requests for the list", [middle], { refused: ["/releases?", 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798405604" }] }, `cannot read the public releases: ${limited}, free again at 2026-12-27T21:06:44.000Z`],
+    ["too many requests for a compare", [own("v0.26.11"), high, middle], { refused: ["/compare/", 429] }, `cannot verify v0.26.10: ${limited}; v0.26.11 is the candidate`],
   ] as const) await assert.rejects(releaseSource(listed, answers).select(), { message: `previous-release: ${message}` }, name);
   await assert.rejects(releaseSource([own("v0.26.11"), middle], { status: 404 }).select(), /cannot verify v0\.26\.2: .*HTTP 404; v0\.26\.11 is the candidate$/u);
+});
+
+void test("the previous release is read from GitHub's public pages without gh, and every page of its list", async () => {
+  const newest = { tag: "v0.26.3", commit: releaseCommit(3) }, older = { tag: "v0.26.2", commit: releaseCommit(2) };
+  for (const [entries, pages] of [[2, 1], [99, 1], [101, 2]] as const) {
+    const source = releaseSource([...Array.from({ length: entries - 1 }, () => older), newest]);
+    assert.equal((await source.select()).tag, "v0.26.3");
+    assert.deepEqual(source.read.filter(url => url.startsWith(API)).map(url => url.slice(API.length + 1)),
+      [...Array.from({ length: pages }, (_, index) => `releases?per_page=100&page=${index + 1}`), `compare/${newest.commit}...${CANDIDATE}?per_page=1`]);
+  }
 });
 
 void test("a previous release whose files don't name one digest stops the run, also with an older one behind it", async () => {
@@ -852,6 +888,22 @@ void test("run answers use a local corpus on both platforms without a repository
     assert.deepEqual(JSON.parse(await readFile(answersFile, "utf8")), { answers: { nodeId: "fixture", destination: {}, corpus: { authoringRoot: join(directory, "authoring"), databasePath: join(directory, "corpus.db") } } });
     assert.equal(await readFile(source, "utf8"), bytes);
     if (process.platform !== "win32") assert.equal((await stat(answersFile)).mode & 0o777, 0o600);
+  }
+});
+
+void test("with only Claude chosen, the setup answers name Claude and no gateway; otherwise they stay as they are", async context => {
+  const root = await mkdtemp(join(tmpdir(), "only-claude-answers-")), source = join(root, "source.json");
+  context.after(() => { delete process.env.CAIRN_RUN_WITHOUT_CODEX; return rm(root, { recursive: true, force: true }); });
+  const saved = { nodeId: "fixture", agents: ["claude", "codex"], gatewayKinds: ["codex"], destination: { modelGatewayMachine: "fixture" }, cloudflare: { domain: "localhost", relayHostname: "fixture" } };
+  await writeFile(source, JSON.stringify({ answers: saved }));
+  for (const [choice, expected] of [
+    ["true", { nodeId: "fixture", agents: ["claude"], gatewayKinds: [], destination: { modelGatewayMachine: null }, cloudflare: { domain: "localhost" } }],
+    ["false", saved], ["", saved],
+  ] as const) {
+    process.env.CAIRN_RUN_WITHOUT_CODEX = choice;
+    const { answers } = JSON.parse(await readFile(await prepareRunAnswers(source, root, join(root, `answers-${choice}.json`)), "utf8")) as { answers: Record<string, unknown> };
+    delete answers.corpus;
+    assert.deepEqual(answers, expected, choice);
   }
 });
 
@@ -1211,7 +1263,7 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
 });
 
 type GuestCall = { command: string[]; input: unknown; timeoutMs: number | undefined };
-const GUEST_AGENTS = { codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
+const GUEST_AGENTS = { agent: "codex" as const, codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
 const CODEX_INSTALL = ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`];
 
 /** Each command takes a minute; the one whose name holds `failing` ends as `ended` says. */
@@ -1236,6 +1288,80 @@ void test("a guest gets Cairn's Codex over the one it was provisioned with, then
   assert.deepEqual(calls.map(({ input }) => input), [undefined, undefined, undefined, `${STAND_IN_TOKEN}\n`, undefined]);
   assert.deepEqual(calls.map(({ timeoutMs }) => timeoutMs), [14, 13, 12, 11, 10].map(minutes => minutes * 60_000));
   assert.match(calls[4]!.command.join(" "), /^\/bin\/zsh -lc .*command -v codex.*codex --version/u);
+});
+
+void test("a run that chooses only Claude overrides the Mac's configuration, and its guest loses Codex after provisioning", async context => {
+  for (const [environment, agent] of [[{}, "codex"], [{ CAIRN_RUN_WITHOUT_CODEX: "" }, "codex"], [{ CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "both"],
+    [{ CAIRN_RUN_WITHOUT_CODEX: "true", CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "claude"]] as const) {
+    const chosen: Parameters<typeof chooseGuestAgent>[0] = { agent: "codex" };
+    chooseGuestAgent(chosen, environment);
+    assert.equal(chosen.agent, agent);
+  }
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  process.env.CAIRN_RUN_WITHOUT_CODEX = "true"; process.env.CAIRN_MACOS_GUEST = "1";
+  // The nightly runs this file on Linux.
+  const system = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...system, value: "linux" });
+  context.after(() => {
+    Object.defineProperty(process, "platform", system);
+    delete process.env.CAIRN_RUN_WITHOUT_CODEX; delete process.env.CAIRN_MACOS_GUEST;
+    return rm(home, { recursive: true, force: true });
+  });
+  assert.deepEqual(guestAgentEnvironment({ agent: "claude" }), { CAIRN_INSTALLED_AGENT: "claude", CAIRN_RUN_WITHOUT_CODEX: "true" });
+  const { calls, run, left } = guestCommands();
+  await prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, left, run, () => Promise.resolve(calls.length < 5
+    ? { found: true, command: "codex", directory: "/opt/agents/bin", executable: "/opt/agents/bin/codex", environment: {} }
+    : { found: false, command: "codex", absent: true, detail: "absent" }), "darwin");
+  const commands = calls.map(({ command }) => command);
+  assert.deepEqual([...commands.slice(0, 2), ...commands.slice(4)], [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"]]);
+  assert.match(commands[2]!.join(" "), /^\/bin\/bash -c .*install\.sh \| bash$/u);
+  assert.match(commands[3]!.join(" "), /claude --version/u);
+  assert.deepEqual((await readdir(home)).sort(), [".claude", ".claude.json"]);
+});
+
+void test("a Mac configured for Claude keeps its Codex when the run didn't choose otherwise", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  const passedOn = guestAgentEnvironment({ agent: "claude" });
+  assert.deepEqual(passedOn, { CAIRN_INSTALLED_AGENT: "claude", CAIRN_RUN_WITHOUT_CODEX: "false" });
+  Object.assign(process.env, passedOn);
+  context.after(() => { for (const name of Object.keys(passedOn)) delete process.env[name]; return rm(home, { recursive: true, force: true }); });
+  const { calls, run, left } = guestCommands();
+  await prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, left, run, () => { throw new Error("Unexpected search for Codex"); }, "darwin");
+  assert.ok(calls.some(({ command }) => command.join(" ") === CODEX_INSTALL.join(" ")));
+});
+
+void test("a Mac capture refuses a run without Codex before it reads its configuration", async () => {
+  const mac = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" });')}`;
+  const result = await execute(process.execPath, ["--import", mac, join(harnessRoot, "packages/journeys/support/install-macos-host-guest.mts"), "capture"], { timeoutMs: HANG_CEILING_MS,
+    env: { PATH: process.env.PATH, CAIRN_RUN_WITHOUT_CODEX: "true" } });
+  assert.deepEqual([result.code, result.stderr], [1, "A Mac capture can't run with CAIRN_RUN_WITHOUT_CODEX=true\n"]);
+});
+
+void test("the Mac driver applies the run's choice to the configuration it loads", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guest-choice-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "guest.json");
+  await writeFile(file, JSON.stringify(config), { mode: 0o600 });
+  const mac = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" });')}`;
+  const result = await execute(process.execPath, ["--import", mac, join(harnessRoot, "packages/journeys/support/install-macos-host-guest.mts"), "run"], { timeoutMs: HANG_CEILING_MS,
+    env: { PATH: process.env.PATH, HOME: root, CAIRN_MACOS_GUEST_CONFIG: file, CAIRN_RUN_WITHOUT_CODEX: "codex" } });
+  assert.deepEqual([result.code, result.stderr], [1, "CAIRN_RUN_WITHOUT_CODEX must be true or false, not codex\n"]);
+});
+
+void test("a guest that uses Claude gets the Claude Code a new person gets, over the one it was provisioned with, and its log names the version", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  for (const agent of ["both", "claude", "codex"] as const) {
+    const { calls, run, left } = guestCommands();
+    await prepareGuestAgents({ home, ...GUEST_AGENTS, agent }, 1, left, run);
+    const commands = calls.map(({ command }) => command.join(" "));
+    const codex = commands.indexOf(CODEX_INSTALL.join(" "));
+    assert.deepEqual(commands.slice(0, 2), GUEST_AGENTS.provision.map(command => command.join(" ")));
+    assert.equal(codex, agent === "codex" ? 2 : 4);
+    if (agent === "codex") continue;
+    assert.match(commands[2]!, /^\/bin\/bash -c set -o pipefail; curl -fsSL \S+\/install\.sh \| bash$/u);
+    assert.match(commands[3]!, /^\/bin\/zsh -lc .*Claude Code in the login shell.*claude --version/u);
+  }
 });
 
 void test("a guest step that fails, runs out of time or cannot start is named, and nothing runs after it", async context => {
@@ -1581,11 +1707,11 @@ void test("published stages survive interruption and cannot be replaced", async 
 });
 
 void test("Mac receipt controller and its descendants exclude action credentials", async () => {
-  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE) process.exit(4);';
+  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_RUN_WITHOUT_CODEX !== "true") process.exit(4);';
   const controller = program + 'const child = require("node:child_process").spawnSync(process.execPath, ["-e", process.argv[1]]); process.exit(child.status ?? 5);';
   const credentials = Object.fromEntries(["ACTIONS_RUNTIME_TOKEN", "ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL", "INPUT_GITHUB-TOKEN", "GITHUB_TOKEN", "GH_TOKEN"].map(name => [name, "fixture"]));
   await assert.doesNotReject(launchReceiptController(["-e", controller, program], () => Promise.resolve(undefined),
-    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off" }));
+    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_RUN_WITHOUT_CODEX: "true" }));
 });
 
 void test("Mac receipts reject a valid health payload in setup.json", async context => {
@@ -1722,6 +1848,13 @@ void test("product receipts distinguish each browser and fail on missing evidenc
   const noOutput = await result();
   assert.equal(noOutput.passed, false);
   assert.match(noOutput.summary, /macos browser-claude: not tested\nmacos browser-codex: not tested/u);
+  assert.match((await installedProductResults(directory, { ...env, CAIRN_RUN_WITHOUT_CODEX: "true" })).summary, /^Partial rerun refused\nThe results job has CAIRN_RUN_WITHOUT_CODEX=true, but this run started with false\n[^]*macos browser-claude: not tested\nmacos agent-start-stop: passed/u);
+  process.env.CAIRN_RUN_WITHOUT_CODEX = "true";
+  await recordProductStep("access", false);
+  delete process.env.CAIRN_RUN_WITHOUT_CODEX;
+  assert.match((await result()).summary, /The results job has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true/u);
+  await recordProductStep("access", false);
+  assert.doesNotMatch((await result()).summary, /CAIRN_RUN_WITHOUT_CODEX/u);
   await assert.rejects(readFile(claudeReceipt), { code: "ENOENT" });
   await assert.rejects(readFile(codexReceipt), { code: "ENOENT" });
   const codexPass = "INSTALLED browser=codex running=observed reply=observed stopped=confirmed";
@@ -1763,7 +1896,7 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   const id = { run: "41", attempt: "1", sha: "a".repeat(40) }, folder = join(root, `${config.namePrefix}41-1`);
   const guest = guestConfig({ ...config, root, stateDirectory: root, store: root });
   const settings = { GITHUB_RUN_ID: id.run, GITHUB_RUN_ATTEMPT: id.attempt, GITHUB_REPOSITORY: "fixture/repo", RUNNER_TEMP: root,
-    CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_REPLICA_INPUT: join(root, "replica"),
+    CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_REPLICA_INPUT: join(root, "replica"),
     NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE: join(root, "token"), CAIRN_REPLICA_ACCESS_FILE: join(root, "access"),
     CAIRN_MEMBER_MACHINE: "member", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "", CAIRN_PAIR_STARTED: "", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: join(root, "summary") };
   const previous = Object.entries(settings).map(([key]) => [key, process.env[key]] as const);
@@ -1818,6 +1951,18 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   assert.match(await readFile(join(root, "cairn-guest-evidence-41-1-macos", "bundle-status.txt"), "utf8"), /Incomplete bundle:\nBROWSER_PANE_READ_FAILED panes-browser-codex\.log/u);
   assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log"));
   for (const [index, output] of outputs.slice(1).entries()) assert.match(output, /pair_receipt=.*"stage":"pair-macos-host","role":"host","outcome":"failed"/u, index === 0 ? "failed join" : "missing cleanup proof");
+  await rm(join(root, "cairn-guest-evidence-41-1-macos"), { recursive: true });
+  await rm(join(root, "cairn-guest-staging-41-1-macos"), { recursive: true, force: true });
+  Object.assign(process.env, { CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-without-codex") });
+  report.stages = { browser: 1 };
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "carried"), "");
+  await writeFile(join(folder, "without-codex"), "true");
+  await finish();
+  assert.deepEqual((await readdir(join(root, "cairn-guest-evidence-41-1-macos"))).filter(name => name.startsWith("panes-browser")), ["panes-browser-claude.enc"]);
+  assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
+  assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true"));
+  assert.equal(process.exitCode, 1);
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {

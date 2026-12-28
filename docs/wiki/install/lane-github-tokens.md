@@ -88,9 +88,11 @@ Push a branch or open a pull request from the lane to check write access.
 
 The lane prints this message if the repo's owner has no token.
 
-`No GitHub token for <owner>. Add it in Settings.`
+`No GitHub token for <owner>. Add it at https://<host>/settings#github-access.`
 
-Add a token for the named owner, then retry the command.
+Open that address. If your host has no public address, the message ends with
+`Add it in Settings.` instead. Add a token for the named owner, then retry the
+command.
 
 When you renew a token, include all the repos your lanes still use under that
 owner. To drop an owner's token from Cairn, choose **Remove**, then **Confirm
