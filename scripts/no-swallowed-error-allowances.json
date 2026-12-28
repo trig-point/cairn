@@ -973,7 +973,7 @@
   },
   "packages/connector/src/live-permission-mode.ts": {
     "count": 1,
-    "reason": "followRecords: catch without a binding."
+    "reason": "read: catch without a binding."
   },
   "packages/connector/src/local-resume.ts": {
     "count": 1,
@@ -1749,7 +1749,7 @@
   },
   "packages/mcp/src/forward/relay-client.ts": {
     "count": 1,
-    "reason": "readReply: catch without a binding."
+    "reason": "exchangeRelay: catch without a binding."
   },
   "packages/mcp/src/forward/route.ts": {
     "count": 3,
