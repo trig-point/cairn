@@ -204,6 +204,8 @@ table { width: 100%; border-collapse: collapse; text-align: left; }
 .unknown, .list .wet td:last-child { color: var(--wet-muted); }
 .wet { --wet: 1.12; border-color: transparent !important; }
 html:not(.live) .wet { background: linear-gradient(90deg, color-mix(in srgb, var(--water-mid) 62%, var(--paper)), color-mix(in srgb, var(--water-shallow) 70%, var(--paper)) 72%, transparent 78%); }
+/* At night the words are light, so the water under them is deeper. */
+@media (prefers-color-scheme: dark) { html:not(.live) .wet { background: linear-gradient(90deg, color-mix(in srgb, var(--water-mid) 40%, var(--paper)), color-mix(in srgb, var(--water-shallow) 22%, var(--paper)) 72%, transparent 78%); } }
 
 /* The path: out of the water, onto the sand. */
 .loop { padding-top: 26px; padding-bottom: 60px; scroll-margin-top: 0; }
