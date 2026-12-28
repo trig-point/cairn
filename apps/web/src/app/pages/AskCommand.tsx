@@ -115,8 +115,9 @@ export function AskCommand({ ask, changed = false, panel = false }: {
   const going = run !== undefined && !runEnded(run);
   const feed = fleet.data?.feeds.find(candidate => candidate.machine === command.nodeId);
   const away = feed !== undefined && feed.feed !== "live";
-  // The fence hides "terminal.run" for a moment after a connect; the read stays listed.
-  const cannotRun = feed?.feed === "live" && feed.actionCapabilities?.includes("terminal.run.read") === false;
+  // An empty list says nothing yet, and the fence hides "terminal.run" for a moment after a connect; the read stays listed.
+  const listed = feed?.feed === "live" ? feed.actionCapabilities ?? [] : [];
+  const cannotRun = listed.length > 0 && !listed.includes("terminal.run.read");
   const open = ask.status === "open";
   const boxed = run !== undefined && run.id === boxRun;
   const result = run === undefined ? null : <>

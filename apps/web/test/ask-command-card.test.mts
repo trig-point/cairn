@@ -149,11 +149,11 @@ void test("a command for a machine that is away says so and cannot be run", () =
     assert.equal(await runButton(page).isDisabled(), true);
   }));
 
-void test("a command for a machine that runs none says so where Run stood, and a fence hides neither", async () => {
-  for (const [actionCapabilities, says, buttons] of [[["pane.keys"], 1, 0], [["terminal.run.read"], 0, 1]] as const) {
+void test("a command for a machine that runs none says so where Run stood, and neither a fence nor an empty list hides Run", async () => {
+  for (const [actionCapabilities, says, buttons] of [[["pane.keys"], 1, 0], [["terminal.run.read"], 0, 1], [[], 0, 1]] as const) {
     await withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [commandAsk], snapshot: commandFleet({ actionCapabilities: [...actionCapabilities] }) }, async (page) => {
       await card(page).getByText("Can't run commands").or(runButton(page)).waitFor();
-      assert.deepEqual([await card(page).getByText("Can't run commands").count(), await runButton(page).count()], [says, buttons], actionCapabilities[0]);
+      assert.deepEqual([await card(page).getByText("Can't run commands").count(), await runButton(page).count()], [says, buttons], actionCapabilities.join());
     });
   }
 });

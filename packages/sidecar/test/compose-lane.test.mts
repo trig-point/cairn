@@ -2449,6 +2449,9 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true, "the machine before it acknowledges the fence");
   assert.deepEqual([...["terminal.run", "terminal.run.read"].map((action) => status()?.actionCapabilities?.some((listed) => listed === action)), status()?.updateBlocked],
     [false, true, undefined]);
+  operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: "early", nodeId: OTHER_NODE_ID, runId: randomUUID(), build }));
+  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early"), "a click refused before the fence is acknowledged");
+  assert.equal(run(), undefined, "a refused click records no run, so an earlier one keeps its output");
   for (const acknowledge of heldAcknowledgements) acknowledge();
   heldAcknowledgements = undefined;
   // Changing actions are listed only once the machine has acknowledged the fence.
@@ -2489,7 +2492,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);
-  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.updateBlocked === undefined, "the machine behind once more");
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.actionCapabilities?.includes("terminal.run") === true, "the machine behind once more");
   exitCode = undefined;
   await click(randomUUID(), run()!.id);
   operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "stop", id: run()!.terminalId, stopUpdate: true }));
