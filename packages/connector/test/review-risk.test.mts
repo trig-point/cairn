@@ -322,6 +322,22 @@ void test("a recorded round starts one calculation and a refused record none", a
   assert.equal(host.limits.length, 1);
 });
 
+void test("decisions about a stored run start the risk answer from the round the host built", async (context) => {
+  const host = setup(context);
+  const run = { version: 1, runId: "panel-run", repository: "owner/repo", commit: commit("a"), tree: commit("b"), targetBranch: "main",
+    targetCommit: commit("c"), mergeBase: commit("c"), changedFiles: ["src/a.ts"], filesNotInPatch: [], cleanBefore: true, cleanAfter: true,
+    complete: true, stopCode: null, brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
+    seats: [{ seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
+      startedAt: "2026-12-28T00:00:00.000Z", durationMs: 5 }] };
+  const stored = await host.send({ name: "review_run_record", operationId: "run", arguments: run });
+  assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true, JSON.stringify(stored));
+  const missing = await host.send({ name: "review_findings_record", operationId: "missing", arguments: { runId: "no-run", findings: [] } });
+  assert.ok(missing.outcome === "tool-result" && missing.result.isError === true, JSON.stringify(missing));
+  await host.send({ name: "review_findings_record", operationId: "decided", arguments: { runId: "panel-run", findings: [], pr: 1 } });
+  await host.until(() => host.rows().length === 1);
+  assert.deepEqual(host.rows().map((row) => [row.commit_sha, row.asked_by]), [[commit("a"), "recording"]]);
+});
+
 void test("a question past a hundred waiting ones is reported", async (context) => {
   const host = setup(context);
   host.github.held = true;
