@@ -16,7 +16,7 @@ import { hookCommand } from "../claude-profile-probe.ts";
 import { protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
-import { readClientKey, type ClientKeyRead } from "./client-key.ts";
+import { clientKeyIdentity, readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
@@ -90,9 +90,8 @@ export async function openReviewGeminiRoute(
   const held = await seatRefusal(gateway, options);
   if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
-  // The only seat on this route refuses on Windows, so no key file is judged there.
-  if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
   return await new GatewayLaunchRoute({
+    ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiRoute(options);
@@ -611,10 +610,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
   }
 
-  /** The key is handed out only once a verdict is cached, so a review route judges the file before any use of it. */
+  /** A review route judges the file before it reads the key in it. */
   private async reviewKeyFileIsUnsafe(): Promise<boolean> {
-    const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
+    const identity = clientKeyIdentity(this.gatewayOptions.clientKeyPath);
+    return identity !== undefined && !await this.windowsKeyIsPrivate(identity);
   }
 
   /** Every port to the gateway opens here, so a start that lost the race with a closing is refused. */
