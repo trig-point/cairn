@@ -23,6 +23,7 @@ type PinnedSizeTimer = (callback: () => void, delayMs: number) => () => void;
 type Listed = Readonly<{
   nodeId: string; paneId: string; occurrenceId: string; agentId: string; sessionId: string | null;
   cairnAgentId: string; rows: number | undefined; columns: number | undefined;
+  departed?: boolean;
 }>;
 type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: number | undefined; gaveUp?: boolean };
 
@@ -143,17 +144,14 @@ export class PinnedSizes {
     }
     this.#store(nodeId, cairnAgentId, this.#now());
     this.#announce(nodeId, cairnAgentId);
-    for (const listed of this.#listed.values()) if (agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
+    for (const listed of this.#listed.values()) if (listed.departed !== true && agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
   }
 
   public observeFeed({ nodeId, message }: FeedEvent): void {
     // The feed can still deliver while the host shuts down.
     if (this.#closed) return;
     if (message.type === "agent.gone") {
-      const listed = this.#listed.get(paneKey(nodeId, message.paneId));
-      // Replaced in its pane: the pane keeps its setting until the new occupant is known.
-      if (listed?.occurrenceId !== message.occurrenceId || message.replacedBy !== undefined) return;
-      this.#leave(listed);
+      this.#depart(nodeId, message);
       return;
     }
     if (message.type !== "agent.state") return;
@@ -180,6 +178,21 @@ export class PinnedSizes {
       }
     }
     this.#keep(listed);
+  }
+
+  // A new conversation departs like any agent, so only a closed pane ends the setting at once.
+  #depart(nodeId: string, gone: Readonly<{ paneId: string; occurrenceId: string; reason: string }>): void {
+    const listed = this.#listed.get(paneKey(nodeId, gone.paneId));
+    if (listed?.occurrenceId !== gone.occurrenceId) return;
+    if (gone.reason === "pane-closed") {
+      this.#leave(listed);
+      return;
+    }
+    // The pane stays as it was until a row says who is in it.
+    const key = agentKey(nodeId, listed.cairnAgentId);
+    this.#stop(key);
+    this.#announced.delete(key);
+    this.#listed.set(paneKey(nodeId, gone.paneId), { ...listed, departed: true });
   }
 
   public close(): void {
@@ -214,7 +227,7 @@ export class PinnedSizes {
   public retry(nodeId: string): void {
     if (this.#closed) return;
     for (const listed of this.#listed.values()) {
-      if (listed.nodeId === nodeId && this.#pinned.has(agentKey(nodeId, listed.cairnAgentId))) this.#keep(listed);
+      if (listed.departed !== true && listed.nodeId === nodeId && this.#pinned.has(agentKey(nodeId, listed.cairnAgentId))) this.#keep(listed);
     }
   }
 

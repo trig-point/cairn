@@ -334,8 +334,9 @@ void test("the operator's switch is stored for every device, each change is told
   assert.deepEqual(replies.map((reply) => reply.type === "error" ? reply.code : reply.type), ["unauthorized", "agent.pane-size.set.result", "agent.pane-size.set.result"]);
 });
 
-const gone = (pinned: PinnedSizes, replaced: boolean) => pinned.observeFeed({ nodeId: NODE, message: { type: "agent.gone", nodeId: NODE, agentId: "terminal-1",
-  paneId: PANE, occurrenceId: "occurrence-1", sessionId: "session-1", reason: "snapshot-absent", ...(replaced ? { replacedBy: { occurrenceId: "occurrence-2" } } : {}) } });
+// A new conversation departs with no successor named, as a real host sends it.
+const gone = (pinned: PinnedSizes, reason: "snapshot-absent" | "pane-closed" = "snapshot-absent") => pinned.observeFeed({ nodeId: NODE, message: { type: "agent.gone", nodeId: NODE, agentId: "terminal-1",
+  paneId: PANE, occurrenceId: "occurrence-1", sessionId: "session-1", reason } });
 const unproven = { occurrenceId: "occurrence-2", cairnAgentId: undefined, cairnAgentIdStatus: "unproven" };
 
 void test("a new conversation in the pane keeps its size until the new occupant is known", async (context) => {
@@ -344,7 +345,7 @@ void test("a new conversation in the pane keeps its size until the new occupant 
   const pinned = store();
   pinned.set(NODE, "cairn-one", true);
   state(pinned, PINNED);
-  gone(pinned, true);
+  gone(pinned);
   state(pinned, PINNED, unproven);
   assert.deepEqual(pinned.sizeFor(NODE, PANE, PHONE), PINNED);
   assert.equal(pinned.rowState(NODE, { paneId: PANE, cairnAgentIdStatus: "unproven" }), "kept");
@@ -359,7 +360,7 @@ void test("the kept size ends once the new occupant is known to be another agent
   pinned.set(NODE, "cairn-one", true);
   for (const known of [{ cairnAgentId: "cairn-two" }, { cairnAgentId: undefined, cairnAgentIdStatus: "none" }]) {
     state(pinned, PINNED);
-    gone(pinned, true);
+    gone(pinned);
     state(pinned, PINNED, unproven);
     state(pinned, PINNED, { occurrenceId: "occurrence-2", ...known });
     assert.equal(pinned.sizeFor(NODE, PANE, PHONE), PHONE);
@@ -375,8 +376,18 @@ void test("an agent that comes back after it was gone has its state told again",
   pinned.onStateChange((nodeId, cairnAgentId) => told.push(pinned.state(nodeId, cairnAgentId)));
   state(pinned, PINNED);
   await Promise.resolve();
-  gone(pinned, false);
+  gone(pinned);
   state(pinned, PINNED);
   await Promise.resolve();
   assert.deepEqual(told, ["kept", "kept"]);
+});
+
+void test("a closed pane takes its setting with it", async (context) => {
+  const { admit, store, state } = await world(context);
+  admit();
+  const pinned = store();
+  pinned.set(NODE, "cairn-one", true);
+  state(pinned, PINNED);
+  gone(pinned, "pane-closed");
+  assert.equal(pinned.sizeFor(NODE, PANE, PHONE), PHONE);
 });
