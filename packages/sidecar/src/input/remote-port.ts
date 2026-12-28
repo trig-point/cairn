@@ -221,8 +221,8 @@ export class RemoteInputPort implements DaemonInputPort {
     const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
-    const verify = options?.delivery !== "queue"
-      && (requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
+    const verify = (options?.delivery !== "queue" && requireImageSubmission)
+      || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
     try {

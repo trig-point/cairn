@@ -20,7 +20,7 @@ export function InputLineNotice({ inputLine, agentName, onClear, onChange, class
 }): React.JSX.Element {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const { rows } = inputLine;
+  const { rows, clearable } = inputLine;
   const press = async (shown: readonly string[], clear: NonNullable<typeof onClear>): Promise<void> => {
     setPending(true);
     setFailure(null);
@@ -36,7 +36,7 @@ export function InputLineNotice({ inputLine, agentName, onClear, onChange, class
       <p className="m-0 max-w-full break-words text-caution" role="status">Input line has text{agentName === undefined ? "" : ` · ${agentName}`}</p>
       {rows === undefined ? <p className="m-0">Text too long to show. Clear it in Terminal</p>
         : <pre className="m-0 max-h-24 w-full overflow-y-auto border border-border px-2 py-1 whitespace-pre-wrap wrap-anywhere">{rows.join("\n")}</pre>}
-      {rows === undefined || onClear === undefined ? null
+      {rows === undefined || clearable === false || onClear === undefined ? null
         : <Button type="button" variant="outline" disabled={pending} onClick={() => void press(rows, onClear)}>Clear line</Button>}
       {failure === null ? null : <p className="m-0 text-caution" role="status">{failure}</p>}
     </div>

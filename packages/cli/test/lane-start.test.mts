@@ -150,7 +150,8 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual([result.exit, result.stdout.trim().split("\n")], [0, ["Session resumed.", "No mode, model or effort was recorded for it."]], result.stderr);
     });
     const usualReply = hooks.reply;
-    hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE, route: "gateway" };
+    hooks.reply = { ...facts, outcome: "started", model: "gpt-saved", effort: UNRECORDED_LAUNCH_VALUE, route: "gateway",
+      ownCopy: { folder: "/copies/a", branch: "agent/a", mainCheckout: "/main", others: ["/copies/b"] } };
     const noSender = `cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS["no-pane-id"]}`;
     const tickCrew = "cairn: if you are the director, the operator has to tick this crew";
     const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
@@ -158,7 +159,7 @@ void test("the command dispatches one authenticated request and reports confirme
     hooks.reply = usualReply;
     assert.deepEqual(requests[0], { relay: 1, nodeId: "member", name: "worker", kind: "codex", workingDirectory: "C:\\work",
       firstPrompt: brief, parentName: "crew-orch", ...pins, permissionMode: "bypass", oneShot: false, senderPane: "w1:p7" });
-    await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "route: gateway", "model gpt-saved, effort machine default", "brief submitted"]); });
+    await context.test("confirmed start names its explicit parent", () => { assert.deepEqual(output, ["started worker on member in w1:p1 under crew-orch", "Cairn agent ID cairn-agent", "workspace trust: unreported", "route: gateway", "model gpt-saved, effort machine default", "own copy: /copies/a on agent/a", "another copy for this ticket: --cwd /copies/b", "brief submitted"]); });
     assert.deepEqual([warnings, clock.pendingTimers()], [[], 0]);
     await context.test("a parent link that was not stored prints the not-grouped line with the reason and exits 1", async () => {
       const groupedReply = hooks.reply;

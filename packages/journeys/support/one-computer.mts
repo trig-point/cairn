@@ -8,7 +8,8 @@ type GuestCommand = (program: string, args: string[]) => Promise<unknown>;
 
 const ACCOUNTS = ["claude", "codex", "gemini"] as const;
 export type Account = typeof ACCOUNTS[number];
-export type Part = { part: string; outcome: "passed" | "failed" | "not tested"; detail?: string };
+const OUTCOMES = ["passed", "failed", "not tested", "not built yet"] as const;
+export type Part = { part: string; outcome: typeof OUTCOMES[number]; detail?: string };
 export type SystemResult = { account: Account; platform: InstallPlatform; run: string; attempt: string; build: string; parts: Part[] };
 
 /** Where an account has steps. Everywhere else no guest starts for it. */
@@ -37,15 +38,18 @@ export function otherAccount(chosen: Account | undefined, part: string, environm
   return given === chosen ? undefined : `${part} has ${name(given)}, but this run started with ${name(chosen)}`;
 }
 
-const DAY = "the day's steps";
+/** The steps of the day, in order, each with what it says until a run records more. CAI-7465 and CAI-7466 fill them. */
+const DAY_STEPS = [["page opened", "not tested"], ["GitHub key saved", "not tested"], ["agent started on the page", "not tested"],
+  ["file changed and committed", "not tested"], ["pull request opened", "not tested"], ["review", "not built yet"], ["board", "not built yet"],
+  ["ledger answer", "not built yet"]] as const;
 export const dayFile = "one-computer.json";
-/** The stage "one-computer" of both drivers. CAI-7465 and CAI-7466 put the day's steps here. */
-export const dayParts = (): Part[] => [{ part: DAY, outcome: "not tested", detail: "not built yet" }];
-export const dayOutcome = (parts: Part[]): string => parts.map(({ outcome, detail }) => detail ? `${outcome} (${detail})` : outcome).join("; ");
+/** The stage "one-computer" of both drivers. `detail` says why a step that exists wasn't tested. */
+export const dayParts = (detail?: string): Part[] => DAY_STEPS.map(([part, outcome]) => ({ part, outcome, ...detail && outcome === "not tested" ? { detail } : {} }));
+export const dayOutcome = (parts: Part[]): string => parts.map(({ part, outcome, detail }) => `${part}: ${outcome}${detail ? ` (${detail})` : ""}`).join("; ");
 
 const isPart = (value: unknown): value is Part => {
   const { part, outcome, detail = "-" } = (value ?? {}) as Record<string, unknown>;
-  return [part, detail].every(text => typeof text === "string" && /^[\w ,.'-]{1,120}$/u.test(text)) && ["passed", "failed", "not tested"].some(name => name === outcome);
+  return [part, detail].every(text => typeof text === "string" && /^[\w ,.'-]{1,120}$/u.test(text)) && OUTCOMES.some(name => name === outcome);
 };
 export const parseParts = (value: unknown): Part[] | undefined => Array.isArray(value) && value.length > 0 && value.every(isPart) ? value : undefined;
 
@@ -57,7 +61,7 @@ export async function recordSystem(platform: InstallPlatform, stage: (name: stri
   const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, CAIRN_INSTALL_BUILD: build, GITHUB_OUTPUT: output } = environment, account = oneComputerAccount(environment);
   if (!account || !run || !attempt || !build || !output) throw new Error("The one-computer result has no account, run, build or output");
   const parts = [...stageParts.map(([name, part]): Part => ({ part, outcome: stage(name) ?? "not tested" })),
-    ...day ?? [{ part: DAY, outcome: "not tested", detail: "no result" } satisfies Part]];
+    ...day ?? dayParts("no result")];
   await appendFile(output, `one_computer=${JSON.stringify({ account, platform, run, attempt, build, parts } satisfies SystemResult)}\n`);
 }
 

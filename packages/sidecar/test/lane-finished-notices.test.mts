@@ -8,7 +8,7 @@ import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TURN_CHECKPOINT_MAX_AGE_MS } from "../src/feed/turn-completions.ts";
 import { LaneFinishedNotices, PARENT_WAIT_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
-import type { NoticeReceipts, ReportAttemptListener, ReportOutcome } from "../src/router/report-prompts.ts";
+import { ReportAttemptSource, type NoticeReceipts, type ReportAttemptListener, type ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, paneClosed, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
@@ -35,8 +35,9 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true }:
-  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean } = {}) {
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting }:
+  { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean;
+    messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -48,7 +49,7 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
   const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
   const subscribe = (): LaneFinishedNotices => new LaneFinishedNotices({
-    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer,
+    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer, messageSources, messageWaiting,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
       submitNotice: (target, text, receipts) => {
@@ -1173,4 +1174,42 @@ void test("a second terminal closed while the sidecar was down is not read as a 
   life(checkpoint, live => live.list(turn(100), {}, undefined, [{ ...otherTerminal, ...done(90) }, siblingDone(50)]));
   assert.deepEqual(life(checkpoint, live => live.list(turn(100), {}, undefined, [siblingDone(120)])),
     [RECOVERED.replace("agent-lane ", "agent-sibling ")]);
+});
+
+void test("a parent hears no report only when no message of the lane waits", () => {
+  let waiting = true;
+  const live = world({ messageWaiting: () => waiting });
+  try {
+    live.list(busy); live.list(turn(40));
+    assert.deepEqual(live.texts(), []);
+    waiting = false;
+    live.list(turn(40));
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
+void test("a delivered message of the lane counts as its report", () => {
+  const messages = new ReportAttemptSource(error => { throw error; });
+  const live = world({ messageSources: [messages] });
+  try {
+    live.list(busy);
+    const attemptId = "message-1";
+    messages.announce(listener => listener.queued({ attemptId, sendId: attemptId, senderNodeId: LANE_NODE, sender: reportSender, target: PARENT, completionHeadline: undefined }));
+    messages.announce(listener => listener.settled(attemptId, "written", false));
+    live.list(turn(40));
+    assert.deepEqual(live.texts(), []);
+  } finally { live.close(); }
+});
+
+void test("a try of a DONE message that typed nothing is no report", () => {
+  const messages = new ReportAttemptSource(error => { throw error; });
+  const live = world({ messageSources: [messages] });
+  try {
+    live.list(busy);
+    const attemptId = "message-1";
+    messages.announce(listener => listener.queued({ attemptId, sendId: attemptId, senderNodeId: LANE_NODE, sender: reportSender, target: PARENT, completionHeadline: "DONE" }));
+    messages.announce(listener => listener.settled(attemptId, "not-written", false));
+    live.list(turn(40));
+    assert.deepEqual(live.texts(), ["Automated notice: lane agent-lane on lane-machine finished its turn at 7:20 AM ET and no report from it has arrived."]);
+  } finally { live.close(); }
 });
