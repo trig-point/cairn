@@ -257,3 +257,4 @@ export {
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
 } from "./fleet/prompt-delivery.ts";
+export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
