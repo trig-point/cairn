@@ -304,12 +304,6 @@ void test("managed spawn receipts and delivered inventory bind once across a fee
   assert.deepEqual([occupancy().liveLanes, occupancy().slotOccupancy], [0, 1]);
   source.emit({ event: "agent.list", agents: [{ ...launch, role: "lane" }] });
   assert.deepEqual([occupancy().liveLanes, occupancy().slotOccupancy], [1, 1]);
-  const release = consumer.holdManagedRestart(source.nodeId, consumer.getRoster()[0]!.message.occurrenceId);
-  assert.ok(release);
-  source.emit({ event: "agent.list", agents: [] });
-  assert.equal(occupancy().slotOccupancy, null);
-  source.emit({ event: "agent.list", agents: [launch] });
-  assert.equal(occupancy().slotOccupancy, 1);
   source.close("disconnected");
   assert.equal(occupancy().slotOccupancy, null);
   source.open();

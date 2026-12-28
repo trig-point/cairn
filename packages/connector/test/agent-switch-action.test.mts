@@ -795,7 +795,7 @@ const geminiScratch = async (t: test.TestContext, args: readonly string[], route
 void test("a Gemini save keeps the mode its arguments say and the route the machine recorded, not the host's", async (t) => {
   for (const [args, mode] of [[[], "default"], [["--dangerously-skip-permissions"], "bypass"]] as const) {
     const { path, deps } = await geminiScratch(t, args, () => GEMINI_ROUTE);
-    await runAgentSwitch({ ...save, expectedRoute: { label: "model gateway", revision: "host", native: false } }, deps);
+    await runAgentSwitch({ ...save, expectedRoute: { label: "model gateway", revision: "host" } }, deps);
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
     const [record] = read.records;

@@ -109,7 +109,6 @@ export type AuthorityDispatcherPort = Readonly<{
       fence: number;
       daemonGeneration: number;
       mutation: boolean;
-      effectRequestId?: string;
       leaseAuthority?: MutationLeaseAuthority;
       beforeSend?: ActionSendCheck;
       onLateOk?: (settlement: DispatchedSettlement<TAction>) => void;

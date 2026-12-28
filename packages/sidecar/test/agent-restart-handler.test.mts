@@ -24,7 +24,6 @@ import {
   type RestartPort,
   type RestartScreenRead,
   type RestartStep } from "../src/restart/index.ts";
-import type { RestartEffect } from "../src/restart/holds.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
 import { readPromptFixture } from "./feed-question-harness.mts";
 
@@ -36,9 +35,7 @@ const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
 const TERMINAL = "term_65d6aec0f057a4d7";
 const PANE = "w38G:p1";
 const CAIRN_AGENT_ID = "0f8f5d9e-3c2b-4a1d-9e8f-7a6b5c4d3e2f";
-const MINTED_AGENT_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const GEMINI_EMPTY = readPromptFixture("agy-1.5.27-empty-plain.txt");
-const GEMINI_EXIT = GEMINI_EMPTY.replace(/\r?\n>\r?\n/u, "\n> /exit\n");
 const EMPTY_BOX = GEMINI_EMPTY;
 const BYPASS_BOX = GEMINI_EMPTY;
 
@@ -134,9 +131,6 @@ class FakeFeed implements RestartFeedView {
 
   holding: string | undefined;
 
-  public switchHolds(_nodeId: string, paneId: string): boolean {
-    return paneId === this.holding;
-  }
 
   public onAuthoritativeList(): () => void {
     return () => undefined;
@@ -158,9 +152,6 @@ class FakePort implements RestartPort, SavedSwitchPort {
   readonly calls: PortCall[] = [];
   screen: string = EMPTY_BOX;
   held: ConversationHeld = "held";
-  startStep: RestartStep = { kind: "done" };
-  typeStep: RestartStep = { kind: "done" };
-  enterStep: RestartStep = { kind: "done" };
   process: { pid: number; startedAtMs: number; conversation: "own-login"; permissionMode: "default" | "bypass" }
     = { pid: 140, startedAtMs: 1_000, conversation: "own-login", permissionMode: "default" };
 
@@ -171,16 +162,9 @@ class FakePort implements RestartPort, SavedSwitchPort {
       : { ...this.process, pid: 141, startedAtMs: 2_000, permissionMode: started.payload.permissionMode ?? "default" });
   }
 
-  public processExited(): Promise<boolean> {
-    return Promise.resolve(true);
-  }
   readonly callers: AuthorityCaller[] = [];
 
-  /** The answers to successive starts; startStep answers once these run out. */
-  startSteps: RestartStep[] = [];
-  readonly startLimits: unknown[] = [];
   /** The attempt, counted from one, whose start rejects after it was sent. */
-  throwOnStart: number | undefined;
   run = 1;
   emptyPane = true;
 
@@ -210,12 +194,8 @@ class FakePort implements RestartPort, SavedSwitchPort {
     return this.run;
   }
 
-  public paneEmpty(): Promise<boolean> {
-    return Promise.resolve(this.emptyPane);
-  }
 
   /** Typed text shows in the box at once; a case that steers the box itself turns this off. */
-  echo = true;
   status: (() => string | undefined) | undefined;
 
   /** Holds the next read's answer until released; the answer is the screen as it was when read. */
@@ -232,44 +212,6 @@ class FakePort implements RestartPort, SavedSwitchPort {
 
   public holdsConversation(): Promise<ConversationHeld> {
     return Promise.resolve(this.held);
-  }
-
-  public promptStep: RestartStep = { kind: "done" };
-
-  public submitPrompt(_nodeId: string, caller: RestartCaller, _paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
-    if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
-    this.callers.push(caller);
-    this.calls.push({ write: "prompt", text });
-    return Promise.resolve(effect?.admit() === false ? { kind: "refused", code: "not-authorized" } : this.promptStep);
-  }
-
-  public sendKeys(_nodeId: string, caller: RestartCaller, _paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep> {
-    if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
-    assert.notEqual(effect?.admit(), false);
-    this.callers.push(caller);
-    this.calls.push({ write: "keys", keys });
-    return Promise.resolve(keys[0] === "Enter" ? this.enterStep : { kind: "done" });
-  }
-
-  public sendText(_nodeId: string, caller: RestartCaller, _paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
-    if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
-    assert.notEqual(effect?.admit(), false);
-    this.callers.push(caller);
-    this.calls.push({ write: "type", text });
-    if (this.typeStep.kind === "done" && this.echo) this.screen = GEMINI_EXIT;
-    return Promise.resolve(this.typeStep);
-  }
-
-  public start(_nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void, limits?: unknown): Promise<RestartStep> {
-    this.startLimits.push(limits);
-    if (caller.operatorCurrent?.() === false) return Promise.resolve({ kind: "refused", code: "operator-session-required" });
-    this.calls.push({ write: "start", payload });
-    if (effect?.admit() === false) return Promise.resolve({ kind: "refused", code: "not-authorized" });
-    beforeDispatch?.();
-    onSent?.();
-    if (this.throwOnStart === this.startLimits.length) return Promise.reject(new Error("reply lost"));
-    return Promise.resolve(this.startSteps.shift() ?? this.startStep);
   }
 
   public writes(): readonly PortCall[] {
@@ -316,7 +258,7 @@ class ManualTimers {
   }
 }
 
-const WAITS = { wrapUpWaitMs: 600_000, stopWaitMs: 60_000, startWaitMs: 90_000 } as const;
+const WAITS = { wrapUpWaitMs: 600_000 } as const;
 
 function world(options: Readonly<{
   snapshot?: RawAgentSnapshot;
@@ -327,17 +269,13 @@ function world(options: Readonly<{
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
-  launchRecordFor?: RestartHandlerOptions["launchRecordFor"];
   claimLease?: boolean;
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
-  holdManagedRestart?: RestartHandlerOptions["holdManagedRestart"];
-  trackLaunch?: RestartHandlerOptions["trackLaunch"];
   now?: () => number;
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
-  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -363,16 +301,11 @@ function world(options: Readonly<{
     ...(options.gatewayStartRefusal === undefined ? {} : { gatewayStartRefusal: options.gatewayStartRefusal }),
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
-    ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
-    ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
-    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
-    launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
     ...WAITS,
     ...(options.now === undefined ? {} : { now: options.now }),
     schedule: timers.schedule,
-    mintAgentId: () => MINTED_AGENT_ID,
     ...(options.agentOrder === undefined ? {} : {
       inAgentOrder: <Result>(_nodeId: string, _sessionId: string, _occurrenceId: string, operation: () => Promise<Result>) =>
         options.agentOrder!.run(operation),

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 
 import { RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
-import { restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
+import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
 import { RenameField } from "../../features/rename/components/RenameField.tsx";
