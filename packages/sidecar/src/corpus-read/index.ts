@@ -7,9 +7,6 @@ import type {
   CorpusReadResult,
 } from "@cairn/contract/fleet";
 
-// Well over the slowest measured read (a 3.3 s cold search on Windows). A timeout settles the read
-// only; the host's reader keeps running, so a slow first index is never cut short.
-
 type CorpusReadTimer = Readonly<{
   setTimeout(callback: () => void, delayMs: number): unknown;
   clearTimeout(handle: unknown): void;

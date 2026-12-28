@@ -982,9 +982,10 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
 
-/** What the connector adds to corpus.writeTimeoutMilliseconds while waiting for the host's reply. */
-/** How long a member waits for one corpus read before the sidecar answers for the host. */
+/** How long a member waits for one corpus read before the sidecar answers for the host.
+ * Well over the slowest measured read (a 3.3 s cold search on Windows). */
 export const CORPUS_MEMBER_READ_DEADLINE_MS = 30_000;
+/** What the connector adds to corpus.writeTimeoutMilliseconds while waiting for the host's reply. */
 export const CORPUS_RELAY_REPLY_MARGIN_MS = 5_000;
 
 /** What a process on this machine asks its connector to relay: one write, one attempt. */
