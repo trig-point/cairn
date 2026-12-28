@@ -615,7 +615,6 @@ export async function buildConnector(
     ? new PublicationJobReader({ paths: resolveCorpusSyncPaths(environment), environment, nodeId: credential.nodeId })
     : undefined;
   const publication = await corpusPublication(connectorConfig);
-  const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const claudeExecutable = () => {
     const { claude } = inspectAgentEnvironment({ environment, workingDirectory: homedir() });
     return claude.status === "found" ? claude.path : undefined;
