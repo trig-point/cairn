@@ -30,6 +30,8 @@ export type GatewayStreamPoolOptions = Readonly<{
   /** Idle sockets to hold until the relay's welcome names its own target. */
   initialTarget?: number;
   onRefusal?: (refusal: RelayRefusal) => void;
+  /** Takes the relay's opens and refuses each one, so a move can check the relay before this machine serves. */
+  refuseStreams?: boolean;
   /** Receives a line for the first failed dial in a series and for the open that ends it. */
   onDiagnostic?: (message: string) => void;
   dial?: BalancerDial;
@@ -152,6 +154,11 @@ export class GatewayStreamPool {
   /** Sends "ready" only once the balancer itself answers, so a forward that accepts TCP for a dead balancer is refused. */
   private admit(socket: WebSocket, balancer: ModelBalancerId, tagged?: PoolConnectionIds): void {
     const port = this.options.ports[balancer];
+    if (this.options.refuseStreams === true) {
+      sendControl(socket, { type: "refused", reason: "balancer-unreachable" });
+      socket.close(1000, "refused");
+      return;
+    }
     if (port === undefined) return this.serve(socket, port);
     void probeBalancerPort(balancer, port, this.options.clock, POOL_BALANCER_PROBE_MILLISECONDS).then(async (reach) => {
       const target = reach.reachable ? await this.filteredPort(balancer, port) : undefined;

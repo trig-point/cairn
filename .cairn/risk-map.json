@@ -131,7 +131,6 @@
     {"kind":"data","match":"name","pattern":"write*","reason":"Writes the store or the corpus","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"name","pattern":"*writer*","reason":"Writes the store or the corpus","addedOn":"2026-12-27","notUnder":["apps/web/"]},
     {"kind":"data","match":"name","pattern":"install.*","reason":"Writes the store or the corpus","addedOn":"2026-12-27","notUnder":["apps/web/"]},
-    {"kind":"ci","match":"name","pattern":"*-with-an-agent.md","reason":"Instructions that an agent carries out","addedOn":"2026-12-27"},
     {"kind":"auth","match":"path","pattern":"packages/host-service/src/cliproxy-management.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},
     {"kind":"auth","match":"path","pattern":"packages/connector/src/github-git-relay.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},
     {"kind":"auth","match":"path","pattern":"packages/connector/src/transcript/mask.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},

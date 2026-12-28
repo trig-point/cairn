@@ -742,7 +742,9 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
   const forgotten: string[] = [];
   const lines: string[] = [];
   const sized: unknown[] = [];
+  const kept: { size?: { width: number; height: number } } = {};
   const view = createTerminalView({ resizeDeadlineMs: () => 20, fenceTimer: () => () => undefined,
+    sizeFor: (_nodeId, _paneId, asked) => kept.size ?? asked,
     forgetSizes: (nodeId, paneId) => { forgotten.push(`${nodeId} ${paneId}`); },
     resizeStream: (target, geometry) => { sized.push([target.sessionId, geometry]); }, record: state.record,
     reconcile: (nodeId) => { void state.protection.reconcile(nodeId); }, authority: state.authority, paneSources, readDeadlineMs: 1_000,
@@ -787,7 +789,7 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
     };
     return { resize, hold, caller, frames, next, attach, detach, recent, streaming };
   };
-  return { ...state, view, pane, targets, viewer, forgotten, sized, lines };
+  return { ...state, view, pane, targets, viewer, forgotten, sized, lines, kept };
 }
 
 void test("a terminal attach streams the recorded pane under the terminal ID and takes no lease", async (context) => {
@@ -984,6 +986,11 @@ void test("a terminal resize takes no lease, sizes the stream and clears the siz
   assert.deepEqual([state.authority.inspect(NODE).fence, state.authority.holderOf(NODE, "agent")], before);
   assert.equal(state.leaseAuthorities.at(-1), undefined);
   assert.deepEqual([state.forgotten, state.sized], [[`${NODE} p1`], [["terminal:one", { width: 90, height: 20 }]]]);
+  // A pane that keeps a size is sent that one, whatever the viewer asked.
+  state.kept.size = { width: 120, height: 40 };
+  state.answer("pane.resize", sizedTo(120, 40));
+  await page.resize(48, 12);
+  assert.deepEqual(state.sent.filter(({ action }) => action === "pane.resize").at(-1), resizeSent(120, 40));
 });
 
 void test("two resizes in a row go out in order and leave the stream at the last size", async (context) => {

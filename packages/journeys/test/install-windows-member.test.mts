@@ -119,6 +119,10 @@ void test("a Windows member that chose Codex alone gets Cairn's Codex before its
     Object.defineProperty(process, "platform", { value: "win32" });
     os.homedir = () => home;
     os.hostname = () => computer;
+    childProcess.execFile = (program, args, _options, callback) => {
+      if (args.join(" ") !== "/d /c gh auth status") throw new Error("Unexpected fixture command");
+      queueMicrotask(() => callback(Object.assign(new Error("signed out"), { code: 1 }), "", "You are not logged into any GitHub hosts."));
+    };
     childProcess.spawn = (program, args) => {
       const line = [program, ...args].join(" ");
       let output = "";

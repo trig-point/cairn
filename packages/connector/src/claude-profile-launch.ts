@@ -22,6 +22,7 @@ import { LaunchRouteTable } from "./launch-routes.ts";
 import { launchArgsWith } from "./model-gateway/index.ts";
 import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { readGatewayRefusal } from "./model-gateway/record-gate.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, PROFILE_LAUNCH_FOLDER } from "./model-gateway/launch-route.ts";
 import { probeBalancerPort, probeRelayStream } from "./model-gateway/probe.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "./durable-write.ts";
@@ -166,10 +167,13 @@ export async function prepareMemberClaudeProfile(
   if (config === undefined && !follower.usesOwnSignIn()) throw new Error(gatewayRouteRequired("claude"));
   const claude = config?.claude;
   if (config !== undefined && claude === undefined) throw new Error("Gateway lacks Claude.");
+  const held = config?.mode === "gateway" ? await readGatewayRefusal(target.environment) : undefined;
+  if (held !== undefined) throw new Error(held);
   const gateway = config === undefined || claude === undefined ? undefined : {
     route: new GatewayLaunchRoute({
       ports: { claude: claude.port }, clientKeyPath: config.clientKeyPath, claudeCaCertPath: claude.caCertPath,
       claudeHome, routeDirectory: gatewayRouteDirectories(stateRoot).profile,
+      ...(config.mode !== "gateway" ? {} : { held: () => readGatewayRefusal(target.environment) }),
     }),
     probe: () => config.mode === "gateway" ? probeBalancerPort("claude", claude.port, systemClock, ROUTE_CHECK_MS)
       : probeRelayStream({ relayUrl: config.relayUrl, secret: credential.secret, balancer: "claude", clock: systemClock, waitMs: ROUTE_CHECK_MS }),

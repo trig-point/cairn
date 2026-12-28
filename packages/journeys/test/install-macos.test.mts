@@ -585,11 +585,11 @@ void test("unattended setup fails every exit 3 stop and accepts exit 0", async c
 });
 
 void test("excluded sign-in files must survive uninstall verification", () => {
-  const saved = { files: { ".config/gh/hosts.yml": "original" }, jobs: [], keys: [] };
-  verifyExcludedSignIns(saved, { ...saved, files: { ".config/gh/hosts.yml": "refreshed" } });
+  const saved = { files: { ".cloudflared/cert.pem": "original" }, jobs: [], keys: [] };
+  verifyExcludedSignIns(saved, { ...saved, files: { ".cloudflared/cert.pem": "refreshed" } });
   verifyExcludedSignIns({ ...saved, keys: ["Claude Code-credentials:old"] }, { ...saved, keys: ["Claude Code-credentials:new"] });
   assert.throws(() => verifyExcludedSignIns({ ...saved, keys: ["Claude Code-credentials:hash"] }, saved), /Missing excluded keychain sign-in/u);
-  assert.throws(() => verifyExcludedSignIns(saved, { ...saved, files: {} }), /Missing excluded sign-in file: .config\/gh\/hosts.yml/u);
+  assert.throws(() => verifyExcludedSignIns(saved, { ...saved, files: {} }), /Missing excluded sign-in file: \.cloudflared\/cert\.pem/u);
 });
 
 void test("stage errors preserve leftover paths and redact only the known sidecar token", () => {

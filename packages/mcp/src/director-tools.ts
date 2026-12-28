@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorPaneSizeToolInputSchema, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
@@ -260,6 +260,32 @@ function roleAnswer(reply: ServerMessage, action: "set" | "clear") {
 	// The host gives a reason with "done" only when a clear found nothing of the director's.
 	if (action === "clear" && reply.reason !== undefined) return line("No role to take back.");
 	return line(`${action === "set" ? "Orchestrator set." : "Your role was taken back."} ${ROLE_TOOLS_NOTE}`);
+}
+
+export const PANE_SIZE_STATES = {
+	off: "Off: each view sizes the terminal.",
+	kept: "On: the terminal keeps its size.",
+	setting: "On: the size is being set.",
+	"cannot-keep": "On, but the size cannot be kept: something on that machine, such as an attached Herdr client, puts its own size back.",
+} as const;
+
+function paneSizeAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+	}
+	if (reply.type !== "director.pane-size.result") return failure("invalid-reply");
+	if (reply.outcome === "refused" || reply.state === undefined) return {...line(`refused: ${reply.reason ?? "no reason given"}`), isError: true as const};
+	return line(PANE_SIZE_STATES[reply.state]);
+}
+
+async function paneSize(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorPaneSizeToolInputSchema.parse>) {
+	// The shared server of a Mac host cannot prove which session asks.
+	if (options.environment.MCPMUX_ENGINE === "1") return {...line("[pane-proof-needed] A shared server cannot change this setting."), isError: true as const};
+	const target = await findTarget(options, {agent, machine});
+	return "content" in target ? target : await askAsSession(
+		paneId => ({type: "director.pane-size.request", requestId: randomUUID(), paneId, operation: {action, ...target}}),
+		paneSizeAnswer, "unconfirmed", {undoable: false}, options);
 }
 
 async function setRole(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorRoleToolInputSchema.parse>) {
@@ -857,6 +883,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));
+	registrar.registerTool("director_pane_size", {
+		roles: ROLES,
+		title: "Keep an agent's terminal at one size",
+		description: `Reads or sets whether an agent's terminal keeps one size, whoever views it. ${FOR_WHOM} ` +
+			"keep turns it on, release turns it off. agent is the agent's exact name; machine defaults to this one.",
+		inputSchema: directorPaneSizeToolInputSchema,
+	}, input => paneSize(options, input));
 	registrar.registerTool("director_crew_set", {
 		roles: ROLES,
 		title: "Add a crew to the ones you direct, or take it off",

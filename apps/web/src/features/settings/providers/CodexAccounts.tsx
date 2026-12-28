@@ -23,6 +23,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "login-file-unusable": "no usable codex-lb login",
   "authentication-failed": "login refused",
   "read-failed": "read failed",
+  "container-stopped": "Gateway is stopped",
   "too-large": "too many accounts",
   "invalid-inventory": "unexpected reply",
   moving: "Gateways are moving",
