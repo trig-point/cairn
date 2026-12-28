@@ -66,12 +66,12 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
       return stopping ? await stop(run, agreed) : await start(run);
     });
   } catch (error) {
-    await printFailure(reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`), stopping, failed, context);
-    return 1;
+    return printFailure(error, stopping, failed, context);
   }
 }
 
-async function printFailure(problem: string, stopping: boolean, failed: StopRun["failed"], context: GatewayStopContext): Promise<void> {
+async function printFailure(error: unknown, stopping: boolean, failed: StopRun["failed"], context: GatewayStopContext): Promise<number> {
+  const problem = reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`);
   const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
   // The gate refuses the update that an unfinished one names, so the move comes first.
   if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
@@ -82,6 +82,7 @@ async function printFailure(problem: string, stopping: boolean, failed: StopRun[
     if (refusal !== undefined) context.print(refusal);
   }
   if (stopping) context.print(failed.line === STOP_UNKNOWN && refusal === undefined ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
+  return 1;
 }
 
 /** The caller holds the run lock, and counts Ctrl+C in `signals`. */
