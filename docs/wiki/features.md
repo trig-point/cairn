@@ -626,7 +626,8 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
 - **Text size**: **Chat text size** and **Terminal text size**, 11 to 20.
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
-  list the gateway's accounts and their use, as on the Usage page.
+  list the gateway's accounts and their sign-in state, and link to the balancer's own page, as the
+  Usage page does.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
@@ -652,12 +653,11 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 
 ## Usage and Fleet Health
 
-- **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. With no shared account set up, the page reads
-  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
-  refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
-  the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
-  is working until its next refused request.
+- **Usage** (`/usage`) links to the own page of each balancer you installed: TeamClaude for Claude,
+  codex-lb for Codex and CLIProxyAPI for Gemini and Muse. See accounts and their use there. Each link
+  says which machine it opens on: it works only in a browser on that machine. For CLIProxyAPI's key,
+  first run `cairn model-gateway open gemini` there. With no shared account set up, the page reads
+  **No shared accounts in use**.
 - `cairn usage` prints one line for each provider and one line for each account. The provider's line
   says how many accounts can take requests out of those that share the work, the lowest and highest
   week used, and either when the first full account has room again or, with none full, when the

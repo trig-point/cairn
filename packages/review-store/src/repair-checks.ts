@@ -64,7 +64,7 @@ function readBasis(database: DatabaseSync, repository: string, pr: number, requi
   const { count } = countHead(database, { repository, head: round.commit }, required);
   const { mergeBase, targetBranch } = count;
   if (count.result !== "passed" || mergeBase === undefined || targetBranch === undefined) return { cause: `the review of ${round.commit} is ${wordOf(count)}` };
-  const findings = roundPayloads(database, round.commit).flatMap((payload) => storedRepairFindings.parse(payload.findings))
+  const findings = roundPayloads(database, repository, round.commit).flatMap((payload) => storedRepairFindings.parse(payload.findings))
     .map(({ id, summary, severity, locations, assessment, critical, touches = [] }): RepairFinding => ({ id: id.trim(), severity, places: locations, summary,
       state: assessment === "false_positive" || assessment === "hallucination" ? "closed"
         : severity === "low" && critical !== true && touches.length === 0 ? "optional" : "open" }));

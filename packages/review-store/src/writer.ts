@@ -15,8 +15,9 @@ import { changeRepositoryLinkWithin, readRepoLinks } from "./repository-links.ts
 import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundInput } from "./round/projection.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
-import { roundKey } from "./round/payload.ts";
-import { isISO8601DateTime, type ReviewCompany } from "@cairn/contract/review-panel";
+import { roundKey, unstamped, unstampedPayload, type StampedHold } from "./round/payload.ts";
+import { recordRunFindingsWithin, runFindingsAnswer } from "./run-findings.ts";
+import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
 import type { ReviewRecordResult } from "./types.ts";
 import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin } from "./write-disposition.ts";
@@ -133,9 +134,6 @@ function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewR
   return neonVotes === undefined ? round : { ...round, neonVotes };
 }
 
-type StampedHold = NonNullable<ReviewRoundInput["declinedHolds"]>[number] & { recordedBy?: string; recordedAt?: string };
-const unstamped = ({ machine, runId, reviewer, reason }: StampedHold) => ({ machine, runId, reviewer, reason });
-
 /** A correction that leaves the stored runs or the declined HOLDs out keeps what the round it replaces had. */
 function keptRuns(database: DatabaseSync, round: ReviewRoundInput): { round: ReviewRoundInput; before: readonly StampedHold[] } {
   const stored = round.supersedesRoundKey === undefined ? undefined
@@ -154,11 +152,6 @@ function stampedPayload(payloadJson: string, before: readonly StampedHold[], sen
     const kept = before.find((old) => JSON.stringify(unstamped(old)) === JSON.stringify(hold));
     return { ...hold, recordedBy: kept?.recordedBy ?? sender, recordedAt: kept?.recordedAt ?? timestamp };
   }) });
-}
-
-function unstampedPayload(payloadJson: string): string {
-  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
-  return payload.declinedHolds ? JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map(unstamped) }) : payloadJson;
 }
 
 /** The stored rounds with this label and target under any name of a linked repository. */
@@ -246,7 +239,7 @@ function numberRound(database: DatabaseSync, repo: string, round: ReviewRoundInp
 }
 
 function writeReceipted(
-  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation, requiredCompanies?: readonly ReviewCompany[],
+  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation, required: JudgeHistoryOptions["requiredCompanies"],
 ): ReceiptedReviewResult {
   const { operation, timestamp } = request;
   switch (operation) {
@@ -283,7 +276,16 @@ function writeReceipted(
       return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
     case "repair-check":
       verifyWriterSchema(database);
-      return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, requiredCompanies);
+      return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, required);
+    case "run-findings": {
+      const { input } = request;
+      const caller = identity.callerNodeId;
+      verifyWriterSchema(database);
+      const receipt = recordReviewReceipt(database, identity, operation, input, () => recordRunFindingsWithin(database, input, caller, required,
+        (round) => recordWithin(database, round, timestamp, caller)));
+      // The count is made anew for a repeated call too, so the receipt never holds it.
+      return receipt.ok ? { ...receipt, ...runFindingsAnswer(database, input, caller, required) } : receipt;
+    }
     case "legacy-reactivate": {
       const { targetBatchId } = request;
       if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();

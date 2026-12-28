@@ -86,7 +86,7 @@ For keys managed through Settings, the gateway SHALL persist the encrypted bindi
 
 ### Requirement: Claude and Codex account actions write through to their balancers
 
-The Claude and Codex rows SHALL list accounts held by TeamClaude and codex-lb respectively, using safe labels, sign-in state and available usage. Add, remove and re-login SHALL use the balancer's native account API over the host connection. The balancer SHALL remain the account owner. Re-login SHALL use the targeted sign-in flow and reuse agent-browser where qualified. The owner SHALL verify the same account before replacing credentials. Settings SHALL send no account email, upstream account identifier or provider token in reads, diagnostics or logs. Gateway client and review credentials SHALL have no account administration permission.
+The Claude and Codex rows SHALL list accounts held by TeamClaude and codex-lb respectively, using safe labels and sign-in state, and SHALL link each balancer's own page, which shows usage. Add, remove and re-login SHALL use the balancer's native account API over the host connection. The balancer SHALL remain the account owner. Re-login SHALL use the targeted sign-in flow and reuse agent-browser where qualified. The owner SHALL verify the same account before replacing credentials. Settings SHALL send no account email, upstream account identifier or provider token in reads, diagnostics or logs. Gateway client and review credentials SHALL have no account administration permission.
 
 #### Scenario: The operator adds or removes one balancer account
 - **WHEN** an authorized operator completes a supported account action

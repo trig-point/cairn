@@ -2223,7 +2223,7 @@
       "from": "mcp-server",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads the daily review report and stored review runs",
+      "label": "Reads review reports and runs, and records decisions",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2240,7 +2240,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run and repair check",
+      "label": "Stores each review panel run, its decisions, repair checks",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

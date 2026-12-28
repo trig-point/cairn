@@ -70,8 +70,8 @@ function outcomeProblems(entry: Record<string, unknown>, seatId: string, version
     }
   }
   const statusLabel = typeof status === "string" ? status : "unknown";
-  let isReviewingSource = status === "reviewed";
-  if (isReviewingSource) {
+  let isReviewingSource = status === "reviewed" || status === "under_delivered";
+  if (status === "reviewed") {
     const text: unknown = isObject(entry.outcome) ? entry.outcome.text : undefined;
     if (!isNonBlankText(text)) {
       problems.push(`seat '${seatId}' is '${statusLabel}' but carries no non-blank review text`);
