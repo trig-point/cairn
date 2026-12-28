@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
+import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
@@ -135,7 +135,7 @@ async function reachesDone(context: TestContext, role: "host" | "gateways") {
   const own = { ...localRecordCopy("old", environment), installing: () => Promise.resolve(undefined) };
   const ran = () => Promise.resolve();
   const parts: RoleMoveParts = { copies: { host: own, old: own, new: remoteRecordCopy("new", environment, clock) }, reference: move,
-    entry: () => Promise.resolve(entry), prepare: [{ name: "plan", isDone: () => Promise.resolve(false), run: () => writeHostMove({ plan: { ...PLAN, role }, seenAt: ENTRY.at }, environment), undo: ran }],
+    entry: () => Promise.resolve(entry), prepare: [{ name: "plan", isDone: async () => await readHostMove(environment) !== undefined, run: () => writeHostMove({ plan: { ...PLAN, role }, seenAt: ENTRY.at }, environment), undo: ran }],
     isOldRunning: () => Promise.resolve(true), startOldAgain: ran, move: [], start: [], isOldGivenUp: () => Promise.resolve(false), forgetPlan: ran,
     report: () => undefined };
   await removeProgramRun("role-move", environment);

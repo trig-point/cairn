@@ -186,7 +186,8 @@ void test("a machine left open by a move that went back takes part in a later on
     const second = await move(home, names, { number: 8 });
     assert.equal(await second.start(), hostKnows ? "completed" : "again");
     assert.deepEqual(second.log.slice(0, 6), hostKnows ? ["prepare", "host: open", "old: open", "new: went-back (7)", "new: open", "stop"]
-      : ["gateways-8 waits: Waiting for new: its record says gateways 7 to new is open, which doesn't fit the host's."]);
+      : ["prepare"]);
+    if (!hostKnows) assert.equal((await second.waitsFor())?.reason, "Waiting for new: its record says gateways 7 to new is open, which doesn't fit the host's.");
   }
   // A leftover of the other role would refuse this move too; the old machine never had that role, so it learns nothing of it.
   const home = await machines(context);
@@ -422,6 +423,7 @@ void test("another move that still runs in the host's record opens nothing", asy
 
 void test("a move ended while a retry waits for a machine stays ended, and was shown alive before the first question", async (context) => {
   const made = await move(await machines(context), THREE);
+  await made.cutAt("host: open");
   await utimes(resolveProgramRunPath("role-move", made.environment), new Date(0), new Date(0));
   let seen: number | undefined;
   const silent: RecordCopy = { ...made.parts.copies.new, read: async () => {
