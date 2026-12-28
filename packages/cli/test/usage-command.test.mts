@@ -72,8 +72,15 @@ const work = account("work", used(100, "2026-12-28T14:10:00.000Z"), used(66, "20
 const spare = account(null, used(48, "2026-12-28T16:00:00.000Z"), used(56.00000000000001, "2026-12-28T21:00:00.000Z"));
 const weekOnly = account(null, unread, used(23, "2027-01-03T19:12:00.000Z"));
 
+const geminiRead = (...accounts: { state: "active"; pausedUntil: null; counts: null }[]): Pick<UsageSnapshot, "gemini"> => ({ gemini: { status: "available",
+  accounts: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false, rows: accounts },
+  keys: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false, rows: [] } } });
+const weekOnlyLines = [
+  "Claude: 1 of 1 accounts can take requests. Week used: 23%. First week resets: Jan 3, 7:12 PM",
+  "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"] as const;
+
 void test("the usage summary counts the accounts that can take requests and gives one time", () => {
-  for (const [name, accounts, lines] of [
+  for (const [name, accounts, lines, gemini, geminiLines] of [
     ["one of three full", [work, spare, weekOnly], [
       "Claude: 2 of 3 accounts can take requests. Week used: 23% to 66%. Next one free: 2:10 PM",
       "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
@@ -97,9 +104,12 @@ void test("the usage summary counts the accounts that can take requests and give
       "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
       "  Claude 2  turned off",
       "  spare     needs a sign-in"]],
+    ["Gemini with no keys", [weekOnly], weekOnlyLines, geminiRead({ state: "active", pausedUntil: null, counts: null }),
+      ["Gemini: 1 of 1 accounts active", "  Gemini 1  active · requests not read"]],
+    ["Gemini with no accounts or keys", [weekOnly], weekOnlyLines, geminiRead(), ["Gemini: no accounts or keys"]],
   ] as const) {
-    assert.deepEqual(usageSummary(pool(...accounts), Date.parse("2026-12-28T12:00:00.000Z"), "UTC").split("\n"),
-      [...lines, "Codex: no shared accounts in use", "Gemini: no shared accounts in use"], name);
+    assert.deepEqual(usageSummary({ ...pool(...accounts), ...gemini }, Date.parse("2026-12-28T12:00:00.000Z"), "UTC").split("\n"),
+      [...lines, "Codex: no shared accounts in use", ...geminiLines ?? ["Gemini: no shared accounts in use"]], name);
   }
 });
 

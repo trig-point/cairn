@@ -104,8 +104,9 @@ function geminiText(row: GeminiRow, format: FormatTime): string {
   return `${state}${until} · ${counts}`;
 }
 
-function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"]): string {
+function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"]): string | undefined {
   if (half.status === "not-read") return `${kind} not read`;
+  if (half.rows.length === 0) return undefined;
   const active = half.rows.filter(row => row.state === "active").length;
   return `${active} of ${half.rows.length} ${kind} active${half.stale ? " (old reading)" : ""}`;
 }
@@ -116,7 +117,8 @@ function geminiLines(gemini: GeminiUsage | undefined, format: FormatTime): strin
   const entries = ([["Gemini", gemini.accounts], ["Gemini key", gemini.keys]] as const).flatMap(([name, half]) =>
     half.status === "read" ? half.rows.map((row, index) =>
       [`${name} ${index + 1}`, `${geminiText(row, format)}${half.stale ? " · old reading" : ""}`] as const) : []);
-  return [`Gemini: ${geminiHalf("accounts", gemini.accounts)}, ${geminiHalf("keys", gemini.keys)}`, ...rows(entries)];
+  const halves = [geminiHalf("accounts", gemini.accounts), geminiHalf("keys", gemini.keys)].filter(half => half !== undefined);
+  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows(entries)];
 }
 
 /** One line per provider at the left edge, then its accounts indented. Times are in `timeZone`, by default the reader's. */
