@@ -3053,3 +3053,44 @@ void test("an agent pane stream logs its start, its end and a repeat attach with
     fixture.close();
   }
 });
+
+void test("a Cancel holds no other frame on its socket", async () => {
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: 20_000 });
+  const leases = new LeaseRegistry({ ttlMs: 20_000 });
+  const answer = Promise.withResolvers<ServerMessage>();
+  const inputHandler = new SessionInputHandler({
+    leases, locator: consumer,
+    port: {
+      sendText: () => Promise.reject(new Error("no write")),
+      sendKeys: () => Promise.reject(new Error("no write")),
+      submitPrompt: () => Promise.reject(new Error("no write")),
+    },
+    observer: { readRecent: () => Promise.reject(new Error("no read")) },
+    deliveryTimeoutMs: 100, pollIntervalMs: 1, observationLines: 40,
+  });
+  inputHandler.deliverKeys = () => answer.promise;
+  const controller = new FeedLeaseRouterController(consumer, leases, () => undefined, {
+    inputHandler,
+    directoryResolverPort: {
+      resolve: (message) => Promise.resolve({ type: "directory.resolved", requestId: message.requestId, nodeId: message.nodeId, relativePath: ".", absolutePath: "/member-a" }),
+    },
+  });
+  const router = new MessageRouter({
+    dispositions: controller.createDispositionTable(), nodeIdDefault: "member-b", ownerIdFactory: () => "cancel-owner",
+    onConnectionOpen: (context) => controller.openConnection(context),
+    onConnectionClose: (context) => controller.closeConnection(context),
+  });
+  const socket = new RouterTestSocket();
+  router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [] });
+  const lease = leases.claim({ nodeId: "member-b", sessionId: "cancel-session" }, "cancel-owner", "cancel-claim");
+  if (lease.type !== "lease.granted") throw new Error("cancel lease must be granted");
+  const emit = (frame: object): void => { socket.emit("message", Buffer.from(JSON.stringify(frame)), false); };
+  emit({ type: "session.keys", requestId: "cancel", nodeId: "member-b", sessionId: "cancel-session", epoch: lease.epoch, data: "\u001b[A", cancelWaiting: { sendIds: ["waiting-send"] } });
+  emit({ type: "directory.resolve", requestId: "other", nodeId: "member-a", path: "." });
+  try {
+    await waitForTestCondition(() => socket.sentFrames.some((frame) => frame.includes('"directory.resolved"')), "the other frame's answer");
+    assert.equal(socket.sentFrames.some((frame) => frame.includes('"requestId":"cancel"')), false);
+  } finally {
+    answer.resolve({ type: "error", requestId: "cancel", code: "internal", message: "Not sent" });
+  }
+});

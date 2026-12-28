@@ -245,10 +245,16 @@ the host (port 8424 unless `--relay-port` changes it). Setup asks
 `Which model gateways (claude, codex, gemini or none)?`, then which machine runs them. [Model routes](install/reference.md#member-model-routes)
 and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
+- When one Claude account is close to its limit and another still has room, agents don't see that
+  account's limit warning. To show it again, run this on the gateway machine:
+  `docker exec --user 1000:1000 teamclaude node -e "require('/app/src/config.js').atomicConfigUpdate(c => { c.poolQuotaHeaders = false; c.cairnSetPoolQuotaHeaders = true })"`.
+  On Windows with Docker in WSL, start the command with `wsl.exe --exec docker exec`. It takes
+  effect within about a minute, and Cairn leaves it off.
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
-  puts the old one back if the new one fails. Run it again if it was stopped partway.
+  puts the old one back if the new one fails. Run it again if it was stopped partway. If Docker
+  can't give a new container a network that reaches Anthropic, it says so and changes nothing.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
@@ -449,8 +455,11 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
-they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
+again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
+and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
+Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while
+agents are coming back. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
 non-zero with the names of those that are not back. Agents started outside Cairn come
 back as a shell.
