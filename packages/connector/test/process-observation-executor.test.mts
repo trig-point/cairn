@@ -255,8 +255,7 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
 /** Codex's ruled box as 0.179.0 paints it: a grey example in the empty line, plain text once typed. */
 function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>, sent: readonly string[]): string {
   if (asking === true) return "  Allow command?\n› 1. Yes, proceed\n  Press enter to confirm or esc to cancel";
-  const typed = sent.length > 0 ? sent.join("") : box;
-  const line = typed === undefined ? "\x1b[2mAsk Codex to do anything\x1b[0m" : typed;
+  const line = sent[0] ?? box ?? "\x1b[2mAsk Codex to do anything\x1b[0m";
   return ["─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
 }
 
@@ -312,8 +311,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs + wallAheadMs),
     processAlive: () => {
-      if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
-      if (options.codex !== undefined) return options.codex.stays === true || !keys.includes("enter");
+      const typedTo = options.agy ?? options.codex;
+      if (typedTo !== undefined) return typedTo.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);

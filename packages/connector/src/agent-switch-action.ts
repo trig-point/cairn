@@ -229,13 +229,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (agent === undefined || !session || kind === undefined || session.value !== sessionId) throw refuse("not-found", WORDS.gone);
   if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
   if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
-  if (kind === "codex") {
-    if (payload.forRole !== true) throw refuse("unsupported-action", WORDS.unsupported);
-    // Its start would be refused, which is too late once the agent has ended.
-    if (records.some((record) => sameConversation(record, sessionId) && record.codexProfileDigest !== undefined)) {
-      throw refuse("launch-precondition-failed", WORDS.codexProfile);
-    }
-  }
+  if (kind === "codex") requireRestartableCodex(payload, deps, records);
   const info = await deps.processInfo(paneId);
   const pid = agentProcessId(info);
   const process = pid === undefined ? undefined : await deps.readBirth(pid);
@@ -250,7 +244,8 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     : { permissionMode, keptMode: undefined };
   // Asked once the mode is known, which for a restart for the role is only here.
   if (wanted === "bypass" && !deps.allowBypass) throw refuse("launch-precondition-failed", WORDS.bypass);
-  const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : kind === "claude" ? expectedRoute : undefined;
+  // A Codex start takes the machine's own route, as after a Herdr restart.
+  const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : claudeRoute(kind, expectedRoute);
   return {
     cairnAgentId: deps.newAgentId(),
     herdrSession: deps.identities.herdrSession,
@@ -271,6 +266,19 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(payload.forRole === true ? { forRole: true as const } : {}),
       ...(keptMode === undefined ? {} : { keptMode }) },
   };
+}
+
+function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): ManagedRoute | undefined {
+  return kind === "claude" ? route : undefined;
+}
+
+function requireRestartableCodex({ forRole, sessionId }: Extract<AgentSwitchActionPayload, { step: "save" }>,
+  { refuse }: AgentSwitchDependencies, records: readonly AgentIdentityRecord[]): void {
+  if (forRole !== true) throw refuse("unsupported-action", WORDS.unsupported);
+  // Its start would be refused, which is too late once the agent has ended.
+  if (records.some((record) => sameConversation(record, sessionId) && record.codexProfileDigest !== undefined)) {
+    throw refuse("launch-precondition-failed", WORDS.codexProfile);
+  }
 }
 
 type RunningMode = Readonly<{ permissionMode: "bypass" | "default"; keptMode?: KeptClaudeMode }>;

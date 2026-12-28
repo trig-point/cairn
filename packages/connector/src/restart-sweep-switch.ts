@@ -278,9 +278,7 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    // agy has no other record of its mode than the arguments just read.
-    if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
-    if (record.agentKind === "codex" && !await this.codexRunsInWantedMode(saved, progress)) return;
+    if (!await this.recordsWantedMode(record.agentKind, saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
   }
@@ -301,6 +299,13 @@ export class SwitchStarts {
     }
     if (other) await this.close(saved, "other-mode");
     return !other;
+  }
+
+  /** agy has no other record of its mode than the arguments just read. */
+  private async recordsWantedMode(agentKind: string, saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[],
+    startedAtMs: number): Promise<boolean> {
+    if (agentKind === "codex") return await this.codexRunsInWantedMode(saved, progress);
+    return agentKind !== "claude" || await this.runsInWantedMode(saved, progress, info, argv, startedAtMs);
   }
 
   /** Codex brings its own mode back, so its record says which one that is. */
