@@ -21,7 +21,7 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, RESUME_TASK_NAME, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -37,7 +37,7 @@ const RUNNER_ACTION = /^--headless "([A-Za-z]:\\[^"]+\\node\.exe)" "[A-Za-z]:\\[
 const MAX_SKEW_MS = 30_000;
 const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
-/** The runner's task limit is 15 minutes; one more covers the poll, and both sit inside the watchdog's 20. */
+/** Without the runner's waits for a review judge. The runner ends itself after 14 minutes, and this sits inside the watchdog's 20. */
 const POLL_DEADLINE_MS = 16 * 60_000;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
@@ -72,7 +72,7 @@ export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 export type GateFacts = {
   target: string; track: Track; checkConclusions: string[]; compareStatus: string; processes: string[]; agents: Agent[];
   skewMs: number; runnerSha256: string; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
-  runnerState: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
+  runnerState: string; runnerLimit: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
 };
 
@@ -152,6 +152,12 @@ function processProblems(processes: string[]): string[] {
   return problems;
 }
 
+/** The minutes of a task limit as Task Scheduler writes it, such as PT1H20M. No limit and an unreadable one are 0. */
+function limitMinutes(limit: string): number {
+  const [, days = "0", hours = "0", minutes = "0"] = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:\d+S)?)?$/u.exec(limit) ?? [];
+  return (Number(days) * 24 + Number(hours)) * 60 + Number(minutes);
+}
+
 /** Every reason not to go. An empty list replaces the operator's agent question and "start the cutover now?". */
 export function gateProblems(facts: GateFacts): string[] {
   const problems: string[] = [];
@@ -168,6 +174,9 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push("installed runner differs from the repo's");
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
+  if (limitMinutes(facts.runnerLimit) < RUN_TASK_MINUTES) {
+    problems.push(`runner task limit is ${facts.runnerLimit || "missing"}, less than ${String(RUN_TASK_MINUTES)} min; run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
+  }
   // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
   if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
   else if (facts.resumeState !== "Ready") problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
@@ -201,14 +210,28 @@ export function buildGo(input: GoInput): Go {
 }
 
 /** ConvertTo-Json writes a missing receipt as null. */
-type Poll = { claimed: boolean; taskState: string; receipt: { outcome?: unknown; reason?: unknown } | null | undefined };
+type Poll = { claimed: boolean; taskState: string; receipt: { outcome?: unknown; reason?: unknown } | null | undefined; wait?: JudgeWait | null };
 /** How far a go got, in order. The M5 knows the steps up to published itself; the host's readings show the rest. */
 export const STEPS = ["not-started", "staged", "placed", "armed", "published", "started", "claimed", "receipt"] as const;
 export type Step = (typeof STEPS)[number];
 /** What the retire's reading of the host says about the step reached; an unread host never confirms anything. */
 export type Reading = "confirmed" | "contradicted" | "unread";
 export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live" | "alert-only"; exitCode: number };
-type Progress = { reached: Step; outcome?: string };
+type Progress = { reached: Step; outcome?: string; wait?: JudgeWait };
+
+/** The time the runner has spent waiting for review judges. A running wait counts up to its latest end, so a host that is not read again stops counting there. */
+export function judgeWaitMs(wait: JudgeWait | null | undefined, now: number): number {
+  if (wait == null) return 0;
+  const running = wait.since === undefined || wait.until === undefined ? 0 : Math.min(now, Date.parse(wait.until)) - Date.parse(wait.since);
+  const total = wait.waitedMs + Math.max(0, running);
+  return Number.isFinite(total) ? Math.min(total, JUDGE_WAIT_MS) : 0;
+}
+
+export function judgeWaitLine(wait: JudgeWait | undefined): string | undefined {
+  if (wait?.since === undefined || wait.until === undefined) return undefined;
+  const until = new Date(wait.until).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  return `Waiting for the review judge of round ${(wait.rounds ?? []).join(", ")}, until ${until} ET at the latest`;
+}
 const RECEIPT_OUTCOMES = Object.keys(EXIT_CODES);
 type HeldOutcome = "EXTERNAL-OUTAGE" | "ROLLBACK-UNSAFE";
 const isHeldOutcome = (outcome: unknown): outcome is HeldOutcome => outcome === "EXTERNAL-OUTAGE" || outcome === "ROLLBACK-UNSAFE";
@@ -226,10 +249,11 @@ const later = (left: Step, right: Step): Step => (STEPS.indexOf(left) >= STEPS.i
 /**
  * One poll reading: the host shows how far the runner got. The poll stops on a receipt, on a claim whose task
  * stopped, on a host that shows no runner after an unacknowledged publish or after a start, on a no-start past the
- * start window, and at the deadline. A reading that never came decides nothing.
+ * start window, and at the deadline, which waits for a review judge push back. A reading that never came decides nothing.
  */
-export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartMs: number, sinceArmMs: number): { progress: Progress; done: boolean } {
+export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartMs: number, sinceArmMs: number, now = Date.now()): { progress: Progress; done: boolean } {
   let reached = progress.reached;
+  const wait = poll?.wait ?? progress.wait;
   if (poll !== undefined) {
     if (poll.receipt !== undefined && poll.receipt !== null) return { progress: { reached: "receipt", outcome: receiptOutcome(poll.receipt) }, done: true };
     if (poll.claimed) {
@@ -241,7 +265,7 @@ export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartM
       return { progress: { reached }, done: true };
     }
   }
-  return { progress: { reached }, done: sinceArmMs >= POLL_DEADLINE_MS };
+  return { progress: { reached, ...(wait === undefined ? {} : { wait }) }, done: sinceArmMs - judgeWaitMs(wait, now) >= POLL_DEADLINE_MS };
 }
 
 type Retired = { claimed?: unknown; taskState?: unknown; receipt?: { outcome?: unknown } | null } | undefined;
@@ -452,7 +476,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -511,7 +535,9 @@ function hostReading(digest: string, more = ""): string {
   return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
 $state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
 $receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } }
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt${more}})`;
+$wait=$null; $steps=Join-Path $root ${literal(`receipts\\${digest}.steps.jsonl`)}
+if(Test-Path -LiteralPath $steps){ $line=Get-Content -LiteralPath $steps -Encoding UTF8 | Where-Object { $_.Contains('"waitedMs"') } | Select-Object -Last 1; if($line){ $wait=$line | ConvertFrom-Json } }
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt;wait=$wait${more}})`;
 }
 
 /**
@@ -668,13 +694,16 @@ export function watchdogRecord(mode: "installing" | "live", target: string, targ
 /** Polls every 5 seconds from the step the M5 reached; an unreachable host counts as no reading until the deadline. */
 async function pollUntilDone(alias: string, digest: string, armedAt: number, reached: Step): Promise<{ progress: Progress; poll: Poll | undefined }> {
   const startedAt = Date.now();
-  let progress: Progress = { reached };
+  let progress: Progress = { reached }, said: string | undefined;
   for (;;) {
     await new Promise((resolve) => { setTimeout(resolve, 5000); });
     let poll: Poll | undefined;
     try { poll = hostJson(alias, "host-deploy-poll", pollScript(digest)) as Poll; } catch { poll = undefined; }
     const next = pollNext(progress, poll, Date.now() - startedAt, Date.now() - armedAt);
     progress = next.progress;
+    const line = judgeWaitLine(progress.wait);
+    if (line !== undefined && line !== said) console.error(line);
+    said = line;
     if (next.done) return { progress, poll };
   }
 }
@@ -876,7 +905,7 @@ async function main(): Promise<number> {
   const runnerSource = readFileSync(fileURLToPath(new URL("./host-deploy-runner.mts", import.meta.url)));
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
   const gateFacts: GateFacts = {
-    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), resumeState: String(facts.resumeState),
+    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), runnerLimit: String(facts.runnerLimit), resumeState: String(facts.resumeState),
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),

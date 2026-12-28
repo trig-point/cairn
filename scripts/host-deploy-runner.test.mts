@@ -15,12 +15,13 @@ import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts"
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
 import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
+import { judgeLeaseMilliseconds } from "../packages/review-store/src/judge-owner.ts";
 import { decide } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
-  readLiveJudgeRound, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, waitForLiveJudge, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
+  readLiveJudges, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
@@ -444,55 +445,107 @@ void test("review database preflight accepts judge writes on the designated data
     "review history database path must be absolute and local"]);
 });
 
-void test("a deploy waits for a live judge claim and refuses by round if it stays live", async (context) => {
-  const root = mkdtempSync(join(tmpdir(), "deploy-judge-"));
-  const path = join(root, "review.sqlite");
-  const writer = new DatabaseSync(path);
-  context.after(() => writer.close());
-  writer.exec(`
+void test("only claims inside their own limit count as running judges, and the latest of them ends the wait", (context) => {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => { database.close(); });
+  database.exec(`
     CREATE TABLE review_judge_run (round_key TEXT, judge_run_id TEXT, status TEXT, recorded_at TEXT);
     CREATE TABLE review_judge_claim_owner (round_key TEXT, judge_run_id TEXT, boot_id TEXT, expires_at_ms INTEGER);
     INSERT INTO review_judge_run VALUES
-      ('active-round', 'active-run', 'claimed', '2026-12-09T04:00:00.000Z'),
+      ('first-round', 'first-run', 'claimed', '2026-12-09T04:00:00.000Z'),
+      ('later-round', 'later-run', 'claimed', '2026-12-09T04:00:00.000Z'),
       ('lease-from-old-boot', 'old-run', 'claimed', '2026-12-09T04:00:00.000Z'),
       ('expired-lease', 'expired-run', 'claimed', '2026-12-09T04:00:00.000Z'),
       ('legacy-expired', 'legacy-run', 'claimed', '2026-12-09T02:59:59.000Z');
     INSERT INTO review_judge_claim_owner VALUES
-      ('active-round', 'active-run', 'boot', 1200),
-      ('lease-from-old-boot', 'old-run', 'old-boot', 6000),
+      ('first-round', 'first-run', 'boot', 1200),
+      ('later-round', 'later-run', 'boot', 9000),
+      ('lease-from-old-boot', 'old-run', 'old-boot', 60000),
       ('expired-lease', 'expired-run', 'boot', 999);
   `);
-  const reader = new DatabaseSync(path, { readOnly: true });
-  context.after(() => reader.close());
-  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const read = () => readLiveJudges(database, "boot", 1000, issued);
+  assert.deepEqual(read(), { rounds: ["first-round", "later-round"], endsAt: issued + 8000 });
+  database.exec("UPDATE review_judge_run SET status = 'completed' WHERE round_key IN ('first-round', 'later-round')");
+  assert.equal(read(), undefined);
+  database.exec("INSERT INTO review_judge_run VALUES ('legacy-live', 'legacy-live-run', 'claimed', '2026-12-09T03:30:00.000Z')");
+  const legacy = { rounds: ["legacy-live"], endsAt: issued + 30 * 60_000 };
+  assert.deepEqual(read(), legacy);
+  database.exec("DROP TABLE review_judge_claim_owner");
+  database.exec("DELETE FROM review_judge_run WHERE round_key != 'legacy-live'");
+  assert.deepEqual(read(), legacy);
+});
 
-  for (const clears of [false, true]) {
-    let elapsed = 1000;
-    const { paths, steps } = harness(context, goAt("run"));
-    const preflight = steps.preflight;
-    steps.preflight = async (run) => ({
-      ...await preflight(run),
-      waitForJudge: () => waitForLiveJudge(() => readLiveJudgeRound(reader, "boot", elapsed, issued),
-        () => 200, () => elapsed, (milliseconds) => {
-          elapsed += milliseconds;
-          if (clears) writer.exec("UPDATE review_judge_run SET status = 'completed' WHERE round_key = 'active-round'");
-          return Promise.resolve();
-        }),
+/** An update on a clock that only its waits move. `judges` gives the end of the running judge at a moment, in minutes from the start. */
+function judgedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", judges: (minute: number, look: number) => number | undefined) {
+  const { paths, steps, releaseDir } = harness(context, { ...goAt(mode), track: "cairn", allow: [] });
+  const began = Date.now(), calls: string[] = [], compared: (Buffer | undefined)[] = [];
+  let now = began, looks = 0;
+  const minute = () => Math.round((now - began) / 60_000);
+  const { preflight, unpack: place } = steps;
+  steps.preflight = async (run, archive) => {
+    calls.push(`preflight at ${String(minute())}`);
+    compared.push(archive);
+    return { ...await preflight(run), archiveBytes: Buffer.from("archive"), readJudges: () => {
+      looks += 1;
+      const ends = judges(minute(), looks);
+      return ends === undefined ? undefined : { rounds: ["round-1", "round-2"], endsAt: began + ends * 60_000 };
+    } };
+  };
+  steps.unpack = (run, checked) => { calls.push(`unpack at ${String(minute())}`); return place(run, checked); };
+  const fake = fakeIo();
+  wire(steps, releaseDir, { ...fake.io, now: () => now });
+  const clock = { now: () => now, pause: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); } };
+  const waits = () => readFileSync(join(paths.receipts[mode], `${sha256(readFileSync(paths.go))}.steps.jsonl`), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as { step: string; waitedMs?: number; rounds?: string[]; since?: string; until?: string }).filter((line) => line.waitedMs !== undefined);
+  return { paths, calls, compared, fake, began, waits, minute, run: () => runGo(paths, steps, clock) };
+}
+
+void test("an update waits for a running judge before it unpacks, and then checks the host again", async (context) => {
+  const { paths, calls, compared, began, waits, run } = judgedRun(context, "run", (minute) => minute < 40 ? 55 : undefined);
+  assert.equal(await run(), 0);
+  assert.deepEqual(calls, ["preflight at 0", "preflight at 40", "unpack at 40"]);
+  assert.deepEqual(compared.map(String), ["undefined", "archive"], "the archive is not read twice");
+  const at = (minutes: number) => new Date(began + minutes * 60_000).toISOString();
+  const [first, last] = [waits()[0]!, waits().at(-1)!];
+  assert.deepEqual([first.rounds, first.waitedMs, first.since, first.until], [["round-1", "round-2"], 0, at(0), at(55)]);
+  assert.deepEqual([last.since, Math.round(last.waitedMs! / 60_000)], [undefined, 40]);
+  assert.equal((receiptOf(paths) as { secondsLeftToSwitch?: number }).secondsLeftToSwitch, 14 * 60, "the wait does not use up the run's own time");
+});
+
+void test("a judge that starts during the checks is waited for with nothing stopped, and the host is read again", async (context) => {
+  const { paths, calls, fake, run } = judgedRun(context, "run", (minute, look) => look > 1 && minute < 10 ? 20 : undefined);
+  assert.equal(await run(), 0);
+  assert.deepEqual(calls, ["preflight at 0", "unpack at 0", "preflight at 10"]);
+  assert.equal(fake.events.filter((event) => event.startsWith("stop ")).length, 1);
+  const written = stepsIn(paths.receipts.run);
+  assert.ok(written.indexOf("judge-wait-over") < written.indexOf("stop-tasks"));
+  assert.equal(written.filter((name) => name === "herdr-snapshot").length, 2);
+  assert.equal((receiptOf(paths) as { judgeLook?: { at: string } }).judgeLook !== undefined, true, "the gap up to the stop is recorded");
+});
+
+void test("both waits together end after a little more than one judge may take, by round and with nothing stopped", async (context) => {
+  assert.ok(runner.JUDGE_WAIT_MS > judgeLeaseMilliseconds);
+  // Longer than one lease and the run's own 14 minutes together.
+  assert.ok(runner.RUN_TASK_MINUTES * 60_000 > runner.JUDGE_WAIT_MS + 14 * 60_000);
+  for (const startsAgain of [false, true]) {
+    let free = 0;
+    const { paths, calls, fake, minute, run } = judgedRun(context, "run", (now) => {
+      // No judge at the end of the first wait and after the second preflight, then one at the last look.
+      if (startsAgain && now === 40 && free < 2) { free += 1; return undefined; }
+      return now + 60;
     });
-    let installed = false;
-    steps.deploy = () => {
-      installed = true;
-      assert.equal(elapsed, 1200);
-      return Promise.resolve();
-    };
-    assert.equal(await runGo(paths, steps), clears ? 0 : 2);
-    assert.equal(installed, clears);
-    if (!clears) assert.match(receiptsIn(paths.receipts.run)[0]?.reason ?? "", /judge round still in flight: active-round/u);
+    assert.equal(await run(), 2);
+    assert.equal(minute(), 62);
+    assert.equal(calls.includes("unpack at 40"), startsAgain);
+    assert.match(receiptOf(paths).reason ?? "", /^judge round still in flight: round-1, round-2/u);
+    assert.deepEqual(fake.events, []);
   }
-  writer.exec(`INSERT INTO review_judge_run VALUES ('legacy-live', 'legacy-live-run', 'claimed', '2026-12-09T03:30:00.000Z')`);
-  assert.equal(readLiveJudgeRound(reader, "boot", 1200, issued), "legacy-live");
-  writer.exec("DROP TABLE review_judge_claim_owner; DELETE FROM review_judge_run WHERE round_key != 'legacy-live'");
-  assert.equal(readLiveJudgeRound(reader, "boot", 1200, issued), "legacy-live");
+});
+
+void test("a dry run waits for no judge", async (context) => {
+  const { calls, minute, run } = judgedRun(context, "dry", () => 60);
+  assert.equal(await run(), 0);
+  assert.deepEqual([calls, minute()], [["preflight at 0", "unpack at 0"], 0]);
 });
 
 void test("a deploy refuses when an agent starts working during the judge wait", async (context) => {
@@ -502,7 +555,7 @@ void test("a deploy refuses when an agent starts working during the judge wait",
   let installed = false;
   steps.preflight = async (run) => ({
     ...await preflight(run),
-    waitForJudge: () => { working = true; return Promise.resolve(); },
+    readJudges: () => { const live = working ? undefined : { rounds: ["round-1"], endsAt: Date.now() }; working = true; return live; },
     readAgents: () => Promise.resolve(working ? ["agent darkroom on w01:p1 is working"] : []),
   });
   steps.deploy = () => { installed = true; return Promise.resolve(); };
@@ -822,7 +875,7 @@ void test("only the herdr track passes restart consent and gates on the agents",
 
 /** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
 type FakeOptions = {
-  releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; endsWhileAwaited?: string; startFails?: Error;
+  releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; endsWhileAwaited?: string; startedMeanwhile?: string; startFails?: Error;
   child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
   updateState?: string; tasks?: Record<string, string>;
 };
@@ -832,14 +885,16 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
   const events: string[] = [];
   const disabled = new Set<string>();
   const refusedByInstall: string[] = [];
-  let installed = rollback, clock = 0;
+  let installed = rollback, clock = 0, taskReads = 0;
   const io: DeployIo = {
     powershell: (script, env) => {
       scripts.push({ script, env });
       if (env.CAIRN_RUNNER_STOP !== undefined) {
         events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
         if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready"])) });
+        const names = env.CAIRN_RUNNER_STOP.split(",");
+        if (env.CAIRN_RUNNER_STOP_RUNNING !== undefined && options.startedMeanwhile !== undefined) names.push(options.startedMeanwhile);
+        return Promise.resolve({ stoppingAt: new Date(clock + 1_500).toISOString(), tasks: Object.fromEntries(names.map((name) => [name, name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready"])) });
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
       if (script.includes("update=")) return Promise.resolve({ update: options.updateState ?? "Ready", tasks: options.tasks ?? {} });
@@ -847,11 +902,12 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
         events.push(`start ${env.CAIRN_RUNNER_START!}`);
         for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
         if (options.startFails !== undefined) return Promise.reject(options.startFails);
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS!.split(",").map((name) => [name, name === options.notStarted ? "Ready" : "Running"])) });
+        return Promise.resolve({ started: true });
       }
       if (env.CAIRN_RUNNER_TASKS !== undefined) {
-        events.push("read tasks");
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, name === options.endsWhileAwaited ? "Ready" : "Running"])) });
+        taskReads += 1;
+        const stopped = [options.notStarted, taskReads > 1 ? options.endsWhileAwaited : undefined];
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, stopped.includes(name) ? "Ready" : "Running"])) });
       }
       return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
     },
@@ -1200,21 +1256,32 @@ void test("a release that answers late after its start counts as served, one tha
 });
 
 void test("a task that ends while the new build is awaited fails the update", async (context) => {
-  for (const [lateReads, endsWhileAwaited, outcome, reason] of [
-    [3, "cairn.connector", "ROLLED-BACK", "tasks not Running: cairn.connector"], [3, undefined, "DONE", undefined], [0, undefined, "DONE", undefined],
-  ] as const) {
+  for (const [endsWhileAwaited, outcome, reason] of [["cairn.connector", "ROLLED-BACK", "tasks not Running: cairn.connector"], [undefined, "DONE", undefined]] as const) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
     const fake = fakeIo({ code: 0 }, endsWhileAwaited === undefined ? {} : { endsWhileAwaited });
     const read = fake.io.loopbackRead;
     let reads = 0;
     fake.io.loopbackRead = async (configPath) => {
       reads += 1;
-      return reads > lateReads ? read(configPath) : { served: undefined, health: undefined };
+      return reads > 3 ? read(configPath) : { served: undefined, health: undefined };
     };
     wire(steps, releaseDir, fake.io);
+    steps.rollBack = () => Promise.resolve();
     await runGo(paths, steps);
     assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).reason], [outcome, reason]);
-    assert.equal(fake.events.includes("read tasks"), lateReads > 0, "a build that is served at once needs no second reading");
+  }
+});
+
+void test("a service that Windows started since the go is stopped too, and starts again on every way on", async (context) => {
+  for (const unhealthy of [undefined, target]) {
+    const go = trackGo("cairn"), { paths, steps, releaseDir } = harness(context, { ...go, expectedTasks: go.expectedTasks.filter((name) => name !== "cairn.connector") });
+    const fake = fakeIo({ code: 0 }, { startedMeanwhile: "cairn.connector", ...(unhealthy === undefined ? {} : { unhealthy }) });
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.equal(receiptOf(paths).outcome, unhealthy === undefined ? "DONE" : "ROLLED-BACK");
+    const all = "cairn.connector,cairn.relay,cairn.sidecar,cairn.tunnel";
+    assert.deepEqual(fake.events.filter((event) => event.startsWith("start ")), unhealthy === undefined ? [`start ${all}`] : [`start ${all}`, `start ${all}`]);
+    if (unhealthy !== undefined) assert.equal(fake.events.filter((event) => event.startsWith("stop ")).at(-1), `stop ${all}`);
   }
 });
 
@@ -1369,16 +1436,16 @@ void test("the way back waits for a running review, and one that outlasts the wa
   for (const outlasts of [false, true]) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
     const fake = fakeIo({ code: 0 }, { unhealthy: target }), preflight = steps.preflight;
-    let waits = 0;
-    steps.preflight = async (run) => ({ ...await preflight(run), waitForJudge: () => {
-      waits += 1;
-      if (waits === 1) return Promise.resolve();
-      fake.events.push("wait");
-      return outlasts ? Promise.reject(new Refused("judge round still in flight: r1")) : Promise.resolve();
+    let looks = 0;
+    steps.preflight = async (run) => ({ ...await preflight(run), readJudges: () => {
+      if (!fake.events.includes("model-gateway close")) return undefined;
+      looks += 1;
+      return outlasts || looks < 10 ? { rounds: ["r1"], endsAt: 60 * 60_000 } : undefined;
     } });
     wire(steps, releaseDir, fake.io);
     await runGo(paths, steps);
-    assert.deepEqual(fake.events.slice(fake.events.indexOf("wait")), ["wait", `stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]);
+    assert.equal(looks, outlasts ? 31 : 10);
+    assert.deepEqual(fake.events.slice(fake.events.indexOf("model-gateway close")), ["model-gateway close", `stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.reviewCutOff], ["ROLLED-BACK", outlasts ? "judge round still in flight: r1" : undefined]);
   }

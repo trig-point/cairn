@@ -28,8 +28,16 @@ const CONHOST = `${SYSTEM32}\\conhost.exe`;
 const GO_LIMIT_BYTES = 16_384;
 const GO_VALIDITY_MS = 10 * 60_000;
 const CLOCK_SKEW_MS = 30_000;
-/** Inside the task's 15 minute limit, which itself sits inside the watchdog's window. */
+/** Without the time spent waiting for a review judge. The watchdog's window and the sender's poll leave that out too. */
 const RUN_DEADLINE_MS = 14 * 60_000;
+/** The same as judgeLeaseMilliseconds in packages/review-store/src/judge-owner.ts. */
+const JUDGE_LEASE_MS = 3_600_000;
+/** For all waits before the stop together: a little longer than one judge may take. */
+export const JUDGE_WAIT_MS = JUDGE_LEASE_MS + 2 * 60_000;
+const ROLLBACK_JUDGE_WAIT_MS = 30_000;
+/** Room for the run and its longest wait. */
+export const RUN_TASK_MINUTES = 80;
+const RESUME_TASK_MINUTES = 15;
 // Match bootstrap-checkout's FIRST_ANSWER_CEILING_MS without importing it.
 export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
@@ -40,7 +48,9 @@ const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
 /** A started host takes about 25 s until it serves, longer on a slow disk; a task counts as running long before. */
 const SERVED_RETRY_MS = 1_000;
-const TASK_STATES_MS = 15_000;
+/** A task that is not Running by then never will be. */
+const TASKS_RUNNING_MS = 60_000;
+const LOOPBACK_READ_MS = 5_000;
 const CANARY_KIND = "claude";
 // Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
 const CANARY_NAME = "cairn-lane-canary";
@@ -699,12 +709,8 @@ const RESUME_FACTS_SCRIPT = String.raw`$all=@{}; Get-ScheduledTask -TaskPath '\'
 $tasks=@{}; foreach($name in @($all.Keys)){ if($name -like 'cairn.*'){ $tasks[$name]=$all[$name] } }
 [pscustomobject]@{update=[string]$all[$env:CAIRN_RUNNER_TASK];tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
-const START_TASKS_SCRIPT = String.raw`$names=$env:CAIRN_RUNNER_TASKS -split ','; $start=$env:CAIRN_RUNNER_START -split ','
-foreach($name in $names){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($start -contains $name -and $task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
-$clock=[Diagnostics.Stopwatch]::StartNew()
-for(;;){ $tasks=@{}; foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }
-  if(-not @($tasks.Values | Where-Object { $_ -ne 'Running' }).Count -or $clock.ElapsedMilliseconds -ge 60000){ break }; Start-Sleep -Milliseconds 250 }
-[pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+const START_TASKS_SCRIPT = String.raw`foreach($name in ($env:CAIRN_RUNNER_START -split ',')){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
+[pscustomobject]@{started=$true} | ConvertTo-Json -Compress`;
 
 const TASK_STATES_SCRIPT = String.raw`$tasks=@{}; foreach($name in ($env:CAIRN_RUNNER_TASKS -split ',')){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
@@ -715,10 +721,12 @@ const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;usin
 $names=$env:CAIRN_RUNNER_STOP -split ','
 $all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
 $present=@($all.Keys)
+if($env:CAIRN_RUNNER_STOP_RUNNING){ $names=@($names)+@($present | Where-Object { $_ -like 'cairn.*' -and $_ -notlike 'cairn.backup-*' -and $_ -ne 'cairn.herdr' -and $names -notcontains $_ -and $all[$_] -eq 'Running' }) }
+$stoppingAt=[DateTime]::UtcNow.ToString('o')
 foreach($name in $names){ if($present -contains $name -and ($all[$name] -ne 'Disabled' -or [CairnRunnerTaskJob]::Exists("Global\cairn-task-$name"))){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
-[pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+[pscustomobject]@{tasks=$tasks;stoppingAt=$stoppingAt} | ConvertTo-Json -Compress -Depth 3`;
 
 /** Runs `change` again while another program holds the file for a moment. */
 export function whileHeld<Result>(change: () => Result): Result {
@@ -753,12 +761,12 @@ function replaceReceipt(path: string, body: string): void {
   }
 }
 
-async function loopbackRead(configPath: string): Promise<{ served: string | undefined; health: string | undefined }> {
+async function loopbackRead(configPath: string, timeoutMs = LOOPBACK_READ_MS): Promise<{ served: string | undefined; health: string | undefined }> {
   const sidecar = readJson(configPath).sidecar as { bindHost?: unknown; port?: unknown };
   if (sidecar.bindHost !== "127.0.0.1" || !Number.isInteger(sidecar.port)) throw new Refused("sidecar is not on loopback");
   const origin = `http://127.0.0.1:${String(sidecar.port)}`;
-  const served = await fetch(`${origin}/source-sha.txt`, { signal: AbortSignal.timeout(5000) }).then(async (reply) => (reply.status === 200 ? (await reply.text()).trim() : undefined), () => undefined);
-  const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(5000) }).then(async (reply) => {
+  const served = await fetch(`${origin}/source-sha.txt`, { signal: AbortSignal.timeout(timeoutMs) }).then(async (reply) => (reply.status === 200 ? (await reply.text()).trim() : undefined), () => undefined);
+  const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(timeoutMs) }).then(async (reply) => {
     const body = (await reply.json().catch(() => undefined)) as { status?: unknown; accessVerification?: unknown } | undefined;
     return reply.status === 200 && body?.status === "ok" && body.accessVerification === "on" ? "ok" : `HTTP ${String(reply.status)}`;
   }, () => undefined);
@@ -770,7 +778,7 @@ type Checked = {
   managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
   readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
   pauseForResume?: (milliseconds: number) => Promise<unknown>;
-  waitForJudge?: () => Promise<void>;
+  readJudges?: () => LiveJudges | undefined;
   readReviewHistory?: (bin: string, releaseDir: string) => Promise<ReviewHistoryChildResult>;
 };
 const stageOf = (release: Release): string => win32.join(STAGE_ROOT, release.stage);
@@ -792,7 +800,10 @@ export function reviewDatabase(config: ReviewConfig | undefined, nodeId: string,
   return databasePath;
 }
 
-export function readLiveJudgeRound(database: DatabaseSync, bootIdentity: string, elapsedMs: number, wallMs: number): string | undefined {
+/** The rounds whose claim still holds, and when the last of these claims ends. */
+export type LiveJudges = { rounds: string[]; endsAt: number };
+
+export function readLiveJudges(database: DatabaseSync, bootIdentity: string, elapsedMs: number, wallMs: number): LiveJudges | undefined {
   const hasOwners = database.prepare("SELECT 1 FROM main.sqlite_schema WHERE name = 'review_judge_claim_owner' AND type = 'table'").get();
   const ownerColumns = hasOwners === undefined ? "NULL AS boot_id, NULL AS expires_at_ms" : "owner.boot_id, owner.expires_at_ms";
   const owners = hasOwners === undefined ? "" : `LEFT JOIN main.review_judge_claim_owner AS owner
@@ -800,29 +811,57 @@ export function readLiveJudgeRound(database: DatabaseSync, bootIdentity: string,
   // Match judgeLeaseAge and judgeClaimAge, including older claims without an owner row.
   const claims = database.prepare(`SELECT run.round_key, run.recorded_at, ${ownerColumns}
     FROM main.review_judge_run AS run ${owners} WHERE run.status = 'claimed' ORDER BY run.round_key`).all();
+  const live: { round: string; leftMs: number }[] = [];
   for (const claim of claims) {
     const recordedAt = typeof claim.recorded_at === "string" ? Date.parse(claim.recorded_at) : NaN;
     if (typeof claim.round_key !== "string" || !Number.isFinite(recordedAt)) throw new Refused("invalid recorded judge claim");
-    if (claim.boot_id === null && claim.expires_at_ms === null) {
-      if (wallMs - recordedAt <= 3_600_000) return claim.round_key;
-      continue;
-    }
-    if (typeof claim.boot_id !== "string" || !Number.isSafeInteger(claim.expires_at_ms)) throw new Refused("invalid judge claim owner");
-    if (claim.boot_id === bootIdentity && Number(claim.expires_at_ms) >= elapsedMs) return claim.round_key;
+    const unowned = claim.boot_id === null && claim.expires_at_ms === null;
+    if (!unowned && (typeof claim.boot_id !== "string" || !Number.isSafeInteger(claim.expires_at_ms))) throw new Refused("invalid judge claim owner");
+    if (!unowned && claim.boot_id !== bootIdentity) continue;
+    const leftMs = unowned ? recordedAt + JUDGE_LEASE_MS - wallMs : Number(claim.expires_at_ms) - elapsedMs;
+    if (leftMs >= 0) live.push({ round: claim.round_key, leftMs });
   }
-  return undefined;
+  return live.length === 0 ? undefined : { rounds: live.map(({ round }) => round), endsAt: wallMs + Math.max(...live.map(({ leftMs }) => leftMs)) };
 }
 
-export async function waitForLiveJudge(read: () => string | undefined, left: (ceiling: number) => number,
-  now = () => performance.now(), pause: (milliseconds: number) => Promise<void> = delay): Promise<void> {
-  const deadline = now() + left(30_000);
+type Clock = Pick<DeployIo, "now" | "pause">;
+
+/** Looks once more at the limit, then refuses by round. */
+async function untilNoJudge(read: () => LiveJudges | undefined, limitMs: number, clock: Clock, seen: (live: LiveJudges, limit: number) => void = () => undefined): Promise<void> {
+  const limit = clock.now() + limitMs;
   for (;;) {
-    const round = read();
-    if (round === undefined) return;
-    const remaining = deadline - now();
-    if (remaining <= 0) throw new Refused(`judge round still in flight: ${round}`);
-    await pause(Math.min(1_000, remaining));
+    const live = read();
+    if (live === undefined) return;
+    seen(live, limit);
+    const remaining = limit - clock.now();
+    if (remaining <= 0) throw new Refused(`judge round still in flight: ${live.rounds.join(", ")}`);
+    await clock.pause(Math.min(1_000, remaining));
   }
+}
+
+/** A line of the step file. Without `since` no wait is running; `waitedMs` is what the finished ones took. */
+export type JudgeWait = { waitedMs: number; rounds?: string[]; since?: string; until?: string };
+/** A smaller change of the latest end is only two clocks read a moment apart. */
+const JUDGE_END_CHANGE_MS = 5_000;
+
+/** Waits while a review judge runs, because a stop would lose its work. Returns whether it waited. */
+async function waitForJudges({ step }: Pick<Run, "step">, checked: Checked, waits: { waitedMs: number }, clock: Clock): Promise<boolean> {
+  const read = checked.readJudges;
+  if (read?.() === undefined) return false;
+  const started = clock.now(), since = new Date(started).toISOString();
+  let told: { rounds: string; until: number } | undefined;
+  try {
+    await untilNoJudge(read, JUDGE_WAIT_MS - waits.waitedMs, clock, ({ rounds, endsAt }, limit) => {
+      const until = Math.min(endsAt, limit), names = rounds.join(",");
+      if (told?.rounds === names && Math.abs(until - told.until) < JUDGE_END_CHANGE_MS) return;
+      told = { rounds: names, until };
+      step("judge-wait", { waitedMs: waits.waitedMs, rounds, since, until: new Date(until).toISOString() } satisfies JudgeWait);
+    });
+  } finally {
+    waits.waitedMs += clock.now() - started;
+    step("judge-wait-over", { waitedMs: waits.waitedMs } satisfies JudgeWait);
+  }
+  return true;
 }
 
 type ReviewHistoryChildResult = ChildResult & { stderr?: string };
@@ -954,7 +993,8 @@ function storeSizes(fleetState: string, problems: string[]): number {
 }
 
 /** Every read-only check. Problems are collected so one REFUSED receipt names all of them. */
-async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
+/** `compared` is the archive of an earlier preflight of this run, whose digest matched. */
+async function preflight({ go, paths, receipt, left }: Run, compared?: Buffer): Promise<Checked> {
   if ((receipt.runner as { sha256: string }).sha256 !== go.runnerSha256) throw new Refused("runner hash does not match the go file");
   const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
   const config = readJson(configPath) as { daemon?: { nodeId?: unknown }; sidecar?: { authToken?: unknown; fleet?: { statePath?: unknown } }; reviewHistory?: ReviewConfig };
@@ -978,7 +1018,7 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   if (readFileSync(win32.join(rollbackDir, "SOURCE_SHA.txt"), "utf8").trim() !== go.rollback.sha) problems.push("rollback release is not the pinned sha");
   const statePath = config.sidecar?.fleet?.statePath;
   const storeBytes = storeSizes(typeof statePath === "string" ? statePath : win32.join(paths.profile, ".local", "state", "cairn", "fleet-revocation.json"), problems);
-  const archiveBytes = verifiedArchive(archiveOf(go.target), go.target.archiveSha256);
+  const archiveBytes = compared ?? verifiedArchive(archiveOf(go.target), go.target.archiveSha256);
   const room = archiveBytes.length * 4 + storeBytes + DISK_MARGIN_BYTES;
   for (const root of [win32.dirname(releases), paths.owned]) {
     const disk = statfsSync(root);
@@ -988,11 +1028,11 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   const reviewDataHost = config.reviewHistory?.dataHostNodeId === go.nodeId && config.reviewHistory.serveOnDataHost === true;
   return { managedHerdr, configPath, archiveBytes, ...herdrReads,
     ...(databasePath === undefined || typeof bootIdentity !== "string" ? {} : {
-      waitForJudge: async () => {
+      readJudges: () => {
         const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 });
         try {
           database.exec("PRAGMA query_only = ON");
-          await waitForLiveJudge(() => readLiveJudgeRound(database, bootIdentity, Number(process.hrtime.bigint() / 1_000_000n), Date.now()), left);
+          return readLiveJudges(database, bootIdentity, Number(process.hrtime.bigint() / 1_000_000n), Date.now());
         } finally { database.close(); }
       },
     }),
@@ -1162,31 +1202,43 @@ const STOPPED = { before: ["Ready"], wayBack: ["Ready", "Disabled", "Gone"] };
 
 async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number, stopped = STOPPED.before): Promise<void> {
   const states = (await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: names.join(",") }, timeoutMs)).tasks as Record<string, string>;
+  requireStopped(names, states, stopped);
+}
+
+function requireStopped(names: string[], states: Record<string, string>, stopped: string[]): void {
   const running = names.filter((name) => !stopped.includes(states[name] ?? ""));
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
 }
 
-/** Starts `start`, then requires every expected task Running and, before the time is up, `sha` served healthy. */
+/** Stops the expected tasks and every other Cairn service that runs by now, which then counts as expected on every way on. */
+async function stopForUpdate(run: Run, io: DeployIo, lookedAt: number): Promise<void> {
+  const { go, receipt, left } = run;
+  const answer = await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: cairnTasks(go).join(","), CAIRN_RUNNER_STOP_RUNNING: "1" }, left(90_000));
+  const states = answer.tasks as Record<string, string>;
+  run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...Object.keys(states)])].sort() };
+  receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt: answer.stoppingAt, gapMs: Date.parse(String(answer.stoppingAt)) - lookedAt };
+  requireStopped(cairnTasks(run.go), states, STOPPED.before);
+}
+
+/** Starts `start`, then requires `sha` served healthy and after that every expected task Running, before the time is up. */
 async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number) {
-  const deadline = io.now() + timeoutMs;
-  const names = go.expectedTasks.join(",");
-  let tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: names, CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
-  const notRunning = () => go.expectedTasks.filter((name) => tasks[name] !== "Running");
-  let served = await io.loopbackRead(checked.configPath);
-  const wrong = () => served.served !== sha || served.health !== "ok";
-  let waited = false;
-  while (notRunning().length === 0 && wrong() && io.now() < deadline) {
-    waited = true;
-    await io.pause(SERVED_RETRY_MS);
-    served = await io.loopbackRead(checked.configPath);
+  const began = io.now();
+  const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
+  await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: start.join(",") }, timeoutMs);
+  let tasks: Record<string, string> = {};
+  for (;;) {
+    const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
+    const healthy = served.served === sha && served.health === "ok";
+    const missing = () => go.expectedTasks.filter((name) => tasks[name] !== "Running");
+    if (healthy || missing().length > 0) {
+      tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(",") }, remaining())).tasks as Record<string, string>;
+    }
+    const notRunning = missing(), spent = io.now() - began;
+    if (healthy && notRunning.length === 0) return { tasks, served, problem: undefined };
+    if (notRunning.length > 0 && spent >= Math.min(timeoutMs, TASKS_RUNNING_MS)) return { tasks, served, problem: `tasks not Running: ${notRunning.join(",")}` };
+    if (spent >= timeoutMs) return { tasks, served, problem: "served stamp or health is wrong" };
+    await io.pause(remaining(SERVED_RETRY_MS));
   }
-  // A task can end while the build is awaited, so its state is read again after the wait.
-  if (waited && !wrong()) {
-    tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: names }, TASK_STATES_MS)).tasks as Record<string, string>;
-  }
-  const ended = notRunning();
-  const problem = ended.length > 0 ? `tasks not Running: ${ended.join(",")}` : wrong() ? "served stamp or health is wrong" : undefined;
-  return { tasks, served, problem };
 }
 
 // Keep XML bytes intact when stdout splits a Unicode character across chunks.
@@ -1240,8 +1292,10 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
 /**
  * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
+ * Returns undefined, with nothing stopped, when a review judge has started by now.
  */
-export async function saveStores({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup> {
+export async function saveStores(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup | undefined> {
+  const { go, paths, digest, receipt, left, step } = run;
   const fingerprint = async () => {
     try {
       const { releases, recordPath } = releasePaths(io, paths);
@@ -1269,7 +1323,7 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   const restart = async (name: string) => {
     step(name);
     try {
-      const started = await startAndCheck(io, go, checked, cairnTasks(go), go.rollback.sha, left(120_000));
+      const started = await startAndCheck(io, run.go, checked, cairnTasks(run.go), go.rollback.sha, left(120_000));
       receipt.tasks = started.tasks;
       receipt.served = started.served;
       return started.problem;
@@ -1278,13 +1332,17 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   const folder = join(paths.owned, `${digest}.stores`);
   // The fingerprint may take its whole time. Outside the try, because no task has stopped yet.
   requireTimeToSwitch({ left, receipt });
+  const lookedAt = io.now();
+  let judges: LiveJudges | undefined;
+  try { judges = checked.readJudges?.(); } catch (error) { throw new Refused(`review judges are unreadable: ${message(error)}`, { cause: error }); }
+  if (judges !== undefined) return undefined;
   try {
     step("stop-tasks");
-    await stopCairnTasks(io, cairnTasks(go), left(90_000));
+    await stopForUpdate(run, io, lookedAt);
     step("store-backup");
     receipt.storeBackup = { path: folder };
     receipt.storeBackup = { path: folder, lines: await hostState(io, paths, bin, releaseDir, ["save", folder], left(180_000)) };
-    const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, expectedTasks: go.expectedTasks, target: go.target, rollback: go.rollback } };
+    const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, expectedTasks: run.go.expectedTasks, target: go.target, rollback: go.rollback } };
     writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
     return { folder, recoverRefusal: async () => {
       if (go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
@@ -1391,10 +1449,10 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
   receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
   const stopped = cairnTasks(go);
-  if (checked.waitForJudge !== undefined) {
+  if (checked.readJudges !== undefined) {
     step("rollback-review-wait");
     // A review that outlasts the wait must not keep a broken host.
-    try { await checked.waitForJudge(); } catch (error) { receipt.reviewCutOff = message(error); }
+    try { await untilNoJudge(checked.readJudges, left(ROLLBACK_JUDGE_WAIT_MS), io); } catch (error) { receipt.reviewCutOff = message(error); }
   }
   step("rollback-stop");
   await stopCairnTasks(io, stopped, budget(90_000), STOPPED.wayBack);
@@ -1706,8 +1764,9 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
  * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
-export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise<number> {
-  const started = Date.now();
+export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO): Promise<number> {
+  const started = clock.now();
+  const waits = { waitedMs: 0 };
   const bytes = readFileSync(paths.go);
   const digest = sha256(bytes);
   for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry]) mkdirSync(folder, { recursive: true });
@@ -1755,11 +1814,21 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
   try {
     const go = parseGo(bytes, started);
     Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-    const run: Run = { go, paths, digest, receipt, left: (ceiling) => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now()), step };
+    const run: Run = { go, paths, digest, receipt, left: (ceiling) => Math.min(ceiling, started + waits.waitedMs + RUN_DEADLINE_MS - clock.now()), step };
+    // The host can change during a wait, so all of its facts are read again after one.
+    const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
+      let current = ready;
+      while (await waitForJudges(run, current, waits, clock)) {
+        step("preflight");
+        current = await steps.preflight(run, current.archiveBytes);
+      }
+      return current;
+    };
     const unfinished = unfinishedRestores(paths);
     if (unfinished.length > 0) throw new Refused(`an earlier restore is unfinished: ${unfinished.map((name) => join(paths.owned, `${name}.stores`, RESTORE_PLAN_FILE)).join(", ")}`);
     step("preflight");
     checked = await steps.preflight(run);
+    if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
     step("unpack");
     const { releaseDir, bin, staging } = await steps.unpack(run, checked);
     unpacked = staging ?? releaseDir;
@@ -1768,21 +1837,23 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       removeDryStaging(staging ?? releaseDir);
       return finish("DRY");
     }
-    if (checked.waitForJudge !== undefined) {
-      step("judge-claims");
-      await checked.waitForJudge();
+    let backup: StoreBackup | undefined;
+    for (;;) {
+      before = await lastReadBeforeLine(run, checked);
+      requireTimeToSwitch(run);
+      step("crossing");
+      crossed = true;
+      backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
+        // The tasks are running the rollback release again, so nothing has changed.
+        if (error instanceof Refused) crossed = false;
+        throw error;
+      });
+      if (backup !== undefined) break;
+      crossed = false;
+      checked = await onceNoJudgeRuns(checked);
     }
-    before = await lastReadBeforeLine(run, checked);
-    requireTimeToSwitch(run);
-    step("crossing");
-    crossed = true;
-    const saving = checked;
-    const backup = await steps.saveStores(run, saving, bin, releaseDir).catch((error: unknown) => {
-      // The tasks are running the rollback release again, so nothing has changed.
-      if (error instanceof Refused) crossed = false;
-      throw error;
-    });
-    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, backup.folder);
+    const saving = checked, { folder } = backup;
+    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
     recoverRefusal = backup.recoverRefusal;
     const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
     if (checked.readReviewHistory !== undefined) {
@@ -1872,13 +1943,13 @@ export const makePrivate = (folder: string): Promise<Record<string, unknown>> =>
 const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $action=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'"') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
 $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
-$settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+function Limited($minutes){ New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $minutes) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries }
+Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK -Action $action -Principal $principal -Settings (Limited $env:CAIRN_RUNNER_MINUTES) -Force | Out-Null
 $resume=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'" resume') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
-Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME -Action $resume -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user.Name) -Principal $principal -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME -Action $resume -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user.Name) -Principal $principal -Settings (Limited $env:CAIRN_RUNNER_RESUME_MINUTES) -Force | Out-Null
 $task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK
 $second=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME
-[pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
+[pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit;resumeLimit=$second.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
 
 /** Copies this file outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
@@ -1888,7 +1959,8 @@ async function register(paths: Paths): Promise<void> {
   mkdirSync(paths.owned, { recursive: true });
   copyFileSync(fileURLToPath(import.meta.url), paths.runner);
   await makePrivate(paths.owned);
-  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME }, 60_000);
+  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME,
+    CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES), CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES) }, 60_000);
   console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 

@@ -57,7 +57,8 @@ as it is.
 If Windows restarted during the restore of the way back, sign in and wait 15 minutes: Cairn goes on with it by
 itself. After a restart before the restore had begun, nothing goes on by itself: follow this page.
 
-No update task may be `Running`:
+No update task may be `Running`. Before it stops Cairn, an update can wait up to 62 minutes for a running review judge, so
+let it end by itself:
 
 ```powershell
 Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Format-Table TaskPath,TaskName,State -AutoSize
