@@ -5,6 +5,7 @@ export { openReviewHistory, readJudgePreflight, readScorecardSnapshot } from "./
 export type { HistoryKey, HistoryKeyPrefix, HistoryRead, HistoryRound, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 export { openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "./writer.ts";
 export type { ReviewRoundWriter } from "./writer.ts";
+export type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 export type { ReviewRecordResult } from "./types.ts";
 export type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
 export { writeReviewMutation } from "./write-mutation.ts";

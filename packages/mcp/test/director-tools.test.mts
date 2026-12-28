@@ -28,7 +28,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_starts_read", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_starts_read", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -823,4 +823,16 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
 	}
+});
+
+void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
+	const sent: unknown[] = [];
+	const sidecar = await host(context, frame => {
+		sent.push(frame.operation);
+		return {type: ["repository", "rename", "result"].join("."), outcome: sent.length === 1 ? "done" : "refused", reason: "host words"};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call({name: "repository_renamed", arguments: {from: "owner/old", to: "owner/new"}}), {text: "host words", isError: false});
+	assert.deepEqual(await call({name: "repository_forget", arguments: {name: "owner/old"}}), {text: "host words", isError: true});
+	assert.deepEqual(sent, [{action: "renamed", from: "owner/old", to: "owner/new"}, {action: "forget", name: "owner/old"}]);
 });

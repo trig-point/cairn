@@ -43,6 +43,8 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["machines_read", []],
 	["paid_agents_read", []],
+	["repository_forget", ["name"]],
+	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
 	["startup_asks_read", []],
 	["tracked_work_add_project", ["url"]],
@@ -56,7 +58,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
-const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "review_report_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator", "tracked_work_starts_read"];
+const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "repository_forget", "repository_renamed", "review_report_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator", "tracked_work_starts_read"];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
