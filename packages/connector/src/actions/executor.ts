@@ -2252,7 +2252,10 @@ export class ActionExecutor {
       return { paneId, terminalId: await this.readPaneTerminalId(entry, paneId) };
     } catch (error: unknown) {
       if (!(error instanceof HerdrDaemonResponseError)) throw error;
-      throw new ActionRefusalError("daemon-refused", `The command's shell did not start: ${error.daemonError.code}`);
+      const refusal = `The command's shell did not start: ${error.daemonError.code}`;
+      // The reply carries only the refusal's code.
+      this.onDiagnostic(refusal, error);
+      throw new ActionRefusalError("daemon-refused", refusal);
     }
   }
 

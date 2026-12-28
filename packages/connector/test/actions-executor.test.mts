@@ -5777,10 +5777,11 @@ void test("a command's shell that does not start refuses the open, and an ordina
     const client = new FakeDaemonClient();
     client.enqueue("workspace.create", createdTerminal);
     client.enqueue("layout.apply", { error: new HerdrDaemonResponseError("layout_apply_failed", "no such file") });
-    const world = actionWorld(client, { platform: "darwin" });
+    const diagnostics: string[] = [];
+    const world = actionWorld(client, { platform: "darwin", diagnostics });
     world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work", ...(forCommand === undefined ? {} : { forCommand }) }, "open"), world.link);
     await flushActionWork();
-    if (forCommand === true) assert.deepEqual(refusalReason(world.link), { code: "daemon-refused" });
+    if (forCommand === true) assert.deepEqual([refusalReason(world.link), diagnostics], [{ code: "daemon-refused" }, ["The command's shell did not start: layout_apply_failed"]]);
     else assert.deepEqual([successfulResult(world.link), client.calls.length], [{ workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" }, 1]);
   }
 });

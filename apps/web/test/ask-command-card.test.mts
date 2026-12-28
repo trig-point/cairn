@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { OperatorAsk } from "@cairn/contract";
 import type { Page } from "playwright";
+import type { MachineFeed } from "../src/shared/fleet/model.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { storyFleet } from "./support/fleet-dashboard-page.mts";
 import { launchBrowser } from "./support/launched-browser.mts";
@@ -18,8 +19,13 @@ const commandAsk: OperatorAsk = { ...storedAsk, body: "Push it.", command: { nod
 const ran = (state: NonNullable<OperatorAsk["run"]>["state"], rest: Partial<NonNullable<OperatorAsk["run"]>> = {}): OperatorAsk =>
   ({ ...commandAsk, run: { id: RUN_ID, state, terminalId: TERMINAL, ...rest } });
 
+/** The story's fleet, whose machine for the command runs commands unless the change says otherwise. */
+const commandFleet = (change: Partial<MachineFeed> = {}) => {
+  const fleet = storyFleet(rows => rows);
+  return { ...fleet, feeds: fleet.feeds.map(feed => feed.machine === "mac" ? { ...feed, actionCapabilities: ["terminal.run.read" as const], ...change } : feed) };
+};
 const withCommand = (ask: OperatorAsk, body: (page: Page) => Promise<void>, viewport?: { width: number; height: number }) =>
-  withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [ask] }, async (page) => {
+  withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [ask], snapshot: commandFleet() }, async (page) => {
     await card(page).waitFor();
     await body(page);
   }, viewport);
@@ -137,13 +143,19 @@ void test("a settled ask shows how its command ended, with no Run and no output"
     assert.deepEqual(await sentFrames(page, "operator.ask.output"), []);
   }));
 
-void test("a command for a machine that is away says so and cannot be run", () => {
-  const fleet = storyFleet(rows => rows);
-  const feeds = fleet.feeds.map(feed => feed.machine === "mac" ? { ...feed, feed: "dropped" as const } : feed);
-  return withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [commandAsk], snapshot: { ...fleet, feeds } }, async (page) => {
+void test("a command for a machine that is away says so and cannot be run", () =>
+  withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [commandAsk], snapshot: commandFleet({ feed: "dropped" }) }, async (page) => {
     await card(page).getByText("mac is offline").waitFor();
     assert.equal(await runButton(page).isDisabled(), true);
-  });
+  }));
+
+void test("a command for a machine that runs none says so where Run stood, and a fence hides neither", async () => {
+  for (const [actionCapabilities, says, buttons] of [[["pane.keys"], 1, 0], [["terminal.run.read"], 0, 1]] as const) {
+    await withPage({ route: `/operator-asks/${RUN_ASK}`, askDetails: [commandAsk], snapshot: commandFleet({ actionCapabilities: [...actionCapabilities] }) }, async (page) => {
+      await card(page).getByText("Can't run commands").or(runButton(page)).waitFor();
+      assert.deepEqual([await card(page).getByText("Can't run commands").count(), await runButton(page).count()], [says, buttons], actionCapabilities[0]);
+    });
+  }
 });
 
 const goOffline = (page: Page) => page.evaluate(() => {
@@ -213,11 +225,8 @@ declare global {
   }
 }
 
-function terminalFleet(mac: "live" | "dropped" = "live") {
-  const fleet = storyFleet(rows => rows);
-  return { ...fleet, feeds: fleet.feeds.map(feed => feed.machine !== "mac" ? feed
-    : { ...feed, feed: mac, machineName: "m1", terminals: true, actionCapabilities: ["pane.input" as const] }) };
-}
+const terminalFleet = (mac: "live" | "dropped" = "live") =>
+  commandFleet({ feed: mac, machineName: "m1", terminals: true, actionCapabilities: ["pane.input", "terminal.run.read"] });
 
 /** The ask's page with a pane socket that records, before any terminal is listed. */
 const withPane = (ask: OperatorAsk, body: (page: Page) => Promise<void>, options: { touch?: boolean; viewport?: typeof PHONE } = {}) =>
