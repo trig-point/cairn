@@ -229,6 +229,7 @@ import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
+import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -1862,8 +1863,15 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
+    machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+  });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
-  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], reservations, leases, input: inputHandler, port: killPort,
+  // A message between agents counts as its lane's report, however the host delivers it.
+  const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -1943,7 +1951,8 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], timer: options.fenceReadinessTimer });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
+    messageWaiting, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {
@@ -2319,6 +2328,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    agentMessages?.close();
     inbox.close();
     workflowChanges.close();
     pullRequestAgents.close();
@@ -2408,6 +2418,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        agentMessages?.close();
         startupAsks.current?.close();
         failedSwitchAsks.current?.close();
         reportPrompts.close();
