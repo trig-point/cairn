@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION_MIN, type AgentRolesRequestMessage, type ServerMessage
 import { chromium, type Browser, type Page } from "playwright";
 
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
-import { roleAwaitsRestart, roleRestartHint, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
+import { roleAwaitsRestart, roleRestartHint, roleSetter, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -187,8 +187,9 @@ void test("a role set by a director leaves the phone's row alone, and the menu n
     try {
       await fakeSidecar(page, [entry(value)])();
       const header = page.locator(".fleet-rail__group-header", { hasText: NAME }).first();
-      const [box, row, note] = await Promise.all([header, header.locator(".rail-row-menu__anchor"), header.getByText("Restart to apply")]
+      const [box, arrow, row, note] = await Promise.all([header, header.locator(".fleet-rail__group-toggle"), header.locator(".rail-row-menu__anchor"), header.getByText("Restart to apply")]
         .map(async (part) => (await part.boundingBox())!));
+      assert.ok(row!.x >= arrow!.x + arrow!.width - 1 && row!.y < arrow!.y + arrow!.height, "the arrow stands beside the row");
       assert.ok(note!.y >= row!.y + row!.height - 1, "the restart note stands under the row");
       assert.ok(box!.x + box!.width - row!.x - row!.width < 2, "the row and its menu button reach the right edge");
       await openRoles(page);
@@ -198,6 +199,20 @@ void test("a role set by a director leaves the phone's row alone, and the menu n
       await closeDashboardPage(page);
     }
   }
+});
+
+void test("a role's setter is named only from the one live row that holds its ref", () => {
+  const [row] = storyFleet((rows) => rows.filter(({ name }) => name === NAME)).agents;
+  const director = { ...row!, cairnAgentId: "cairn-director", cairnAgentIdStatus: "bound" as const };
+  const setByDirector = { ref: { kind: "cairn" as const, node: director.machine, value: "cairn-director" }, name: "an-earlier-name" };
+  const cases = [
+    ["a name Cairn restored", [{ ...director, agentName: null, publishedName: "claude", name: "cairn-director" }], "director cairn-director"],
+    ["an agent without a name", [{ ...director, agentName: null }], "the director"],
+    ["two rows with the ref", [director, { ...director, name: "copy" }], "the director"],
+    ["a stand-in for a parent that is away", [{ ...director, isParentStub: true as const }], "the director"],
+  ] as const;
+  for (const [label, agents, setter] of cases) assert.equal(roleSetter({ setByDirector }, agents), setter, label);
+  assert.equal(roleSetter({}, [director]), "you");
 });
 
 void test("Set role is disabled with its reason for a starting agent and a signed-out operator", async () => {

@@ -40,11 +40,13 @@ export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly
   return undefined;
 }
 
-/** Who set the role. A director goes by its name of now: the entry keeps the one it had then. */
+/** Who set the role. A director goes by its name of now, read from the one live row that holds its ref. */
 export function roleSetter({ setByDirector }: Pick<AgentRoleEntry, "setByDirector">, agents: readonly AgentRow[]): string {
   if (setByDirector === undefined) return "you";
-  const director = agents.find((agent) => agentRoleRefs(agent).some((ref) => sameRef(ref, setByDirector.ref)));
-  const name = director === undefined ? undefined : realAgentName(director);
+  const [director, ...others] = agents.filter((agent) => agent.isParentStub !== true && agentRoleRefs(agent).some((ref) => sameRef(ref, setByDirector.ref)));
+  if (director === undefined || others.length > 0) return "the director";
+  // A name Cairn restored is in the list, but the agent itself publishes a placeholder.
+  const name = director.publishedName === undefined ? realAgentName(director) : director.name;
   return name === undefined ? "the director" : `director ${name}`;
 }
 
