@@ -447,7 +447,7 @@ export type FleetConnectorOptions = Readonly<{
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
-  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "moveHeard" | "starting">;
+  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -1266,6 +1266,11 @@ export class FleetConnector {
 
   public gatewaysMoving(): boolean {
     return this.options.gatewayMove?.gatewaysMoving() === true;
+  }
+
+  /** Only while the host is connected: a word from before it went away must not keep this machine from being repaired. */
+  public hostSaysMoving(): boolean {
+    return this.receiptAdmittedLink !== undefined && this.receiptAdmittedLink === this.controlLink && this.options.gatewayMove?.hostSaysMoving() === true;
   }
 
   public resumeReady(): boolean {

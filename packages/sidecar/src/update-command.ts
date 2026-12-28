@@ -8,7 +8,7 @@ import type { MachineReport } from "./machine-reports.ts";
 export type MachineUpdate = Readonly<{ command: string; build: string; needsPassword?: true }>;
 
 /** Why a machine that has an update command cannot be updated from the page now. */
-export type UpdateBlock = "mac-password" | "no-terminal" | "updating";
+export type UpdateBlock = "mac-password" | "moving" | "no-terminal" | "updating";
 
 export type MachineUpdateOptions = Readonly<{
   hostNodeId: string;

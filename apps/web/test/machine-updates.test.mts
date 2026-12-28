@@ -118,6 +118,7 @@ void test("the host's command and block decide an offer, and a going update take
     ["cannot open a terminal", { ...behind, updateBlocked: "no-terminal" }, undefined, "copy"],
     ["needs the Mac password", { ...behind, updateBlocked: "mac-password" }, undefined, "copy"],
     ["the host says it is updating", { ...behind, updateBlocked: "updating" }, undefined, undefined],
+    ["held back by a move", { ...behind, updateBlocked: "moving" }, undefined, undefined],
     ["going, ahead of the status", behind, ran("running"), undefined],
     ["failed", behind, ran("exited", { exitCode: 7 }), "run"],
   ];
@@ -231,6 +232,14 @@ void test("a Mac with system services shows why and the command, on its line and
     await line(page).getByRole("button", { name: "Copy update command" }).waitFor();
     await page.getByRole("tab", { name: NODE }).click();
     await page.getByRole("tabpanel").getByText("Needs the Mac password").waitFor();
+  }));
+
+void test("while a move is running a machine's line says so, with no Update and no command to copy", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    await push(page, { updateBlocked: "moving" });
+    await line(page).getByText("A move is running").waitFor();
+    assert.equal(await line(page).getByRole("button").count(), 0);
   }));
 
 void test("a machine that runs no commands says so on its line, beside the command to copy", () =>

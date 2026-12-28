@@ -1453,8 +1453,14 @@ void test("the connector finishes an unfinished move at start, follows the host'
   for (const moving of [true, false]) {
     echo(moving);
     await uplink.waitFor(answered!());
-    assert.equal(connector.gatewaysMoving(), moving);
+    assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [moving, moving]);
   }
+  // Without the host its last word still holds back a start, but no longer an install that repairs this machine.
+  echo(true);
+  await uplink.waitFor(answered!());
+  for (const socket of server.clients) socket.terminate();
+  await uplink.until(() => !connector.hostSaysMoving());
+  assert.equal(connector.gatewaysMoving(), true);
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

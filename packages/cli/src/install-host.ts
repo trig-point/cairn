@@ -14,6 +14,8 @@ import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { configSchema, MODEL_BALANCER_IDS, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { readInstallMoveRefusal } from "@cairn/contract/program-run";
+import { installMoveRefusal } from "./install-move-refusal.ts";
 import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
@@ -238,6 +240,9 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   try {
+    // Asked again: a move writes its entry first and looks at this lock after that, so one of the two sees the other.
+    const moving = await readInstallMoveRefusal(context.environment);
+    if (moving !== undefined) return { status: "refused", reason: moving };
     await sweepWindowsHostStages(paths, context);
     const legacyRefusal = await legacyHostInstallRefusal(context);
     if (legacyRefusal !== undefined) return legacyRefusal;
@@ -388,7 +393,10 @@ export async function hostRecordRefusal(environment: ConfigEnvironment, platform
   // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
   const unsafeFolders: string[] = [];
   if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);
-  const refusal = unsafeFolders.length > 0 ? undefined : await readHostRefusal(environment, nodeId);
+  if (unsafeFolders.length > 0) return undefined;
+  const moving = await installMoveRefusal(environment);
+  if (moving !== undefined) return moving;
+  const refusal = await readHostRefusal(environment, nodeId);
   return refusal === undefined ? undefined : `${refusal}; nothing was written`;
 }
 

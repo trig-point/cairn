@@ -4,7 +4,7 @@ import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema } from "./fleet/role-number.ts";
-import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.ts";
+import { readHostFile, readRecordedMoveRefusal, removeHostFile, UnreadableHostFile } from "./host-record.ts";
 
 /**
  * The journal of a program that works through named steps and must go on or go back after a break. One file per kind
@@ -81,6 +81,15 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path, cause: error.reason };
   }
+}
+
+/** Why no install or update may begin on this machine, in one line, or undefined: a move is open here, or nobody can tell. */
+export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const recorded = await readRecordedMoveRefusal(environment);
+  if (recorded !== undefined) return recorded;
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}`;
+  return journal.kind === "run" && journal.run.end === null ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
 }
 
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {

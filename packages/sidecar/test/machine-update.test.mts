@@ -48,7 +48,7 @@ function world(context: TestContext) {
     resolveMutations: () => undefined,
     unresolvedMutations: () => [],
   };
-  const machine = { admitted: true, terminals: true, signedIn: true, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
+  const machine = { admitted: true, terminals: true, signedIn: true, moving: false, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
   function start() {
     const record = new TerminalRecord({ path: join(root, "terminals.sqlite"), diagnostics: () => undefined, nowMs: () => 0 });
@@ -73,7 +73,7 @@ function world(context: TestContext) {
     const told: boolean[] = [];
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
-      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
+      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), moving: () => machine.moving, onMoveChange: () => { told.push(machine.moving); }, opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.add(fire);
@@ -294,6 +294,21 @@ void test("CAI-7312: a Mac with system services has no Update, and a click sent 
   assert.equal(sidecar.updates.updateBlocked(NODE), "mac-password", "a refused machine opens no terminal");
   state.machine.update = { command: "SECRET-COMMAND", build: "new" };
   assert.equal(sidecar.updates.updateBlocked(NODE), "no-terminal");
+});
+
+void test("while a move is open no machine has an Update, a click sent anyway is refused, and the page hears of its begin and end once", async (context) => {
+  const state = world(context);
+  const sidecar = state.start();
+  state.machine.moving = true;
+  assert.equal(sidecar.updates.updateBlocked(NODE), "moving");
+  assert.equal((await sidecar.click(randomUUID())).message, "A move is running");
+  assert.deepEqual(state.sent, []);
+  sidecar.updates.checkMove();
+  sidecar.updates.checkMove();
+  state.machine.moving = false;
+  sidecar.updates.checkMove();
+  assert.deepEqual(sidecar.told, [true, false]);
+  assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
 });
 
 void test("CAI-7075: a terminal closed before the exit code was read fails nothing on a machine that reported the new build", async (context) => {

@@ -109,7 +109,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused, readUpdatesHeldSync } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -1951,6 +1951,8 @@ async function composeStartedSidecar(
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
+    moving: () => readUpdatesHeldSync(options.stateEnvironment ?? process.env),
+    onMoveChange: () => consumer.restateStatuses(consumer.availability().keys()),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true });
@@ -2312,6 +2314,7 @@ async function composeStartedSidecar(
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
     recoverLaneReservations();
+    updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();

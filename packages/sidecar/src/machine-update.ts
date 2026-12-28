@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
+import { A_MOVE_IS_RUNNING, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
 import { createCommandRuns, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -18,6 +18,10 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   onFailedChange?: ((nodeId: string) => void) | undefined;
   /** Called for each machine whose run starts or stops holding back its Update. */
   onBusyChange?: ((nodeId: string) => void) | undefined;
+  /** Whether a move of the host or the gateways holds every update back. Read at the click. */
+  moving: () => boolean;
+  /** Called once `checkMove` finds that a move began or ended. */
+  onMoveChange?: (() => void) | undefined;
   /** The machines admitted now; undefined while the fleet state cannot be read. */
   admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
@@ -33,6 +37,7 @@ type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
+const MOVING: Failure = { code: "validation-failed", message: A_MOVE_IS_RUNNING };
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
@@ -119,6 +124,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function check(nodeId: string, isReady: (nodeId: string) => boolean): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
+    if (options.moving()) return MOVING;
     // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
     if (update.needsPassword === true) return NEEDS_PASSWORD;
     return isReady(nodeId) ? update : NO_TERMINAL;
@@ -202,6 +208,15 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     });
   }
 
+  let wasMoving = options.moving();
+  /** The move program writes the record from outside this process, so its begin and end are looked for. */
+  function checkMove(): void {
+    const isMoving = options.moving();
+    if (isMoving === wasMoving) return;
+    wasMoving = isMoving;
+    options.onMoveChange?.();
+  }
+
   guarded(undefined, db => {
     for (const run of latestUpdates(db)) {
       mark(failed, run.nodeId, machineUpdateOutcome(run) === "failed");
@@ -224,6 +239,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       return run !== undefined && machineUpdateOutcome(run) === "failed";
     }),
     keepAdmitted,
+    checkMove,
     /** Whether a terminal holds an update that a close would end. */
     isGoing: (terminalId: string): boolean => guarded(false, db => {
       const run = terminalUpdate(db, terminalId);
@@ -235,6 +251,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       if (guarded(false, db => isBusy(latestUpdate(db, nodeId))) && options.updateFor(nodeId) !== undefined
         && options.runsCommands(nodeId)) return "updating";
       const checked = check(nodeId, options.runsCommands);
+      if (checked === MOVING) return "moving";
       if (checked === NEEDS_PASSWORD) return "mac-password";
       return checked === NO_TERMINAL ? "no-terminal" : undefined;
     },

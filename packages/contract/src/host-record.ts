@@ -145,11 +145,26 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
   }
 }
 
+/** The one line for whatever a running move refuses. */
+const movingLine = ({ role, machine }: Pick<HostRecordEntry, "role" | "machine">): string =>
+  `${role === "host" ? "Host is" : "Gateways are"} moving to ${machine}. See: cairn role-move status`;
+
+/** Why no install may begin here by this machine's record, in one line, or undefined. An unreadable record refuses too. */
+export async function readRecordedMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  try {
+    const move = await readRunningMove(environment);
+    return move === undefined ? undefined : movingLine(move);
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return error.message;
+  }
+}
+
 /** Why a command that changes a gateway must not run here, in one line, or undefined. An unreadable record refuses too. */
 export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. See: cairn role-move status` : undefined;
+    return move?.role === "gateways" ? movingLine(move) : undefined;
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
@@ -161,20 +176,30 @@ export async function readGatewayMoveRefusal(environment: ConfigEnvironment = pr
  * no start, the host's word still does.
  */
 export function readGatewaysMovingSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): boolean {
+  const move = readRunningMoveSync(environment, onUnreadable);
+  return move !== "unread" && move?.role === "gateways";
+}
+
+/** For a click on Update, which can't wait either: a move of either role, and a record that can't be read, hold it back. */
+export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): boolean {
+  return readRunningMoveSync(environment, onUnreadable) !== undefined;
+}
+
+function readRunningMoveSync(environment: ConfigEnvironment, onUnreadable: (error: Error) => void): HostRecordEntry | "unread" | undefined {
   const { recordPath } = resolveHostRecordPaths(environment);
   let text: string;
   try {
     text = readFileSync(recordPath, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     onUnreadable(new UnreadableHostFile(recordPath, error));
-    return false;
+    return "unread";
   }
   try {
-    return runningMove(recordSchema.parse(JSON.parse(text)).entries)?.role === "gateways";
+    return runningMove(recordSchema.parse(JSON.parse(text)).entries);
   } catch (error) {
     onUnreadable(new UnreadableHostFile(recordPath, error));
-    return false;
+    return "unread";
   }
 }
 
