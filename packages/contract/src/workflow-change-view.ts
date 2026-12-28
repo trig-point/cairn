@@ -49,8 +49,8 @@ export type WorkflowSending = z.infer<typeof sendingSchema>;
 
 /** Sending and handing the access back can each fail independently. */
 const pressSchema = z.strictObject({
-  sent: z.boolean(),
-  /** Why it was not sent. */
+  outcome: z.enum(["sent", "not-sent", "unknown"]),
+  /** Why it was not sent, or why that is not known. */
   reason: z.string().nullable(),
   commit: z.string().nullable(),
   handedBack: z.boolean(),

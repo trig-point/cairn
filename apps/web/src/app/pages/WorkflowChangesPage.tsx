@@ -28,7 +28,7 @@ function Operator({ title, children }: Readonly<{ title: string; children: React
 
 function useChangeList() {
   return useQuery({
-    queryKey: workflowChangeKeys.list(), queryFn: ({ signal }) => readWorkflowChanges(signal),
+    queryKey: workflowChangeKeys.list(), queryFn: ({ signal }) => readWorkflowChanges(signal), networkMode: "always",
     enabled: useOptionalAuth()?.accessSession === true, retry: false, refetchInterval: LIST_POLL_MILLISECONDS,
   });
 }
@@ -61,15 +61,18 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
     refetchInterval: (query) => query.state.data?.outcome === "view" && query.state.data.sending.state === "running" ? RUNNING_POLL_MILLISECONDS : false,
   });
+  // Without "always", a click made offline is held and sent on reconnect.
   const press = useMutation({
+    networkMode: "always",
     mutationFn: (digest: string) => pressSend(id, version, digest),
     onSuccess: (answer) => {
       if (answer.outcome === "github") window.location.assign(answer.url);
       else void read.refetch();
     },
   });
-  const removed = useMutation({ mutationFn: confirmAccessRemoved, onSuccess: () => void read.refetch() });
+  const removed = useMutation({ networkMode: "always", mutationFn: confirmAccessRemoved, onSuccess: () => void read.refetch() });
   const discard = useMutation({
+    networkMode: "always",
     mutationFn: () => discardWorkflowChange(id, version),
     onSuccess: async () => {
       toast.success("Discarded");

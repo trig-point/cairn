@@ -120,7 +120,7 @@ importers:
         specifier: 4.0.2
         version: 4.0.2
       diff:
-        specifier: ^9.0.0
+        specifier: 9.0.0
         version: 9.0.0
       elkjs:
         specifier: 0.12.2

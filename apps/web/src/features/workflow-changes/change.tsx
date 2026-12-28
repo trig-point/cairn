@@ -28,18 +28,19 @@ const mode = (value: number | null): string => value === null ? "none" : value.t
 function Comparison({ title, before, after, missing }: Readonly<{
   title: string; before: WorkflowText; after: string | WorkflowText; missing: string;
 }>): React.JSX.Element {
+  // A side that could not be read counts as empty, so the other one still shows whole.
   const next = typeof after === "string" ? after : after.kind === "text" ? after.text : "";
   const unreadable = before.kind === "unreadable" || (typeof after !== "string" && after.kind === "unreadable");
   const previous = before.kind === "text" ? before.text : "";
   // The page renders again on every list read, and a comparison can take most of a second.
-  const shown = useMemo(() => unreadable ? undefined : textRows(previous, next), [unreadable, previous, next]);
-  const note = shown === undefined ? "Could not be read" : before.kind === "absent" ? missing : undefined;
+  const shown = useMemo(() => textRows(previous, next), [previous, next]);
+  const note = unreadable ? "Could not be read" : before.kind === "absent" ? missing : undefined;
   return <section className="min-w-0 rounded border border-border">
     <h4 className="m-0 border-b border-border px-2 py-1 text-step--1">{title}</h4>
     {note !== undefined && <p className="m-0 px-2 text-ink-2">{note}</p>}
-    {shown?.compared === false && <p className="m-0 px-2 text-ink-2">Too different to compare. Both shown whole.</p>}
-    {shown !== undefined && shown.rows.length === 0 && <p className="m-0 px-2 text-ink-2">No text</p>}
-    {shown !== undefined && <UpdateDiff rows={shown.rows} render={exactLine} />}
+    {!shown.compared && <p className="m-0 px-2 text-ink-2">Too different to compare. Both shown whole.</p>}
+    {!unreadable && shown.rows.length === 0 && <p className="m-0 px-2 text-ink-2">No text</p>}
+    <UpdateDiff rows={shown.rows} render={exactLine} />
   </section>;
 }
 
@@ -62,10 +63,15 @@ function OtherFile({ file }: Readonly<{ file: WorkflowChangeView["otherFiles"][n
   </article>;
 }
 
+const OUTCOMES: Readonly<Record<WorkflowPress["outcome"], string>> = {
+  sent: "Sent", "not-sent": "Not sent", unknown: "Not known whether it was sent.",
+};
+
 /** The last press: sending, the commit and handing back are reported apart. */
 function PressResult({ press }: Readonly<{ press: WorkflowPress }>): React.JSX.Element {
   return <section className="break-words" aria-label="Last send">
-    <p className="m-0">{press.sent ? "Sent" : <>Not sent{press.reason === null ? "" : <>: <ExactText text={press.reason} /></>}</>}</p>
+    <p className="m-0">{OUTCOMES[press.outcome]}</p>
+    {press.reason !== null && <p className="m-0"><ExactText text={press.reason} /></p>}
     <p className="m-0">{press.commit === null ? "No commit" : <>Commit <code className="break-all">{press.commit}</code></>}</p>
     <p className="m-0">{press.handedBack ? "Access handed back" : "Handing back not proven"}</p>
   </section>;
@@ -101,7 +107,7 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
       {view.missing.map((sentence, index) => <li key={index}><ExactText text={sentence} /></li>)}
     </ul>}
     {view.files.map((file) => <HandedInFile key={file.path} file={file} />)}
-    <h2 className="m-0 text-step-1">Other differences from the default branch</h2>
+    <h2 className="m-0 text-step-1">Other differences from the default branch under .github/workflows and .github/actions</h2>
     {view.otherFiles.length === 0 ? <p className="m-0">{view.complete ? "None" : "Unknown"}</p>
       : view.otherFiles.map((file) => <OtherFile key={file.path} file={file} />)}
     {lastPress !== null && <PressResult press={lastPress} />}

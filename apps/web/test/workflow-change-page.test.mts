@@ -5,12 +5,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { WorkflowChangeView } from "@cairn/contract/workflow-change-view";
 
 import type { ChangeDetails, ChangeDetailsProps, sendBlock } from "../src/features/workflow-changes/change.tsx";
-import type { ExactText, textRows } from "../src/features/workflow-changes/exact-text.tsx";
+import type { ExactText, exactLine, textRows } from "../src/features/workflow-changes/exact-text.tsx";
 import type { WorkflowChangeRows } from "../src/features/workflow-changes/list.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let page: { ChangeDetails: typeof ChangeDetails; sendBlock: typeof sendBlock };
-let exact: { ExactText: typeof ExactText; textRows: typeof textRows };
+let exact: { ExactText: typeof ExactText; exactLine: typeof exactLine; textRows: typeof textRows };
 let list: { WorkflowChangeRows: typeof WorkflowChangeRows };
 before(async () => {
   [page, exact, list] = await loadWebSsrModules(["change", "exact-text", "list"]
@@ -36,7 +36,8 @@ const words = (markup: string) => markup.replace(/<[^>]+>/gu, "\n");
 void test("the change page compares each file with both branches, shows other differences and names three limits", () => {
   const shown = words(render());
   const lines = ["on-the-branch", "on-main", "sent", "older-branch", "newer-main", "Send can run the workflow with repository keys, before review.",
-    "Agents can reuse any workflow text already in the repository.", "A program controlling your browser could press Send."];
+    "Agents can reuse any workflow text already in the repository.",
+    "Other differences from the default branch under .github/workflows and .github/actions", "A program controlling your browser could press Send."];
   assert.deepEqual(lines.filter((line) => !shown.includes(line)), []);
 });
 
@@ -56,10 +57,28 @@ void test("two texts too different to compare are shown whole, one removed and o
 });
 
 void test("hidden and direction-changing characters are drawn as their names", () => {
-  const markup = renderToStaticMarkup(createElement(exact.ExactText, { text: "a\u202Eb\u200Bc\td\u00A0e\uFEFF\u3164  \r" }));
+  const markup = renderToStaticMarkup(createElement(exact.ExactText, { text: "a\u202Eb\u200Bc\td\u00A0e\uFEFF\u3164\u2800\u{16FE4}\u{1D159}  \r" }));
   assert.deepEqual([...markup.matchAll(/data-hidden-character="" [^>]*>([^<]*)</gu)].map((match) => match[1]),
-    ["U+202E", "U+200B", "tab", "U+00A0", "U+FEFF", "U+3164", "··", "CR"]);
-  assert.doesNotMatch(markup, /[\u202E\u200B\u00A0\uFEFF\u3164\r\t]/u);
+    ["U+202E", "U+200B", "tab", "U+00A0", "U+FEFF", "U+3164", "U+2800", "U+16FE4", "U+1D159", "··", "CR"]);
+  assert.doesNotMatch(markup, /[\u202E\u200B\u00A0\uFEFF\u3164\u2800\r\t]/u);
+});
+
+void test("repeated and leading spaces are kept wherever a value is shown", () => {
+  const markup = renderToStaticMarkup(createElement(exact.ExactText, { text: "  a  b\n  c" }));
+  assert.equal([...markup.matchAll(/white-space:pre-wrap/gu)].length, 2);
+});
+
+// A search that backtracks over the run takes hours here, so the file's hang ceiling fails it.
+void test("a very long run of spaces inside a line is searched once", () => {
+  assert.ok(exact.exactLine(`${" ".repeat(2_000_000)}x`));
+});
+
+void test("a side that could not be read leaves the other side's text on screen", () => {
+  const unreadable = { kind: "unreadable" } as const;
+  const file = { ...view.files[0]!, head: unreadable, default: unreadable };
+  const shown = words(render({ view: { ...view, files: [file], otherFiles: [{ ...view.otherFiles[0]!, texts: { head: unreadable, default: text("kept-main\n") } }] } }));
+  assert.deepEqual(["sent", "kept-main", "Could not be read"].filter((line) => !shown.includes(line)), []);
+  assert.equal(shown.includes("No text"), false);
 });
 
 void test("Send is off with one line for each reason", () => {
@@ -77,12 +96,14 @@ void test("Send is off with one line for each reason", () => {
 
 void test("a press shows sending, commit and handing back apart, with GitHub's link while unproven", () => {
   const settingsUrl = "https://github.com/settings/applications";
-  const markup = render({ sending: { state: "unproven", settingsUrl }, lastPress: { sent: true, reason: null, commit: "c".repeat(40), handedBack: false } });
+  const markup = render({ sending: { state: "unproven", settingsUrl }, lastPress: { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: false } });
   const shown = words(markup);
   assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "I removed it"].filter((line) => !shown.includes(line)), []);
   assert.ok(markup.includes(`href="${settingsUrl}"`));
-  assert.match(words(render({ lastPress: { sent: false, reason: "The branch moved", commit: null, handedBack: true } })),
-    /Not sent\n*: \n*The branch moved[\s\S]*No commit[\s\S]*Access handed back/u);
+  assert.match(words(render({ lastPress: { outcome: "not-sent", reason: "The branch moved", commit: null, handedBack: true } })),
+    /Not sent\n+The branch moved[\s\S]*No commit[\s\S]*Access handed back/u);
+  assert.match(words(render({ lastPress: { outcome: "unknown", reason: "GitHub did not answer", commit: null, handedBack: true } })),
+    /Not known whether it was sent\.\n+GitHub did not answer[\s\S]*Access handed back/u);
 });
 
 void test("the list says when a newer change for the same branch is open", () => {

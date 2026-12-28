@@ -16,13 +16,18 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
   const page = await session.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const posts: { path: string; body: unknown }[] = [];
-  await page.route(`**${WORKFLOW_CHANGES_API_PATH}`, (route) => route.fulfill({ json: answers.list }));
+  // Playwright answers a routed request even offline, so the played host drops it itself.
+  let offline = false;
+  const setOffline = async (value: boolean): Promise<void> => { offline = value; await session.setOffline(value); };
+  await page.clock.install();
+  await page.route(`**${WORKFLOW_CHANGES_API_PATH}`, (route) => offline ? route.abort("internetdisconnected") : route.fulfill({ json: answers.list }));
   await page.route(`**${WORKFLOW_CHANGE_VIEW_API_PATH}`, (route) => route.fulfill({ json: answers.view }));
   for (const [posted, reply] of [
     [WORKFLOW_CHANGE_PRESS_API_PATH, { outcome: "refused", reason: "The branch has moved." }],
     [WORKFLOW_CHANGE_DISCARD_API_PATH, { outcome: "discarded" }],
   ] as const) {
     await page.route(`**${posted}`, (route) => {
+      if (offline) return route.abort("internetdisconnected");
       posts.push({ path: posted, body: route.request().postDataJSON() as unknown });
       return route.fulfill({ json: reply });
     });
@@ -40,5 +45,5 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
     }, { origin, path: `${WORKFLOW_CHANGES_PAGE_PATH}${path}` });
   };
   await load();
-  return { page, posts, load, close: () => session.close() };
+  return { page, posts, load, setOffline, close: () => session.close() };
 }

@@ -16,11 +16,31 @@ const view = {
   otherFiles: [], complete: true, missing: [], digest: "d".repeat(64),
 };
 
+const answers = {
+  list: { changes: [{ ...listed, files: [] }] },
+  view: { outcome: "view" as const, view, sending: { state: "ready" as const }, lastPress: null },
+};
+
+void test("a Discard confirmed offline fails there and then, and reconnecting sends nothing", async (context) => {
+  const change = await openWorkflowChanges(answers, `/${listed.id}`);
+  context.after(change.close);
+  const { page, posts } = change;
+  await page.getByRole("button", { name: "Send to GitHub" }).waitFor();
+  await change.setOffline(true);
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("alert").filter({ hasText: "The host didn't answer" }).waitFor();
+  await page.clock.runFor(10_000);
+  await page.getByText("Out of date. Reload the page.").waitFor();
+  await change.setOffline(false);
+  await page.clock.runFor(10_000);
+  // The list is read again, so anything held for the reconnect has gone by now.
+  await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
+  assert.deepEqual(posts, []);
+});
+
 void test("a load and a reload send nothing, Send posts the shown digest once, and Discard asks first", async (context) => {
-  const change = await openWorkflowChanges({
-    list: { changes: [{ ...listed, files: [] }] },
-    view: { outcome: "view", view, sending: { state: "ready" }, lastPress: null },
-  }, `/${listed.id}`);
+  const change = await openWorkflowChanges(answers, `/${listed.id}`);
   context.after(change.close);
   const { page, posts } = change;
   const send = page.getByRole("button", { name: "Send to GitHub" });

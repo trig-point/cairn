@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 
 import type { DiffRow } from "../../shared/ui/update-diff.tsx";
 
-// Controls, format characters, unassigned code points, other spaces, anything drawn as nothing, and spaces before a line end.
-const HIDDEN = /((?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]| +(?=\r?$))/u;
+// Controls, format characters, unassigned code points, other spaces, default-ignorables, the blank symbols
+// U+2800, U+16FE4 and U+1D159, and spaces before a line end. The lookbehind keeps the search linear.
+const HIDDEN = /((?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u{2800}\u{1D159}]|\u{16FE4}|(?<! ) +(?=\r?$))/u;
 const NAMES: ReadonlyMap<string, string> = new Map([["\t", "tab"], ["\r", "CR"], ["\n", "LF"]]);
 
 const codeName = (character: string): string =>
@@ -22,7 +23,7 @@ export function exactLine(text: string): ReactNode {
       </span>
     );
   });
-  return <span style={{ direction: "ltr", unicodeBidi: "bidi-override" }}>{pieces}</span>;
+  return <span style={{ direction: "ltr", unicodeBidi: "bidi-override", whiteSpace: "pre-wrap" }}>{pieces}</span>;
 }
 
 /** A value of one or more lines, such as a title or a commit message. */
