@@ -20,9 +20,10 @@ import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember
 import { sameOwnedDefinitions } from "./uninstall-services.ts";
 import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
-import { codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
+import { keptAndLostLines, personalPaths, writeNote } from "./uninstall-lost.ts";
+import { BALANCER_SIGN_OUT, codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
-import { eraseVaults, previewVaults } from "./uninstall-vaults.ts";
+import { eraseVaults } from "./uninstall-vaults.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-bootstrap.ts";
@@ -57,7 +58,7 @@ function afterExitKept(state: StatePlan, kept: KeptPath): boolean {
 
 /** The kept lines; the bootstrap folders that go after exit print apart, only when their removal cannot start. A file held for a volume prints once the volume's end is known. */
 function printKept(state: StatePlan, context: UninstallContext, afterExit = false): void {
-  for (const kept of state.kept) if (kept.volume === undefined && afterExitKept(state, kept) === afterExit) context.print(keptLine(kept, context.platform));
+  for (const kept of state.kept) if (kept.volume === undefined && !kept.listed && afterExitKept(state, kept) === afterExit) context.print(keptLine(kept, context.platform));
 }
 
 function previewHeld(state: StatePlan, print: (line: string) => void): void {
@@ -136,7 +137,7 @@ async function previewHerdrSockets(paths: readonly string[]): Promise<string[]> 
   return lines;
 }
 
-async function printPreview(plan: UninstallPlan, context: UninstallContext, replayLines: readonly string[] = [], footer = true): Promise<void> {
+async function printPreview(plan: UninstallPlan, context: UninstallContext, replay: ReplayPlan, replayLines: readonly string[] = [], footer = true): Promise<void> {
   const seen = new Set<string>();
   const print = (line: string) => {
     if (seen.has(line)) return;
@@ -155,8 +156,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
-  (await previewVaults(plan.state, plan.paths.cairnState, context.platform)).forEach(print);
-  for (const { gateway, docker, named } of gatewaysOf(plan, context)) (await previewGateway(gateway, docker)).map(named).forEach(print);
+  for (const { gateway, docker, named } of gatewaysOf(plan, context)) (await previewGateway(gateway, docker)).filter((line) => line !== BALANCER_SIGN_OUT).map(named).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
   const recorded = [...plan.producerKeys.map((link) => link.path), ...removablePaths(plan)];
@@ -167,7 +167,14 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   await printAfterExitPreview(plan, print);
   replayLines.forEach(print);
   plan.problems.forEach(print);
+  await printKeptAndLost(plan, context, replay);
   if (footer) print("Uninstall requires --yes; no changes made.");
+}
+
+/** Printed past the preview's de-duplication, so no line of the two lists drops out. */
+async function printKeptAndLost(plan: UninstallPlan, context: UninstallContext, replay: ReplayPlan): Promise<void> {
+  if (plan.personal === undefined) return;
+  (await keptAndLostLines(plan.personal, plan.state, replay, gatewaysOf(plan, context), plan.paths.cairnState, context.platform)).forEach(context.print);
 }
 
 async function checkWindowsOwnership(manager: ServiceManager, target: ServiceTarget, definitions: readonly ServiceDefinition[]): Promise<void> {
@@ -473,7 +480,7 @@ function printNothingLeft(plan: UninstallPlan, context: UninstallContext, confir
   if (plan.nothingToRemove) context.print("Nothing to remove.");
   plan.left.forEach(context.print);
   plan.cloudflare.forEach(context.print);
-  for (const kept of plan.state.kept) if (confirmed || kept.volume === undefined) context.print(keptLine(kept, context.platform));
+  for (const kept of plan.state.kept) if (!kept.listed && (confirmed || kept.volume === undefined)) context.print(keptLine(kept, context.platform));
   if (!confirmed) previewHeld(plan.state, context.print);
   if (plan.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
   return [reportMcp(plan.mcp, context.print), reportHerdrSigning(plan.herdrSigning, context.print)].every(Boolean) ? 0 : 1;
@@ -515,7 +522,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     ? [...plan.protectedRoots, plan.paths.recordPath, plan.paths.lockPath, ...Object.values(installLockDiagnosticPaths(plan.paths.lockPath)),
       ...splitAtLock(plan.state, plan.paths.lockPath)[1].filter(path => path.startsWith(plan.paths.lockPath))]
     : plan.protectedRoots;
-  return { ...(plan.receiptOnly ? { receiptOnly: true } : {}), protectedRoots, retained: plan.retained, kept: plan.state.kept, planned: [...plan.state.remove, ...removablePaths(plan), plan.paths.recordPath],
+  return { ...(plan.receiptOnly ? { receiptOnly: true } : {}), protectedRoots, retained: plan.retained, personal: plan.personal === undefined ? undefined : personalPaths(plan.personal, plan.state.kept), kept: plan.state.kept, planned: [...plan.state.remove, ...removablePaths(plan), plan.paths.recordPath],
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
@@ -695,7 +702,7 @@ async function idleReplay(initial: UninstallPlan, loaded: LoadedReceipt, context
 /** The preview, then the terminal question; false when the answer is not yes, or there is no terminal to ask. */
 async function askToUninstall(initial: UninstallPlan, preview: ReplayPlan, loaded: LoadedReceipt, removeAgentClis: boolean, context: UninstallContext): Promise<boolean> {
   await installWait(context, "Previewing uninstall", context.clock ?? admissionClock,
-    () => printPreview(initial, context, [...previewReplay(preview, removeAgentClis), ...loaded.problems], context.ask === undefined));
+    () => printPreview(initial, context, preview, [...previewReplay(preview, removeAgentClis), ...loaded.problems], context.ask === undefined));
   if (context.ask === undefined) return false;
   if (await context.ask("Uninstall now? [y/N] ")) return true;
   context.print("No changes made.");
@@ -728,7 +735,9 @@ async function confirmUninstall({ initial, loaded, preview }: { initial: Uninsta
   confirmed: boolean, removeAgentClis: boolean): Promise<number | undefined> {
   const idle = (initial.nothingToRemove || initial.namedOnly) && !replayWork(preview);
   if (idle && (!confirmed || loaded.receipt === undefined && initial.state.afterExit === undefined)) {
-    return await idleWithoutReplay(initial, loaded, preview, false, removeAgentClis, context, confirmed ? { plan: initial } : {});
+    const code = await idleWithoutReplay(initial, loaded, preview, false, removeAgentClis, context, confirmed ? { plan: initial } : {});
+    await printKeptAndLost(initial, context, preview);
+    return code;
   }
   if (!confirmed && !await askToUninstall(initial, preview, loaded, removeAgentClis, context)) return 1;
   if (!allowedUninstall(initial, context)) return 1;
@@ -809,7 +818,11 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
-    if (confirmed) initial.cloudflare.forEach(context.print);
+    if (confirmed) {
+      initial.cloudflare.forEach(context.print);
+      await installWait(context, "Checking what stays", context.clock ?? admissionClock, () => printKeptAndLost(initial, context, preview));
+    }
+    await writeNote(initial.personal, initial.state);
     await removeMemberCodexDefault(recordPath, context.print);
     const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;

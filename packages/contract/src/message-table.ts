@@ -32,6 +32,7 @@ import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
+  PINNED_SIZE_STATES,
 } from "./pane-geometry.ts";
 
 import { askLabelField, utcMillisecondTimestampField } from "./wire-fields.ts";
@@ -784,6 +785,9 @@ const boardSettingField = { kind: "object", fields: {
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
 };
+const directorInboxEntryBody: FieldDefinition = {
+  kind: "schema", module: "../director-inbox.ts", schema: "directorInboxEntryBodySchema", type: "DirectorEntryBody",
+};
 const directorInboxStatusBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxStatusSchema", type: "DirectorStatus",
 };
@@ -794,7 +798,7 @@ const directorInboxEntry: FieldDefinition = {
     sender: directorRefField,
     director: directorRefField,
     postedAt: utcMillisecondTimestampField,
-    body: directorInboxReportBody,
+    body: directorInboxEntryBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
@@ -1340,6 +1344,35 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "director.role.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.pane-size.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          keep: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          release: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.pane-size.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      state: { kind: "enum", values: PINNED_SIZE_STATES, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
     },
   },

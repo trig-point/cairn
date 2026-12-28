@@ -8,6 +8,7 @@ import { HANG_CEILING_MS } from "./processes.mts";
 import { parseWindowsReplicaInputs, parseWindowsMemberInputs, parseReplicaInputs } from "./install-inputs.mts";
 import { accountHasSteps, oneComputerAccount } from "./one-computer.mts";
 import { windowsMaintenance } from "./windows-guest-maintenance.mts";
+import { isGitHubLogin } from "./install-guests.mts";
 
 type Config = { vm: string; secrets: string; store: string; runnerDir: string };
 type Facts = { memoryGib: number; freeGib: number };
@@ -185,7 +186,7 @@ export async function preflight(tool: GuestTool, selected = roles()): Promise<nu
     if (!(await ops.storeCheck(config.store)).ok) throw new Error("carry store check failed");
     const store = tool.fileStore(config.store);
     const failures: string[] = [];
-    for (const entry of store.list()) {
+    for (const entry of store.list().filter(listed => !isGitHubLogin(listed))) {
       try {
         const bytes = store.read(entry.name);
         if (!bytes?.length || bytes.length > tool.CARRY_MAX_BYTES) failures.push(`${entry.name}: saved file missing, empty or too large`);

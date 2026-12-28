@@ -2215,7 +2215,9 @@ export class SessionInputHandler {
       const deliveryId = isWebOperator(origin, effectiveSender) && PROMPT_SENDER_ID_PATTERN.test(message.requestId)
         ? message.requestId : this.#promptSender.mintDeliveryId();
       const claim = this.#promptSender.recordDelivery({ deliveryId, nodeId: message.nodeId, sessionId: message.sessionId, sender: effectiveSender,
-        expectsReply: message.expectsReply });
+        expectsReply: message.expectsReply,
+        // Only a sender the host resolved: the fallback above knows no more than where the connection comes from.
+        ...(sender?.kind === "operator" && sender.via === "web" ? { operatorText: message.prompt } : {}) });
       if (claim !== "recorded") return claim === "taken" ? claim : undefined;
       return { deliveryId, sender: effectiveSender, notice: this.#promptSender.toolsNotice?.(deliveryId) };
     } catch {

@@ -1772,20 +1772,27 @@ void test("a Gemini start on a host with no placement policy is reserved and con
 void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
   const unusable = { route: "unusable", reason: "Gateway agent kinds are unreadable." } as const;
-  for (const [name, route, resume, spawned] of [
-    ["gateway", gateway, false, true],
-    ["operator key route", { route: "configured", label: "gemini key" } as const, false, false],
-    ["unusable", unusable, false, false],
-    ["unusable resume", unusable, true, true],
+  const ownKey = { code: "validation-failed", daemonCode: undefined, message: "Gemini requires its own key" };
+  const refused = { code: "validation-failed", daemonCode: "gemini_route_unusable",
+    message: `The gemini launch route on machine ${SPAWN_NODE_ID} is unusable: Gateway agent kinds are unreadable.` };
+  for (const [name, route, resume, refusal] of [
+    ["gateway", gateway, false, undefined],
+    ["operator key route", { route: "configured", label: "gemini key" } as const, false, ownKey],
+    ["unusable", unusable, false, refused],
+    ["unusable resume", unusable, true, undefined],
   ] as const) {
     const harness = spawnHarness();
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
       directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
       launchRouteFor: () => route, resumeFor: () => true });
-    await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null,
+    const reply = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null,
       ...(resume ? { resumeSessionId: "22222222-2222-4222-8222-222222222222" } : {}) },
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
-    assert.equal(harness.dispatcher.actions.includes("agent.start"), spawned, name);
+    assert.equal(harness.dispatcher.actions.includes("agent.start"), refusal === undefined, name);
+    if (refusal !== undefined) {
+      assert.ok(reply?.type === "error", name);
+      assert.deepEqual({ code: reply.code, daemonCode: reply.daemonCode, message: reply.message }, refusal, name);
+    }
   }
 });
 

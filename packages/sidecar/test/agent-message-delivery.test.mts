@@ -49,8 +49,8 @@ function host(context: TestContext) {
           agentKind: each.kind, state: each.state, name: each.name } }) as never),
         rosterTargets: (node) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
         absenceProvenFor: (node) => world.connected.has(node),
-        onRosterComplete: (listener) => { wake = () => { listener("m5" as never); }; return (() => undefined) as never; },
-        subscribe: () => (() => undefined) as never,
+        onRosterComplete: (listener) => { wake = () => { listener("m5"); }; return () => undefined; },
+        subscribe: () => () => undefined,
       },
       leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
       holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
@@ -472,7 +472,7 @@ void test("a resting agent on a machine without queued delivery is asked to prov
   const payloads: Record<string, unknown>[] = [];
   const remote = new RemoteInputPort({
     authority: { dispatch: (_node, _caller, action, payload) => {
-      payloads.push(payload as Record<string, unknown>);
+      payloads.push(payload);
       return { kind: "dispatched", settled: Promise.resolve({ provenance: "not-applicable",
         settlement: { requestId: "u", action, outcome: "ok", cause: "reply", result: { accepted: true, submission: "confirmed" } } }) } as never;
     } },
