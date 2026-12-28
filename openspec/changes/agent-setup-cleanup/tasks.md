@@ -5,10 +5,9 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
 - [ ] 1.1 CAI-7627: the instructions ask only for the touched test files before a push to a public repository, in one place, with a test that fails when a wider order comes back
 - [ ] 1.2 CAI-7628: the benchmark of Cairn's old push check goes, with its test and its entries
 
-## 2. Keys and the installer
+## 2. Keys
 
 - [x] 2.1 CAI-7608: `GEMINI_API_KEY` is the one key for a machine without a gateway
-- [ ] 2.2 CAI-7377: on macOS and Linux the installer leaves a person's own plain file alone, as it does on Windows
 
 ## 3. Shorter skills
 
@@ -23,7 +22,6 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
     { "task": "1.1", "ticket": "CAI-7627", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.2", "ticket": "CAI-7628", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-7608", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-7377", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "somebody other than the operator installs agent-config, or one of the machines loses a file of its own this way" },
     { "task": "3.1", "ticket": "CAI-7234", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the order driver's next live test has run, and agent-config pull requests 760 and 768 are merged or closed" }
   ]
 }

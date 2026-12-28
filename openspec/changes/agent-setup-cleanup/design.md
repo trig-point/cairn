@@ -19,4 +19,3 @@ The work is in agent-config. The plan stands here because the Tracked work board
 ## Risks / Trade-offs
 
 - A mistake that only a wide run shows is now found on GitHub, some minutes after the push. A merge still needs the green result for the exact commit.
-- The installer still replaces a person's own file on macOS and Linux until 2.2 is built. Its content stays in the install record and can be put back.

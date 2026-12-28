@@ -18,15 +18,6 @@ On a machine without a model gateway, agent-config SHALL read a Gemini key only 
 - **WHEN** a machine without a gateway has a key under the old name only
 - **THEN** the writing check stops and names `GEMINI_API_KEY`
 
-### Requirement: The installer leaves a person's own file alone
-
-On every system the installer SHALL compare each plain file at a path it installs with agent-config's own history, and SHALL leave a file that isn't from there as it is, with a line that says so.
-
-#### Scenario: A person's own command on a Mac
-
-- **WHEN** a person has a command file of their own at a path the installer uses
-- **THEN** the file stays, and the installer names it
-
 ### Requirement: A shorter skill keeps every rule in force
 
 When a skill is shortened, its pull request SHALL list each old rule with its new place, or say why it was dropped. Rules about paying SHALL stay in the skill itself.
