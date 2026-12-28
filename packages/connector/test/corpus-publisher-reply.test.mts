@@ -158,6 +158,7 @@ const localWriteCodes = [
   "WOULD_DELETE_BODY", "UNKNOWN_TOPIC", "CORPUS_INCOMPLETE", "UNKNOWN_STATUS", "STATUS_CONFLICT",
   "INVALID_TOPIC_SLUG", "INVALID_TOPIC_TITLE", "TOPIC_EXISTS", "CORPUS_WRITE_REFUSED", "DURABILITY_UNCONFIRMED",
   "LIVE_DURABILITY_UNCONFIRMED", "PUBLISHER_ORPHANED", "STAGED_DOC_CONFLICT", "DEADLINE_EXCEEDED", "IO_ERROR",
+  "LIVE_DOC_CONFLICT", "EXPECTED_HASH_REQUIRED",
 ] as const satisfies readonly WriteErrorCode[];
 // Fails typecheck if the publisher adds a write error code not listed here.
 const everyLocalWriteCodeListed: [Exclude<WriteErrorCode, (typeof localWriteCodes)[number]>] extends [never] ? true : false = true;
@@ -419,6 +420,22 @@ void test("a live handoff update whose stated hash disagrees with its audit line
   assert.equal(result.outcome, "unreadable");
 });
 
+void test("a direct update reads as written only when its audit line records that publication", () => {
+  const path = "_global/personal/cairn/notes.md";
+  const [sha256, baseSha256] = ["a".repeat(64), "b".repeat(64)];
+  const audit = {tool: "aidb_update", requested: path, resolved: `/corpus/${path}`, sha256, outcome: "published",
+    publicationMode: "direct", bytesWritten: 42};
+  const parse = (entry: unknown) => interpretPublisherReply("update", {isError: false,
+    text: `A copy still waits at _inbox/${path}.\nThe document is no longer marked as reviewed.\n\nUpdated live at ${path} (42 bytes). sha256=${sha256}. base_sha256=${baseSha256}.`,
+    stderr: `[cairn-mcp audit] ${JSON.stringify(entry)}`});
+  assert.deepEqual(parse(audit), {outcome: "written", written: {kind: "update", stagedRelativePath: path, promotesTo: path,
+    bytesWritten: 42, contentSha256: sha256, writeResult: null, handoffResult: null,
+    updateResult: {baseSha256, inPlace: true, topicWarning: `A copy still waits at _inbox/${path}.\nThe document is no longer marked as reviewed.`}}});
+  for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}, {...audit, sha256: baseSha256}]) {
+    assert.equal(parse(wrong).outcome, "unreadable");
+  }
+});
+
 const WINDOWS_AUTHORING_ROOT = String.raw`D:\corpus\AIDB`;
 
 /** Rewrites every audit line's resolved path the way the publisher prints it on a Windows host. */
@@ -461,4 +478,27 @@ void test("a live receipt requires direct audit evidence for the same file, size
     { publicationMode: "review" }, { requested: "other.md" }]) {
     assert.equal(read(fields).outcome, "unreadable");
   }
+});
+
+void test("a topic published live reads as written only when its audit line records that publication", () => {
+  const path = "_topics/macro.md";
+  const sha256 = "a".repeat(64);
+  const audit = {tool: "aidb_propose_topic", requested: path, resolved: `/corpus/${path}`, sha256, outcome: "published",
+    publicationMode: "direct", bytesWritten: 42};
+  const parse = (entry: unknown) => interpretPublisherReply("topic-proposal", {isError: false,
+    text: `Left out, not found: a.md.\n\nPublished topic to ${path} (42 bytes). sha256=${sha256}.`,
+    stderr: `[cairn-mcp audit] ${JSON.stringify(entry)}`});
+  assert.deepEqual(parse(audit), {outcome: "written", written: {kind: "topic-proposal", stagedRelativePath: path, promotesTo: path,
+    bytesWritten: 42, contentSha256: sha256, writeResult: {topicWarning: "Left out, not found: a.md."}, updateResult: null, handoffResult: null}});
+  for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}]) assert.equal(parse(wrong).outcome, "unreadable");
+});
+
+void test("a root document named like its topic is read from its own audit line", () => {
+  const path = "macro.md";
+  const [sha256, other] = ["a".repeat(64), "b".repeat(64)];
+  const line = (requested: string, resolved: string, hash: string) => `[cairn-mcp audit] ${JSON.stringify({tool: "aidb_write", requested, resolved,
+    sha256: hash, outcome: "published", publicationMode: "direct", bytesWritten: 42})}`;
+  const result = interpretPublisherReply("write", {isError: false, text: `Published to ${path} (42 bytes). sha256=${sha256}.`,
+    stderr: [line(path, "/corpus/macro.md", sha256), line("_topics/macro.md", "/corpus/_topics/macro.md", other)].join("\n")});
+  assert.equal(result.outcome, "written");
 });

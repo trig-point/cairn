@@ -26,6 +26,8 @@ export interface RailRowMenuItem {
   readonly title?: string;
   /** Marks the current choice among a submenu's items. */
   readonly checked?: boolean;
+  /** Drawn before the label. Null keeps a symbol's room, so labels in one menu line up. */
+  readonly symbol?: React.ReactNode;
 }
 
 export interface RailRowSubmenu {
@@ -33,6 +35,8 @@ export interface RailRowSubmenu {
   readonly items: readonly RailRowMenuItem[];
   readonly disabled?: boolean;
   readonly title?: string;
+  /** A line under the items that cannot be chosen. */
+  readonly note?: string;
 }
 
 export interface RailRowMenuProps {
@@ -85,7 +89,15 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
         item.onSelect();
       }}
     >
-      {item.checked === true ? <span aria-hidden="true">✓ </span> : null}
+      {item.symbol === undefined
+        ? (item.checked === true ? <span aria-hidden="true">✓ </span> : null)
+        : (
+          // Both columns always stand, so every word begins at the same place.
+          <>
+            <span aria-hidden="true" className="rail-row-menu__symbol">{item.checked === true ? "✓" : null}</span>
+            <span className="rail-row-menu__symbol">{item.symbol}</span>
+          </>
+        )}
       {item.label}
     </ContextMenuItem>
   );
@@ -138,6 +150,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
             <ContextMenuPortal>
               <ContextMenuSubContent className="rail-row-menu">
                 {submenu.items.map(renderItem)}
+                {submenu.note === undefined ? null : <div className="rail-row-menu__note">{submenu.note}</div>}
               </ContextMenuSubContent>
             </ContextMenuPortal>
           </ContextMenuSub>

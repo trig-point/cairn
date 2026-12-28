@@ -1,14 +1,27 @@
-import { useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { createElement, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { PROMPT_SENDER_ROLE_LABELS } from "@cairn/chat-view/sender";
 import type { RailRowSubmenu } from "../../features/fleet/index.ts";
-import { AgentRolesContext, agentRoleRefs, storedRoleEntry, type AgentRoleRef, type AgentRolesView, type StoredAgentRole } from "../../shared/fleet/agent-roles.ts";
+import { formatEastern } from "../../shared/easternTime.ts";
+import { AgentRolesContext, agentRoleRefs, storedRoleEntry, type AgentRoleEntry, type AgentRoleRef, type AgentRolesView, type StoredAgentRole } from "../../shared/fleet/agent-roles.ts";
+import { markedRole } from "../../shared/fleet/roleMarks.ts";
+import { RoleSymbol } from "../../shared/ui/RoleMark.tsx";
 import type { AgentRow } from "../../shared/fleet/model.ts";
 
 const ROLE_CHOICES: readonly (readonly [string, StoredAgentRole | null])[] = [
   ...(["director", "orchestrator", "lane"] as const).map((role) => [PROMPT_SENDER_ROLE_LABELS[role], role] as const),
   ["Use name", null],
 ];
+function setByLine({ setByDirector, updatedAt }: AgentRoleEntry): string {
+  const by = setByDirector === undefined ? "you" : `director ${setByDirector.name ?? ""}`.trim();
+  return `Set by ${by}, ${formatEastern(updatedAt)}`;
+}
+
+function roleChoiceSymbol(role: StoredAgentRole | null): React.ReactNode {
+  const marked = markedRole(role);
+  return marked === undefined ? null : createElement(RoleSymbol, { role: marked });
+}
+
 const UNAVAILABLE: AgentRolesView = { kind: "unavailable" };
 const unavailable = (): AgentRolesView => UNAVAILABLE;
 
@@ -21,8 +34,8 @@ function blockedReason(row: AgentRow, refs: readonly AgentRoleRef[], view: Agent
   return saving ? "Saving role" : undefined;
 }
 
-/** The row menu's "Set role" entry, and the message of the last change the host refused. */
-export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; notice: string | null; dismiss: () => void }> {
+/** The row menu's "Set role" entry, a director's mark for the row, and the message of the last change the host refused. */
+export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; setByDirector: string | undefined; notice: string | null; dismiss: () => void }> {
   const client = useContext(AgentRolesContext);
   const subscribe = useCallback((listener: () => void) => client?.subscribe(listener) ?? (() => undefined), [client]);
   const snapshot = client?.view ?? unavailable;
@@ -57,12 +70,17 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
       label: "Set role",
       disabled: blockedBy !== undefined,
       ...(blockedBy === undefined ? {} : { title: blockedBy }),
+      ...(current === undefined ? {} : { note: setByLine(current) }),
       items: ROLE_CHOICES.map(([label, role]) => ({
         label,
+        symbol: roleChoiceSymbol(role),
         checked: (current?.role ?? null) === role,
         onSelect: () => choose(role),
       })),
     },
+    // Marked on the row too, so a role the operator did not choose is seen without opening the menu.
+    setByDirector: current?.setByDirector === undefined ? undefined
+      : `${PROMPT_SENDER_ROLE_LABELS[current.role]}. ${setByLine(current)}`,
     notice,
     dismiss,
   };

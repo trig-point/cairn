@@ -1,6 +1,6 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
-import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
+import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
 
@@ -11,8 +11,9 @@ import {
 } from "../../../shared/chromeFormat.js";
 import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../shared/railWidth.js";
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
-import { driftedMachines } from "../../../shared/fleet/harness.ts";
+import { driftedMachines, type DriftBadge } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
+import { useShownUpdates } from "../../../shared/fleet/machine-updates.ts";
 import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
   isStartingAgentStuck,
@@ -36,6 +37,7 @@ import {
 import { useFleetUiStore } from "../state/useFleetUiStore.ts";
 import type { RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
+import { GroupHeader } from "./GroupHeader.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
 import { RailNamedGroup } from "./RailNamedGroup.tsx";
 import { railDragSourceProps, railOrderItems, RailUnitList, shownMemberIds, useRailDrag } from "./railUnitOrder.tsx";
@@ -48,6 +50,8 @@ import {
   selectionForRow,
   type AgentSelection,
 } from "../../../shared/fleet/selection.js";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
+import { markedRole, ROLE_MARKS } from "../../../shared/fleet/roleMarks.ts";
 import { asksAbove, laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
 import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
 import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
@@ -57,7 +61,6 @@ import type {
   FleetRailProps,
   MachineFeed,
 } from "../types.js";
-import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import { paidKeyText } from "../../../shared/ui/PaidKeyMark.tsx";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
@@ -199,8 +202,7 @@ function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.
 }
 
 function renderBypassMark(row: AgentRow): React.JSX.Element | null {
-  // A launch flag cannot prove the mode after an agent changes it.
-  const label = livePermissionLabel(row);
+  const label = permissionLabel(row);
   return label === null ? null : <span className="fleet-rail__bypass-mark" data-drop="0">{label}</span>;
 }
 
@@ -384,16 +386,17 @@ function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.J
 }
 
 function renderCardHead(card: CardReading): React.JSX.Element {
-  const { group, isExpanded, context, behavior, label, hover, orchestrator, own } = card;
+  const { isExpanded, context, behavior, label, hover, orchestrator, own } = card;
   const full = context.band === "full";
+  const role = markedRole(orchestrator?.role);
   // Over a line of counts, the orchestrator's own word is a dot, or a word on the widest rail.
   const word = showsCounts(card) ? own : null;
   return (
     <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
       {renderRowName(label, context.band, "name", hover.title)}
-      {/* After the name, so that it is read after it; it stands in the gap before the name. */}
+      {/* After the name, so that they are read after it; both stand in the gap before the name. */}
+      {role === undefined ? null : <RoleMark role={role} hiddenClassName="fleet-rail__hidden-text" />}
       {word === null || orchestrator === null ? null : renderCardDot(orchestrator, word, full)}
-      {group.orchestrator?.role === "director" ? <span className="quieter" data-drop="1">Director</span> : null}
       {behavior.isNavigable ? null : (
         <span aria-hidden="true" className="fleet-rail__group-disclosure">
           {isExpanded ? "⌄" : "›"}
@@ -499,11 +502,12 @@ function renderGroupRow(
     .join(" ");
   const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
   const own = orchestrator === null ? null : ownWord(orchestrator);
-  const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
+  const permission = orchestrator === null ? null : permissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
-  // The hover keeps the role when the line has no room for the word.
-  const hover = group.orchestrator?.role === "director" && named.title !== undefined
-    ? { ...named, title: `${named.title}\nDirector` }
+  // The symbol is in the gap, outside the button's own hover, so the hover says the word too.
+  const role = markedRole(orchestrator?.role);
+  const hover = role !== undefined && named.title !== undefined
+    ? { ...named, title: `${named.title}\n${ROLE_MARKS[role].word}` }
     : named;
   const card: CardReading = {
     group, isExpanded, context, behavior: groupRowBehavior, label: groupLabel, hover, orchestrator, own, permission, lanes,
@@ -577,8 +581,8 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderStatus(lane)}
         {!topLevel && context.band !== "narrow" ? renderBypassMark(lane) : null}
         {renderGroupingCaution(lane)}
-        {livePermissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
-          ? <span className="fleet-rail__hidden-text" title={livePermissionLabel(lane) ?? undefined}>{livePermissionLabel(lane)}</span>
+        {permissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
+          ? <span className="fleet-rail__hidden-text" title={permissionLabel(lane) ?? undefined}>{permissionLabel(lane)}</span>
           : null}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
         {renderStuckSentence(lane)}
@@ -611,24 +615,11 @@ function renderGroup(
       key={group.id}
       label={group.orchestrator === null ? NO_ORCHESTRATOR_LABEL : groupHeaderName(group.orchestrator)}
     >
-      <div className="fleet-rail__group-header">
+      <GroupHeader toggle={hasGroupToggle ? {
+        expanded: isExpanded, controls: groupDomId, label: orchestrator.name, onToggle: () => onGroupToggle?.(expansionId, !isExpanded),
+      } : null}>
         {renderGroupRow(group, isExpanded, groupDomId, expansionId, onGroupToggle, context, topLevel)}
-        {hasGroupToggle ? (
-          <button
-            aria-controls={groupDomId}
-            aria-expanded={isExpanded}
-            aria-label={`${isExpanded ? "collapse" : "expand"} ${orchestrator.name}`}
-            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
-            className="fleet-rail__group-toggle"
-            type="button"
-            onClick={() => onGroupToggle?.(expansionId, !isExpanded)}
-          >
-            <span aria-hidden="true" className="fleet-rail__group-disclosure">
-              {isExpanded ? "⌄" : "›"}
-            </span>
-          </button>
-        ) : null}
-      </div>
+      </GroupHeader>
       {isExpanded && !emptyDirector ? (
         <GroupLanes className={orchestrator === null ? "fleet-rail__lane-tree fleet-rail__lane-tree--unparented" : "fleet-rail__lane-tree"} id={groupDomId}>
           {childGroups.map((child) => renderGroup(child, expandedGroupIds, onGroupToggle, context, false))}
@@ -745,14 +736,15 @@ function getFeedDescription(machineFeed: MachineFeed): string {
   return "unreachable";
 }
 
-function renderFeedFoot(
-  machineFeeds: readonly MachineFeed[],
-  band: RailWidthBand,
-  drifted: ReadonlyMap<string, string>,
-): React.JSX.Element | null {
+function FeedFoot({ machineFeeds, band, drifted }: Readonly<{
+  machineFeeds: readonly MachineFeed[];
+  band: RailWidthBand;
+  drifted: ReadonlyMap<string, DriftBadge>;
+}>): React.JSX.Element | null {
+  const updates = useShownUpdates(machineFeeds);
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
-    machineFeed.feed !== "live" || drifted.has(machineFeed.machine)
+    machineFeed.feed !== "live" || drifted.has(machineFeed.machine) || updates.has(machineFeed.machine)
   ));
   if (feedsToShow.length === 0) {
     return null;
@@ -762,13 +754,13 @@ function renderFeedFoot(
     <footer className="fleet-rail__foot" aria-label="Machine feeds">
       {feedsToShow.map((machineFeed) => {
         const remedy = machineRemedyInstruction(machineFeed);
-        const driftSummary = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
+        const badge = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
         return (
-          <p className="fleet-rail__foot-line" key={machineFeed.machine}>
-            <span title={driftSummary ?? machineFeed.reason}>
-              {machineFeed.machineName ?? machineFeed.machine}: {driftSummary !== undefined
-                ? "software out of date"
-                : getFeedDescription(machineFeed)}
+          <div className="fleet-rail__foot-line" key={machineFeed.machine}>
+            <span title={badge?.summary ?? machineFeed.reason}>
+              {machineFeed.machineName ?? machineFeed.machine}{badge !== undefined
+                ? `: ${badge.headline}`
+                : machineFeed.feed === "live" ? "" : `: ${getFeedDescription(machineFeed)}`}
               {machineFeed.feed !== "live"
                   && machineFeed.unavailable !== "never-connected"
                   && band !== "narrow"
@@ -777,7 +769,7 @@ function renderFeedFoot(
               {remedy === null ? "" : ` · ${remedy}`}
             </span>
             <UpdateCairn machine={machineFeed} />
-          </p>
+          </div>
         );
       })}
     </footer>
@@ -938,7 +930,7 @@ export function FleetRail({
         renderGroup(group, resolvedExpandedGroupIds, handleGroupToggle, context),
       )}
       {terminals}
-      {renderFeedFoot(machineFeeds, band, drifted)}
+      <FeedFoot machineFeeds={machineFeeds} band={band} drifted={drifted} />
     </aside>
   );
 }

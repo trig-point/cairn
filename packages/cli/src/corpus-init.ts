@@ -23,7 +23,7 @@ import { markInstallReceipt, recordInstallWrite } from "./install-receipt-writes
 import { nativeDirectoryProtection } from "./corpus-private-directories.ts";
 export type { CorpusInitContext } from "./corpus-context.ts";
 
-const STAGING_PREFIX = ".cairn-corpus-";
+export const STAGING_PREFIX = ".cairn-corpus-";
 
 export const CORPUS_USAGE = "  cairn corpus init (creates the installed host's corpus; destination must be absent or owned by this install)";
 
@@ -105,9 +105,9 @@ async function prepareCorpusFiles(inputs: LocalCorpusInputs, context: CorpusInit
 
 // The staging folder becomes the corpus root. mkdtemp gives it the token's default owner, which is Administrators
 // in an elevated shell, so on Windows it is created owned by this user instead (CAI-6254).
-async function stagingFolder(parent: string, platform: NodeJS.Platform): Promise<string> {
-  if (platform !== "win32") return mkdtemp(join(parent, STAGING_PREFIX));
-  const temporary = join(parent, `${STAGING_PREFIX}${randomBytes(6).toString("hex")}`);
+export async function stagingFolder(parent: string, platform: NodeJS.Platform, prefix = STAGING_PREFIX): Promise<string> {
+  if (platform !== "win32") return mkdtemp(join(parent, prefix));
+  const temporary = join(parent, `${prefix}${randomBytes(6).toString("hex")}`);
   await requireAbsent(temporary);
   try { await securePrivateDirectory(temporary, { platform }); }
   catch (error) {

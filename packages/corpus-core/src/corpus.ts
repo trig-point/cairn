@@ -20,7 +20,7 @@
  * A metadata check bounds external-edit staleness without discarding unchanged
  * parsed documents.
  */
-import {lstat, readdir, readFile, stat} from "node:fs/promises";
+import {lstat, readdir, readFile, realpath, stat} from "node:fs/promises";
 import nodePath from "node:path";
 import {basename, join} from "node:path";
 import {
@@ -94,7 +94,7 @@ export function isCorpusLoadFailure(failure: CorpusCoverageFailure, root: string
 export interface CorpusOptions {
 	aidbRoot?: string;
 	rootIdentity?: HtmlRootIdentity;
-	/** Bypass the cache and re-walk now. */
+	/** Compare the files now instead of waiting out the check interval. */
 	forceFresh?: boolean;
 	/** Injected clock (tests). */
 	now?: () => number;
@@ -427,7 +427,13 @@ export async function loadCorpus(opts: CorpusOptions = {}, includeHtml = false):
 	const now = opts.now ? opts.now() : Date.now();
 	const identity = opts.rootIdentity;
 	const key = identity === undefined ? undefined : `${identity.dev}:${identity.ino}`;
-	if (cache?.root !== root || cache.rootKey !== key) cache = new CorpusCache(root, () => build(root, identity), key);
+	// A caller without the identity (a write's topic warning) reuses the reads' copy of the same folder.
+	const named = identity === undefined && cache !== null && cache.root !== root
+		? await realpath(root).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return root; })
+		: root;
+	if (cache === null || (identity !== undefined ? cache.root !== root || cache.rootKey !== key : cache.root !== named)) {
+		cache = new CorpusCache(root, () => build(root, identity), key);
+	}
 	const {searchable, markdownFailures, ...corpus} = await cache.read(now, opts.forceFresh === true);
 	return {
 		...corpus,

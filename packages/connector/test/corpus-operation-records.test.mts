@@ -56,6 +56,14 @@ for (const implementation of ["memory", "sqlite"] as const) {
   });
 }
 
+void test("an update stored before expected_sha256 and allow_wipe keeps its fingerprint", () => {
+  const update = {kind: "update", relativePath: "notes.md", mode: "append-section", content: "more", section: "Notes", source: "test"} as const;
+  assert.equal(corpusWriteFingerprint(update), "534d3798de0a7abde03078100484acccd8efc08075a9ec13087c5306ca388c2c");
+  for (const changed of [{expectedSha256: "a".repeat(64)}, {allowWipe: true}]) {
+    assert.notEqual(corpusWriteFingerprint({...update, ...changed}), corpusWriteFingerprint(update));
+  }
+});
+
 const MEMBER_ONE = "node:member-one";
 const MEMBER_TWO = "node:member-two";
 const BROWSER_OWNER = PLANE_OWNER_SCOPE;

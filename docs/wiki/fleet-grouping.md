@@ -15,8 +15,8 @@ An agent is an orchestrator when its name has `orch` as a whole word, split off 
 Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
 
 A director sits one level above orchestrators. The operator picks one live agent as the director on
-the Operator asks page, and orchestrators started under it group beneath it. The agent page's
-identity line reads `director` for it.
+the Operator asks page, and orchestrators started under it group beneath it. A crown before its
+name marks it, on the agent's page too.
 
 ## Where the parent comes from
 
@@ -52,6 +52,13 @@ sends the brief as its first prompt. The command then prints
 `started <name> on <node> in <pane> under <parent>`, `Cairn agent ID <id>`,
 `workspace trust: <outcome>`, and `brief submitted`, in that order.
 An unparented lane prints `standalone` instead of `under <parent>`, and adds `No parent orchestrator`.
+In a fleet of more than one machine, the host also adds two lines to the brief. The first names the
+agent's machine and the others, marking one that isn't connected as offline, and cuts a long list to
+`and N more`. The second says that a count, audit, search or change about agents, settings, skills,
+rules, memories, hooks, logs or installed programs covers every machine, or the report names those
+left out. Work ordered for one named machine stays there. A machine, the host included, reads as
+offline when its connector isn't connected.
+If the member list can't be read, the brief says that the other machines aren't known.
 `unreported` means the reply has no trust outcome, as with a protocol 27 connector.
 For a Claude lane, check the pane for a trust dialog if the outcome is neither `seeded` nor
 `already-trusted`.
@@ -123,8 +130,9 @@ lanes shows its own word and age there. The hover of an agent link elsewhere in 
 
 `Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
 conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
-line; hover for the whole note. A director's row is labelled `Director` where the line has room;
-the hover always says it.
+line; hover for the whole note. A crown before the name marks a director and a shield marks an
+orchestrator; a lane has neither. The same symbols stand on the Fleet page's cards, on the agent's
+page and, beside their words, in the **Set role** menu. Hover a symbol for its word.
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or

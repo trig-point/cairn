@@ -9,6 +9,10 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { createModelGatewayDockerAdapter, dockerAvailable, runDockerProgram } from "../src/model-gateway-install.ts";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { setImmediate as turn } from "node:timers/promises";
+import { runDockerStream } from "../src/model-gateway-stream.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS, LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 
@@ -267,4 +271,48 @@ void test("a configured endpoint takes every gateway Docker command and names it
   assert.deepEqual(calls.map((call) => call.slice(0, 4).join(" ")), ["info", "info", "container"].map((command) => `docker --host ${endpoint} ${command}`));
   const unreadable = createModelGatewayDockerAdapter("win32", () => assert.fail("no Docker call"), undefined, undefined, undefined, () => { throw new Error("Cannot read the Cairn config"); });
   await assert.rejects(unreadable.run(["container", "ls"]), /Cannot read the Cairn config/u);
+});
+
+void test("a Docker stream ends only after a clean exit", async (t) => {
+  const node = (script: string, input?: Readable) => runDockerStream(process.execPath, ["-e", script], process.env, input);
+  await t.test("output and input pass through as bytes", async () => {
+    const stream = node("process.stdin.pipe(process.stdout)", Readable.from([Buffer.from([0, 255, 10])]));
+    assert.deepEqual(await buffer(stream.output), Buffer.from([0, 255, 10]));
+    assert.equal((await stream.result).exitCode, 0);
+  });
+  await t.test("a cut output errors", async () => {
+    const stream = node('process.stdout.write("half"); process.exitCode = 3');
+    await assert.rejects(buffer(stream.output), /code 3/u);
+    assert.equal((await stream.result).exitCode, 3);
+  });
+  await t.test("a failed input is never a success", async () => {
+    const input = new Readable({ read() { this.destroy(new Error("source cut")); } });
+    const stream = node("process.stdin.on('data', () => {}).on('end', () => process.exit(0))", input);
+    await assert.rejects(buffer(stream.output));
+    assert.notEqual((await stream.result).exitCode, 0);
+  });
+});
+
+void test("a reader that gives up after the program ended still gets its result", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
+  // The program ends at once and leaves its output open, as one whose last bytes are not read yet does.
+  // The heir holds stdout in one run and stderr alone in the other.
+  for (const heir of ["while printf . 2>/dev/null; do sleep 0.02; done", "exec >/dev/null; while printf . >&2; do sleep 0.02; done"]) {
+    const stream = runDockerStream("sh", ["-c", `printf '%-20s' $$; (${heir}) &`], process.env);
+    await once(stream.output, "readable");
+    const pid = Number.parseInt(String(stream.output.read(20)), 10);
+    const alive = () => { try { return process.kill(pid, 0); } catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return false; } };
+    while (alive()) await turn();
+    stream.output.destroy();
+    await stream.result;
+  }
+});
+
+void test("a stop closes the output of a reader that has paused", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
+  const stop = new AbortController();
+  // The kill ends the program but not the heir of its output, which is how output outlives a stopped program.
+  const stream = runDockerStream("sh", ["-c", "(while printf . 2>/dev/null; do sleep 0.02; done) & wait"], process.env, undefined, stop.signal);
+  // The reader never reads, and never closes the output itself.
+  await once(stream.output, "readable");
+  stop.abort();
+  assert.notEqual((await stream.result).exitCode, 0);
 });

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { accountConfigFolder, accountStateFolder, cairnFolder, CONFIG_DIRECTORY_NAME, CONFIG_HOME_FALLBACK_SEGMENTS, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder } from "./cairn-folders.ts";
 import {
   configSchema,
   configSchemaForHome,
@@ -108,19 +109,20 @@ export {
   WEBHOOK_LISTENER_LIMITS,
 } from "./config-values.ts";
 export { describeHerdrSession, HERDR_DEFAULT_SESSION_LABEL, HERDR_SESSION_NAME_PATTERN } from "./herdr-session.ts";
-export { BUILD_CAPABILITIES_FILE, readBootstrapUrl, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
+export { BUILD_CAPABILITIES_FILE } from "./config-values.ts";
+export { commitCountOf, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
 export { isReleaseBuild } from "./fleet/uplink-wire.ts";
 export type { CairnConfig, CairnConfigInput, ModelBalancerId, NotificationConfig, NotificationConfigResult, NotificationSettings } from "./config-schema.ts";
 export type { LocalProviderUsage } from "./config-schema.ts";
 
 /** A single router per service account, even when a second config names another state directory. */
 export function resolveNotificationLockPath(accountHome: string = userInfo().homedir): string {
-  return join(accountHome, ".local", "state", "cairn", "notification-lock.db");
+  return join(accountStateFolder(accountHome), "notification-lock.db");
 }
 
 /** Cairn reads the user-owned file `${XDG_CONFIG_HOME:-$HOME/.config}/cairn/config.json`. */
 export const CONFIG_FILE_NAME = "config.json";
-export const CONFIG_DIRECTORY_NAME = "cairn";
+export { accountConfigFolder, accountStateFolder, cairnFolder, CONFIG_DIRECTORY_NAME, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder };
 export const DOCKER_DESKTOP_HOST = "host.docker.internal";
 
 /**
@@ -139,12 +141,11 @@ export function resolveCorpusSyncPaths(environment: ConfigEnvironment = process.
     episodePath: join(stateDirectory, "episode.json"),
   };
 }
-export const STATE_HOME_FALLBACK_SEGMENTS = [".local", "state"] as const;
 
 /** All signers for an account share a lock, regardless of HOME or XDG overrides. */
 export function resolveHerdrSigningStateDirectory(accountHome: string = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("The signing account home must be absolute");
-  return join(accountHome, ...STATE_HOME_FALLBACK_SEGMENTS, CONFIG_DIRECTORY_NAME, HERDR_SIGNING_DIRECTORY_NAME);
+  return join(accountStateFolder(accountHome), HERDR_SIGNING_DIRECTORY_NAME);
 }
 
 export function resolveHerdrSigningRollbackRecord(stateDirectory: string, target: string): string {
@@ -243,7 +244,7 @@ export function resolveConfigFilePath(
     );
   }
 
-  return join(configHome, CONFIG_DIRECTORY_NAME, CONFIG_FILE_NAME);
+  return join(cairnFolder(configHome), CONFIG_FILE_NAME);
 }
 
 export function canonicalBrowserOrigin(value: string): string | undefined {
@@ -311,7 +312,7 @@ export function resolveFleetStatePath(
     }
     return configuredStatePath;
   }
-  return join(resolveStateHomeDirectory(environment), CONFIG_DIRECTORY_NAME, FLEET_STATE_FILE_NAME);
+  return join(cairnFolder(resolveStateHomeDirectory(environment)), FLEET_STATE_FILE_NAME);
 }
 
 export function resolveRegistryReloadPaths(environment: ConfigEnvironment, attemptId: string) {
@@ -352,6 +353,11 @@ export function resolveMachineReportsPath(statePath: string): string {
   return `${statePath}.machine-reports.json`;
 }
 
+/** The host's last answer about newer builds, beside the state document. */
+export function resolveProvenBuildsPath(statePath: string): string {
+  return `${statePath}.proven-builds.json`;
+}
+
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("Agent config requires an absolute account home");
   return join(accountHome, "Developer", "agent-config", "codex", "cairn-tooling");
@@ -360,7 +366,7 @@ export function resolveAgentConfigToolingDirectory(accountHome = userInfo().home
 export function resolveTaskLedgerPath(
   environment: ConfigEnvironment = process.env,
 ): string {
-  return join(resolveStateHomeDirectory(environment), CONFIG_DIRECTORY_NAME, "tasks.sqlite");
+  return join(cairnFolder(resolveStateHomeDirectory(environment)), "tasks.sqlite");
 }
 
 /** Each backup role keeps its job file, run lock, known-hosts file and status under this directory. */
@@ -371,7 +377,7 @@ export function resolveBackupRoleDirectory(
   role: string,
   environment: ConfigEnvironment = process.env,
 ): string {
-  return join(resolveStateHomeDirectory(environment), CONFIG_DIRECTORY_NAME, BACKUP_DIRECTORY_NAME, role);
+  return join(cairnFolder(resolveStateHomeDirectory(environment)), BACKUP_DIRECTORY_NAME, role);
 }
 
 /**
@@ -582,15 +588,18 @@ function deliverWarning(message: string, onWarning: (message: string) => void): 
 
 // Windows does not set HOME, and a child process with a filtered environment (an MCP server under
 // codex) may not inherit one, so the config home falls back to the OS home directory.
-function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
+export function withSystemHome(environment: ConfigEnvironment): ConfigEnvironment {
   const configuredHome = environment.HOME;
-  const homeDirectory = configuredHome === undefined || configuredHome.length === 0 ? homedir() : configuredHome;
+  return configuredHome === undefined || configuredHome.length === 0 ? { ...environment, HOME: homedir() } : environment;
+}
+
+function resolveHomeConfigDirectory(environment: ConfigEnvironment): string {
   return join(
     resolveHomeDirectory(
-      { HOME: homeDirectory },
+      withSystemHome(environment),
       "Cannot resolve the Cairn config file. Set XDG_CONFIG_HOME or HOME first.",
     ),
-    ".config",
+    ...CONFIG_HOME_FALLBACK_SEGMENTS,
   );
 }
 

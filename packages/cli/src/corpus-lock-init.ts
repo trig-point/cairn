@@ -8,16 +8,7 @@ import { corpusSite, type CorpusInitContext } from "./corpus-context.ts";
 import { installHome, recordInstallWrite, recordNewFolders } from "./install-receipt-writes.ts";
 
 export async function initializeCorpusWriteLock(record: CorpusPending | LocalCorpusPending, inputs: CorpusInputs | LocalCorpusInputs, context: CorpusInitContext, verifyBeforeCommit?: () => Promise<void>): Promise<void> {
-  const path = resolveCorpusWriteLockPath(context.environment);
-  let absent = false;
-  try {
-    const metadata = await lstat(path);
-    if (!metadata.isFile() || metadata.isSymbolicLink()) throw new Error("CORPUS_WRITE_LOCK_UNSAFE");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || record.writeLockInitialized) throw error;
-    absent = true;
-  }
-  if (absent) await recordWriteLock(path, context);
+  const path = await recordMissingWriteLock(context, record.writeLockInitialized !== true);
   if (record.version !== 1 && record.writeLockInitialized) {
     // A writable connection lets SQLite remove its WAL side files when validation closes.
     const database = new DatabaseSync(path, { readOnly: record.version !== 3 });
@@ -36,6 +27,19 @@ export async function initializeCorpusWriteLock(record: CorpusPending | LocalCor
     record.writeLockInitialized = true;
     await writeCorpusPending(inputs.paths.corpusBootstrapPath, record, true, context.writeOperations);
   });
+}
+
+/** The lock's path, with its receipt written first when the lock is not there yet; throws when a required lock is missing. */
+export async function recordMissingWriteLock(context: CorpusInitContext, mayBeAbsent = true): Promise<string> {
+  const path = resolveCorpusWriteLockPath(context.environment);
+  try {
+    const metadata = await lstat(path);
+    if (!metadata.isFile() || metadata.isSymbolicLink()) throw new Error("CORPUS_WRITE_LOCK_UNSAFE");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !mayBeAbsent) throw error;
+    await recordWriteLock(path, context);
+  }
+  return path;
 }
 
 /**

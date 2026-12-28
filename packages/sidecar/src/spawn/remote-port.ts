@@ -1,10 +1,10 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
-import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Deadline } from "@cairn/herdr-client";
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
@@ -659,7 +659,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
     return untyped
       ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
-      : new SpawnAdapterFailure("Gemini start is unconfirmed", dispatch === undefined ? {} : { dispatch });
+      : new SpawnAdapterFailure("Gemini start is unconfirmed", { code: GEMINI_UNCONFIRMED_FAILURE, ...(dispatch === undefined ? {} : { dispatch }) });
   }
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
@@ -1495,6 +1495,13 @@ function sessionNotFoundFailure(reason: unknown, machine: string, dispatch: stri
     : `Conversation not found on ${machine}.`, { code: "session-not-found", agentPresent: false, dispatch });
 }
 
+// Its own line: the bare code would read as a hold for a move, or as a conversation that is open.
+function ownLineStartFailure(reason: unknown, dispatch: Parameters<typeof codexVersionStartFailure>[1]): SpawnAdapterFailure | undefined {
+  if (typeof reason !== "object" || reason === null || !("cause" in reason)) return undefined;
+  const line = [AGENT_SWITCH_REFUSALS.open, MUSE_UNCHECKED_REFUSALS.resume].find(words => words === reason.cause);
+  return line === undefined ? undefined : new SpawnAdapterFailure(line, { agentPresent: false, dispatch });
+}
+
 function startFailure(settlement: Readonly<{
   outcome: string;
   cause: string;
@@ -1510,7 +1517,7 @@ function startFailure(settlement: Readonly<{
     return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
   }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
-  const codexVersion = codexVersionStartFailure(reason, settlement.dispatch);
+  const codexVersion = ownLineStartFailure(reason, settlement.dispatch) ?? codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
   if (refusalCode === "session-not-found") return sessionNotFoundFailure(reason, machine, settlement.dispatch);
   if (refusalCode !== undefined && (PRE_START_REFUSAL_CODES.has(refusalCode)
@@ -1518,7 +1525,7 @@ function startFailure(settlement: Readonly<{
     return new SpawnAdapterFailure(
       `agent.start ${settlement.outcome}: ${settlementReason(settlement)}`,
       refusalCode === "gateway-unreachable"
-        ? { code: "gateway_unreachable", agentPresent: false, dispatch: settlement.dispatch }
+        ? { code: GATEWAY_UNREACHABLE_FAILURE, agentPresent: false, dispatch: settlement.dispatch }
         : { agentPresent: false, dispatch: settlement.dispatch, ...(AGENT_CLI_START_REFUSAL_CODES.has(refusalCode) ? { code: refusalCode } : {}), ...(RESUME_REFUSAL_CODES.has(refusalCode) ? { code: refusalCode } : {}) },
     );
   }

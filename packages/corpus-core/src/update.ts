@@ -4,6 +4,9 @@
  * Reverses the original C27 "edits parked" stance: now safe because B0–B4
  * S3-versioned backup supplies the undo edits previously lacked.
  *
+ * With the approval switched off (a direct-publish admission), a live path is instead rewritten in
+ * place, under the document lock and only over the text the writer read.
+ *
  * Two targets, one pipeline:
  *
  *  - A LIVE-tree path (default): this NEVER mutates the live tree. It reads the
@@ -35,11 +38,13 @@ import {join, relative, resolve, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
-import {CorpusWriteLockError, editDocSection, isPreTicketStatus, isValidSlug, matchDocKind, SectionNotFoundError, splitFrontmatter, validateDocConvention, WholeBodyReplaceError, type EditMode} from "@cairn/core";
+import {CorpusWriteLockError, editDocSection, isPreTicketStatus, isValidSlug, matchDocKind, SectionNotFoundError, splitFrontmatter, validateDocConvention, WholeBodyReplaceError, stripGateRecords, type EditMode} from "@cairn/core";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {WriteError} from "./errors.ts";
 import {logbookDispositionErrors} from "./logbook-dispositions.ts";
+import {detectWipe} from "./inbox/inbox-actions.ts";
+import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {stampProvenance, type Provenance} from "./frontmatter.ts";
 import {findCaseAlias} from "./case-alias.ts";
 import {assertHandoffFloor, assertHandoffIsChainHead, stampLiveHandoff, withHandoffChainLock} from "./handoff.ts";
@@ -47,11 +52,11 @@ import {sanitizeReadPath} from "./read-path.ts";
 import {MAX_CONTENT_BYTES} from "./sanitize.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {assertNoSymlinkAncestors, auditLog, stageToInbox, type StageResult} from "./stage.ts";
-import {publishToLive} from "./stage-live.ts";
-import {bindStagedLocation, rawDigest, stagedWriteConflict, withCheckedStagedWrite} from "./staged-write.ts";
+import {publishToLive, type WriteDeadline} from "./stage-live.ts";
+import {assertFileVersion, bindStagedLocation, rawDigest, stagedWriteConflict, withCheckedStagedWrite} from "./staged-write.ts";
 import {topicWarningForStage} from "./topic-warning.ts";
 import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
-import {SERVER_VERSION, CONVENTION_VERSION, validateStatus, validateTopicSlugs} from "./write.ts";
+import {SERVER_VERSION, CONVENTION_VERSION, directAdmission, documentWriteTurn, validateStatus, validateTopicSlugs, hasReviewMark} from "./write.ts";
 import {isLiveUpdate} from "./write-forwarding.ts";
 
 const STAGING_CONTROL_KEYS = new Set([
@@ -90,6 +95,13 @@ export interface UpdateRequest {
 	 *  since an absent `status` means "no change", not "clear"). Mutually
 	 *  exclusive with `status`. */
 	clearStatus?: boolean;
+	/** Present when the approval is switched off. */
+	directPublish?: DirectPublishAdmission;
+	/** sha256 of the live text the writer read; a direct replace needs it. */
+	expectedSha256?: string;
+	deadline?: WriteDeadline | undefined;
+	/** A direct update may remove more than half of a longer document. */
+	allowWipe?: boolean;
 	aidbRoot?: string;
 	now?: () => Date;
 	/** Test seam: runs before a live handoff update takes the chain lock, so a test can supersede
@@ -100,12 +112,12 @@ export interface UpdateRequest {
 }
 
 export interface UpdateResult extends StageResult {
-	topicWarning?: string;
+	topicWarning?: string | undefined;
 	/** sha256 of the live doc this edit derived from (the promote-time base).
 	 *  Empty for an in-place edit of a staged CREATE (no live base exists). */
 	baseSha256: string;
-	/** True when the file at the target was overwritten (an `_inbox/` doc, or a
-	 *  live handoff), false when a live doc was edited into a fresh staged revision. */
+	/** True when the file at the target was overwritten (an `_inbox/` doc, a live
+	 *  handoff, or a direct update), false when a live doc was edited into a fresh staged revision. */
 	inPlace: boolean;
 }
 
@@ -399,18 +411,107 @@ async function resolveUpdateTopics(
 	return {inboxTopics: slugs, toMint};
 }
 
-async function performUpdate(req: UpdateRequest, now: Date): Promise<UpdateResult> {
+async function checkTarget(req: UpdateRequest, root: string): Promise<{cleanRel: string; inPlace: boolean}> {
 	if (/\.html$/iu.test(req.relativePath) && (req.status !== undefined || req.clearStatus === true)) {
 		throw new WriteError("INVALID_PATH", "HTML does not support workflow status");
 	}
 	const {cleanRel, inPlace} = classifyUpdatePath(req.relativePath);
-	const root = req.aidbRoot ? resolve(req.aidbRoot) : resolveAidbRoot();
 	if (!inPlace) {
 		const realPath = await findCaseAlias(root, cleanRel);
 		if (realPath !== null) {
 			throw new WriteError("CONVENTION_VIOLATION", `${cleanRel} differs from the file on disk only in letter case; use ${realPath}`);
 		}
 	}
+	return {cleanRel, inPlace};
+}
+
+interface DirectTarget {
+	cleanRel: string;
+	admission: DirectPublishAdmission;
+	topics: string[] | undefined;
+	toMint: string[];
+}
+
+/** Undefined when this update takes a reviewed or handoff path. */
+async function directTarget(req: UpdateRequest): Promise<DirectTarget | undefined> {
+	if (req.directPublish === undefined) return undefined;
+	const {root} = req.directPublish;
+	const {cleanRel, inPlace} = await checkTarget(req, root);
+	const kind = matchDocKind(cleanRel)?.id;
+	if (inPlace || kind === "handoff") return undefined;
+	const {inboxTopics, toMint} = await resolveUpdateTopics({...req, aidbRoot: root}, false, null);
+	const admission = directAdmission(cleanRel, kind, req.directPublish);
+	return admission === undefined ? undefined : {cleanRel, admission, topics: inboxTopics, toMint};
+}
+
+function assertExpectedBase(req: UpdateRequest, liveSha256: string): void {
+	if (req.mode === "append_section") return;
+	if (req.expectedSha256 === undefined) {
+		throw new WriteError("EXPECTED_HASH_REQUIRED",
+			`${req.mode} needs expected_sha256: read the document with aidb_get and pass its sha256.`);
+	}
+	if (req.expectedSha256.toLowerCase() !== liveSha256) {
+		throw new WriteError("LIVE_DOC_CONFLICT",
+			"The live document is not the text expected_sha256 names. Read it again with aidb_get and redo the edit.");
+	}
+}
+
+async function assertLiveUnchanged(path: string, sha256: string): Promise<void> {
+	try {
+		await assertFileVersion(path, sha256, "live");
+	} catch (error) {
+		if (!(error instanceof WriteError)) throw error;
+		throw new WriteError("LIVE_DOC_CONFLICT", "The live document changed during this update. Read it again and redo the edit.");
+	}
+}
+
+async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics, toMint}: DirectTarget, now: Date): Promise<UpdateResult> {
+	const {root} = admission;
+	let live = "";
+	let baseSha256 = "";
+	const turn = {tool: "aidb_update" as const, source: req.source, requested: cleanRel, now, directAdmitted: true, deadline: req.deadline};
+	const result = await documentWriteTurn(turn, () => {
+		const {inboxStatus, inboxStatusClear} = resolveStatusProposal(req, false, null);
+		return {
+			cleanRel, root, admission, topics, toMint, existingDocument: true,
+			status: inboxStatusClear ? null : inboxStatus,
+			compose: async () => {
+				const original = await readTargetDoc(root, cleanRel, false);
+				live = original.toString("utf8");
+				baseSha256 = rawDigest(original);
+				assertExpectedBase(req, baseSha256);
+				const {frontmatter, body} = splitFrontmatter(live);
+				const edited = applyEdit(frontmatter, body, req);
+				await req.beforeStage?.();
+				return stampProvenance(edited, {
+					source: req.source, serverVersion: SERVER_VERSION, conventionVersion: CONVENTION_VERSION,
+					stagedAt: now.toISOString(),
+				});
+			},
+			place: async (ready, warnings) => {
+				const wipe = req.allowWipe ? null : detectWipe(stripGateRecords(live), stripGateRecords(ready));
+				if (wipe !== null) {
+					throw new WriteError("WOULD_DELETE_BODY",
+						`This update would shrink ${cleanRel} from ${wipe.liveBytes} to ${wipe.nextBytes} characters. ` +
+						"Pass allow_wipe:true if that is meant.");
+				}
+				if (!await stagedCopyWasAbsent(root, cleanRel)) {
+					warnings.push(`A copy still waits at _inbox/${cleanRel}. It was made from an older text, so promoting it will be refused as out of date.`);
+				}
+				if (hasReviewMark(live)) warnings.push("The document is no longer marked as reviewed.");
+				return publishToLive(cleanRel, ready, root, {
+					admission, overwrite: true,
+					beforeReplace: () => assertLiveUnchanged(join(root, ...cleanRel.split("/")), baseSha256),
+				});
+			},
+		};
+	});
+	return {...result, baseSha256, inPlace: true};
+}
+
+async function performUpdate(req: UpdateRequest, now: Date): Promise<UpdateResult> {
+	const root = req.aidbRoot ? resolve(req.aidbRoot) : resolveAidbRoot();
+	const {cleanRel, inPlace} = await checkTarget(req, root);
 	// The same filename rule create_handoff's hard lock reads through validateDocConvention.
 	if (!inPlace && matchDocKind(cleanRel)?.id === "handoff") return updateLiveHandoff(req, now, cleanRel);
 
@@ -490,23 +591,11 @@ function auditOutcome(result: UpdateResult): string {
 
 export async function aidbUpdate(req: UpdateRequest): Promise<UpdateResult> {
 	const now = req.now ? req.now() : new Date();
+	let direct: DirectTarget | undefined;
 	try {
-		const result = await performUpdate(req, now);
-		auditLog({
-			ts: now.toISOString(),
-			tool: "aidb_update",
-			source: req.source,
-			requested: req.relativePath,
-			resolved: result.absolutePath,
-			sha256: result.contentSha256,
-			outcome: auditOutcome(result),
-		});
-		if (isLiveUpdate(result)) return result;
-		const topicWarning = await topicWarningForStage(
-			req.aidbRoot === undefined ? {stage: result} : {stage: result, aidbRoot: req.aidbRoot},
-		);
-		if (topicWarning === null) return result;
-		return {...result, topicWarning: [result.topicWarning, topicWarning].filter(Boolean).join("\n")};
+		direct = await directTarget(req);
+		// Outside this try: the shared write turn records its own audit line.
+		if (direct === undefined) return await reviewedUpdate(req, now);
 	} catch (e) {
 		auditLog({
 			ts: now.toISOString(),
@@ -521,4 +610,25 @@ export async function aidbUpdate(req: UpdateRequest): Promise<UpdateResult> {
 		});
 		throw e;
 	}
+	const target = direct;
+	return runInboxPromotion(() => directUpdate(req, target, now));
+}
+
+async function reviewedUpdate(req: UpdateRequest, now: Date): Promise<UpdateResult> {
+	const result = await performUpdate(req, now);
+	auditLog({
+		ts: now.toISOString(),
+		tool: "aidb_update",
+		source: req.source,
+		requested: req.relativePath,
+		resolved: result.absolutePath,
+		sha256: result.contentSha256,
+		outcome: auditOutcome(result),
+	});
+	if (isLiveUpdate(result)) return result;
+	const topicWarning = await topicWarningForStage(
+		req.aidbRoot === undefined ? {stage: result} : {stage: result, aidbRoot: req.aidbRoot},
+	);
+	if (topicWarning === null) return result;
+	return {...result, topicWarning: [result.topicWarning, topicWarning].filter(Boolean).join("\n")};
 }

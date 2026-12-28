@@ -455,6 +455,37 @@ void test("a cleared notice stays gone while its message waits for an empty box"
   });
 });
 
+void test("a late answer to Clear line leaves a newer notice as it is", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Look.");
+    await box.holds("");
+    await box.press("Hold back A's send over line text");
+    const notice = page.locator("[data-input-line]");
+    await box.press("Hold the next clear reply");
+    await box.press("Clear line");
+    await box.send("Again.");
+    await box.press("Hold back A's send over line text");
+    await box.press("Answer the held clear");
+    await page.locator("[data-story-answered]").waitFor({ state: "attached" });
+    assert.equal(await notice.locator("pre").textContent(), "half a draft");
+  });
+});
+
+void test("an empty answer to Clear line takes the notice away though the line was reported again", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Look.");
+    await box.holds("");
+    await box.press("Hold back A's send over line text");
+    await box.press("Hold the next clear reply");
+    await box.press("Clear line");
+    await box.send("Again.");
+    await box.press("Hold back A's send over line text");
+    await box.press("Answer the held clear empty");
+    await page.locator("[data-story-answered]").waitFor({ state: "attached" });
+    assert.equal(await page.locator("[data-input-line]").count(), 0);
+  });
+});
+
 type Listed = "A" | "B";
 type LiveHarness = ReturnType<typeof import("./agent-composer-draft-strict-harness.mts").mountLiveComposer>;
 type LiveWindow = Window & { live: LiveHarness; finishRead?: () => void };

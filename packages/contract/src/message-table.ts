@@ -1,5 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
+import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
@@ -24,7 +25,7 @@ import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_P
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
-import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
+import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
@@ -135,6 +136,16 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+// One shape both ways, so the move program sends the busy entries back untouched.
+const gatewayMoveAgentFields = {
+  machine: nonEmptyStringField,
+  agentId: nonEmptyStringField,
+  name: nonEmptyStringField,
+  kind: nonEmptyStringField,
+  sessionId: { ...nonEmptyStringField, optional: true },
+  state: { kind: "enum", values: ["working", "blocked", "unknown"], optional: true },
+  route: { kind: "enum", values: ["gateway", "not-known"], optional: true },
+} as const;
 const terminalIdField = { kind: "string", pattern: TERMINAL_ID_PATTERN.source } as const;
 /** A recorded terminal; the pane names are absent until its open is confirmed. */
 const terminalRowFields = {
@@ -166,7 +177,12 @@ const rulingEntryField = {
     id: nonEmptyStringField,
     kind: { kind: "enum", values: ["temporary", "standing", "work-bound"] },
     rule: nonEmptyStringField,
-    raw: { kind: "object", fields: { ...rulingWordsFields, session: { ...nonEmptyStringField, nullable: true } } },
+    raw: { kind: "object", fields: {
+      ...rulingWordsFields,
+      words: { ...nonEmptyStringField, optional: true },
+      option: { ...nonEmptyStringField, optional: true },
+      session: { ...nonEmptyStringField, nullable: true },
+    } },
     until: { ...nonEmptyStringField, optional: true },
     work: { kind: "array", items: nonEmptyStringField, optional: true },
     setAt: nonEmptyStringField,
@@ -310,7 +326,11 @@ const promptAttachmentsField = {
 const operatorSendsField = { kind: "array", optional: true, items: nonEmptyStringField } as const;
 const agentRoleEntryField = {
   kind: "object",
-  fields: { ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField },
+  fields: {
+    ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField,
+    // Absent means the operator set it.
+    setByDirector: { kind: "object", optional: true, fields: { ref: directorRefField, name: { ...nonEmptyStringField, nullable: true } } },
+  },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
@@ -500,10 +520,13 @@ function harnessReadingField(value: FieldTable) {
     variants: { read: { value: { kind: "object", fields: value } }, unknown: { reason: nonEmptyStringField } },
   } as const;
 }
-const harnessRevisionFields = {
-  commit: { kind: "string", pattern: "^[0-9a-f]{40}$" },
-  generation: { kind: "integer", min: 0, nullable: true },
-  dirty: { kind: "boolean" },
+const harnessGenerationField = { kind: "integer", min: 0, nullable: true } as const;
+const harnessAgentConfigFields = {
+  result: { kind: "enum", values: ["success", "failed"] },
+  commit: { kind: "string", pattern: "^[0-9a-f]{40}$", nullable: true },
+  time: nonEmptyStringField,
+  reason: { kind: "string", pattern: `^[\\s\\S]{0,${AGENT_CONFIG_REASON_MAX}}$` },
+  skipped: { kind: "array", optional: true, items: nonEmptyStringField },
 } as const;
 const harnessVersionFields = { version: nonEmptyStringField } as const;
 // A CLI reading carries its source, primary path and the other copies found beside the reading.
@@ -552,7 +575,7 @@ const harnessRouteReadingField = {
 const harnessDriftEntryField = {
   kind: "object",
   fields: {
-    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown"] },
+    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown", "failed"] },
     reason: { ...nonEmptyStringField, optional: true },
   },
 } as const;
@@ -564,13 +587,12 @@ const harnessField = {
       kind: "object",
       nullable: true,
       fields: {
-        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessRevisionFields.generation }),
-        claudeConfig: harnessReadingField(harnessRevisionFields),
+        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessGenerationField }),
+        agentConfig: harnessReadingField(harnessAgentConfigFields),
         claudeCode: harnessCliReadingField,
         codex: harnessCliReadingField,
         muse: { ...harnessCliReadingField, optional: true },
         agy: { ...harnessCliReadingField, optional: true },
-        codexConfig: harnessReadingField(harnessRevisionFields),
         routing: { kind: "object", fields: { claude: harnessRouteReadingField, codex: harnessRouteReadingField } },
       },
     },
@@ -579,7 +601,7 @@ const harnessField = {
       kind: "object",
       fields: {
         cairn: harnessDriftEntryField,
-        claudeConfig: harnessDriftEntryField,
+        agentConfig: harnessDriftEntryField,
         claudeCode: harnessDriftEntryField,
         codex: harnessDriftEntryField,
       },
@@ -764,6 +786,26 @@ const directorInboxEntry: FieldDefinition = {
     body: directorInboxReportBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
+    readAt: { ...utcMillisecondTimestampField, optional: true },
+    wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
+  },
+};
+const workflowChangeFileFields: FieldTable = {
+  path: { kind: "string" },
+  change: { kind: "enum", values: ["added", "changed", "deleted"] },
+};
+/** What a list shows: never a file's text. */
+const workflowChangeSummary: FieldDefinition = {
+  kind: "object",
+  fields: {
+    id: askIdField,
+    version: countField,
+    repository: nonEmptyStringField,
+    branch: nonEmptyStringField,
+    title: nonEmptyStringField,
+    files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
+    state: { kind: "enum", values: ["open", "withdrawn"] },
+    updatedAt: utcMillisecondTimestampField,
   },
 };
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
@@ -940,7 +982,9 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField,
+      // Claude took this message back out of its queue; a page only gets it with the sends it names.
+      canceled: { kind: "boolean", optional: true } },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,
@@ -1165,6 +1209,8 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "terminal.close" },
       requestId: requestIdField,
       id: terminalIdField,
+      // The operator's answer to the refusal of a close that would end a going update.
+      stopUpdate: { kind: "literal", value: true, optional: true },
     },
   },
   "terminal.list.subscribe": {
@@ -1257,6 +1303,62 @@ export const wireMessageTable = {
       entries: { kind: "array", items: agentRoleEntryField },
     },
   },
+  "director.role.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    // No role field: the director gives Orchestrator only.
+    fields: {
+      type: { kind: "literal", value: "director.role.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          set: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          clear: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.role.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.role.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.crew.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // By name: a crew that closed can still be taken off.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          add: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          remove: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+        },
+      },
+    },
+  },
+  "director.crew.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
   "director.inbox.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1305,6 +1407,52 @@ export const wireMessageTable = {
           error: {
             code: { kind: "enum", values: ["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "inbox-full", "unavailable"] },
             detail: { ...nonEmptyStringField, optional: true },
+          },
+        },
+      },
+    },
+  },
+  "workflow-change.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // The limits are checked by the host's handler, so that each refusal says which one.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          send: {
+            repository: { kind: "string" },
+            branch: { kind: "string" },
+            head: { kind: "string" },
+            title: { kind: "string" },
+            ticket: { kind: "string", optional: true },
+            reason: { kind: "string", optional: true },
+            files: { kind: "array", items: { kind: "object", fields: { ...workflowChangeFileFields, text: { kind: "string", optional: true } } } },
+          },
+          list: {},
+          withdraw: { id: askIdField },
+        },
+      },
+    },
+  },
+  "workflow-change.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { change: workflowChangeSummary },
+          list: { changes: { kind: "array", items: workflowChangeSummary } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable"] },
+            detail: nonEmptyStringField,
           },
         },
       },
@@ -1379,6 +1527,7 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
+        "set-crew-repositories": { repositories: { kind: "array", items: nonEmptyStringField } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1407,6 +1556,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "machine.update.run" },
       requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // The build the page showed at the click; another one by now starts nothing.
+      build: nonEmptyStringField,
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
@@ -1483,6 +1634,12 @@ export const wireMessageTable = {
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
+          crewAdds: { kind: "array", optional: true, items: { kind: "object", fields: {
+            crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, by: { ...nonEmptyStringField, nullable: true }, at: nonEmptyStringField,
+          } } },
+          crewRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
+          // Sent only to a page that may change the list.
+          knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
@@ -1639,6 +1796,8 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** False when the item was already gone. */
       removed: { kind: "boolean" },
+      /** The items deleted; an initiative's projects that stay on the board are not among them. */
+      itemIds: { kind: "array", items: nonEmptyStringField },
     },
   },
   "tracked-work.orchestrator.set": {
@@ -1728,6 +1887,64 @@ export const wireMessageTable = {
       },
     },
   },
+  "gateway.pause.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.request" },
+      requestId: usageRequestIdField,
+    },
+  },
+  "gateway.pause.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.pause.result" },
+      requestId: usageRequestIdField,
+      // "none": no move is open. waitingOn names what has begun and not ended, and is empty when reached.
+      state: { kind: "enum", values: ["none", "waiting", "reached"] },
+      waitingOn: { kind: "array", items: { kind: "string" } },
+    },
+  },
+  "gateway.move.agents.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.request" },
+      requestId: usageRequestIdField,
+      // The busy and notKnown entries of an earlier busy answer, as it gave them; absent asks who is busy now.
+      busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields }, optional: true },
+    },
+  },
+  "gateway.move.agents.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // notKnown holds the agents whose state isn't known; machines, those whose agents aren't listed.
+          busy: {
+            busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            notKnown: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          stopped: {
+            agents: { kind: "array", items: { kind: "object", fields: {
+              ...gatewayMoveAgentFields,
+              reason: { kind: "enum", values: ["gone", "restarted", "turn-cut", "not-tried", "machine-not-known"] },
+            } } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          // The host can't read who belongs to the fleet, so no list would be whole.
+          "fleet-not-read": {},
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1744,6 +1961,7 @@ export const wireMessageTable = {
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
           "paid-agents": {},
+          machines: {},
           "board-setting": {},
           "set-board-setting": boardSettingChangeFields,
         },
@@ -1762,6 +1980,8 @@ export const wireMessageTable = {
         variants: {
           added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
           "already-tracked": { itemId: nonEmptyStringField },
+          "initiative-added": { initiativeId: nonEmptyStringField },
+          "initiative-already-tracked": { initiativeId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
@@ -1770,6 +1990,10 @@ export const wireMessageTable = {
             paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
+          machines: { machines: { kind: "array", items: { kind: "object", fields: {
+            name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
+            update: { ...nonEmptyStringField, optional: true },
+          } } } },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
@@ -2800,6 +3024,20 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // The build that command installs.
+      updateBuild: { ...nonEmptyStringField, optional: true },
+      // Why the page has no Update for it now. Sent only beside updateCommand.
+      updateBlocked: { kind: "enum", values: ["mac-password", "no-terminal", "updating"], optional: true },
+      // On the host's own status: the newest proven build newer than the one it runs.
+      hostUpdate: {
+        kind: "object", optional: true,
+        fields: {
+          build: nonEmptyStringField,
+          // Machines to update before the host, and machines that never said which protocol they speak.
+          updateFirst: { kind: "array", items: nonEmptyStringField, optional: true },
+          unchecked: { kind: "array", items: nonEmptyStringField, optional: true },
+        },
+      },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {
@@ -2848,6 +3086,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "agent.state" },
       agentSwitch: agentSwitchField,
+      // The agent is away for its open switch: nothing reaches it until it is back.
+      away: { kind: "boolean", optional: true },
       slashCommands: { ...slashCommandListField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       agentId: requiredIdentifier,
@@ -3034,6 +3274,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       reason: { kind: "enum", values: ["pane-closed", "snapshot-absent"] },
       replacedBy: replacedByField,
+      // A permission switch took this launch's row: a return may carry the same session, and no other agent gets its place.
+      switched: { kind: "boolean", optional: true },
     },
     refinements: [
       // A closed pane has no successor in it, and a launch that never reached a session has no

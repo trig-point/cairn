@@ -294,6 +294,12 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.117 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
 - [ ] 10.118 Approach reviews use the gateway's shared Claude and Codex accounts when the machine's setting is on, as pull request reviews do (CAI-7078)
 - [ ] 10.119 The Neon review seat reviews a checkout of every repository (CAI-7328)
+- [ ] 10.120 The Gemini seat of an approach round answers again, through the machine's Gemini gateway (CAI-7188)
+- [x] 10.121 The review service calculates a change's facts at its exact commit and the small score from them (CAI-2875, #1132 merged, 01ea04c258)
+- [x] 10.122 A list of dangerous places and fixed rules turn the score into none, quick or full (CAI-2874)
+- [ ] 10.123 The host answers how much review a commit needs and records the answer with each review round (CAI-5069)
+- [ ] 10.124 The daily review report shows how the risk levels would have done against the panels that really ran (CAI-5070)
+- [ ] 10.125 The risk level picks the panel, behind a switch that is off (CAI-5288)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.111, 10.113 to 10.116, 10.79, 3.2 and 10.118. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -508,7 +514,13 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.116", "ticket": "CAI-7047", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.117", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.118", "ticket": "CAI-7078", "noPr": null, "dependsOn": ["10.113"], "complexity": "standard", "gate": "none"},
-    {"task": "10.119", "ticket": "CAI-7328", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "10.119", "ticket": "CAI-7328", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.120", "ticket": "CAI-7188", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "10.121", "ticket": "CAI-2875", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "10.122", "ticket": "CAI-2874", "noPr": null, "dependsOn": ["10.121"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.123", "ticket": "CAI-5069", "noPr": null, "dependsOn": ["10.122"], "complexity": "judgment", "gate": "none"},
+    {"task": "10.124", "ticket": "CAI-5070", "noPr": null, "dependsOn": ["10.123"], "complexity": "standard", "gate": "none"},
+    {"task": "10.125", "ticket": "CAI-5288", "noPr": null, "dependsOn": ["10.124"], "complexity": "judgment", "gate": "none"}
   ]
 }
 ```

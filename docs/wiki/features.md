@@ -118,8 +118,8 @@ and reports **Not delivered**.
   groups orchestrators under it. The panel also lists the orchestrators open now on any machine, without
   the director, each with a **Directed** tick. A closed one keeps its tick and shows it again when an
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
-  answer; **No orchestrators open** means the list is complete and empty. Until you
-  change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
+  answer; **No orchestrators open** means the list is complete and empty. Until the
+  list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
   With `sidecar.readyTicketNotices` set to `send`, that notice also names
@@ -127,6 +127,37 @@ and reports **Not delivered**.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
+
+### The director gives an agent the role Orchestrator
+
+The director can make an agent an orchestrator without you, so a new crew's orchestrator reaches the
+director inbox at once. It can give only **Orchestrator**, never to itself.
+
+- On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
+  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
+  still succeeds and says `started, role not set`.
+- On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
+  it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
+  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+
+Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
+**Use name** removes your choice, so the director may set the role again. A role the director set says
+so under the agent's row and in **Set role**, with the time, and you change it there.
+
+### The director adds a crew it started
+
+- **Director may add crews from** on the asks page is your list of repositories. It starts empty.
+  **Add all** takes the repositories of your tracked projects and of the crews you ticked, and you
+  tick or untick each one. Changing it needs your Access sign-in.
+- The director runs `cairn director crew add <name>` (MCP tool `director_crew_set`). The crew must be
+  one live orchestrator that the director started, with the role **Orchestrator**, in a listed
+  repository, on a machine that belongs to no other crew. You can still tick any other crew yourself.
+- A crew on the list takes the director's commands, for itself and the agents under it. The director
+  gets copies of your answers to it and ticket notices about its projects. If another agent takes the
+  name, a crew the director added stops counting until the director adds it again or you tick it.
+- The page shows each crew the director added, with who added it and when. **Take off** removes it,
+  and the director cannot add it again until you tick it.
+- `cairn director crew remove <name>` takes off only a crew the director added.
 
 ### Running an ask's command
 
@@ -324,16 +355,19 @@ cairn review-report 2026-12-23
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
-that start to an approved ticket:
+that start to a ticket:
 
 ```
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
-  Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
+  team, such as `ABC-123`.
+- With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
+  `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
+  not been able to read your teams, or no Linear workspace is connected, the lane starts.
 - The lane's name gains the ticket key in lower case, unless it already has it.
-- Cairn checks that the ticket is approved for a lane before it starts anything.
+- If you have installed your own start checks, Cairn runs them on the ticket before it starts anything.
 - Leave out `--machine` and the host places the lane; give `--cwd` relative to the workspace.
   Cairn prints the launch route it chose.
 - A new Claude Code or Codex lane requires a verified agent profile. Muse and Gemini lanes, and
@@ -343,7 +377,7 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs the same approval check but starts on the `--machine` you name.
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
@@ -405,8 +439,12 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens
 `/corpus/inbox`, which lists documents agents have staged, with `N staged · review then promote or
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
-**Require my approval before agent docs are published** is on in Settings, new agent documents wait
-here. The inbox is open only to an operator signed in through Cloudflare Access.
+**Require my approval before agent docs are published** is on in Settings, new agent documents and
+agents' changes to live documents wait here. When it is off, both are live as soon as the agent's
+write answers, from any machine. A new topic goes live together with its document. An agent's change is refused if the document changed since the agent
+read it, or if it would remove more than half of a longer document without saying so. An older copy
+that was already waiting stays in the inbox and can no longer be promoted. The inbox is open only to
+an operator signed in through Cloudflare Access.
 
 A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
 If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.
@@ -433,9 +471,10 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 ## Releases and versions
 
 Every merge to `main` adds a build to the **Builds** prerelease on GitHub
-(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
-versioned releases stay there. A host deploy installs one of those builds. When the deploy
-finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
+(`.github/workflows/build-archive.yml`). The newest 180 builds, the builds of the newest 30
+versioned releases and the 10 newest builds that passed all their tests stay there. A host deploy
+installs one of those builds. When the deploy finishes and verifies, it makes the commit's release
+the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 
@@ -447,7 +486,8 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 ## Usage and Fleet Health
 
 - **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. Under an account's name it says **Needs sign-in**, **Access
+  much is used, and when each resets. With no shared account set up, the page reads
+  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
   refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
   the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
   is working until its next refused request.
@@ -462,7 +502,7 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
   no working key; select the line to read why. **Keys not checked** means that the host has not
   checked them.
-- Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
+- The host machine stands under **Host**, any other under **Members**. Each lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a

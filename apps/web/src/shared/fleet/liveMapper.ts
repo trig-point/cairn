@@ -119,8 +119,8 @@ function cairnAgentIdStatusField(cairnAgentIdStatus: AgentStateMessage["cairnAge
   return cairnAgentIdStatus === undefined ? {} : { cairnAgentIdStatus };
 }
 
-function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"]): Pick<AgentRow, "agentSwitch"> {
-  return agentSwitch === undefined ? {} : { agentSwitch };
+function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"], away: boolean | undefined): Pick<AgentRow, "agentSwitch" | "away"> {
+  return agentSwitch === undefined ? {} : { agentSwitch, ...(away === true ? { away } : {}) };
 }
 
 function bypassMarkField(permissionMode: AgentStateMessage["permissionMode"]): Pick<AgentRow, "permissionMode"> {
@@ -218,7 +218,7 @@ export function mapAgentStateMessage(
     ...cairnAgentIdStatusField(message.cairnAgentIdStatus),
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
-    ...agentSwitchField(message.agentSwitch),
+    ...agentSwitchField(message.agentSwitch, message.away),
     ...geminiRouteField(message.geminiRoute),
     ...paidFields(message),
     ...backgroundField(message.background),
@@ -341,7 +341,7 @@ function insertAtReclaimedSlot(
   agent: AgentRow,
 ): AgentRow[] {
   const agents = [...snapshot.agents];
-  const vacatedSlot = lastVacatedSlot(snapshot, machine, agentId);
+  const vacatedSlot = lastVacatedSlot(snapshot, machine, agentId, agent);
   if (vacatedSlot === undefined || vacatedSlot > agents.length) {
     agents.push(agent);
     return agents;
@@ -354,11 +354,13 @@ function lastVacatedSlot(
   snapshot: FleetSnapshot,
   machine: string,
   agentId: string,
+  agent: AgentRow,
 ): number | undefined {
   const slottedDepartures = snapshot.departures.filter(
     (departure) => departure.machine === machine
       && departure.agentId === agentId
-      && departure.boardIndex !== undefined,
+      && departure.boardIndex !== undefined
+      && (departure.switched !== true || isSuccessor(departure, agent)),
   );
   return slottedDepartures[slottedDepartures.length - 1]?.boardIndex;
 }
@@ -409,6 +411,7 @@ function buryAgent(
     paneId: message.paneId,
     ...(departingAgent?.agentKind === undefined ? {} : { agentKind: departingAgent.agentKind }),
     ...(message.replacedBy === undefined ? {} : { replacedBy: successorOf(message.replacedBy) }),
+    ...switchedField(message.switched),
     ...(departingAgentIndex === -1 ? {} : { boardIndex: departingAgentIndex }),
   };
   const remainingAgents = snapshot.agents.filter(
@@ -429,6 +432,15 @@ function buryAgent(
     departures: [...snapshot.departures, departure],
     transport: snapshot.transport,
   };
+}
+
+/** A switched row's slot is nobody else's: only the launch it names, or its own conversation, takes it. */
+function isSuccessor({ replacedBy, sessionId }: DepartedAgent, agent: AgentRow): boolean {
+  return replacedBy !== undefined && (agent.occurrenceId === replacedBy.occurrenceId || agent.sessionId === sessionId);
+}
+
+function switchedField(switched: boolean | undefined): Pick<DepartedAgent, "switched"> {
+  return switched === true ? { switched } : {};
 }
 
 function successorOf(replacedBy: NonNullable<AgentGoneMessage["replacedBy"]>): SuccessorLaunch {
@@ -583,10 +595,13 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
-function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand"> {
+function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
   return {
     ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.updateCommand === undefined ? {} : { updateCommand: message.updateCommand }),
+    ...(message.updateBuild === undefined ? {} : { updateBuild: message.updateBuild }),
+    ...(message.updateBlocked === undefined ? {} : { updateBlocked: message.updateBlocked }),
+    ...(message.hostUpdate === undefined ? {} : { hostUpdate: message.hostUpdate }),
   };
 }
 

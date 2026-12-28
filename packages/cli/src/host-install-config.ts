@@ -1,6 +1,6 @@
 import { readFile, lstat, readdir, unlink } from "node:fs/promises";
 import { dirname, basename, isAbsolute } from "node:path";
-import { configSchema, DEFAULT_MODEL_BALANCER_IDS, isOperatorEmail, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
+import { configSchema, DEFAULT_MODEL_BALANCER_IDS, isOperatorEmail, MODEL_BALANCER_IDS, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
 import { readConfigFileSnapshot, serializeConfig, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -310,7 +310,7 @@ function validateCorpusDataPaths(request: HostInstallRequest, existing: CairnCon
 /** The fleet choice for this run, written into the planned config; undefined when it refused. */
 function planAndApplyHostFleetGateway(request: HostInstallRequest, existing: CairnConfigInput | undefined, config: CairnConfigInput, paths: HostPaths, problems: string[]): FleetModelGatewayMode | undefined {
   const previousBalancers = existing?.modelRelay === undefined ? undefined : existing.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
-  const balancers = request.modelGatewayKinds ?? previousBalancers ?? DEFAULT_MODEL_BALANCER_IDS;
+  const balancers = request.modelGatewayKinds ?? previousBalancers ?? MODEL_BALANCER_IDS;
   const fleet = planHostFleetGateway(request, existing, readFleetModelGatewayMode(paths.recordPath), problems,
     (asked) => existing !== undefined && gatewayAlreadyApplied(existing, asked, request, paths.cairnState, balancers));
   if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite && request.dropGatewayKinds !== true

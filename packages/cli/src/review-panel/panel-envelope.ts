@@ -81,6 +81,7 @@ interface EnvelopeInput {
   readonly sidecarRunDir?: string | null;
   readonly sidecarErrors?: readonly SeatSettlementError[];
   readonly stopReason?: string | undefined;
+  readonly filesNotInPatch?: readonly string[];
 }
 
 export interface PanelEnvelope extends Partial<FinalDisposition> {
@@ -91,6 +92,8 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly treeClean: boolean | null;
   readonly toolCapability: ToolCapability;
   readonly panelStatus: "passed" | "failed";
+  /** Voting seats that gave a SHIP or HOLD. Results written by earlier releases have none. */
+  readonly verdictSeatCount?: number;
   readonly billing: BillingRecord;
   readonly expectedSeats: number;
   readonly selectedSeatIds: readonly string[];
@@ -99,6 +102,8 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly seats: readonly SeatResultPayload[];
   /** Set only on a round that stopped early. */
   readonly stopReason?: string;
+  /** Changed files the caller left out of the patch. */
+  readonly filesNotInPatch?: readonly string[];
 }
 
 function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
@@ -144,12 +149,11 @@ function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
   };
 }
 
-function panelStatus(results: readonly PanelSeatResult[], selectedSeatIds: readonly string[]): PanelEnvelope["panelStatus"] {
-  const reviewedSeatIds = new Set(results.filter(({ outcome }) => outcome.status === "reviewed").map(({ seat }) => seat.id));
+function panelVerdicts(results: readonly PanelSeatResult[], selectedSeatIds: readonly string[]): Pick<PanelEnvelope, "panelStatus" | "verdictSeatCount"> {
   const observerIds = new Set(results.filter(({ seat }) => seat.voteWeight === 0).map(({ seat }) => seat.id));
   const votingSeatIds = selectedSeatIds.filter(id => !observerIds.has(id));
-  const reviewedCount = votingSeatIds.filter(id => reviewedSeatIds.has(id)).length;
-  return reviewedCount > votingSeatIds.length / 2 ? "passed" : "failed";
+  const verdictSeatCount = countCompleteReviews(results.filter(({ seat }) => votingSeatIds.includes(seat.id)));
+  return { panelStatus: verdictSeatCount > votingSeatIds.length / 2 ? "passed" : "failed", verdictSeatCount };
 }
 
 export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: EnvelopeInput): PanelEnvelope {
@@ -160,7 +164,7 @@ export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: E
     headSha: input.snapshot?.headSha ?? null,
     treeClean: input.snapshot?.treeClean ?? null,
     toolCapability: input.toolCapability ?? "undetermined",
-    panelStatus: panelStatus(results, input.selectedSeatIds),
+    ...panelVerdicts(results, input.selectedSeatIds),
     billing: input.billing,
     expectedSeats: input.expectedSeats,
     selectedSeatIds: [...input.selectedSeatIds],
@@ -168,6 +172,7 @@ export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: E
     sidecarErrors: input.sidecarErrors ?? [],
     ...input.finalDisposition,
     ...(input.stopReason !== undefined && { stopReason: input.stopReason }),
+    ...(input.filesNotInPatch && { filesNotInPatch: input.filesNotInPatch }),
     seats: results.map(serializeSeatResult),
   };
 }

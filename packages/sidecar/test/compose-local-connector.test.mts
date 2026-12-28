@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { writeSync } from "node:fs";
@@ -62,6 +63,8 @@ import {
 } from "@cairn/contract/fleet";
 import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, resolveArchitectureStorePath, resolveMachineReportsPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
+import { BUILD_UPLOADER, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { buildFileNames } from "@cairn/contract/proven-build";
 import { AGENT_PROFILE_DIRECTORY } from "@cairn/corpus-core/aidb-root";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createProfileStoragePrivacy } from "@cairn/host-service";
@@ -1547,6 +1550,51 @@ void test("the load timer stores which session a listed lane works in and on whi
   });
 });
 
+void test("a member's hello reaches the host's status, and the same report again sends nothing", async () => {
+  await withLocalWorld(async world => {
+    const commit = "d".repeat(40), extension = [".tar", "gz"].join(".");
+    const text = JSON.stringify({ schemaVersion: 1, commit, commitCount: 101, archiveSha256: "a".repeat(64), bootstrapSha256: "b".repeat(64),
+      runs: { ci: { id: 1, attempt: 1 }, install: { id: 2, attempt: 1 }, startAndUpdate: { id: 3, attempt: 1 } }, provenAt: "2026-12-27T00:00:00.000Z",
+      needs: { node: "22.23.4", herdr: "0.9.5", connectorProtocolMin: CONNECTOR_PROTOCOL_VERSION + 1, reviewHistorySchema: 1 } });
+    const file = (name: string, digest: string) => ({ id: 1, name, digest: `sha256:${digest}`, state: "uploaded", created_at: "2026-12-27T00:00:00Z", uploader: { login: BUILD_UPLOADER } });
+    const assets = [...buildFileNames(commit).map(name => file(name, (name.includes("bootstrap") ? "b" : "a").repeat(64))),
+      file(`cairn-${commit}.proof.json`, createHash("sha256").update(text).digest("hex"))];
+    const composed = await composeSidecar(world, world.configWith([world.remoteRow]), {
+      onDiagnostic: (message) => world.diagnostics.push(message), releaseBuild: "c".repeat(40), commitCount: 100,
+      bootstrapUrl: `${GITHUB_WEB_ORIGIN}/owner/repo/releases/download/builds/cairn-bootstrap-${"c".repeat(40)}${extension}`,
+      buildsRequest: async url => Promise.resolve(new Response(url.endsWith("/builds") ? JSON.stringify({ assets }) : text)),
+    });
+    let browser: BrowserSocket | undefined;
+    try {
+      browser = await openBrowser(composed.address.port, "host-update");
+      browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-update" }));
+      const updates = () => browser!.messages.flatMap(message => {
+        if (message.type !== "agent.feed.status" || message.nodeId !== LOCAL_NODE_ID) return [];
+        const { hostUpdate: update } = message;
+        return update === undefined ? [] : [update];
+      });
+      // A refused version is what dials again and again.
+      const dial = async (protocolVersion: number): Promise<void> => {
+        const socket = await openUplinkSocket(() => undefined, world.lastUplinkPort, machineSubprotocols(REMOTE_SECRET));
+        const closed = once(socket, "close");
+        socket.send(serializeFrame({ type: "connector.hello", protocolVersion, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8", daemonProtocolVersion: 20 }));
+        await closed;
+      };
+      const firstNames = () => updates().filter(update => update.updateFirst !== undefined).length;
+      await dial(1);
+      await waitForCondition(() => firstNames() === 1, "the member to be named in the host's status");
+      assert.deepEqual(updates().at(-1), { build: commit, updateFirst: [REMOTE_NODE_ID] });
+      await dial(1);
+      await dial(2);
+      await waitForCondition(() => firstNames() >= 2, "the changed report");
+      assert.equal(firstNames(), 2);
+    } finally {
+      await browser?.close();
+      await composed.close();
+    }
+  });
+});
+
 void test("a machine's system outlives a host restart and goes with the machine's removal", async () => {
   await withLocalWorld(async world => {
     const firstGeneration = 1;
@@ -1560,7 +1608,7 @@ void test("a machine's system outlives a host restart and goes with the machine'
       remote?.socket.terminate();
       await first.close();
     }
-    const report = { os: "win32", build: RELEASE_BUILD_NOT_REPORTED };
+    const report = { os: "win32", build: RELEASE_BUILD_NOT_REPORTED, connectorProtocol: CONNECTOR_PROTOCOL_VERSION };
     assert.deepEqual(saved(), report);
     const second = await composeWith(world, [world.remoteRow]);
     await second.close();
@@ -1892,7 +1940,22 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
   await assertRelayedParent("untrusted");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted", savedEffort?: "low"): Promise<void> {
+let linearTeamReads = 0;
+
+void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
+  globalThis.fetch = (_url, init) => {
+    const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
+    if (asksTeams) linearTeamReads += 1;
+    return Promise.resolve(new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
+      { headers: { "content-type": "application/json" } }));
+  };
+  await assertRelayedParent("no-team");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted" | "no-team", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1938,11 +2001,17 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       });
       register(() => daemon.close());
       await daemon.ready();
-      const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential }] : [world.localRow];
+      const awayCredential = join(world.root, "relay-away.json");
+      await writeFile(awayCredential, JSON.stringify({ nodeId: "relay-away", secret: "relay-away-test-secret" }), { mode: 0o600 });
+      const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential },
+        { nodeId: "relay-away", credentialPath: awayCredential }] : [world.localRow];
       const base = world.configWith(rows);
+      const tokenPath = join(world.root, "linear.key");
+      await writeFile(tokenPath, "lin_api_fixture", { mode: 0o600 });
+      const linear = { connections: { work: { tokenPath, workspace: "work", reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
-        sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+        sidecar: { ...base.sidecar, ...(mode === "no-team" ? { linear } : {}), fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
       }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
         ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
@@ -1992,6 +2061,17 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
           } finally { asks.close(); }
           return;
         }
+        if (mode === "no-team") {
+          const { resumeSessionId, model, ...fresh } = launch;
+          void resumeSessionId; void model;
+          // A list never read rules nothing out, so the first read has to land before the one start.
+          await waitForCondition(() => linearTeamReads > 0, "the first team read");
+          assert.partialDeepStrictEqual(await send({ ...fresh, ticket: "ABC-1",
+            placement: { mode: "explicit", version: "1", startId: "4d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: LOCAL_NODE_ID } }),
+          { outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
+          assert.equal(daemon.requestsFor("workspace.create").length, 0);
+          return;
+        }
         if (mode === "unmanaged") {
           assert.partialDeepStrictEqual(await send({ ...launch, nodeId: LOCAL_NODE_ID }), { outcome: "started" });
         } else {
@@ -2023,8 +2103,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
         });
+        const fleetLines = mode !== "remote" ? "" : `\nMachines: this agent runs on ${LOCAL_NODE_ID}. The others: ${REMOTE_NODE_ID}, ${sourceNode}, relay-away (offline). What you find here is true for ${LOCAL_NODE_ID} only.`
+          + "\nA count, audit, search or change about agents, settings, skills, rules, memories, hooks, logs or installed programs covers every machine, or your report's first lines name the machines left out. Work ordered for one named machine stays there.";
         assert.equal(daemon.requestsFor("agent.prompt").at(-1)?.params?.text,
-          `${launch.firstPrompt}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
+          `${launch.firstPrompt}${fleetLines}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
       }
     });
   });

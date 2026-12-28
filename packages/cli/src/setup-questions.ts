@@ -1,4 +1,4 @@
-import { askSelectionYesNo, askSetupSelection, type InstalledGateways, type InstalledValues, type SetupSelection } from "./setup-selection.ts";
+import { askSelectionYesNo, askSetupSelection, type AbsentAgentsReader, type InstalledGateways, type InstalledValues, type SetupSelection } from "./setup-selection.ts";
 import { parseSetupAnswers, setupHostname, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { decodeSetupJoin, encodeSetupJoin } from "./setup-join.ts";
 import { hostname as osHostname } from "node:os";
@@ -64,11 +64,11 @@ function selectionDefaults(previous: SetupAnswers | undefined) {
   return { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
     ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) };
 }
-export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}): Promise<SetupAnswers> {
+export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}, readAbsent?: AbsentAgentsReader): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,
     selectionDefaults(previous),
-    undefined, undefined, readJoinDestination, installed);
+    undefined, undefined, readJoinDestination, installed, readAbsent);
   const { nodeId, agents, modelGatewayMachine } = selection;
   const role = selection.role === "member" ? "fleet" : "host";
   const saved = previous?.role === selection.role ? previous : undefined;
@@ -83,7 +83,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
       ...savedClientPorts(saved, nodeId, destination.modelGatewayMachine),
       ...(scheduledReviewRepository === undefined ? {} : { scheduledReviewRepository }) });
   }
-  const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds ?? saved?.gatewayKinds ?? ["claude", "codex"];
+  const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds!;
   const zones = await cloudflare?.zones(signal);
   if (zones !== undefined) {
     print("Cairn's addresses go under your domain.");

@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-// Every main build's four files live in one GitHub pre-release, `builds`. This publishes a build there, finds it and deletes old ones.
+// Every main build's four files live in one GitHub pre-release, `builds`, with a proof file beside each build that passed its tests.
+// This publishes a build or a proof there, finds them and deletes old ones.
 // Node built-ins only, so the workflow runs it from a checkout with no node_modules.
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { buildProofCommit, buildProofName, type BuildProof } from "../packages/contract/src/build-proof.ts";
 import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import { absentBuildFiles, buildFileNames, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "../packages/contract/src/proven-build.ts";
 import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { isMainModule } from "./main-module.mts";
@@ -15,13 +18,15 @@ import { isMainModule } from "./main-module.mts";
 export const KEEP_BUILDS = 180;
 /** Builds of the newest `v*` tags stay too: hosts, members and bundles of a real release download them here. */
 const KEEP_RELEASES = 30;
+/** The newest proven builds stay with their proof, whatever their age. With the two above this fills at most 890 files; each nightly tag holds four more. */
+export const KEEP_PROVEN = 10;
 /** GitHub refuses a release's 1,001st file. The clean-up fails before that, while publishing still works. */
 const FILE_ALARM = 900;
 const ATTEMPTS = 10;
 const WAIT_MS = 3_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
 
-export type ReleaseFile = Readonly<{ id: number; name: string; state: string; digest: string | null; created_at: string; uploader: { login: string } | null }>;
+export { buildFileNames, type ReleaseFile };
 export type Request = (url: string, init: RequestInit) => Promise<Response>;
 export type GitHub = Readonly<{ repository: string; token?: string | undefined; api?: string | undefined; request?: Request; author?: string; wait?: () => Promise<unknown> }>;
 
@@ -31,10 +36,9 @@ type Release = Readonly<{ id: number; uploads: string }>;
 const sha256 = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const pause = (github: GitHub) => (github.wait ?? (() => delay(WAIT_MS)))();
 
-/** A build's files in upload order: each checksum follows its archive, so a checksum never names a file that is not there. */
-export function buildFileNames(commit: string): string[] {
-  return [archiveName(commit), bootstrapName(commit)].flatMap(name => [name, `${name}.sha256`]);
-}
+/** When a build was last published: the date of the newest of its four files. */
+export const buildDate = (files: readonly ReleaseFile[], commit: string) =>
+  Math.max(...files.filter(file => buildFileNames(commit).includes(file.name)).map(file => Date.parse(file.created_at)));
 
 /** The build's files that the workflow has not finished uploading. */
 export function missingBuildFiles(files: readonly ReleaseFile[], commit: string, author = WORKFLOW_AUTHOR): string[] {
@@ -166,7 +170,7 @@ async function uploadMissing(github: GitHub, release: Release, commit: string, s
 
 /** Empty when GitHub took the file, otherwise what went wrong. */
 async function upload(github: GitHub, release: Release, name: string, bytes: Buffer): Promise<string> {
-  const type = name.endsWith(".sha256") ? "text/plain; charset=utf-8" : "application/gzip";
+  const type = name.endsWith(".sha256") ? "text/plain; charset=utf-8" : name.endsWith(".json") ? "application/json" : "application/gzip";
   try {
     const response = await send(github, name, { method: "POST", body: new Uint8Array(bytes),
       headers: { "content-type": type }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }, `${release.uploads}?name=${name}`);
@@ -201,37 +205,112 @@ export async function publishBuild(github: GitHub, commit: string, directory?: s
   for (const name of [archiveName(commit), bootstrapName(commit)]) requirePair(name, downloads.get(name)!, downloads.get(`${name}.sha256`)!, "Public download");
 }
 
-type Tag = Readonly<{ name: string; commit: { sha: string } }>;
-
-/** Commits whose builds stay whatever their age: the newest real releases and the builds a deploy is testing. */
-export function heldCommits(tags: readonly Tag[]): Set<string> {
-  const releases = tags.filter(tag => /^v\d+\.\d+\.\d+$/u.test(tag.name)).toSorted((left, right) => right.name.localeCompare(left.name, "en", { numeric: true }));
-  return new Set([...releases.slice(0, KEEP_RELEASES).map(tag => tag.commit.sha), ...tags.filter(tag => tag.name.startsWith(NIGHTLY_TAG_PREFIX)).map(tag => tag.commit.sha)]);
+/** A build's archive as the public downloads it, checked against GitHub's digest. */
+export async function downloadBuildArchive(github: GitHub, files: readonly ReleaseFile[], commit: string): Promise<Buffer> {
+  const name = archiveName(commit), listed = files.find(file => file.name === name);
+  if (listed === undefined) throw new Error(`Cannot read ${name}: not in the list of release ${BUILDS_TAG}`);
+  const bytes = await downloadPublic(github, name);
+  if (listed.digest !== sha256(bytes)) throw new Error(`Cannot read ${name}: the public bytes differ from GitHub's digest`);
+  return bytes;
 }
 
-/** The workflow's builds to delete, each with its files in reverse upload order so that a half-deleted build reads as missing. */
+type WorkflowRun = Readonly<{ id: number; run_attempt: number; path: string; event: string; head_branch: string; head_sha: string; status: string; conclusion: string | null }>;
+
+/** This repository's runs of one workflow for a push of this commit to main. */
+export async function readPushRuns(github: GitHub, workflow: string, commit: string): Promise<WorkflowRun[]> {
+  const path = `actions/workflows/${workflow}/runs?${new URLSearchParams({ head_sha: commit, event: "push", branch: "main", per_page: "100" })}`;
+  const runs = (await read(github, path) as { workflow_runs?: WorkflowRun[] } | undefined)?.workflow_runs;
+  if (!Array.isArray(runs)) throw new Error(`Cannot read the runs of ${workflow}`);
+  return runs.filter(run => run.path === `.github/workflows/${workflow}` && run.event === "push" && run.head_branch === "main" && run.head_sha === commit);
+}
+
+export type ProvenBuild = Readonly<{ commit: string; proof: BuildProof; file: ReleaseFile }>;
+
+/** Every proof the workflow uploaded for a build that is still there, newest build on main first, whenever it was uploaded. One that cannot be read or does not fit its build throws. */
+export async function readProofs(github: GitHub, files: readonly ReleaseFile[]): Promise<ProvenBuild[]> {
+  const uploaded = uploadedBy(files, github.author ?? WORKFLOW_AUTHOR);
+  const proven: ProvenBuild[] = [];
+  for (const file of uploaded) {
+    const commit = buildProofCommit(file.name);
+    if (commit === undefined || isOrphanProof(file, files)) continue;
+    const absent = absentBuildFiles(files, commit);
+    if (absent.length > 0) throw new Error(`Cannot check ${file.name}: not in the list: ${absent.join(", ")}`);
+    const bytes = await downloadPublic(github, file.name);
+    proven.push({ commit, proof: checkedProof(file, uploaded, bytes.toString("utf8"), sha256(bytes)), file });
+  }
+  return proven.toSorted((left, right) => right.proof.commitCount - left.proof.commitCount);
+}
+
+/** The pre-release for a clean-up. A missing one is an error: read as empty, it would mean that no build is proven. */
+async function requireBuildsRelease(github: GitHub): Promise<Release> {
+  const release = await findBuildsRelease(github);
+  if (release === undefined) throw new Error(`Release ${BUILDS_TAG} was not found. Nothing was deleted.`);
+  return release;
+}
+
+/** The proven builds every clean-up keeps. */
+export async function provenCommits(github: GitHub): Promise<string[]> {
+  return (await readProofs(github, await readFiles(github, await requireBuildsRelease(github)))).slice(0, KEEP_PROVEN).map(({ commit }) => commit);
+}
+
+/** Publishes a build's proof and takes it back unless the public proof and all four build files are there afterwards. A published proof is never replaced. */
+export async function publishProof(github: GitHub, proof: BuildProof): Promise<void> {
+  const release = await findBuildsRelease(github), name = buildProofName(proof.commit);
+  if (release === undefined) throw new Error(`Release ${BUILDS_TAG} was not found`);
+  const before = await readFiles(github, release), existing = before.find(file => file.name === name);
+  const requireBuild = (files: readonly ReleaseFile[]) => {
+    const missing = missingBuildFiles(files, proof.commit, github.author);
+    if (missing.length > 0) throw new Error(`Proven build is incomplete: ${missing.join(", ")}`);
+  };
+  requireBuild(before);
+  if (existing?.state === "uploaded") throw new Error(`${name} is already published. The published file stays.`);
+  if (existing) await deleteFile(github, existing);
+  const problem = await upload(github, release, name, Buffer.from(`${JSON.stringify(proof, null, 2)}\n`));
+  if (problem !== "") throw new Error(`Upload failed: ${problem}`);
+  try {
+    const files = await readFiles(github, release);
+    requireBuild(files);
+    if ((await readProofs(github, files.filter(file => file.name === name || buildFileNames(proof.commit).includes(file.name)))).length !== 1) throw new Error(`${name} was not published by the workflow`);
+  } catch (error) {
+    const sent = (await readFiles(github, release)).find(file => file.name === name);
+    if (sent) await deleteFile(github, sent);
+    throw new Error(`Proof taken back: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+type Tag = Readonly<{ name: string; commit: { sha: string } }>;
+
+/** Commits whose builds stay whatever their age: the newest real releases, the builds a deploy is testing and the newest proven builds. */
+export function heldCommits(tags: readonly Tag[], proven: readonly ProvenBuild[]): Set<string> {
+  const releases = tags.filter(tag => /^v\d+\.\d+\.\d+$/u.test(tag.name)).toSorted((left, right) => right.name.localeCompare(left.name, "en", { numeric: true }));
+  return new Set([...proven.slice(0, KEEP_PROVEN).map(({ commit }) => commit), ...releases.slice(0, KEEP_RELEASES).map(tag => tag.commit.sha), ...tags.filter(tag => tag.name.startsWith(NIGHTLY_TAG_PREFIX)).map(tag => tag.commit.sha)]);
+}
+
+/** The workflow's builds to delete, each with its files in reverse upload order, the proof first, so a half-deleted build reads as missing. */
 export function buildsToDelete(files: readonly ReleaseFile[], held: ReadonlySet<string>, keep = KEEP_BUILDS, author = WORKFLOW_AUTHOR): { commit: string; files: ReleaseFile[] }[] {
   const builds = new Map<string, ReleaseFile[]>();
   for (const file of files) {
-    const commit = /^cairn-(?:bootstrap-)?([0-9a-f]{40})\.tar\.gz(?:\.sha256)?$/u.exec(file.name)?.[1];
+    const commit = /^cairn-(?:bootstrap-)?([0-9a-f]{40})\.tar\.gz(?:\.sha256)?$/u.exec(file.name)?.[1] ?? buildProofCommit(file.name);
     if (commit !== undefined && file.uploader?.login === author) builds.set(commit, [...builds.get(commit) ?? [], file]);
   }
-  const newest = (build: ReleaseFile[]) => Math.max(...build.map(file => Date.parse(file.created_at)));
-  return [...builds].toSorted(([, left], [, right]) => newest(right) - newest(left)).slice(keep).filter(([commit]) => !held.has(commit))
-    .map(([commit, build]) => ({ commit, files: buildFileNames(commit).toReversed().flatMap(name => build.filter(file => file.name === name)) }));
+  return [...builds].toSorted(([left, leftFiles], [right, rightFiles]) => buildDate(rightFiles, right) - buildDate(leftFiles, left)).slice(keep).filter(([commit]) => !held.has(commit))
+    .map(([commit, build]) => ({ commit, files: [buildProofName(commit), ...buildFileNames(commit).toReversed()].flatMap(name => build.filter(file => file.name === name)) }));
 }
 
-/** Deletes old builds. Reads every tag and file first; deletes nothing if any cannot be read. */
+/** Deletes old builds, the proofs past the kept ones and the proofs without a build. Reads every tag, file and proof first; deletes nothing if any cannot be read. */
 export async function cleanBuilds(github: GitHub, keep = KEEP_BUILDS): Promise<void> {
-  const release = await findBuildsRelease(github);
-  if (release === undefined) throw new Error(`Release ${BUILDS_TAG} was not found. Nothing was deleted.`);
-  const held = heldCommits(await readList<Tag>(github, "tags", tag => typeof tag?.name === "string" && /^[0-9a-f]{40}$/u.test(tag.commit?.sha)));
+  const release = await requireBuildsRelease(github);
+  const tags = await readList<Tag>(github, "tags", tag => typeof tag?.name === "string" && /^[0-9a-f]{40}$/u.test(tag.commit?.sha));
   const files = await readFiles(github, release), problems: string[] = [];
+  const proven = await readProofs(github, files);
+  const builds = buildsToDelete(files, heldCommits(tags, proven), keep, github.author), doomed = new Set(builds.map(({ commit }) => commit));
+  const orphans = files.filter(file => file.uploader?.login === (github.author ?? WORKFLOW_AUTHOR) && isOrphanProof(file, files)).map(file => ({ commit: buildProofCommit(file.name)!, file }));
+  const proofs = [...proven.slice(KEEP_PROVEN), ...orphans].filter(({ commit }) => !doomed.has(commit)).map(({ commit, file }) => ({ commit, files: [file] }));
   let deleted = 0;
-  for (const build of buildsToDelete(files, held, keep, github.author)) {
+  for (const build of [...proofs, ...builds]) {
     try {
       for (const file of build.files) { await deleteFile(github, file); deleted += 1; }
-      console.log(`deleted build ${build.commit}`);
+      console.log(`deleted ${doomed.has(build.commit) ? "build" : "proof of"} ${build.commit}`);
     } catch (error) { problems.push((error as Error).message); }
   }
   const left = files.length - deleted;

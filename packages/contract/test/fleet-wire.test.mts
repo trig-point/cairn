@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -836,7 +836,7 @@ const corpusWriteResultArbitrary = fc.oneof(
       fc.record({
         ...corpusWrittenFactsBase,
         kind: fc.constant("topic-proposal" as const),
-        writeResult: fc.constant(null),
+        writeResult: fc.option(fc.record({ topicWarning: nonEmptyTextArbitrary }, { requiredKeys: [] })),
         updateResult: fc.constant(null),
         handoffResult: fc.constant(null),
       }),
@@ -2688,4 +2688,33 @@ void test("a connector's agent list keeps the shell's folder and the agent's own
   const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
   const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
   assert.deepEqual(event.event === "agent.list" ? [event.agents[0]?.cwd, event.agents[0]?.foreground_cwd] : [], ["/work/one", "/work/one/wt"]);
+});
+
+void test("the refusals of a start without a repository are exactly these five", () => {
+  assert.deepEqual(GITHUB_WITHOUT_REPOSITORY_REFUSALS, {
+    settingUnknown: 'connector.githubForAgentsWithoutRepository must be "machine" or "cairn".',
+    settingUnreadable: "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+    relayUnavailable: "GitHub Git relay unavailable.",
+    cliMissing: "GitHub CLI not found on this machine",
+    gitMissing: "Git not found on this machine",
+  });
+});
+
+void test("the unchecked Muse refusals are one sentence for Forget and one for Resume", () => {
+  assert.deepEqual(MUSE_UNCHECKED_REFUSALS, {
+    forget: "Could not check whether Muse is still running",
+    resume: "Could not check whether that Muse conversation is running",
+  });
+});
+
+void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
+  const type = "connector.github-token.reply";
+  const read = (browserOrigin: string) => {
+    const frame = parseSidecarFrame(JSON.stringify({ type, requestId: randomUUID(), result: { kind: "missing", browserOrigin } }));
+    assert.ok(frame.type === type && frame.result.kind === "missing");
+    return frame.result.browserOrigin;
+  };
+  assert.equal(read("https://cairn-host"), "https://cairn-host");
+  for (const bad of ["https://user:pw@cairn-host", "https://cairn-host/?key=1", "https://cairn-host/#t",
+    "https://cairn-host/", "http://cairn-host", "cairn"]) assert.equal(read(bad), undefined, bad);
 });

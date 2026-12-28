@@ -1,6 +1,6 @@
 import { join, posix, win32 } from "node:path";
 import { configFile, registeredEntry } from "./mcp-registration-record.ts";
-import { cairnShaped, type ConfigScope } from "./setup-mcp.ts";
+import { cairnShaped, pinnedFolders, type ConfigScope } from "./setup-mcp.ts";
 import { contains } from "./uninstall-files.ts";
 import type { RetainedOwnership, StatePlan } from "./uninstall-state.ts";
 import { reportUninstallCommandFailure, runUninstallTool, uninstallCommandContext } from "./uninstall-command.ts";
@@ -23,7 +23,7 @@ export const MCP_NAMESPACE = /^[0-9a-f]{8}$/u;
 function setupShaped(entry: unknown, scope: ConfigScope): boolean {
   const { environment, platform } = scope;
   try {
-    if (cairnShaped(entry, environment.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: environment.XDG_CONFIG_HOME }, platform === "win32" ? win32 : posix, scope)) return true;
+    if (cairnShaped(entry, pinnedFolders(environment), platform === "win32" ? win32 : posix, scope)) return true;
     const { command, args } = entry as Record<string, unknown>;
     if (platform !== "darwin" || command !== "/usr/bin/env" || !Array.isArray(args)) return false;
     // The macOS Claude entry runs the same node and bundle through the mux: `/usr/bin/env -i ... --isolated <node> <server>`.
@@ -32,7 +32,7 @@ function setupShaped(entry: unknown, scope: ConfigScope): boolean {
   } catch { return false; }
 }
 
-export async function readMcp(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string; XDG_CONFIG_HOME?: string }>, platform: NodeJS.Platform,
+export async function readMcp(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string; XDG_CONFIG_HOME?: string; XDG_STATE_HOME?: string }>, platform: NodeJS.Platform,
   home: string, remove: AgentMcpRemove | undefined, retained?: RetainedOwnership): Promise<McpPlan> {
   const readings: McpReading[] = [];
   for (const cli of ["claude", "codex"] as const) {

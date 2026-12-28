@@ -22,6 +22,8 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
   --timeout-ms <number>             Review budget (default: 1200000)
   --expected-head <sha>             Require this exact commit and a clean checkout
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
+  --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
+                                    name both paths of a renamed file
   --codex-command <absolute path>    Signed-in Codex executable
   --tool-capability <value>         full, degraded, or undetermined
   --disposition needs-rewrite       Requires --disposition-reason <text>
@@ -36,7 +38,8 @@ For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions
 Muse also runs on Windows when named: --include musewonder-1.0.
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.
 
-Admitted runs print a versioned JSON result. Review coverage determines panelStatus.`;
+Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD.
+The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
 const defaultSeats = process.platform === "win32"
@@ -64,6 +67,8 @@ interface PanelOptions {
   readonly targetBranch: string;
   readonly sidecarDir?: string;
   readonly codexCommand?: string;
+  /** Sorted paths kept out of the patch; absent when none were named. */
+  readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
   readonly seats: readonly ReviewPanelSeat[];
   readonly toolCapability: PanelEnvelope["toolCapability"];
@@ -89,11 +94,23 @@ function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<str
   return candidates.filter(seat => !exclude.has(seat.callerId));
 }
 
+function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: readonly string[] } {
+  const paths = [...new Set(values)].sort();
+  // An empty literal path covers every file.
+  if (paths.includes("")) throw new Error("--leave-out is empty");
+  // Git resolves these in the checkout but not in the bare repository a seat reads, after the round is used.
+  if (paths.some(path => isAbsolute(path) || path.split(/[\\/]/u).some(part => part === "." || part === ".."))) {
+    throw new Error("--leave-out takes a path from the repository root");
+  }
+  return paths.length ? { leftOutPaths: paths } : {};
+}
+
 export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
+    "leave-out": { type: "string", multiple: true },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
     "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
@@ -101,6 +118,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "request-id": { type: "string" }, "expected-head": { type: "string" }, help: { type: "boolean" },
   } });
   if (values.help) return "help";
+  const leftOutPaths = leftOutOption(values["leave-out"]);
   const promptFile = values["prompt-file"];
   if (!promptFile?.trim()) throw new Error("--prompt-file is required");
   const requestId = requestIdOption(values["request-id"]);
@@ -141,6 +159,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
     ...(codexCommand !== undefined ? { codexCommand } : {}),
+    ...leftOutPaths,
     ...(finalDisposition ? { finalDisposition } : {}),
   };
 }

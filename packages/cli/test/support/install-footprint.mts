@@ -25,6 +25,7 @@ export const PATH_RESOLVERS: Readonly<Record<string, Disposition>> = {
   resolveConfigFilePath: removed, resolveFleetStatePath: removed, resolveFleetStateLockPaths: removed, resolveRegistryReloadPaths: removed,
   resolveArchitectureStorePath: { kind: "removed", note: "beside the default state file and a configured one" },
   resolveMachineReportsPath: { kind: "removed", note: "beside the default state file and a configured one" },
+  resolveProvenBuildsPath: { kind: "removed", note: "beside the default state file and a configured one" },
   resolveBackupRoleDirectory: removed, resolveCorpusRelaySocketPath: removed, resolveSpawnRelaySocketPath: removed, resolveSelfRevokeSocketPath: removed,
   resolveDispatchRosterPath: { kind: "removed", note: "at the default path and at a configured one; a configured folder is only named" },
   resolveModelSettingsPaths: { kind: "removed", note: "with the lock's .break and staged copies" },
@@ -76,6 +77,7 @@ export const RECORD_FIELDS: Readonly<Record<string, Disposition>> = {
   admissions: { kind: "removed", note: "each admitted machine's credential and attempt folder" },
   modelGateway: { kind: "removed", note: "each created container and volume, and their images" },
   tunnelStrayEvidence: { kind: "removed", note: "stray tunnel processes are ended" },
+  movedGateways: { kind: "removed", note: "what a moved gateway recorded, by the same rule as modelGateway" },
 };
 
 /** Each kind of resource the install record's `modelGateway.resources` can name. */
@@ -97,7 +99,8 @@ export const SHARED_WRITES = ["S/setup-cloudflare/node/credentials.json", "S/set
   "S/fleet-revocation.json.run-lock.db.holder.json", "S/fleet-revocation.json.run-lock.db.holder.db", "S/fleet-revocation.json.gateway-instance.json",
   "S/fleet-revocation.json.gateway-keys.json", "S/fleet-revocation.json.architecture.json",
   "S/fleet-revocation.json.architecture.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/fleet-revocation.json.machine-reports.json",
-  "S/fleet-revocation.json.machine-reports.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/install-admission/request.json", "S/corpus-bootstrap.json", "S/corpus-bootstrap-known-hosts",
+  "S/fleet-revocation.json.machine-reports.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/fleet-revocation.json.proven-builds.json",
+  "S/fleet-revocation.json.proven-builds.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/install-admission/request.json", "S/corpus-bootstrap.json", "S/corpus-bootstrap-known-hosts",
   "S/corpus-write-lock.db", "S/corpus-write-lock.db-wal", "S/corpus-write-lock.db-shm", "S/setup-lock.db", "S/deploy-keys.json", "S/logs/connector.log",
   "S/logs/connector.log.1", "S/logs/sidecar.log.3", "S/logs/relay.log.2",
   "S/credentials/old-node.json", "S/keys/cairn-old-node-corpus", "S/backup/canonical/job.json", "S/corpus-sync/job.json",

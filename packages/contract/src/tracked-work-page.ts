@@ -370,7 +370,7 @@ const keelSchema = zod.object({
     notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
     /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */
     afterUnread: zod.array(zod.object({ ticket: label(200), state: zod.enum(UNREAD_TICKET_STATES) }).strict()).min(1).optional(),
-    /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
+    /** What holds a task: the plan row's outside event, else the ticket's description wait or open blocker keys. Absent on a done task. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),
@@ -623,6 +623,7 @@ export const BOARD_STOP_WORDS = {
   "open-after-finish": "Pull request open on a finished ticket",
   "finished-without-merge": "Finished without a merge",
   "not-covered": "No rule covers this ticket",
+  "waits-for-description": "Ticket description says it waits",
 } as const;
 export const BOARD_ACTION_WORDS = {
   "read-linear": "Get Linear read again",
@@ -663,6 +664,7 @@ export const BOARD_ACTION_WORDS = {
   "run-new-check": "Run a new approach check",
   "merge-or-close": "Merge or close the pull request",
   "judge-ticket": "Judge the ticket yourself",
+  "take-wait-out-of-ticket": "Take the wait out of the ticket",
 } as const;
 
 /** Asks for the board's next steps and stops, for every project the board setting names or for one. */
@@ -963,6 +965,8 @@ const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   /** Tiers in display order; the rail lists projects tier by tier in this order. */
   tiers: zod.array(zod.object({ tier: registrationSchema.shape.tier, label: label(64) }).strict()),
   rail: zod.array(railEntrySchema),
+  /** The tracked initiatives, first added first; the name is null before the first read. Absent when there are none. */
+  initiatives: zod.array(zod.object({ id: itemIdSchema, name: label(500).nullable(), addedBy: pageActorSchema.optional() }).strict()).optional(),
   selection: zod.discriminatedUnion("kind", [
     zod.object({ kind: zod.literal("project"), detail }).strict(),
     zod.object({ kind: zod.literal("missing") }).strict(),

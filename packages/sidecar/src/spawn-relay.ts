@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +14,7 @@ import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnError
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
+import { fleetBrief, type FleetBrief, type ReadFleet } from "./spawn-relay-fleet.ts";
 
 /** Names the agent that ran a start; its relation to the lane is known only from the start's result. */
 type StartedBy = (spawned: AgentSpawnedMessage) => PromptSender;
@@ -22,6 +23,13 @@ type BriefSenders = Readonly<{
   agentInPane(nodeId: string, paneId: string, roster: ReturnType<FeedConsumer["getRoster"]>): StartedBy | string;
   bindStart(nodeId: string, occurrenceId: string, sessionId: string): void;
 }>;
+type StartDirector = Readonly<{ ref: NonNullable<DirectorSnapshot["designation"]>["ref"]; name: string | null }>;
+export type DirectorStarts = Readonly<{
+  /** Whether a start asked for from this pane is the director's, or why not. */
+  check(nodeId: string, paneId: string): StartDirector | Readonly<{ refused: string }>;
+  /** Records a fresh start by the director. The answer says whether an asked-for Orchestrator role was set. */
+  record(spawned: AgentSpawnedMessage, director: StartDirector, orchestrator: boolean): "set" | "not-set" | undefined;
+}>;
 type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
   canarySpawnRoot?: string | undefined;
@@ -29,6 +37,8 @@ type Options = Readonly<{
   feed: Pick<FeedConsumer, "subscribe" | "getRoster" | "availability" | "absenceProvenFor">;
   leases: LeaseRegistry;
   readSpawnProfile?: ReadSpawnProfile;
+  /** The fleet each brief names; absent adds no machine lines. */
+  fleet?: ReadFleet | undefined;
   observer?: PaneObserver;
   timeoutSignal?: (milliseconds: number) => AbortSignal;
   schedule?: (callback: () => void, milliseconds: number) => () => void;
@@ -37,10 +47,26 @@ type Options = Readonly<{
   /** False for a plain terminal's pane, and then it logs that itself. */
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
   senders?: BriefSenders | undefined;
+  director?: DirectorStarts | undefined;
+  /** Whether no connected Linear workspace has the team. */
+  lacksTeam: (teamKey: string) => Promise<boolean>;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
+const orchestratorField = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? {} : { orchestrator };
+const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? [] : [{ orchestrator }];
+
+/** Why `--orchestrator` cannot be honoured, before anything starts. */
+function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
+  if (request.orchestrator !== true) return undefined;
+  if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
+  if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
+  if (request.kind === "muse") return "Muse cannot be an orchestrator";
+  if (director === undefined) return "run this from the director's own pane";
+  return "refused" in director ? director.refused : undefined;
+}
+
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
@@ -61,8 +87,8 @@ function laneFilesLine(name: string): string | undefined {
   return `Put helper files in %LOCALAPPDATA%\\Temp\\agent-${name} (WSL: /var/tmp/agent-${name}) and label Docker objects cairn-lane=${name}. Remove all of it before your final report.`;
 }
 
-function kickoffBytes(firstPrompt: string): NonNullable<SpawnRequester["kickoffBytes"]> {
-  const briefBytes = Buffer.byteLength(firstPrompt);
+function kickoffBytes(firstPrompt: string, fleet: FleetBrief): NonNullable<SpawnRequester["kickoffBytes"]> {
+  const briefBytes = Buffer.byteLength(firstPrompt) + fleet.maxBytes;
   return parent => {
     const lineBytes = parent.kind === "standalone" ? Buffer.byteLength(NO_PARENT)
       : Math.max(Buffer.byteLength(UNVERIFIED_PARENT), Buffer.byteLength(parentLine(parent.parentName, parent.parentNode)));
@@ -196,6 +222,12 @@ function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCod
     ...(reply.message === undefined ? {} : { message: reply.message }) };
 }
 
+/** What the start named and this host could not find. */
+function missingRefusal(team: string | undefined, parent: string | undefined): SpawnRelayReply | undefined {
+  if (team !== undefined) return relayRefusal("lane-team-not-connected", team, NOT_DISPATCHED);
+  return parent === undefined ? undefined : relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
+}
+
 function relayErrorText(message: string, dispatch: string): string {
   // A gateway refusal is one sentence a person reads, with nothing added to it.
   if (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(message)) return message;
@@ -255,22 +287,45 @@ export class SpawnRelay {
   public async relayForHost(source: string, request: ManagedRelayFrame, host: HostStart, signal: AbortSignal): Promise<SpawnRelayReply> {
     return await this.startAndBrief(source, request, signal, host);
   }
+  private recordDirectorStart(request: Pick<PromptRelayFrame, "orchestrator" | "resumeSessionId">, spawned: AgentSpawnedMessage,
+    director: ReturnType<DirectorStarts["check"]> | undefined): { orchestratorRole?: "set" | "not-set" } {
+    if (director === undefined || "refused" in director || request.resumeSessionId !== undefined) return {};
+    const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
+    return orchestratorRole === undefined ? {} : { orchestratorRole };
+  }
+  /** Refuses a new start when no connected workspace has its ticket's team. */
+  private async checkTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined,
+    refused: (words: string) => void): Promise<void> {
+    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return;
+    const team = ticket.slice(0, ticket.lastIndexOf("-"));
+    if (!await this.#options.lacksTeam(team)) return;
+    const words = `No connected Linear workspace has the team ${team}`;
+    refused(words);
+    throw new ReservationRefused(words);
+  }
   private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
     const { senderPane, ...request } = named;
     if (sourceSignal.aborted) return relayRefusal("source-revoked", "", NOT_DISPATCHED);
     const startedBy = host === undefined ? this.startedBy(source, senderPane) : undefined;
+    const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
+    const refusal = orchestratorRefusal(request, director);
+    if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
     const ownerId = `node:${source}`;
+    const target = "placement" in request ? ("nodeId" in request.placement ? request.placement.nodeId : undefined) : request.nodeId;
+    const fleet = fleetBrief(this.#options.fleet, target, cause => { this.#options.onDiagnostic?.(new Error("brief-without-machine-list", { cause })); });
     const spawned = "placement" in request
-      ? await this.startManaged(source, request, ownerId, signal, host)
-      : await this.startForRelay(source, request, ownerId, signal);
+      ? await this.startManaged(source, request, ownerId, fleet, signal, host)
+      : await this.startForRelay(source, request, ownerId, fleet, signal);
     if (!("type" in spawned)) return spawned;
-    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: `${request.firstPrompt}\n${kickoffLine(request, spawned)}` };
+    const fleetLines = fleet.lines(spawned.nodeId);
+    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
-    const facts = spawnFacts(spawned);
+    // Written before the brief, so the new agent has its role when it first acts.
+    const facts = { ...spawnFacts(spawned), ...this.recordDirectorStart(request, spawned, director) };
     let epoch: number | undefined;
     let sessionId: string | undefined;
     let sent = false;
@@ -301,7 +356,7 @@ export class SpawnRelay {
       stopGateWatch();
       await refuseGate();
       reachedWaiting = true;
-      const briefed = { ...frame, firstPrompt: this.withLaneLine(request, spawned, waiting.cwd ?? request.workingDirectory, sender) ?? frame.firstPrompt };
+      const briefed = { ...frame, firstPrompt: this.withLaneLine(request, spawned, waiting.cwd ?? request.workingDirectory, fleetLines, sender) ?? frame.firstPrompt };
       if (signal.aborted) throw new Error("source-revoked");
       sessionId = waiting.sessionId ?? occurrenceLeaseKey(frame.nodeId, spawned.occurrenceId).sessionId;
       const claim = this.#options.leases.claim({ nodeId: frame.nodeId, sessionId }, ownerId, frame.requestId);
@@ -350,10 +405,10 @@ export class SpawnRelay {
   }
 
   /** A drive letter means a Windows lane, the only kind told where its files go, and only when the line has room. */
-  private withLaneLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string, sender: PromptSender | undefined): string | undefined {
+  private withLaneLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string, fleetLines: readonly string[], sender: PromptSender | undefined): string | undefined {
     const laneLine = /^[A-Za-z]:[\\/]/u.test(folder) ? laneFilesLine(request.name) : undefined;
     if (laneLine === undefined) return undefined;
-    const prompt = [request.firstPrompt, laneLine, kickoffLine(request, spawned)].join("\n");
+    const prompt = [request.firstPrompt, laneLine, ...fleetLines, kickoffLine(request, spawned)].join("\n");
     return this.fitsWhenTyped(prompt, sender) ? prompt : undefined;
   }
 
@@ -401,13 +456,13 @@ export class SpawnRelay {
     });
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
-    ownerId: string, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
-    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, ...intent } = frame;
-    void type;
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
+    void type; void orchestrator;
     const { resumeSessionId } = intent;
     const { confirmation } = placement;
     const admissionPayload = [intent, parentName, profile, oneShot, createHash("sha256").update(firstPrompt).digest("hex"),
-      ...(parentNode === undefined ? [] : [parentNode])] as const;
+      ...(parentNode === undefined ? [] : [parentNode]), ...orchestratorPayload(frame)] as const;
     if (resumeSessionId !== undefined && confirmation !== undefined) {
       const expected = this.resumeOfferProof(ownerId, admissionPayload, confirmation);
       const supplied = Buffer.from(resumeOfferProof ?? "", "hex");
@@ -419,16 +474,18 @@ export class SpawnRelay {
     const message: AgentSpawnManagedMessage = { ...intent, placement, requestId, type: "agent.spawn.managed", parentAgentId: null };
     const target = placement.mode === "explicit" ? placement.nodeId : source;
     let parentNotFound: string | undefined;
+    let teamNotFound: string | undefined;
     let refusalCode: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
+      ...orchestratorField(frame),
       ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
-      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt),
+      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async () => {
           if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
@@ -436,7 +493,9 @@ export class SpawnRelay {
           return typeof approved === "string" ? "unavailable" : approved;
         },
       }),
-    }, undefined, request => {
+    }, undefined, async request => {
+      // Only a start the host does not know gets here: a repeat is answered from its saved record, whatever Linear says.
+      await this.checkTeam(ticket, resumeSessionId, host, words => { teamNotFound = words; });
       if (parentName === undefined) return request;
       const parent = this.findNamedParent(source, target, parentName, parentNode);
       if (typeof parent === "string") {
@@ -445,7 +504,8 @@ export class SpawnRelay {
       }
       return { ...request, parentAgentId: parent.message.agentId, parentNodeId: parent.nodeId };
     });
-    if (parentNotFound !== undefined) return relayRefusal("parent-not-found", parentNotFound, NOT_DISPATCHED);
+    const missing = missingRefusal(teamNotFound, parentNotFound);
+    if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
       const { type: resultType, requestId: correlation, ...facts } = result;
@@ -474,10 +534,10 @@ export class SpawnRelay {
   }
 
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
-    ownerId: string, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt), isCurrent: () => !signal.aborted,
-      oneShot: frame.oneShot, ...this.codexSignInCheck(frame) };
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet), isCurrent: () => !signal.aborted,
+      oneShot: frame.oneShot, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;

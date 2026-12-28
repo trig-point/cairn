@@ -12,6 +12,7 @@ import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
+import { fleetMachines } from "../src/spawn-relay-fleet.ts";
 import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
@@ -33,6 +34,7 @@ function harness(refusal?: string, sessionId: string | null = "session", spawnRe
     spawn: { handleClientMessage: (message, requester) => { calls.push({ message, ownerId: requester!.ownerId }); requesters.push(requester!); return Promise.resolve(refusal === undefined ? spawnReply : { type: "error", requestId: "request", code: refusal as ErrorMessage["code"], message: "refused" }); } },
     feed: { getRoster: () => [], availability: () => new Map(), absenceProvenFor: nodeId => options.feed.availability().get(nodeId) === true, subscribe(listener) { listeners.add(listener); emit("old", "waiting"); emit("new", "waiting"); return () => { listeners.delete(listener); }; } },
     leases,
+    lacksTeam: () => Promise.resolve(false),
     input: {
       deliverOccurrenceKeys: (message, ownerId, _late, _signal, _delivered, _origin, _takeover, onWrite) => {
         onWrite?.();
@@ -93,6 +95,43 @@ void test("only a Windows lane is told where its helper files go, when the brief
 });
 
 const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
+
+const director = (order: string[] = []): NonNullable<Options["director"]> => ({
+  check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
+  record: (_spawned, _director, orchestrator) => { order.push("recorded"); return orchestrator ? "set" : undefined; },
+});
+
+void test("an orchestrator start is refused before anything starts unless it is a fresh one from the director's pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, calls } = harness();
+  const relay = new SpawnRelay({ ...options, director: director() });
+  const asked = { ...frame, orchestrator: true as const, senderPane: "director-pane" };
+  for (const [request, message] of [
+    [{ ...asked, senderPane: undefined }, /director's own pane/u],
+    [{ ...asked, senderPane: "lane-pane" }, /not the director/u],
+    [{ ...asked, resumeSessionId: "session" }, /resume/u],
+    [{ ...asked, oneShot: true }, /one-shot/u],
+    [{ ...asked, kind: "muse" as const, profile: null }, /Muse/u],
+  ] as const) {
+    const reply = await relay.relay("source", request, new AbortController().signal);
+    assert.ok("outcome" in reply && reply.outcome === "refused");
+    assert.match(reply.message ?? "", message);
+  }
+  assert.deepEqual(calls, []);
+});
+
+void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const order: string[] = [];
+  const { options, requesters } = harness();
+  const input = options.input;
+  const relay = new SpawnRelay({ ...options, director: director(order), input: { ...input,
+    handleClientMessage: (...args) => { order.push("briefed"); return input.handleClientMessage(...args); } } });
+  const reply = await relay.relay("source", { ...frame, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+  assert.partialDeepStrictEqual(reply, { outcome: "started", orchestratorRole: "set" });
+  assert.deepEqual([order, requesters[0]?.orchestrator], [["recorded", "briefed"], true]);
+  order.length = 0;
+  await relay.relay("source", { ...frame, requestId: "again", resumeSessionId: "session", senderPane: "director-pane" }, new AbortController().signal);
+  assert.deepEqual(order, ["briefed"]);
+});
 
 void test("the relay marks its first session prompt as a kickoff", async () => {
   const { options } = harness();
@@ -799,6 +838,60 @@ void test("a retry from another pane is the same start, and no machine is told t
   assert.equal(seen[1], seen[0]);
 });
 
+void test("a new managed start for a team no workspace has is refused by name before anything is created", async context => {
+  const { options, state } = harness();
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION, managedRouteFor: () => route, readSpawnProfile: published });
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["target"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) } });
+  let gone = true;
+  const asked: string[] = [];
+  const relay = new SpawnRelay({ ...options, spawn, readSpawnProfile: published,
+    lacksTeam: team => { asked.push(team); return Promise.resolve(gone); },
+    feed: { ...options.feed, subscribe: listener => { listener({ nodeId: "target", message: state("never", "waiting") }); return () => undefined; } },
+    timeoutSignal: () => AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS) });
+  const signal = new AbortController().signal;
+  const { nodeId, ...launch } = frame;
+  const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
+  const managed = { ...launch, profile: { identity: approvedProfile }, placement, ticket: "ABC-123" };
+  assert.deepEqual(await relay.relay("source", managed, signal),
+    { relay: 1, outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
+  assert.deepEqual(world.dispatcher.actions, []);
+
+  // A team that goes between the offer and its confirmation is refused with nothing created.
+  gone = false;
+  const late = { ...managed, requestId: "late", placement: { ...placement, startId: "3d64dda8-17ab-4b62-85d7-726fb7ad7261" } };
+  const early = await relay.relay("source", late, signal);
+  assert.ok(early.outcome === "placement" && early.offer, JSON.stringify(early));
+  gone = true;
+  assert.partialDeepStrictEqual(await relay.relay("source", { ...late, placement: { ...late.placement, confirmation: early.offer } }, signal),
+    { outcome: "refused", code: "lane-team-not-connected" });
+  assert.deepEqual(world.dispatcher.actions, []);
+  gone = false;
+  const offered = await relay.relay("source", managed, signal);
+  assert.ok(offered.outcome === "placement" && offered.offer, JSON.stringify(offered));
+  const confirmed = await relay.relay("source", { ...managed, placement: { ...placement, confirmation: offered.offer } }, signal);
+  // The host now knows this start: it used the start ID and created the workspace.
+  assert.partialDeepStrictEqual(confirmed, { outcome: "placement", status: "consumed" });
+  assert.ok(world.dispatcher.actions.includes("workspace.create"));
+  gone = true;
+  asked.length = 0;
+  assert.partialDeepStrictEqual(await relay.relay("source", managed, signal), { outcome: "placement", status: "replay" });
+  // A resume, a start without --managed and the host's own start are not checked.
+  await relay.relay("source", { ...managed, requestId: "resume", resumeSessionId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", profile: undefined,
+    placement: { ...placement, startId: "1d64dda8-17ab-4b62-85d7-726fb7ad7261" } }, signal);
+  await relay.relay("source", { ...frame, requestId: "unmanaged", ticket: "ABC-123" }, signal);
+  await relay.relayForHost("source", { ...managed, requestId: "host", placement: { ...placement, startId: "2d64dda8-17ab-4b62-85d7-726fb7ad7261" } },
+    {} as never, signal);
+  assert.deepEqual(asked, []);
+});
+
 void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: nativeMuseRoute });
@@ -1129,12 +1222,12 @@ void test("the automatic relay briefs the selected node once and skips replay in
       placement: { ...request.placement, mode: "explicit", nodeId } } as const;
     const offer = { nodeId, startId: resume.placement.startId, kind, route: { label: "Own login", revision: "a".repeat(64) } };
     options.feed.getRoster = () => [{ nodeId: resume.parentNode, message: { ...state("named-parent", "waiting"), agentName: resume.parentName, agentId: "named-parent" } }];
-    options.spawn.handleManagedMessage = (message, requester, _progress, prepare) => {
+    options.spawn.handleManagedMessage = async (message, requester, _progress, prepare) => {
       assert.deepEqual([message.resumeSessionId, requester.readApprovedProfile, requester.profile, requester.profileException],
         [resume.resumeSessionId, undefined, null, kind === "claude" ? "relay-resume" : "resume"]);
-      assert.partialDeepStrictEqual(prepare?.(message), { parentNodeId: resume.parentNode, parentAgentId: "named-parent" });
+      assert.partialDeepStrictEqual(await prepare?.(message), { parentNodeId: resume.parentNode, parentAgentId: "named-parent" });
       assert.equal("parentNode" in message, false);
-      return Promise.resolve({ type: "agent.spawn.placement", requestId: message.requestId, status: "confirm", offer });
+      return { type: "agent.spawn.placement", requestId: message.requestId, status: "confirm", offer };
     };
     const proposed = await relay.relay("source", resume, signal);
     assert.ok(proposed.outcome === "placement" && proposed.resumeOfferProof !== undefined);
@@ -1504,4 +1597,90 @@ void test("the relay reports how each start's brief ended", { timeout: TEST_HANG
     return Promise.resolve({ type: "error", requestId: "request", code: "unauthorized", message: "no receipt" });
   } })).outcome, "delivery-unconfirmed");
   assert.deepEqual(told, [["target", "new", undefined], ["target", "new", "started-not-delivered"], ["target", "new", "delivery-unconfirmed"]]);
+});
+
+const machines = [{ nodeId: "source", name: "Amber", connected: true }, { nodeId: "target", name: "Basalt", connected: true }, { nodeId: "third", name: "Cedar", connected: false }];
+const machineLines = [
+  "Machines: this agent runs on Basalt. The others: Amber, Cedar (offline). What you find here is true for Basalt only.",
+  "A count, audit, search or change about agents, settings, skills, rules, memories, hooks, logs or installed programs covers every machine, or your report's first lines name the machines left out. Work ordered for one named machine stays there.",
+];
+async function delivered(options: Options, calls: ReturnType<typeof harness>["calls"], request: ConnectorAgentSpawnFrame = frame) {
+  const reply = await new SpawnRelay(options).relay("source", request, new AbortController().signal);
+  assert.partialDeepStrictEqual(reply, { outcome: "started" });
+  const { message } = calls.at(-1)!;
+  return "prompt" in message ? message.prompt : "data" in message ? message.data.replace(/\r$/u, "") : "";
+}
+
+void test("every delivered brief names its own machine and the others", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { nodeId, ...launch } = frame;
+  const managed = { ...launch, placement: { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
+  for (const { request, sessionId, folder, laneLines } of [
+    { request: frame, sessionId: "session", folder: "/work", laneLines: 0 },
+    { request: frame, sessionId: null, folder: "/work", laneLines: 0 },
+    { request: managed, sessionId: "session", folder: "/work", laneLines: 0 },
+    { request: { ...frame, workingDirectory: "C:\\work" }, sessionId: "session", folder: "C:\\work", laneLines: 1 },
+  ]) {
+    const { options, calls } = harness(undefined, sessionId);
+    options.fleet = () => machines;
+    options.spawn.handleManagedMessage = () => Promise.resolve(spawned);
+    const lines = (await delivered(options, calls, request)).split("\n");
+    assert.deepEqual(lines.slice(-3), [...machineLines, "No parent orchestrator"], folder);
+    assert.deepEqual([lines[0], lines.length], [frame.firstPrompt, 4 + laneLines], folder);
+  }
+});
+
+void test("a fleet of one adds no lines and a list that can't be read never stops a start", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const unknown = "Machines: this agent runs on target. The other machines aren't known. What you find here is true for target only.";
+  for (const [fleet, expected] of [
+    [() => [machines[1]!], []],
+    [() => undefined, [unknown, machineLines[1]]],
+    [() => { throw new Error("unreadable"); }, [unknown, machineLines[1]]],
+  ] as const) {
+    const { options, calls } = harness();
+    options.fleet = fleet;
+    assert.equal(await delivered(options, calls), [frame.firstPrompt, ...expected, "No parent orchestrator"].join("\n"));
+  }
+});
+
+void test("a very long member list is cut and counted, and the start goes on", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, calls } = harness();
+  const many = Array.from({ length: 500 }, (_, index) => ({ nodeId: `node-${String(index)}`, name: `made-up-${String(index)}`, connected: true }));
+  options.fleet = () => many;
+  const line = (await delivered(options, calls)).split("\n")[1]!;
+  assert.match(line, /The others: made-up-0, .* and \d+ more\. /u);
+  const listed = line.match(/made-up-\d+/gu)!.length;
+  assert.equal(Number(/and (\d+) more/u.exec(line)![1]), many.length - listed);
+  assert.ok(Buffer.byteLength(line) < 800, line);
+});
+
+void test("the size check before a start counts the machine lines", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, calls, requesters } = harness();
+  options.fleet = () => machines;
+  const prompt = await delivered(options, calls);
+  const counted = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+  assert.ok(counted >= Buffer.byteLength(`${prompt}\r`), String(counted));
+});
+
+void test("a brief that only the machine lines push over the limit is refused before anything starts", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const world = spawnHarness();
+  const longId = "n".repeat(400);
+  for (const [nodeId, fleet, code] of [["target", undefined, "machine-not-connected"], ["target", () => machines, "validation-failed"],
+    [longId, () => undefined, "validation-failed"]] as const) {
+    const source = new AbortController();
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+      directoryResolver: { resolve: (_node, path) => { source.abort(); return Promise.resolve({ absolutePath: path }); } } });
+    // Room for the lines counted with a 64-character name, but not with this node's own ID.
+    const pairs = nodeId === longId ? 32_300 : 32_700;
+    const result = await new SpawnRelay({ ...harness().options, spawn, fleet }).relay("source", { ...frame, nodeId, firstPrompt: "é".repeat(pairs) }, source.signal);
+    assert.partialDeepStrictEqual(result, { outcome: "refused", code }, nodeId);
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("the fleet list judges the host and each member by its connector and gives each its name", () => {
+  const list = (connected: readonly string[]) => fleetMachines({ hostNodeId: "node-host", memberNodeIds: ["node-member", "node-host"],
+    nameFor: nodeId => nodeId === "node-host" ? "Amber" : undefined, isConnected: nodeId => connected.includes(nodeId) });
+  assert.deepEqual(list(["node-member"]), [{ nodeId: "node-host", name: "Amber", connected: false }, { nodeId: "node-member", name: "node-member", connected: true }]);
+  assert.deepEqual(list(["node-host"]), [{ nodeId: "node-host", name: "Amber", connected: true }, { nodeId: "node-member", name: "node-member", connected: false }]);
 });

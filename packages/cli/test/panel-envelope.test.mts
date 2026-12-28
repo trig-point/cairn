@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
 import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 
 void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
   const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"];
@@ -50,7 +51,7 @@ void test("matches the v10 envelope and sidecar for an unavailable seat", (conte
     billing: { detected: "personal", requested: "personal", overridden: true, useGateway: false, chargedPools: ["codex-cap", "dollars"], warnings: [] },
   } as const;
   const envelope = buildPanelEnvelope(seats, input);
-  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), fixture);
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...(fixture as object), verdictSeatCount: 1 });
 
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-sidecar-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -138,4 +139,40 @@ void test("Terra neither passes a round without Sol nor raises what a round with
   })), input).panelStatus;
   assert.equal(status("codex-gpt-6.1-terra", "sonnet"), "failed");
   assert.equal(status("codex-gpt-6.2-sol", "sonnet"), "passed");
+});
+
+void test("a round passes only when more than half of the voting seats gave a verdict", () => {
+  const ship = "VERDICT: SHIP";
+  const hold = "VERDICT: HOLD";
+  const silent = "I read the whole change and have some thoughts about it, but no conclusion.";
+  const rows = [
+    { name: "no seat gave a verdict", voting: [silent, silent, silent], status: "failed", verdicts: 0 },
+    { name: "exactly half gave a verdict", voting: [ship, hold, silent, silent], status: "failed", verdicts: 2 },
+    { name: "one verdict, one silent seat, one absent seat", voting: [ship, silent, null], status: "failed", verdicts: 1 },
+    { name: "just over half gave a verdict", voting: [ship, hold, silent], status: "passed", verdicts: 2 },
+    { name: "only a seat without a vote gave a verdict", voting: [silent, silent], observer: ship, status: "failed", verdicts: 0 },
+    { name: "one verdict and one absent seat", voting: [ship, null], status: "failed", verdicts: 1 },
+    { name: "enough verdicts beside a silent seat without a vote", voting: [ship, hold, silent], observer: silent, status: "passed", verdicts: 2 },
+  ] as const;
+  for (const row of rows) {
+    const texts: readonly (string | null)[] = "observer" in row ? [...row.voting, row.observer] : row.voting;
+    const seats = texts.map((text, index): PanelSeatResult => ({
+      seat: { id: `seat-${index}`, displayName: "Seat", model: "model", metered: false, transport: "cli",
+        ...(index >= row.voting.length && { voteWeight: 0 as const }) },
+      startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false,
+      outcome: text === null ? { status: "unavailable", reason: "CLI unavailable" } : { status: "reviewed", text, usage: null },
+    }));
+    const envelope = buildPanelEnvelope(seats, {
+      targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+      selectedSeatIds: seats.map(({ seat }) => seat.id), expectedSeats: seats.length,
+      billing: { detected: "personal", requested: "personal", overridden: false, useGateway: false, chargedPools: [], warnings: [] },
+    });
+    assert.equal(envelope.panelStatus, row.status, row.name);
+    assert.equal(envelope.verdictSeatCount, row.verdicts, row.name);
+    assert.deepEqual(envelope.seats.map(seat => [seat.outcome.status, "text" in seat.outcome ? seat.outcome.text : null]),
+      texts.map(text => [text === null ? "unavailable" : "reviewed", text]), row.name);
+    const transcripts = Object.fromEntries(seats.map((seat, index) => [seat.seat.id, texts[index] ?? ""]));
+    assert.equal(adaptReviewEnvelope(envelope, transcripts).ok, true, row.name);
+    assert.equal(adaptReviewEnvelope({ ...envelope, verdictSeatCount: -1 }, transcripts).ok, false, row.name);
+  }
 });

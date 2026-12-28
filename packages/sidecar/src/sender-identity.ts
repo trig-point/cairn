@@ -107,7 +107,7 @@ export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage
   return matched === undefined ? undefined : pairs.find(item => item.groupable === matched);
 }
 
-function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
+export function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
   return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
 }
 
@@ -119,6 +119,7 @@ function openDatabase(path: string): DatabaseSync {
     db.exec(
       "PRAGMA journal_mode = WAL;"
       + "CREATE TABLE IF NOT EXISTS agent_roles (ref_key TEXT PRIMARY KEY, ref_json TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('director', 'orchestrator', 'lane')), updated_at TEXT NOT NULL);"
+      + "CREATE TABLE IF NOT EXISTS director_starts (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, director_json TEXT NOT NULL, started_at TEXT NOT NULL, PRIMARY KEY (node_id, cairn_agent_id));"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
       + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
@@ -129,6 +130,9 @@ function openDatabase(path: string): DatabaseSync {
     const columns = new Set(db.prepare("PRAGMA table_info(prompt_deliveries)").all().map(column => column.name));
     for (const column of ["asker_ref", "director_wait"]) {
       if (!columns.has(column)) db.exec(`ALTER TABLE prompt_deliveries ADD COLUMN ${column} TEXT`);
+    }
+    if (!db.prepare("PRAGMA table_info(agent_roles)").all().some(column => column.name === "set_by")) {
+      db.exec("ALTER TABLE agent_roles ADD COLUMN set_by TEXT");
     }
     return db;
   } catch (error) {
@@ -188,6 +192,16 @@ function namingSends(pieces: readonly YouItem[], verified: readonly VerifiedHead
   });
 }
 
+/** The director that wrote a role or started an agent. */
+export type RoleSetter = Readonly<{ name: string | null; ref: AgentRoleRef }>;
+
+/** A director's mark counts only with the write it was made with; every other row is the operator's. */
+function directorMark(setBy: unknown, updatedAt: unknown): RoleSetter | undefined {
+  if (typeof setBy !== "string") return undefined;
+  const { name, ref, at } = JSON.parse(setBy) as RoleSetter & { at: string };
+  return at === updatedAt ? { name, ref } : undefined;
+}
+
 export type AgentCommandOutcome = Readonly<{ outcome: "done" | "refused" | "not-confirmed"; reason?: string }>;
 /** `caller` is the machine and pane the host resolved, never a name from the message text. */
 export type AgentCommandRecord = Readonly<{
@@ -245,11 +259,14 @@ export class SenderIdentityStore {
 
   public listRoles(): AgentRoleEntry[] {
     return this.#store()
-      .prepare("SELECT ref_json, role, updated_at FROM agent_roles ORDER BY updated_at ASC, ref_key ASC")
+      .prepare("SELECT ref_json, role, updated_at, set_by FROM agent_roles ORDER BY updated_at ASC, ref_key ASC")
       .all()
-      .flatMap(row => isAgentRole(row.role) && typeof row.ref_json === "string" && typeof row.updated_at === "string"
-        ? [{ ref: JSON.parse(row.ref_json) as AgentRoleRef, role: row.role, updatedAt: row.updated_at }]
-        : []);
+      .flatMap(row => {
+        if (!isAgentRole(row.role) || typeof row.ref_json !== "string" || typeof row.updated_at !== "string") return [];
+        const setByDirector = directorMark(row.set_by, row.updated_at);
+        return [{ ref: JSON.parse(row.ref_json) as AgentRoleRef, role: row.role, updatedAt: row.updated_at,
+          ...(setByDirector === undefined ? {} : { setByDirector }) }];
+      });
   }
 
   public roleForRef(ref: AgentRoleRef, { explicitOnly = false } = {}): AgentRole | undefined {
@@ -266,17 +283,83 @@ export class SenderIdentityStore {
     return ref === undefined ? "lane" : this.roleForRef(ref) ?? "lane";
   }
 
-  public setRole(ref: AgentRoleRef, role: AgentRole): AgentRoleEntry {
+  /** The operator's write. A director's role under the agent's other ref goes with it. */
+  public setRole(ref: AgentRoleRef, role: AgentRole, otherRef?: AgentRoleRef): AgentRoleEntry {
     const updatedAt = new Date(this.#nowMs()).toISOString();
-    this.#store().prepare(
-      "INSERT INTO agent_roles (ref_key, ref_json, role, updated_at) VALUES (?, ?, ?, ?) "
-      + "ON CONFLICT(ref_key) DO UPDATE SET ref_json = excluded.ref_json, role = excluded.role, updated_at = excluded.updated_at",
-    ).run(refKeyOf(ref), JSON.stringify(ref), role, updatedAt);
+    const db = this.#store();
+    inTransaction(db, () => {
+      this.#upsertRole(ref, role, updatedAt, null);
+      if (otherRef !== undefined) this.#dropDirectorRole(otherRef);
+    });
     return { ref, role, updatedAt };
   }
 
-  public clearRole(ref: AgentRoleRef): boolean {
-    return Number(this.#store().prepare("DELETE FROM agent_roles WHERE ref_key = ?").run(refKeyOf(ref)).changes) > 0;
+  public clearRole(ref: AgentRoleRef, otherRef?: AgentRoleRef): boolean {
+    const db = this.#store();
+    let cleared = false;
+    inTransaction(db, () => {
+      cleared = Number(db.prepare("DELETE FROM agent_roles WHERE ref_key = ?").run(refKeyOf(ref)).changes) > 0;
+      if (otherRef !== undefined) this.#dropDirectorRole(otherRef);
+    });
+    return cleared;
+  }
+
+  #upsertRole(ref: AgentRoleRef, role: AgentRole, updatedAt: string, setBy: string | null): void {
+    this.#store().prepare(
+      "INSERT INTO agent_roles (ref_key, ref_json, role, updated_at, set_by) VALUES (?, ?, ?, ?, ?) "
+      + "ON CONFLICT(ref_key) DO UPDATE SET ref_json = excluded.ref_json, role = excluded.role, updated_at = excluded.updated_at, set_by = excluded.set_by",
+    ).run(refKeyOf(ref), JSON.stringify(ref), role, updatedAt, setBy);
+  }
+
+  /** Who wrote the row under a ref: the director, the operator, or nobody. */
+  #roleWriter(ref: AgentRoleRef): "director" | "operator" | undefined {
+    const row = this.#store().prepare("SELECT updated_at, set_by FROM agent_roles WHERE ref_key = ?").get(refKeyOf(ref));
+    if (row === undefined) return undefined;
+    return directorMark(row.set_by, row.updated_at) === undefined ? "operator" : "director";
+  }
+
+  #dropDirectorRole(ref: AgentRoleRef): void {
+    if (this.#roleWriter(ref) === "director") this.#store().prepare("DELETE FROM agent_roles WHERE ref_key = ?").run(refKeyOf(ref));
+  }
+
+  /**
+   * Gives an agent the role Orchestrator for the director. `refs` are every ref of the agent, the current one first.
+   * False, and nothing written, when the operator set a role under any of them.
+   */
+  public setDirectorRole(refs: readonly [AgentRoleRef, ...AgentRoleRef[]], director: RoleSetter): boolean {
+    const db = this.#store();
+    let written = false;
+    inTransaction(db, () => {
+      if (refs.some(ref => this.#roleWriter(ref) === "operator")) return;
+      const updatedAt = new Date(this.#nowMs()).toISOString();
+      for (const ref of refs.slice(1)) this.#dropDirectorRole(ref);
+      this.#upsertRole(refs[0], "orchestrator", updatedAt, JSON.stringify({ ...director, at: updatedAt }));
+      written = true;
+    });
+    return written;
+  }
+
+  /** Removes only the director's rows, and says what it found when there was none. */
+  public clearDirectorRole(refs: readonly AgentRoleRef[]): "cleared" | "none" | "operator-set" {
+    const db = this.#store();
+    let found: "cleared" | "none" | "operator-set" = "none";
+    inTransaction(db, () => {
+      const writers = refs.map(ref => this.#roleWriter(ref));
+      if (writers.includes("director")) found = "cleared";
+      else if (writers.includes("operator")) found = "operator-set";
+      for (const ref of refs) this.#dropDirectorRole(ref);
+    });
+    return found;
+  }
+
+  /** Records that the director started an agent, under the Cairn ID the start recorded. */
+  public recordDirectorStart(nodeId: string, cairnAgentId: string, director: RoleSetter): void {
+    this.#store().prepare("INSERT INTO director_starts (node_id, cairn_agent_id, director_json, started_at) VALUES (?, ?, ?, ?) "
+      + "ON CONFLICT DO NOTHING").run(nodeId, cairnAgentId, JSON.stringify(director), new Date(this.#nowMs()).toISOString());
+  }
+
+  public startedByDirector(nodeId: string, cairnAgentId: string): boolean {
+    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
   }
 
   public primaryDirectorKey(): string | undefined {
@@ -664,8 +747,14 @@ export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (messa
 }
 
 /** Handles operator-only `agent.roles.request` reads and writes (cairn-single-user). */
-export function createAgentRolesDisposition(store: SenderIdentityStore) {
+export function createAgentRolesDisposition(store: SenderIdentityStore,
+  roster: () => readonly AttributedAgentStateMessage[] = () => []) {
   const subscribers = new Set<RouterHandlerContext>();
+  const publish = (snapshot: AgentRolesSnapshotMessage, except?: RouterHandlerContext): void => {
+    for (const subscriber of subscribers) {
+      if (subscriber !== except && isLiveOperator(subscriber)) subscriber.send(snapshot);
+    }
+  };
   const disposition: RouterDispositionTable["agent.roles.request"] = {
     kind: "handler",
     handle({ requestId, operation }, context) {
@@ -675,8 +764,8 @@ export function createAgentRolesDisposition(store: SenderIdentityStore) {
       }
       let entries: AgentRoleEntry[];
       try {
-        if (operation.action === "set") store.setRole(operation.ref, operation.role);
-        else if (operation.action === "clear") store.clearRole(operation.ref);
+        if (operation.action === "set") store.setRole(operation.ref, operation.role, store.alternateRef(operation.ref, roster()));
+        else if (operation.action === "clear") store.clearRole(operation.ref, store.alternateRef(operation.ref, roster()));
         entries = store.listRoles();
       } catch {
         context.send({ type: "error", requestId, code: "internal", message: "Agent roles unavailable" });
@@ -685,12 +774,10 @@ export function createAgentRolesDisposition(store: SenderIdentityStore) {
       subscribers.add(context);
       const snapshot: AgentRolesSnapshotMessage = { type: "agent.roles.snapshot", entries };
       context.send({ ...snapshot, requestId });
-      if (operation.action !== "list") {
-        for (const subscriber of subscribers) {
-          if (subscriber !== context && isLiveOperator(subscriber)) subscriber.send(snapshot);
-        }
-      }
+      if (operation.action !== "list") publish(snapshot, context);
     },
   };
-  return { disposition, disconnect: (context: RouterHandlerContext) => subscribers.delete(context) };
+  /** Tells open pages of a role written outside their own requests. */
+  const published = (): void => publish({ type: "agent.roles.snapshot", entries: store.listRoles() });
+  return { disposition, published, disconnect: (context: RouterHandlerContext) => subscribers.delete(context) };
 }

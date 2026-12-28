@@ -11,7 +11,8 @@ export {
   type ConnectorUplinkServerOptions,
   type MachineCredentialVerifier,
 } from "./connector-uplink/index.ts";
-export { AGENT_CLI_START_REFUSAL_CODES } from "./spawn/start-refusal-codes.ts";
+export { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./spawn/start-refusal-codes.ts";
+export { startupClassifiers } from "./spawn-relay.ts";
 export {
   attachPane,
   PaneBaselineTimeoutError,
@@ -56,8 +57,10 @@ export {
   type StartSidecarOptions,
 } from "./sidecar.ts";
 export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError, UNNAMED_STATE_HOLDER } from "./connector-uplink/revocation-store.ts";
+export { openInbox } from "./director-inbox.ts";
 export { openAsks, operatorAskDisposition } from "./operator-asks.ts";
 export { reconcileAskImages } from "./sent-images.ts";
 export { existingDatabaseUri } from "./sqlite-uri.ts";
 export { openOperatorRulings } from "./operator-rulings.ts";
+export { upgradeLaneAttempts } from "./spawn/reservations.ts";
 export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";

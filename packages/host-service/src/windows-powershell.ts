@@ -867,6 +867,35 @@ try {
   return { value: present ? value : undefined, ...warning === "" ? {} : { warning } };
 }
 
+/** Each task's definition as Task Scheduler exports it; a task that does not exist is left out. */
+export async function readTaskXml(names: readonly string[], runTool: ToolRunner = runToolProcess): Promise<Readonly<{ tasks: Readonly<Record<string, string>> }> | StepFailure> {
+  const body = `${ASCII_EMIT}$present = @(Get-ScheduledTask -TaskPath '\\' | ForEach-Object { $_.TaskName })
+$tasks = @{}
+foreach ($name in @(${names.map(quote).join(", ")})) { if ($present -contains $name) { $tasks[$name] = [string](Export-ScheduledTask -TaskPath '\\' -TaskName $name) } }
+Emit @{ tasks = $tasks }`;
+  const outcome = await runScript(runTool, "read-task-xml", body, undefined, names);
+  if ("failure" in outcome) return outcome.failure;
+  const { tasks } = outcome.answer;
+  if (typeof tasks !== "object" || tasks === null || !Object.values(tasks).every((xml) => typeof xml === "string" && xml !== "")) {
+    return { step: "read-task-xml", message: "the task answer is malformed" };
+  }
+  return { tasks: tasks as Readonly<Record<string, string>> };
+}
+
+/**
+ * Registers each definition for this user, who needs no password for their own task, removes the tasks in `gone` and switches
+ * those in `off` off. One that is not there is passed over, so a stopped call can run again.
+ */
+export async function putTaskXml(tasks: Readonly<Record<string, string>>, gone: readonly string[], off: readonly string[] = [], runTool: ToolRunner = runToolProcess): Promise<StepFailure | undefined> {
+  const register = Object.entries(tasks).map(([name, xml]) =>
+    `Register-ScheduledTask -TaskPath '\\' -TaskName ${quote(name)} -Xml ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(xml).toString("base64")}'))) -Force | Out-Null`);
+  const each = (names: readonly string[], change: string) => `foreach ($name in @(${names.map(quote).join(", ")})) { if ($present -contains $name) { ${change} } }`;
+  const others = ["$present = @(Get-ScheduledTask -TaskPath '\\' | ForEach-Object { $_.TaskName })",
+    each(gone, "Unregister-ScheduledTask -TaskPath '\\' -TaskName $name -Confirm:$false"), each(off, "Disable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null")];
+  const outcome = await runScript(runTool, "put-task-xml", `${[...register, ...gone.length + off.length > 0 ? others : []].join("\n")}\nEmit @{ status = 'done' }`, undefined, [...Object.keys(tasks), ...gone, ...off]);
+  return "failure" in outcome ? outcome.failure : undefined;
+}
+
 /**
  * The user Path entries inside `root`, as written (unexpanded). With `remove`, they are also taken out of the user Path,
  * keeping its value kind, and the change is announced so new windows see it.
@@ -911,9 +940,10 @@ $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
 $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'CurrentUser')
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
+  const signal = currentWindowsScriptSignal();
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
     const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
-      encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
+      encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, ...(signal === undefined ? {} : { signal }), windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();
       if (error !== null || !/^[a-zA-Z0-9+/]+={0,2}$/u.test(encoded)) reject(new Error("Windows credential store unavailable"));

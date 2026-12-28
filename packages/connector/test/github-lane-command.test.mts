@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, join, sep } from "node:path";
@@ -13,9 +14,10 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
-import { agentStartEnvironment, configureGitHubWorktree, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { agentStartEnvironment, configureGitHubWorktree, githubLaneProof, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
 import { quoteForPosixShell } from "../src/environment-probe.ts";
 import { runGitHubCli } from "../src/github-lane-command.ts";
+import { commandRepositories } from "../src/github-lane-target.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
 import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
@@ -270,7 +272,8 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
   assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "unavailable" }); }), timedOut);
   assert.equal(await run(reply => reply({ kind: "unavailable" })), "GitHub token unavailable.");
   assert.equal(await run((_reply, clock) => { clock.now += 2_000; clock.tick?.(); clock.now += limit - 2_000; clock.deadline.abort(); }), progress + "\n" + timedOut);
-  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing" }); }), "No GitHub token for first. Add it in Settings.");
+  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing", browserOrigin: "https://cairn-host" }); }),
+    "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
 });
 
 type StepClock = { now: number; deadline: AbortController; tick: (() => void) | undefined };
@@ -297,6 +300,113 @@ async function proveOldLauncherAfterUpgrade(root: string, oldLauncher: string, c
     assert.deepEqual(lookups, ["first"]);
   } finally { await relay.close(); }
 }
+
+void test("gh takes its repository from the command's own target, the address before the flag", () => {
+  const address = (path: string) => `https://${GITHUB_HOST}/${path}`;
+  const cases: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+    ["pr", ["view", "-R", "a/one"], ["a/one"]],
+    ["pr", ["view", "--repo=a/one"], ["a/one"]],
+    ["pr", ["list", `-R=${GITHUB_HOST}/a/one`], ["a/one"]],
+    ["run", ["view", "12", "--repo", address("a/one.git")], ["a/one"]],
+    ["pr", ["merge", "-s", address("a/one/pull/3"), "-R", "a/two"], ["a/one", "a/two"]],
+    ["issue", ["view", address("a/one/issues/3")], ["a/one"]],
+    ["pr", ["create", "--body", address("x/y/pull/1"), "--title", address("x/y/pull/2")], []],
+    ["pr", ["view", "-c", address("a/one/pull/3")], ["a/one"]],
+    ["pr", ["view", "12", "-c", "-R", "a/one"], ["a/one"]],
+    ["issue", ["close", "5", "--duplicate-of", address("x/y/issues/1")], []],
+    ["repo", ["clone", "--upstream-remote-name", "parent", "a/one"], ["a/one"]],
+    ["issue", ["develop", "5", "--branch-repo", "a/one"], []],
+    ["issue", ["develop", "5", "--branch-repo", "x/y", "-R", "a/one"], ["a/one"]],
+    ["pr", ["close", "42", "-cReview/approved"], []],
+    ["pr", ["merge", "3", "-dR", "a/one"], ["a/one"]],
+    ["pr", ["-R", "a/one", "view", "-c", address("a/two/pull/1")], ["a/two", "a/one"]],
+    ["run", ["ls", "-a", "-R", "a/one"], ["a/one"]],
+    ["workflow", ["run", "ci.yml", "--json", "-R", "a/one"], ["a/one"]],
+    ["api", ["-iX", "POST", "repos/a/one/pulls"], ["a/one"]],
+    ["pr", ["create", "--body", "-R x/y"], []],
+    ["pr", ["view", "--", address("a/one/pull/1"), "-R", "x/y"], ["a/one"]],
+    ["run", ["view", address("a/one/actions/runs/1")], []],
+    ["repo", ["view", "a/one"], ["a/one"]],
+    ["repo", ["clone", address("a/one"), "folder"], ["a/one"]],
+    ["repo", ["create", "a/one"], []],
+    ["api", ["repos/a/one/pulls"], ["a/one"]],
+    ["api", ["-X", "POST", `https://api.${GITHUB_HOST}/repos/a/one/pulls`, "-f", "body=repos/x/y"], ["a/one"]],
+    ["api", ["repos/{owner}/{repo}/pulls"], []],
+    ["api", ["user", "-f", "path=repos/x/y"], []],
+  ];
+  for (const [command, parameters, expected] of cases) {
+    assert.deepEqual(commandRepositories(command, parameters).targets, expected, [command, ...parameters].join(" "));
+  }
+});
+
+void test("gh accepts the GitHub host as --hostname in both forms", async () => {
+  const messages: string[] = [];
+  for (const flags of [["--hostname", GITHUB_HOST], [`--hostname=${GITHUB_HOST}`], ["--hostname", `other-${GITHUB_HOST}`]]) {
+    const output = { stdout: new PassThrough(), stderr: new PassThrough() };
+    // A relative executable ends the run right after the argument check.
+    await runGitHubCli(["api", "user", ...flags], { executable: "gh", stateRoot: "", credentialPath: "", socketPath: "" },
+      { CAIRN_GITHUB_REPO: "first/repo" }, output);
+    messages.push(String(output.stderr.read()).trim());
+  }
+  assert.deepEqual(messages, ["GitHub CLI unavailable.", "GitHub CLI unavailable.", `Cairn lanes reach ${GITHUB_HOST} only.`]);
+});
+
+void test("the lane setup proof needs both gh and git to be Cairn's own", { skip: process.platform === "win32" }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cai-gh-proof-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const proves = async () => (await systemGitRunner({ PATH: directory + ":/usr/bin:/bin" }, "/bin/sh")(
+    directory, ["-c", githubLaneProof(directory)], context.signal)).ok;
+  const add = async (name: string) => await writeFile(join(directory, name), "#!/bin/sh\n", { mode: 0o700 });
+  const outcomes: boolean[] = [];
+  await add("gh");
+  outcomes.push(await proves());
+  await add("git");
+  outcomes.push(await proves());
+  await rm(join(directory, "gh"));
+  outcomes.push(await proves());
+  assert.deepEqual(outcomes, [false, true, false]);
+});
+
+void test("Windows shell setup removes Cairn's commands when a pane goes back to the machine's login", {
+  skip: process.platform !== "win32",
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await mkdtemp(join(process.cwd(), "cai-gh-return-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "launcher");
+  await mkdir(directory);
+  await Promise.all(["gh.exe", "git.exe"].map(tool => copyFile(process.execPath, join(directory, tool))));
+  const env: NodeJS.ProcessEnv = { ...await isolatedGitCredentials(root), PATHEXT: process.env.PATHEXT };
+  // A leading separator and a "!" are what the cmd rewrite of PATH can lose.
+  const kept = join(root, "kept!folder");
+  const print = `const parts = process.env.Path.split(';'); console.log([parts.filter(part => part === process.argv[1]).length, `
+    + `parts.includes(process.argv[2]), parts[0] === '', process.env.CAIRN_GITHUB_REPO ?? 'unset', `
+    + `process.env.CAIRN_TEST_GIT_DIRECTORY ?? 'unset'].join(' '))`;
+  const outcomes = await Promise.all((["ps", "cmd"] as const).map(async shell => {
+    const cmd = shell === "cmd";
+    const args = `"${directory}" "${kept}"`;
+    const child = cmd ? `@"${process.execPath}" -e "${print}" ${args}`
+      : `& ${quote(process.execPath)} -e ${quote(print)} ${quote(directory)} ${quote(kept)}`;
+    const lines = cmd ? ["@echo off", `@set "PATH=;${kept};%PATH%"`]
+      : ["$ErrorActionPreference = 'Stop'", `$env:Path = ${quote(`;${kept};`)} + $env:Path`];
+    for (const [index, repo] of ["", "", undefined].entries()) {
+      const setup = join(directory, `${shell}-${index}`);
+      await mkdir(setup);
+      const text = await prepareWindowsGitHubShell(directory, join(setup, "ready"), shell, repo, false);
+      lines.push(cmd ? `call ${text} || exit /b 1` : text, child);
+    }
+    const driver = cmd ? "driver.cmd" : "driver.ps1";
+    await writeFile(join(root, driver), [...lines, ""].join("\r\n"));
+    const executable = cmd ? "cmd.exe" : "WindowsPowerShell/v1.0/powershell.exe";
+    const shellArgs = cmd ? ["/d", "/c", driver] : ["-NoProfile", "-File", driver];
+    const result = await systemGitRunner(env, join(env.SystemRoot!, "System32", executable))(root, shellArgs, context.signal);
+    assert.ok(result.ok, result.ok ? undefined : result.detail);
+    return result.stdout.toString().trim().split(/\r?\n/u).filter(line => line !== "GitHub lane setup skipped");
+  }));
+  // Two starts leave two copies, and the return takes both, keeping the empty first entry.
+  assert.deepEqual(outcomes.map(([first, second, back]) => [first?.split(" ")[0], second?.split(" ")[0], back]),
+    Array.from({ length: 2 }, () => ["1", "2", "0 true true unset unset"]));
+});
 
 void test("gh uses only the connector executable and its own environment for allowed commands", async context => {
   const windows = process.platform === "win32";
@@ -334,7 +444,10 @@ void test("gh uses only the connector executable and its own environment for all
   const lookups: string[] = [];
   const relay = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey(secret), privateWindowsPipe: {},
     relay: () => Promise.reject(new Error("Unexpected spawn")),
-    readGitHubToken: owner => { lookups.push(owner); return Promise.resolve({ kind: "available", token }); },
+    readGitHubToken: owner => {
+      lookups.push(owner);
+      return Promise.resolve(owner === "tokenless" ? { kind: "missing" } : { kind: "available", token });
+    },
   });
   try {
     const laneEnv = { ...env, LD_PRELOAD: "", DYLD_INSERT_LIBRARIES: "", GIT_ASKPASS: "/bin/false", HTTPS_PROXY: "http://127.0.0.1:1",
@@ -365,7 +478,7 @@ void test("gh uses only the connector executable and its own environment for all
     const destinations = [
       ["api", "user", "--hostname", tenant], ["api", "user", `--hostname=${tenant}`],
       ["pr", "view", "-R", `${tenant}/first/repo`], ["pr", "view", `--repo=https://${tenant}/first/repo`],
-      ["pr", "create", "--title", "--", `-dR${tenant}/first/repo`], ["api", "user", `--hostname=${GITHUB_HOST}`],
+      ["pr", "create", "--title", "--", `-dR${tenant}/first/repo`],
       ["api", `https://${tenant}/user`], ["api", `//${tenant}/user`],
       ["issue", "view", `https://${tenant}/first/repo/issues/1`], ["repo", "clone", `${tenant}/first/repo`],
       ["run", "view", `https://${tenant}/first/repo`], ["repo", "create", "sample", `--template=https://${tenant}/first/repo`],
@@ -382,9 +495,14 @@ void test("gh uses only the connector executable and its own environment for all
       { executable: process.execPath, stateRoot: root, credentialPath, socketPath: resolveSpawnRelaySocketPath(root) });
     const repoRefusals = await Promise.all([undefined, "bad/repo/extra"].map(repo =>
       systemGitRunner({ ...laneEnv, CAIRN_GITHUB_REPO: repo }, join(directory, tool))(root, ["pr", "view"], signal)));
-    assert.ok(repoRefusals.every(result => !result.ok && result.detail.includes("Use an HTTPS GitHub or GitHub relay origin.")));
+    // With none recorded, gh reads the checkout, whose origin here is not a GitHub address.
+    assert.deepEqual(repoRefusals.map(result => !result.ok && result.detail.trim().split("\n").at(-1)!.replace(/^: /u, "")), [
+      "Use an HTTPS GitHub or GitHub relay origin.",
+      'Use an HTTPS GitHub or GitHub relay origin. CAIRN_GITHUB_REPO is "bad/repo/extra".',
+    ]);
     const started = (await readFile(launches, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length - 6;
     assert.deepEqual({ started, requests }, { started: 0, requests: 0 });
+    await requireUnrecordedRepository({ launcher: join(directory, tool), checkout: root, environment: laneEnv, git, lookups, launches, signal, context });
     if (!windows) await writeFixtureLoginShell(shell);
     const diagnostics: string[] = [];
     await installGitHubLaneCommands(root, credentialPath, { ...system, PATH: directory }, true, message => diagnostics.push(message));
@@ -398,7 +516,8 @@ void test("gh uses only the connector executable and its own environment for all
     assert.deepEqual(lookups, Array<string>(6).fill("first"));
     assert.ok(!refused.ok && refused.detail.includes("GitHub CLI command unavailable."));
     const missingMessage = "GitHub CLI not found on this machine";
-    assert.deepEqual(diagnostics, windows ? [] : [missingMessage]);
+    // This PATH has neither command; macOS falls back to /usr/bin/git.
+    assert.deepEqual(diagnostics, windows ? [missingMessage, "Git not found on this machine"] : [missingMessage]);
     assert.ok(!missing.ok && missing.detail.includes(windows ? "GitHub CLI unavailable." : missingMessage));
     assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\npr\n");
   } finally {
@@ -414,6 +533,54 @@ async function initLaneCheckout(root: string, git: ReturnType<typeof systemGitRu
   }
 }
 
+/** A lane with no repository takes the command's target, then the checkout gh runs in. Leaves lookups and launches as they were. */
+async function requireUnrecordedRepository({ launcher, checkout, environment, git, lookups, launches, signal, context }: {
+  launcher: string; checkout: string; environment: NodeJS.ProcessEnv; git: ReturnType<typeof systemGitRunner>;
+  lookups: string[]; launches: string; signal: AbortSignal; context: { after(callback: () => Promise<void>): void };
+}): Promise<void> {
+  const outside = await mkdtemp(join(tmpdir(), "cai-gh-outside-"));
+  context.after(() => rm(outside, { recursive: true, force: true }));
+  // The Windows fake gh is node.exe, which runs the file named after the gh command in the current folder.
+  if (process.platform === "win32") await copyFile(join(checkout, "pr"), join(outside, "pr"));
+  const launched = await readFile(launches, "utf8");
+  const known = lookups.length;
+  const gh = async (cwd: string, args: string[], origin?: string) => {
+    if (origin !== undefined) assert.ok((await git(checkout, ["config", "--local", ["remote", "origin", "url"].join("."), origin], signal)).ok);
+    const result = await systemGitRunner({ ...environment, CAIRN_GITHUB_REPO: "" }, launcher)(cwd, args, signal);
+    const answer = result.ok
+      ? String((JSON.parse(result.stdout.toString().trim().split(/\r?\n/u)[0]!) as unknown[])[1])
+      : result.detail.trim().split("\n").at(-1)!.replace(/^: /u, "");
+    return [answer, ...lookups.splice(known)];
+  };
+  const hosted = `https://${GITHUB_HOST}/third/repo.git`;
+  assert.deepEqual({
+    nothing: await gh(outside, ["pr", "view"]),
+    flag: await gh(outside, ["pr", "view", "-R", "named/repo"]),
+    branchRepository: await gh(checkout, ["issue", "develop", "5", "--branch-repo", "first/fork"], `http://127.0.0.1:${51927}/cairn-github/first/repo.git`),
+    otherBranchOwner: await gh(checkout, ["issue", "develop", "5", "--branch-repo", "other/fork"]),
+    relayCheckout: await gh(checkout, ["pr", "view"], `http://127.0.0.1:${51927}/cairn-github/first/repo.git`),
+    hostedCheckout: await gh(checkout, ["pr", "view"], hosted),
+    sshCheckout: await gh(checkout, ["pr", "view"], `git@${GITHUB_HOST}:third/repo.git`),
+    twoOwners: await gh(outside, ["pr", "view", `https://${GITHUB_HOST}/one/repo/pull/1`, "-R", "two/repo"]),
+    noToken: await gh(outside, ["pr", "view", "-R", "tokenless/repo"]),
+    authStatus: await gh(outside, ["auth", "status"]),
+  }, {
+    nothing: ["No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
+      + "or add -R <owner>/<name> where the command takes it."],
+    // gh gets no repository for a target that it reads from the command itself.
+    flag: ["null", "named"],
+    branchRepository: ["first/repo", "first"],
+    otherBranchOwner: ["This command names two GitHub owners. Name one."],
+    relayCheckout: ["first/repo", "first"],
+    hostedCheckout: ["third/repo", "third"],
+    sshCheckout: ["Use an HTTPS GitHub or GitHub relay origin."],
+    twoOwners: ["This command names two GitHub owners. Name one."],
+    noToken: ["No GitHub token for tokenless. Add it in Settings. To read a public repository, set CAIRN_GITHUB_REPO to one of your own.", "tokenless"],
+    authStatus: ["Check GitHub access with: gh repo view <owner>/<name>"],
+  });
+  await writeFile(launches, launched);
+}
+
 /** A lane gh call whose module cache path is empty passes none to gh (CAI-6381); unset takes the same branch. */
 async function requireEmptyModuleCacheAbsent(laneEnv: NodeJS.ProcessEnv, launcher: string, root: string, signal: AbortSignal): Promise<void> {
   const result = await systemGitRunner({ ...laneEnv, PSModuleAnalysisCachePath: "" }, launcher)(root, ["pr", "view", "2"], signal);
@@ -423,7 +590,7 @@ async function requireEmptyModuleCacheAbsent(laneEnv: NodeJS.ProcessEnv, launche
 }
 
 async function requireRefusedInProcess(destinations: readonly string[][], options: Parameters<typeof runGitHubCli>[1]): Promise<void> {
-  assert.equal(destinations.length, 15);
+  assert.equal(destinations.length, 14);
   let children = 0;
   const started = createHook({ init: (_id, type) => { if (type === "PROCESSWRAP") children++; } }).enable();
   try {

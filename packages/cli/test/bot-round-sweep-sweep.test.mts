@@ -14,6 +14,9 @@ void test('CLI accepts repeatable repos and rejects missing or malformed dates',
   assert.throws(() => parseArgs(['--since', '2026-12-05', '--until', '2026-12-03', '--operator', operator]), /after/);
   assert.equal(parseArgs(['--rolling-days', '7', '--operator', operator], new Date('2026-10-13T10:00:00Z')).since, '2026-10-06T10:00:00.000Z');
 });
+void test('with no --repo the sweep reads Cairn and agent-config', () => {
+  assert.deepEqual(parseArgs(['--since', '2026-10-12', '--operator', operator]).repos, ['trig-point/cairn', 'trig-point/agent-config']);
+});
 void test('dry run reports a clean pass without writing and recorded seats suppress repeats', async () => {
   let writes = 0;
   const source = {inventory: async () => [{repo: 'owner/repo', number: 7}], detail: async () => pr, comparison: async () => ({files: []})};
@@ -67,4 +70,19 @@ void test('a stopped run reads no further and counts what it did not reach for e
   await assert.rejects(runSweep({since: '2026-10-01', repos: ['owner/repo', 'owner/second'], operator, dryRun: true}, source, {prior: async () => new Set(), record: async () => ({status: 'recorded'})}, event => { events.push(event); }), /^Error: Error: STOP: GitHub remaining 2000; pull requests not reached/);
   assert.deepEqual(read, [1, 2]);
   assert.deepEqual(events.at(-1), {event: 'unreached', prs: {'owner/repo': 11, 'owner/second': 1}});
+});
+void test('unread check results are counted and warned about, and a commenting bot still records', async () => {
+  const commented: PullRequestEvidence = {...pr, checkRuns: [], checksRefused: true, commits: [{commit: {oid: 'head', committedDate: '2026-10-12T09:00:00Z'}}],
+    comments: [{author: {login: 'coderabbitai[bot]'}, createdAt: '2026-10-12T10:00:00Z', body: 'walkthrough'}]};
+  const source = {inventory: async () => [{repo: 'owner/repo', number: 7}], detail: async () => commented, comparison: async () => ({files: []})};
+  const store = {prior: async () => new Set<string>(), record: async () => ({status: 'recorded'})};
+  const warnings: string[] = [];
+  const printed: string[] = [];
+  const exitCode = await runBotRoundSweepCommand(['--since', '2026-10-01', '--repo', 'owner/repo', '--operator', operator, '--dry-run'],
+    {environment: {}, print: line => {printed.push(line);}, warn: line => {warnings.push(line);}, source, store});
+  assert.equal(exitCode, 0);
+  assert.deepEqual(warnings, ['Check results unread (PRs: 1); some bot rounds may be missing.']);
+  const complete = JSON.parse(printed.at(-1) ?? '{}') as {checksUnread: number; candidates: number};
+  assert.equal(complete.checksUnread, 1);
+  assert.equal(complete.candidates, 1);
 });

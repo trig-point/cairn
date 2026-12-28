@@ -30,7 +30,7 @@ The file is a private, regular file under 16 KB, readable only by the person's u
   "confirmed": false }
 ```
 
-`reviewResearchHost` is the host's node ID unless the person says otherwise. This example is for own logins: `modelGatewayMachine` is null and `gatewayKinds` is empty. For a gateway, set `modelGatewayMachine` to the gateway machine's node ID, list its agent kinds in `gatewayKinds`, and add `"relayHostname"` to `cloudflare`. Setup refuses a relay hostname without a gateway. Nothing in the file is secret.
+`reviewResearchHost` is the host's node ID unless the person says otherwise. This example is for own logins: `modelGatewayMachine` is null and `gatewayKinds` is empty. For a gateway, set `modelGatewayMachine` to the gateway machine's node ID, list the agent kinds the person wants in `gatewayKinds` (`"claude"`, `"codex"`, `"gemini"`), and add `"relayHostname"` to `cloudflare`. Setup refuses a relay hostname without a gateway. Nothing in the file is secret.
 
 If setup reports `gateway-client-port-in-use`, use the process and port it prints to explain the conflict to the person. Pick a free local port for the affected agent. Add `"gatewayClientPorts": { "claude": 23456 }` inside `answers` and rerun the installer. Use `"codex"` or `"gemini"` for those agents. Setup saves the new port on this machine and uses it for new agent launches.
 

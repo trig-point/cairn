@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
 import type { ErrorMessage, TranscriptReadMessage } from "@cairn/contract";
 import { serverMessageSchema } from "@cairn/contract";
 import { DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import { UPLINK_REFUSAL_CODES, type UplinkActionName } from "@cairn/contract/fleet";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { SessionTranscriptReader, type SessionTranscriptReaderOptions } from "../src/transcript/index.ts";
 
 type Settlement =
@@ -335,4 +339,22 @@ void test("property: a read is dispatched exactly when its session is listed on 
     }),
     { numRuns: 300 },
   );
+});
+
+void test("a canceled prompt without its sends never leaves the host, even when the sender store fails", async () => {
+  const store = new SenderIdentityStore({ path: join(await mkdtemp(join(tmpdir(), "cairn-canceled-")), "senders.db") });
+  store.close();
+  const { reader, settleWith, clock } = world({ annotateItems: (...page) => store.annotateTranscriptItems(...page) });
+  const canceled = { ...SAMPLE_PAGE.items[0], itemId: "item-4", canceled: true, sentIds: [{ id: "0123456789abcdef", offset: 0 }] };
+  settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, items: [SAMPLE_PAGE.items[0], canceled] } });
+  const ids = async (): Promise<unknown> => {
+    clock.now += 500;
+    const served = await reader.read(readRequest(), {});
+    return served.type === "transcript.page" && served.items.map((item) => item.itemId);
+  };
+  assert.deepEqual(await ids(), ["item-1"]);
+  const thrown = world({ annotateItems: () => { throw new Error("store"); } });
+  thrown.settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, items: [canceled] } });
+  const served = await thrown.reader.read(readRequest(), {});
+  assert.deepEqual(served.type === "transcript.page" && served.items, []);
 });

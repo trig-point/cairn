@@ -60,3 +60,9 @@
 - 2026-12-25 | 10.118 | added | bug | On member-b, which has no Claude sign-in of its own, Claude cannot answer in an approach round, although the machine's setting is on and pull request reviews there use the shared accounts.
 - 2026-12-25 | 10.64 | removed | operator | Reviews move from that machine to the shared service, so it needs no judge of its own.
 - 2026-12-26 | 10.119 | added | operator | He wants Neon to review every repository.
+- 2026-12-27 | 10.120 | added | operator | He wants the Gemini seat of an approach round back, through the gateway and never on a paid key.
+- 2026-12-27 | 10.121 | added | operator | The risk service blocks 1.0.0; its plan rows ride on a build pull request.
+- 2026-12-27 | 10.122 | added | operator | The second part of the risk service.
+- 2026-12-27 | 10.123 | added | operator | The third part of the risk service.
+- 2026-12-27 | 10.124 | added | operator | The fourth part of the risk service.
+- 2026-12-27 | 10.125 | added | operator | The fifth part of the risk service.

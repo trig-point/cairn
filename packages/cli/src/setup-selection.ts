@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import type { SetupAgent } from "./setup-agent-types.ts";
+import { requireOneAgent } from "./setup-prerequisites.ts";
 
 export type SetupSelection = Readonly<{
   role: "host" | "member"; nodeId: string; agents: SetupAgent[];
@@ -17,6 +18,8 @@ const isGatewayKind = (name: unknown): name is ModelBalancerId => typeof name ==
 /** The fleet's gateways as this host's config has them. */
 export type InstalledGateways = Readonly<{ kinds: ModelBalancerId[]; machine: string; relayHostname: string | undefined }>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
+/** The agents a lookup confirmed are not installed; any it could not look up are left out. */
+export type AbsentAgentsReader = () => Promise<readonly SetupAgent[]>;
 
 export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   const root = environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config");
@@ -246,10 +249,10 @@ async function askGatewayKinds(ask: (question: string, fallback: string) => Prom
 }
 
 async function askGatewaySelection(ask: (question: string, fallback: string) => Promise<string>,
-  nodeId: string, saved?: SetupSelection, installed?: InstalledGateways): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
+  nodeId: string, saved: SetupSelection | undefined, installed: InstalledGateways | undefined, unsaved: ModelBalancerId[]): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
   const savedGateway = saved?.modelGatewayMachine ?? installed?.machine;
   const fallback = savedGateway === undefined || savedGateway === saved?.nodeId ? nodeId : savedGateway;
-  const offered = saved?.gatewayKinds ?? installed?.kinds ?? (saved?.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  const offered = saved?.gatewayKinds ?? installed?.kinds ?? unsaved;
   const gatewayKinds = await askGatewayKinds(ask, offered, installed === undefined);
   const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
   return { gatewayKinds, modelGatewayMachine };
@@ -270,13 +273,25 @@ function textAsker(prompt: Prompt, signal: AbortSignal): (question: string, fall
  */
 export async function askAddedGateway(prompt: Prompt, signal: AbortSignal, saved: Pick<SetupSelection, "nodeId" | "agents">,
   current?: Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">, installed?: InstalledGateways): Promise<SetupSelection | undefined> {
-  const gateway = await askGatewaySelection(textAsker(prompt, signal), saved.nodeId, current === undefined ? undefined : { ...current, role: "host", nodeId: saved.nodeId, agents: saved.agents }, installed);
+  const gateway = await askGatewaySelection(textAsker(prompt, signal), saved.nodeId, current === undefined ? undefined : { ...current, role: "host", nodeId: saved.nodeId, agents: saved.agents }, installed,
+    Object.keys(GATEWAY_KINDS).filter(isGatewayKind));
   return gateway.modelGatewayMachine === null ? undefined : readSetupSelection({ role: "host", nodeId: saved.nodeId, agents: saved.agents, ...gateway });
+}
+
+async function askAgents(prompt: Prompt, signal: AbortSignal, saved: SetupSelection | undefined, readAbsentAgents: AbsentAgentsReader | undefined): Promise<SetupAgent[]> {
+  const absent = saved === undefined ? await readAbsentAgents?.() ?? [] : [];
+  const agents: SetupAgent[] = [];
+  for (const [agent, name] of [["claude", "Claude Code"], ["codex", "Codex"]] as const) {
+    const question = `Use ${name} here?${absent.includes(agent) ? " (not found)" : ""}`;
+    if (await askSelectionYesNo(prompt, question, saved?.agents.includes(agent) ?? !absent.includes(agent), signal)) agents.push(agent);
+  }
+  if (agents.length === 0 && absent.length === 2) requireOneAgent();
+  return agents;
 }
 
 export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, signal: AbortSignal,
   joined?: { modelGatewayMachine: string | null }, previous?: SetupSelection, join?: string, print?: (line: string) => void,
-  readJoin?: JoinDetailsReader, installed?: InstalledGateways): Promise<SetupSelection> {
+  readJoin?: JoinDetailsReader, installed?: InstalledGateways, readAbsentAgents?: AbsentAgentsReader): Promise<SetupSelection> {
   if (print !== undefined && previous !== undefined && (join === undefined || join === previous.join)) {
     printSetupSelection(previous, print);
     if (await askSelectionYesNo(prompt, "Use these answers?", true, signal)) return readSetupSelection(previous);
@@ -287,14 +302,12 @@ export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, s
   if (role !== "host" && role !== "member") throw new Error("Choose host or member.");
   const saved = previous?.role === role ? previous : undefined;
   const nodeId = await ask("Node ID (permanent)?", saved?.nodeId ?? defaultNodeId);
-  const agents: SetupAgent[] = [];
-  if (await askSelectionYesNo(prompt, "Use Claude Code here?", !saved?.agents.length || saved.agents.includes("claude"), signal)) agents.push("claude");
-  if (await askSelectionYesNo(prompt, "Use Codex here?", !saved?.agents.length || saved.agents.includes("codex"), signal)) agents.push("codex");
+  const agents = await askAgents(prompt, signal, saved, readAbsentAgents);
   if (role === "member") {
     const typed = join === undefined && joined === undefined ? await ask("Host's uplink address or join line?", saved?.join ?? "") : undefined;
     const payload = join ?? (typed === undefined || readJoin === undefined ? typed : await resolveSetupJoin(typed, readJoin, signal));
     const destination = joined ?? selectionJoinDestination(payload!);
     return readSetupSelection({ role: "member", nodeId, agents, modelGatewayMachine: destination.modelGatewayMachine, ...(payload === undefined ? {} : { join: payload }) });
   }
-  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(ask, nodeId, saved, installed) });
+  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(ask, nodeId, saved, installed, []) });
 }

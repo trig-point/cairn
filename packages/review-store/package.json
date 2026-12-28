@@ -8,7 +8,11 @@
     "./types": { "types": "./dist/types.d.ts", "import": "./dist/types.js" },
     "./round": { "types": "./dist/round/index.d.ts", "import": "./dist/round/index.js" },
     "./judge-round": { "types": "./dist/judge-round.d.ts", "import": "./dist/judge-round.js" },
-    "./mutation-refusal": { "types": "./dist/mutation-refusal.d.ts", "import": "./dist/mutation-refusal.js" }
+    "./mutation-refusal": { "types": "./dist/mutation-refusal.d.ts", "import": "./dist/mutation-refusal.js" },
+    "./risk": {
+      "types": "./dist/risk/index.d.ts",
+      "import": "./dist/risk/index.js"
+    }
   },
   "files": ["dist"],
   "scripts": {
@@ -21,6 +25,7 @@
   },
   "dependencies": {
     "@cairn/contract": "workspace:*",
-    "@cairn/critic-harness": "workspace:*"
+    "@cairn/critic-harness": "workspace:*",
+    "yaml": "2.9.0"
   }
 }

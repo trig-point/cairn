@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { appendFile, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { debuglog, isDeepStrictEqual, promisify } from "node:util";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN, notificationConfigSchema } from "../packages/contract/src/config.ts";
@@ -11,7 +11,7 @@ import { writeInstallJson, type InstallPlatform, type InstallStage } from "../pa
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
 import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../scripts/archive-names.mts";
-import { downloadInstallJson, findInstallRun, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { downloadInstallJson, findInstallRun, findGreenUpdateRuns, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, startAndUpdate, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
 const platforms: readonly InstallPlatform[] = ["macos", "windows"];
@@ -19,12 +19,14 @@ const eastern = { timeZone: "America/New_York" };
 const easternDate = new Intl.DateTimeFormat("en-CA", eastern);
 const easternHour = new Intl.DateTimeFormat("en-US", { ...eastern, hour: "numeric", hourCycle: "h23" });
 const minute = 60_000;
-const timeouts = { publication: 30, dispatch: 40, run: 45, resultHour: 5 };
+const timeouts = { publication: 30, dispatch: 40, run: 45, resultHour: 5, proofAfterResult: 180 };
 /** How many of main's newest commits, the newest included, a night may look through for a published build. */
 export const newestBuildsLimit = 20;
 
 const causes = ["BUILD_UNPUBLISHED", "RUN_MISSING", "RESULT_MISSING", "RESULT_INVALID", "EVIDENCE_UNAVAILABLE", "SLOT_PIN_MISSING"] as const;
 const dispatchRefused = "DISPATCH_REFUSED";
+/** Writes a build's proof, in the public repository. */
+const proofWorkflow = "build-proof.yml";
 type Cause = typeof causes[number];
 type Outcome = Result | { outcome: "missing"; stage?: InstallStage | "before the first stage"; errorCode?: typeof dispatchRefused };
 type Alert = "queued" | "not sent" | "delivered";
@@ -44,8 +46,13 @@ export type Watcher = {
   findRun: (date: string, deadline: number) => Promise<Run | typeof confirmedAbsent>;
   dispatch: (date: string, build: string, budget: number) => Promise<number | undefined>;
   readRun: (run: Run) => Promise<(platform: InstallPlatform, build: string, deadline: number, expired: boolean) => Promise<Evidence>>;
+  /** Whether the night's start and update run passed for this build. */
+  updatePassed: (date: string, build: string) => Promise<boolean>;
+  /** Starts the proof of a build; returns the status when GitHub refused. */
+  startProof: (build: string) => Promise<number | undefined>;
   sendAlert?: (payload: NotificationPublish, signal: AbortSignal) => Promise<boolean>;
   step?: (name: string) => void;
+  note?: (line: string) => void;
 };
 const refused = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 400 && Number(value) < 500 && value !== 408;
 const alreadyExists = (error: NodeJS.ErrnoException) => {
@@ -139,9 +146,38 @@ export async function watchInstallSlot(directory: string, io: Watcher, clock = D
     io.step?.("Send Install alerts");
     await sendPendingAlerts(directory, saved ? [...older, saved] : older, io.sendAlert).catch((error: unknown) => errors.push(error));
   }
+  const night = saved ?? slot;
+  if (night) await startNightProof(directory, night, io, clock).catch((error: unknown) => errors.push(error));
   if (errors.length > 1) throw new AggregateError(errors, "Install watcher tick failed");
   if (errors.length === 1) throw errors[0];
   return slot && (saved ?? slot);
+}
+
+/** GitHub's own timer starts the proof hours late, so the watcher starts it once when everything the night tests has passed. */
+async function startNightProof(directory: string, { date, build, results }: Slot, io: Watcher, clock: () => number): Promise<void> {
+  if (!build || platforms.some(platform => results[platform]?.outcome !== "passed")) return;
+  const late = clock() >= easternInstant(date, timeouts.resultHour) + timeouts.proofAfterResult * minute;
+  // The night is settled: its proof was started, or the time for it ran out.
+  const settled = join(directory, `${date}.proof`);
+  const earlier = await outside(() => lstat(settled), missingFile);
+  if (earlier.kind === "found") return;
+  io.step?.("Read update run");
+  const passed = await outside(() => io.updatePassed(date, build));
+  if (passed.kind !== "found") io.note?.("PROOF_EVIDENCE_UNAVAILABLE");
+  const start = passed.kind === "found" && passed.value && !late;
+  if (!start && !late) return;
+  if (!await writeFile(settled, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists)) return;
+  if (passed.kind === "found" && !passed.value) io.note?.("PROOF_UPDATE_NOT_PASSED");
+  if (!start) return;
+  io.step?.("Start build proof");
+  try {
+    const status = await io.startProof(build);
+    if (status !== undefined) throw new Error(`HTTP ${status}`);
+  } catch (error) {
+    // Without the file the next tick tries again; a second proof of the same build writes nothing.
+    await rm(settled);
+    throw new Error("PROOF_NOT_STARTED", { cause: error });
+  }
 }
 
 class SlotReadError extends Error {
@@ -442,46 +478,62 @@ export async function unpublishedBuildFile(downloads: string, build: string, sig
   return "";
 }
 
+/** Starts a workflow on main; returns the status when GitHub refused, and throws when its answer is not known. */
+async function startWorkflow(command: typeof github, repository: string, file: string, inputs: Record<string, string>, limit: number): Promise<number | undefined> {
+  try {
+    await command(["api", "--include", "--method", "POST", `repos/${repository}/actions/workflows/${file}/dispatches`,
+      "-f", "ref=main", ...Object.entries(inputs).flatMap(([name, value]) => ["-f", `inputs[${name}]=${value}`])], limit);
+  } catch (error) {
+    const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
+    const status = Number(!killed && typeof stdout === "string" && /^HTTP\/[^ ]+ (4[0-9]{2})\b/u.exec(stdout)?.[1]);
+    if (refused(status)) return status;
+    throw new Error("DISPATCH_UNCONFIRMED");
+  }
+  return undefined;
+}
+
 const githubHost = new URL(BACKUP_GITHUB_HTTPS_ORIGIN).hostname;
-const api: typeof github = (args, budget) => github(args[0] === "api" ? ["api", "--hostname", githubHost, ...args.slice(1)] : args, budget);
-const githubWatcher = (downloads: string, token: string, step: Watcher["step"]): Watcher => ({
+async function readRunResults(command: typeof github, run: Run): ReturnType<Watcher["readRun"]> {
+  const artifacts = await listInstallArtifacts(command, run);
+  const download = (name: string, file: string) => downloadInstallJson(command, run, name, file, `${githubHost}/${runRepository}`);
+  return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
+}
+const githubWatcher = (downloads: string, step: Watcher["step"], command: typeof github = github): Watcher => ({
   ...(step && { step }),
-  head: start => findSlotBuild(api, start),
+  head: start => findSlotBuild(command, start),
   published: async (build, deadline) => {
     const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
     const missing = await unpublishedBuildFile(downloads, build, signal, String(Date.now()));
-    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, token, downloads }, signal, fetch,
-      url => readPublisherListing(args => api(args, Math.max(1, until - Date.now())), url, deadline)));
+    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, downloads }, signal, fetch,
+      url => readPublisherListing(args => command(args, Math.max(1, until - Date.now())), url, deadline)));
   },
   earlier: async (build, start) => {
-    const builds = await findSlotBuilds(api, start, newestBuildsLimit);
+    const builds = await findSlotBuilds(command, start, newestBuildsLimit);
     return builds.slice(builds.indexOf(build) + 1);
   },
-  dispatch: async (date, build, budget) => {
-    try {
-      await api(["api", "--include", "--method", "POST", `repos/${runRepository}/actions/workflows/${workflow}/dispatches`,
-        "-f", "ref=main", "-f", `inputs[slot]=${date}`, "-f", `inputs[install-build]=${build}`], Math.min(budget, 30_000));
-    } catch (error) {
-      const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
-      const status = Number(!killed && typeof stdout === "string" && /^HTTP\/[^ ]+ (4[0-9]{2})\b/u.exec(stdout)?.[1]);
-      if (refused(status)) return status;
-      throw new Error("DISPATCH_UNCONFIRMED");
+  dispatch: (date, build, budget) => startWorkflow(command, runRepository, workflow, { slot: date, "install-build": build }, Math.min(budget, 30_000)),
+  findRun: (date, deadline) => findInstallRun(command, date, deadline),
+  readRun: run => readRunResults(command, run),
+  updatePassed: async (date, build) => {
+    let unread = false;
+    for (const run of await findGreenUpdateRuns(command, date)) {
+      const read = await readRunResults(command, run);
+      const results = await Promise.all(startAndUpdate.platforms.map(platform => read(platform, build, Infinity, false)));
+      if (results.every(result => result.kind === "found" && result.value.outcome === "passed")) return true;
+      unread ||= results.some(result => result.kind === "unknown");
     }
-    return undefined;
+    if (unread) throw new Error("UPDATE_RESULT_UNAVAILABLE");
+    return false;
   },
-  findRun: (date, deadline) => findInstallRun(api, date, deadline),
-  readRun: async run => {
-    const artifacts = await listInstallArtifacts(api, run);
-    const download = (name: string, file: string) => downloadInstallJson(github, run, name, file, `${githubHost}/${runRepository}`);
-    return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
-  },
+  startProof: build => startWorkflow(command, buildRepository, proofWorkflow, { commit: build }, 30_000),
+  note: line => { console.error(line); },
   sendAlert: sendPhoneAlert,
 });
 
 function watchErrorCode(error: unknown): string {
   if (error instanceof SlotReadError) return error.message;
-  return error instanceof Error && /^(?:SLOT_(?:TIME_INVALID|STATE_INVALID|HISTORY_UNAVAILABLE|DIRECTORY_INVALID)|WATCH_CONFIG_MISSING|WATCH_ALERTS_NOT_SENT|DISPATCH_UNCONFIRMED)$/u.test(error.message)
-    ? error.message : "WATCH_TICK_FAILED";
+  return error instanceof Error && /^(?:SLOT_(?:TIME_INVALID|STATE_INVALID|HISTORY_UNAVAILABLE|DIRECTORY_INVALID)|WATCH_CONFIG_MISSING|WATCH_ALERTS_NOT_SENT|DISPATCH_UNCONFIRMED|PROOF_NOT_STARTED)$/u.test(error.message)
+    ? error.message + (error.cause instanceof Error && /^HTTP 4[0-9]{2}$/u.test(error.cause.message) ? ` ${error.cause.message}` : "") : "WATCH_TICK_FAILED";
 }
 
 export async function runInstallTick(directory: string, io: Watcher, clock = Date.now,
@@ -496,6 +548,22 @@ export async function runInstallTick(directory: string, io: Watcher, clock = Dat
   }
 }
 
+export async function runWatcherEntry(
+  environment: NodeJS.ProcessEnv = process.env,
+  step?: Watcher["step"],
+  run = runInstallTick,
+  command = github,
+): Promise<number> {
+  const { CAIRN_INSTALL_WATCH_STATE: directory, CAIRN_INSTALL_DOWNLOADS: downloads } = environment;
+  if (!directory || !downloads) throw new Error("WATCH_CONFIG_MISSING");
+  const url = new URL(downloads);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("WATCH_CONFIG_MISSING");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const state = await lstat(directory);
+  if (!state.isDirectory() || !await privateMode(directory, "directory", state.mode)) throw new Error("SLOT_DIRECTORY_INVALID");
+  return run(directory, githubWatcher(downloads, step, command));
+}
+
 if (import.meta.main) {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -503,14 +571,7 @@ if (import.meta.main) {
   let step = "Read configuration";
   const progress = setInterval(() => console.error(`${step} (${elapsed()}s)`), 2_000).unref();
   try {
-    const { CAIRN_INSTALL_WATCH_STATE: directory, CAIRN_INSTALL_DOWNLOADS: downloads, GH_TOKEN: token } = process.env;
-    if (!directory || !downloads || !token?.trim()) throw new Error("WATCH_CONFIG_MISSING");
-    const url = new URL(downloads);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("WATCH_CONFIG_MISSING");
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const state = await lstat(directory);
-    if (!state.isDirectory() || !await privateMode(directory, "directory", state.mode)) throw new Error("SLOT_DIRECTORY_INVALID");
-    exitCode = await runInstallTick(directory, githubWatcher(downloads, token, name => { step = name; }));
+    exitCode = await runWatcherEntry(process.env, name => { step = name; });
   } catch (error) {
     console.error(watchErrorCode(error));
   } finally {

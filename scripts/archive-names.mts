@@ -1,15 +1,17 @@
 // The build archive's names, checksum line and public keys, shared by the publisher and the bootstrap.
 // The bootstrap runs from a source ZIP with no node_modules, so this file imports only Node built-ins and config-values.ts.
 import { createHash } from "node:crypto";
-import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import { BUILDS_TAG, CAIRN_SOURCE_REPOSITORY, GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN, archiveName, bootstrapName } from "../packages/contract/src/config-values.ts";
+
+export { BUILDS_TAG, archiveName, bootstrapName };
 
 export const TAG_PREFIX = "build-";
-/** The one GitHub pre-release that holds every build's files. */
-export const BUILDS_TAG = "builds";
 /** A tag on a commit whose build a deploy is testing. The clean-up keeps that build. */
 export const NIGHTLY_TAG_PREFIX = "nightly-";
 /** The repository every build comes from. */
-export const REPOSITORY = "trig-point/cairn";
+export const REPOSITORY = CAIRN_SOURCE_REPOSITORY;
+/** The repository's address in GitHub's API. */
+export const REPOSITORY_API = `${GITHUB_API_ORIGIN}/repos/${REPOSITORY}`;
 /** The private repository Install runs are dispatched in and read from. */
 export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
 /** The base under which public GitHub Releases serve each release's files, as `<tag>/<file>`. */
@@ -18,15 +20,6 @@ export const RELEASE_DOWNLOADS = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/do
 /** True for a GitHub `owner/name` repository. */
 export function isRepositoryName(repository: string): boolean {
   return /^[a-z\d]+(?:-[a-z\d]+)*\/(?!\.{1,2}$)[a-z\d_.-]+$/iu.test(repository) && repository === repository.trim();
-}
-
-export function archiveName(commit: string): string {
-  if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error(`Not a full commit SHA: ${commit}`);
-  return `cairn-${commit}.tar.gz`;
-}
-
-export function bootstrapName(commit: string): string {
-  return archiveName(commit).replace("cairn-", "cairn-bootstrap-");
 }
 
 /** The `sha256sum` line for an archive's bytes. */

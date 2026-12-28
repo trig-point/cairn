@@ -9,6 +9,7 @@ import { delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
+import type { CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
@@ -18,6 +19,7 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { openSeatLogins } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
@@ -517,6 +519,54 @@ async function codexSeatOutcomes(context: TestContext, models: readonly string[]
   return outcomes;
 }
 
+// Answers with the prompt it was given, so a case can read what a reviewer was told.
+const echoingCodex = `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.179.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else require("node:stream/consumers").text(process.stdin).then(prompt => {
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: prompt + "\\nVERDICT: SHIP" }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
+});
+`;
+
+void test("a panel given --leave-out passes the size check and its reviewer reads no left-out file", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+  };
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "kept.txt"), "kept row\n");
+  commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  writeFileSync(join(repo, "kept.txt"), "changed row\n");
+  writeFileSync(join(repo, "large.txt"), "large row\n".repeat(20_000));
+  commit();
+  const codexHome = process.env.CODEX_HOME;
+  context.after(() => { if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome; });
+  process.env.CODEX_HOME = join(scratch, "authority");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "fixture", { mode: 0o600 });
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const output: string[] = [];
+  const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "leave-out-seat", "--repo", repo,
+    "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol", "--leave-out", "large.txt"], line => output.push(line),
+  { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(exitCode, 0);
+  const review = reviewText((JSON.parse(output[0]!) as PanelEnvelope).seats[0]!.outcome);
+  assert.match(review, /changed row/u);
+  assert.doesNotMatch(review, /large row/u);
+});
+
 const reviewText = (outcome: object | undefined) => (outcome as { text?: string }).text ?? JSON.stringify(outcome);
 
 void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
@@ -530,13 +580,11 @@ void test("the Terra seat starts its own model at Sol's effort", posix, async co
   assert.match(reviewText(terra), /as gpt-6\.1-terra model_reasoning_effort="xhigh"/u);
 });
 
-void test("a paused seat is refused by name in review and approach modes and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {
+void test("a paused seat is refused by name in review mode and stays excludable", { skip: pausedSeatIds.length === 0 && "No seat is paused" }, () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "paused-seats"];
   for (const include of ["gemini-4-neon", "sonnet, gemini-4-neon"]) {
     assert.throws(() => parseReviewPanelOptions([...args, "--include", include]), /^Error: Seat gemini-4-neon is paused; remove it from --include$/u);
   }
-  assert.throws(() => parseApproachOptions([...approachArgs("brief.md", "paused-approach"), "--include", "gemini-neon"]),
-    /^Error: Seat gemini-neon is paused; remove it from --include$/u);
   const options = parseReviewPanelOptions([...args, "--exclude", "gemini-4-neon"]);
   if (options === "help") assert.fail("Expected review options");
   assert.ok(options.seats.every(seat => seat.id !== "gemini-4-neon"));
@@ -1002,6 +1050,194 @@ async function approachGateway(context: TestContext, asked: (database: DatabaseS
   };
   return { prompt, scratch, stderr, database, openAdmission };
 }
+
+type GeminiRequest = { authorization: string | undefined; body: { model: string; reasoning_effort?: string; messages: { role: string; content: string | null }[] } };
+
+/** The Gemini gateway port and a config that names it, beside the round's own gateway. */
+async function geminiGateway(context: TestContext, scratch: string, answer: (request: GeminiRequest, response: ServerResponse) => void) {
+  const requests: GeminiRequest[] = [];
+  const state = { keyStatus: 200 };
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      if (request.method === "GET") return void response.writeHead(state.keyStatus, { "content-type": "application/json" }).end('{"models":[]}');
+      const seen = { authorization: request.headers.authorization, body: JSON.parse(body) as GeminiRequest["body"] };
+      requests.push(seen);
+      answer(seen, response);
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  const clientKeyPath = join(scratch, "cairn", "client-key");
+  mkdirSync(join(scratch, "cairn"), { recursive: true });
+  writeFileSync(clientKeyPath, "fixture-gemini-key\n", { mode: 0o600 });
+  config.connector!.modelGateway = { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath,
+    gemini: { port: (server.address() as AddressInfo).port } };
+  writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  return { requests, state, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+const approveStream = (response: ServerResponse, model: string) =>
+  void response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model, "APPROVE"));
+
+type ApproachReceipt = { seats: { seatId: string; path: string; exitCode: number; reason?: string }[] };
+
+async function geminiRound(openAdmission: () => Promise<ReviewAdmission>, args: string[]) {
+  const output: string[] = [];
+  const stored: { arguments: unknown }[] = [];
+  const storeApproach = (operation: { arguments: unknown }) => { stored.push(operation); return Promise.resolve(undefined); };
+  const exitCode = await runReviewPanelCommand(args, line => output.push(line), { openAdmission, storeApproach });
+  const seats = (JSON.parse(output[0] ?? '{"seats":[]}') as ApproachReceipt).seats
+    .map(seat => ({ id: seat.seatId, exitCode: seat.exitCode, reason: seat.reason, answer: readFileSync(seat.path, "utf8") }));
+  return { exitCode, seats, stored, printed: output.join("") + seats.map(seat => seat.answer).join("") };
+}
+
+/** Private key folders that hold this fixture's Gemini key; other rounds on the machine share the parent. */
+function geminiKeyFolders(): string[] {
+  const root = join(realpathSync(tmpdir()), `cairn-review-credentials-${process.geteuid!()}`);
+  if (!existsSync(root)) return [];
+  return readdirSync(root).filter(entry => {
+    const header = join(root, entry, "authorization.header");
+    return existsSync(header) && readFileSync(header, "utf8").includes("fixture-gemini-key");
+  });
+}
+
+const geminiArgs = (prompt: string, id: string, include = "gemini-neon") => [...approachArgs(prompt, id).slice(0, -1), include];
+
+void test("the approach Gemini seat answers through this machine's Gemini gateway with its key", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const during: number[] = [];
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
+    during.push(geminiKeyFolders().length);
+    approveStream(response, body.model);
+  });
+  const round = await geminiRound(openAdmission, geminiArgs(prompt, "gemini-brief"));
+  assert.equal(round.exitCode, 0, round.printed);
+  assert.deepEqual(gemini.requests.map(({ authorization, body }) => [authorization, body.model, body.reasoning_effort]),
+    [["Bearer fixture-gemini-key", "gemini-4-neon", "xhigh"]]);
+  assert.match(gemini.requests[0]!.body.messages[0]!.content!, /Answer in at most 1,500 words\./u);
+  assert.match(round.printed, /^BILLING_PATH: Gemini gateway$/mu);
+  assert.match(round.printed, /^AUTONOMY_PIN: none \(api transport\)$/mu);
+  assert.doesNotMatch(round.printed, /fixture-gemini-key/u);
+  assert.deepEqual(during, [1], "no private key file while the gateway answered");
+  assert.deepEqual(geminiKeyFolders(), [], "the key file outlived the round");
+});
+
+void test("the approach Gemini seat reads the repository at the judged commit and its record says so", posix, async context => {
+  const { prompt, scratch, stderr, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
+    if (body.messages.some(message => message.role === "tool")) return approveStream(response, body.model);
+    const call = { index: 0, id: "read-1", type: "function", function: { name: "read_file", arguments: '{"path":"plan.md"}' } };
+    response.writeHead(200, { "content-type": "text/event-stream" }).end([
+      { model: body.model, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] },
+      { model: body.model, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+      { model: body.model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+    ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+  });
+  const checkout = join(scratch, "plan");
+  mkdirSync(checkout);
+  gitIn(checkout, ["init", "--quiet"]);
+  writeFileSync(join(checkout, "plan.md"), "The judged plan.\n");
+  gitIn(checkout, ["add", "plan.md"]);
+  gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "plan"]);
+  const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(checkout, "plan.md"), "A later working copy.\n");
+  const round = await geminiRound(openAdmission, [...geminiArgs(prompt, "gemini-view", "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit]);
+  const seat = round.seats.find(entry => entry.id === "gemini-neon")!;
+  assert.equal(seat.exitCode, 0, `${round.exitCode} ${round.printed} ${stderr.join("")}`);
+  assert.match(String(gemini.requests.at(-1)!.body.messages.find(message => message.role === "tool")?.content), /The judged plan\./u);
+  assert.match(seat.answer, /^AUTONOMY_PIN: read-only committed view$/mu);
+  assert.match(seat.answer, new RegExp(`^REPO_ACCESS: ${commit}$`, "mu"));
+});
+
+void test("an approach Gemini seat the gateway cannot serve is unavailable with that reason and the round goes on", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => "APPROVE");
+  const gemini = await geminiGateway(context, scratch, (_request, response) => void response.writeHead(429).end("quota"));
+  const run = async (id: string) => {
+    const round = await geminiRound(openAdmission, geminiArgs(prompt, id, "gemini-neon,qwen3.8"));
+    assert.equal(round.exitCode, 0, id);
+    assert.doesNotMatch(round.printed, /fixture-gemini-key|127\.0\.0\.1/u, id);
+    return round.seats.map(seat => [seat.id, seat.exitCode, seat.reason]);
+  };
+  const other = ["qwen3.8", 0, undefined];
+  assert.deepEqual(await run("gemini-limit"), [["gemini-neon", 3, "Gateway answered HTTP 429 for model gemini-4-neon"], other]);
+  gemini.state.keyStatus = 401;
+  assert.deepEqual(await run("gemini-key"), [["gemini-neon", 3, "The Gemini gateway refused this machine's key"], other]);
+  await gemini.close();
+  assert.deepEqual(await run("gemini-closed"), [["gemini-neon", 3, "The Gemini gateway gave no usable answer on its configured port"], other]);
+});
+
+const unfinishedStream = (response: ServerResponse, model: string, finish: string) => void response
+  .writeHead(200, { "content-type": "text/event-stream" })
+  .end(reviewStream(model, "No verdict yet").replace('"finish_reason":"stop"', `"finish_reason":"${finish}"`));
+
+void test("an approach Gemini seat that stops short of a verdict names why it stopped", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let finish = "stop";
+  let asked = 0;
+  await geminiGateway(context, scratch, ({ body }, response) => {
+    if (++asked > 1) return void response.writeHead(429).end("quota");
+    unfinishedStream(response, body.model, finish);
+  });
+  const [seat] = (await geminiRound(openAdmission, geminiArgs(prompt, "gemini-follow-up"))).seats;
+  assert.deepEqual([seat?.exitCode, seat?.reason],
+    [4, "Reply has no terminal verdict and follow-up failed: Gateway answered HTTP 429 for model gemini-4-neon"]);
+  assert.match(seat!.answer, /^No verdict yet$/mu);
+  [finish, asked] = ["length", 0];
+  const [cut] = (await geminiRound(openAdmission, geminiArgs(prompt, "gemini-cut"))).seats;
+  assert.deepEqual([cut?.exitCode, cut?.reason], [3, "Seat answer was cut off at the answer limit"]);
+});
+
+void test("an approach Gemini repository seat that fails after its start still records its read access", posix, async context => {
+  const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let answers = 0;
+  await geminiGateway(context, scratch, ({ body }, response) => {
+    if (answers-- <= 0) return void response.writeHead(429).end("quota");
+    approveStream(response, body.model);
+    response.end();
+  });
+  const checkout = join(scratch, "plan");
+  mkdirSync(checkout);
+  gitIn(checkout, ["init", "--quiet"]);
+  gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "plan"]);
+  const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  const run = async (id: string) => (await geminiRound(openAdmission,
+    [...geminiArgs(prompt, id, "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
+  const failed = await run("gemini-first");
+  assert.equal(failed.exitCode, 3, failed.answer);
+  assert.match(failed.answer, /^AUTONOMY_PIN: read-only committed view$/mu);
+  assert.match(failed.answer, new RegExp(`^REPO_ACCESS: ${commit}$`, "mu"));
+});
+
+void test("a Gemini key check or another seat's route that throws still ends the round's Gemini key file", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  await geminiGateway(context, scratch, () => assert.fail("No model request is made"));
+  const good = (JSON.parse(readFileSync(join(scratch, "cairn", "config.json"), "utf8")) as CairnConfig).connector!;
+  // A connector without its paths makes each route throw as it opens.
+  const broken = { ...good, paths: undefined, modelGateway: { ...good.modelGateway!, claude: { port: 1, caCertPath: "absent" } } } as unknown as typeof good;
+  context.mock.method(process.stderr, "write", () => true);
+  const seats = [{ kind: "gemini" }, { kind: "claude" }];
+  const thrown = openSeatLogins({ kind: "own", gemini: broken }, seats, context.signal);
+  assert.deepEqual(await thrown.for(seats[0]!), { refusal: "The Gemini seat's gateway could not be checked" });
+  await thrown.release();
+  const logins = openSeatLogins({ kind: "pool", connector: broken, gemini: good }, seats, context.signal);
+  const claudeFails = assert.rejects(logins.for(seats[1]!), TypeError);
+  assert.ok((await logins.for(seats[0]!)).route);
+  await claudeFails;
+  assert.equal(geminiKeyFolders().length, 1);
+  await logins.release();
+  assert.deepEqual(geminiKeyFolders(), []);
+});
+
+void test("a machine with no Gemini gateway names the approach Gemini seat as not run", posix, async context => {
+  const { prompt, openAdmission } = await approachGateway(context, () => "APPROVE");
+  const round = await geminiRound(openAdmission, [...secondRound(prompt, "gemini-absent", "--asked", "gemini-neon,qwen3.8"), "--include", "gemini-neon"]);
+  assert.equal(round.exitCode, 0, round.printed);
+  assert.equal(round.seats.find(seat => seat.id === "gemini-neon")?.reason, "This machine's config has no Gemini gateway route");
+  assert.deepEqual((round.stored[0]!.arguments as { seats: unknown[] }).seats,
+    [{ seatId: "gemini-neon", noWord: "not-run" }, { seatId: "qwen3.8", word: "APPROVE" }]);
+});
 
 async function approachGatewayRound(context: TestContext, asked: (database: DatabaseSync) => void, opened?: (admission: ReviewAdmission) => void) {
   const { prompt, stderr, database, openAdmission } = await approachGateway(context, seen => { asked(seen); return "APPROVE"; }, opened);
@@ -1628,6 +1864,30 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   assert.notEqual(now("codex-gpt-6.2-sol", pool), earlier("codex-gpt-6.2-sol", ["pool"]));
   assert.equal(now("sonnet", pool), earlier("sonnet", ["pool"]));
   assert.equal(now("codex-gpt-6.2-sol", { kind: "own" }), earlier("codex-gpt-6.2-sol", []));
+});
+
+void test("a request without --leave-out keeps the fingerprint of earlier releases, and each set of left-out paths has its own", posix, context => {
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: undefined });
+  const fingerprint = (...more: string[]) => {
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+      "--include", "sonnet", ...more]);
+    assert.ok(options !== "help");
+    return requestFingerprint(options, "Focus", undefined, { gateway: undefined, direct: undefined },
+      { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" });
+  };
+  // Printed by commit a201c5ee's command, which had no --leave-out.
+  const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
+  assert.equal(fingerprint(), earlier);
+  const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
+  assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
+  assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);
+  assert.throws(() => fingerprint("--leave-out="), /--leave-out is empty/u);
+  for (const path of ["/fixture/repo/a.txt", "./a.txt", "folder/../a.txt", ".."]) {
+    assert.throws(() => fingerprint("--leave-out", path), /--leave-out takes a path from the repository root/u, path);
+  }
+  assert.throws(() => parseApproachOptions([...approachArgs("brief.md", "approach-leave-out"), "--leave-out", "a.txt"]), /--leave-out/u);
+  assert.throws(() => calibrationPanelIdentity(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--leave-out", "a.txt"]),
+    /Calibration does not take --leave-out/u);
 });
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
