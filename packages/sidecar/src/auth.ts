@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import {
+  LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX,
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
 } from "@cairn/contract";
 import { canonicalBrowserOrigin, type SecretValue } from "@cairn/contract/config";
 import type { AccessAssertionVerifier, AccessVerificationOutcome, VerifiedOperatorAccess } from "./access/index.ts";
+import type { LocalSignIn, LocalSignIns } from "./local-sign-in.ts";
 
 const RFC_6455_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -15,10 +17,13 @@ export type UpgradeAuthConfig = Readonly<{
   authToken: SecretValue | undefined;
   /** Absent on a sidecar that is not behind Access, which then authenticates by token alone. */
   accessVerifier?: AccessAssertionVerifier | undefined;
+  localSignIns?: LocalSignIns | undefined;
+  /** The only origin a local sign-in is taken from. */
+  localOrigin?: string | undefined;
 }>;
 
 export type UpgradeAuthDecision =
-  | Readonly<{ accepted: true; accessEmail?: string; operatorAccess?: VerifiedOperatorAccess; tokenVerified?: true; automationExpiresAt?: number }>
+  | Readonly<{ accepted: true; accessEmail?: string; operatorAccess?: VerifiedOperatorAccess; tokenVerified?: true; automationExpiresAt?: number; localSignIn?: LocalSignIn }>
   /**
    * A refused assertion, answered on an accepted socket rather than as an upgrade status, because
    * a browser is told nothing but "the handshake failed" when an upgrade is rejected.
@@ -40,6 +45,21 @@ export function credentialSubprotocol(authToken: SecretValue): string {
 
 function isLegalSubprotocolToken(subprotocol: string): boolean {
   return RFC_6455_TOKEN_PATTERN.test(subprotocol);
+}
+
+function authorizeLocalSignIn(
+  signIns: readonly string[],
+  tokenCredentials: number,
+  origin: string,
+  config: UpgradeAuthConfig,
+): UpgradeAuthDecision {
+  if (signIns.length > 1 || tokenCredentials > 0) return rejection(400, "One Cairn credential at a time");
+  if (origin !== config.localOrigin) return rejection(403, "Origin is not allowed");
+  const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
+  const signIn = config.localSignIns?.find(token);
+  if (signIn === undefined) return rejection(403, "Signed out");
+  config.localSignIns!.use(token);
+  return { accepted: true, operatorAccess: signIn.operatorAccess, localSignIn: signIn };
 }
 
 export async function authorizeUpgrade(
@@ -88,6 +108,9 @@ export async function authorizeUpgrade(
   if (credentialProtocols.length > 1) {
     return rejection(400, "At most one Cairn token credential is allowed");
   }
+
+  const signIns = protocols.filter((protocol) => protocol.startsWith(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX));
+  if (signIns.length > 0) return authorizeLocalSignIn(signIns, credentialProtocols.length, origin, config);
 
   const accessOutcome: AccessVerificationOutcome | undefined =
     await config.accessVerifier?.verify(headers);

@@ -60,6 +60,12 @@ describe("scanForSecrets", () => {
 		expect(hits.length).toBeGreaterThan(0);
 	});
 
+	it("flags the passphrase line that setup prints, and not the line without one", () => {
+		const made = "aB3-E6_H9k".repeat(5).slice(0, 43);
+		expect(scanForSecrets(`Sidecar passphrase: ${made}`).map((hit) => hit.kind)).toEqual(["Cairn sidecar passphrase"]);
+		expect(scanForSecrets("Sidecar passphrase was set earlier; stored in the config file.")).toEqual([]);
+	});
+
 	it("does NOT flag a bare 40-hex git SHA (false-positive guard)", () => {
 		// AIDB docs cite commit hashes constantly: these must stay clean.
 		expect(scanForSecrets("fixed in 9491f34a1b2c3d4e5f60718293a4b5c6d7e8f90")).toEqual([]);

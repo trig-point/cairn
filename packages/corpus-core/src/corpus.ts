@@ -442,6 +442,11 @@ export async function loadCorpus(opts: CorpusOptions = {}, includeHtml = false):
 	};
 }
 
+/** Settles when the comparison of the corpus files now under way ends, with any rebuild it needs. */
+export async function corpusComparisons(): Promise<void> {
+	await cache?.settled();
+}
+
 /** Drop the cache for tests that mutate the fixture corpus between calls. */
 export function clearCorpusCache(): void {
 	cache = null;

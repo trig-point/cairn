@@ -24,5 +24,6 @@
 - 2026-12-28 | 7.4 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
 - 2026-12-28 | 8.1 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
 - 2026-12-28 | 8.2 | removed | operator | Its ticket was canceled.
+- 2026-12-28 | 4.9 | added | operator | The card guessed at a Cairn command instead of knowing it.
 
 Until 2026-12-28 some tasks had other numbers, and the lines above use those: 5.13 is 4.7, 5.20 is 4.8, 5.2 is 6.1, 5.3 is 6.2, 5.5 is 6.3, 5.6 is 6.4, 5.9 is 6.5, 5.14 is 6.6, 5.17 is 6.7, 5.26 is 7.1, 5.27 is 7.2, 5.28 is 7.3, 5.12 is 7.4, 5.7 is 8.1, 5.8 is 8.2.

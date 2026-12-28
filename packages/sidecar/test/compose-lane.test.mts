@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
-import { inspect } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -206,6 +206,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
+  // A finished move the config has not caught up with: the host record already names the lane machine.
+  if (profile?.movedFromGateway !== undefined) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: profile.movedFromGateway };
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
   if (report?.terminalPane) {
@@ -242,7 +244,9 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
-    stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
+    stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
+    ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
     ...(profile?.separation === undefined ? {} : { profileSeparation: profile.separation }),
@@ -317,6 +321,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(report?.terminals === true ? { terminals: true } : {}),
+      ...(profile?.movedFromGateway === undefined ? {} : { machineName: "gateway-box" }),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.readsClaudeStatus ? { claudeSessionStatus: "read" } : {}),
       ...(report?.launchRoutes === undefined ? {} : { launchRoutes: report.launchRoutes, geminiKind: true }),
@@ -453,6 +458,18 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     await waitFor(() => answer() !== undefined, "switch refusal");
     assert.partialDeepStrictEqual(answer(), { type: "error", message: "No Claude account on the gateway. Add one in Settings." });
     assert.equal(writes().length, before);
+  });
+
+  await grouped.test("after a finished move the balancer links name the new machine", async (context) => {
+    const world = await startWorld(context, { usage: true, gatewayOnLane: true, movedFromGateway: "old-gateway" });
+    const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+    const reply = () => browser.messages.find((message) => message.type === "usage.snapshot");
+    // The hello's name is saved after the hello is answered, and pages hear of it once it is.
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => browser.messages.some((message) => "machineName" in message && message.machineName === "gateway-box"), "the lane machine's saved name");
+    browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-moved", version: PROVIDER_USAGE_VERSION }));
+    await waitFor(() => reply() !== undefined, "usage reply");
+    assert.partialDeepStrictEqual(reply(), { balancers: { claude: { machine: "gateway-box" } } });
   });
 
   await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {
@@ -2545,6 +2562,11 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
+  // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
+  for (const corpusTools of [{ codex: "missing" }, { claude: "missing", codex: "registered" }] as const) {
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools, harness: harness(oldBuild, 8) }));
+    await waitFor(() => isDeepStrictEqual(status()?.corpusTools, corpusTools), "the pages to hear the machine's new tool report");
+  }
   const click = async (runId: string, endedRunId?: string) => {
     operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId, build }));
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");

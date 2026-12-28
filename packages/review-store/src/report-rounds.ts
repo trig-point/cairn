@@ -1,13 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn/contract/review-history-tools";
-import { REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { ReviewCompany } from "@cairn/contract/review-panel";
+import { COUNTED_ROUND_RESULTS, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { canonicalReviewSeatId } from "./round/payload.ts";
+import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
+import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -25,6 +27,7 @@ export type RoundDetail = Readonly<{
 export type ReportRound = {
   key: string;
   bot: boolean;
+  label: string;
   repo: string;
   commit: string;
   pr: number | null;
@@ -89,6 +92,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
     return {
       key: row.round_key,
       bot: row.correlation_id.startsWith(sweepLabel),
+      label: row.correlation_id,
       repo: display.get(row.repo) ?? row.repo,
       commit: row.target_ref,
       pr: prNumber(row.pr, row.correlation_id),
@@ -108,8 +112,6 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-/** Starts the seat ID of the caller's own review, which is no panel seat. */
-const callerSeat = "caller:";
 const neonSeat = "neon-agy";
 // Terra votes only where its company is alone, so only a round that marks it counts it.
 const markedVoteSeat = "codex-gpt-6.1-terra";
@@ -190,7 +192,8 @@ function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], time
 export function readReportRounds(database: DatabaseSync, detailed: (at: number) => boolean, now: string,
   clock: typeof hostJudgeClock): ReportRound[] {
   const times = seatTimes(database);
-  const rounds = readRounds(database, times).sort((left, right) => left.at - right.at);
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const rounds = readRounds(database, times).map(completeCorrection(database, times, display)).sort((left, right) => left.at - right.at);
   addDetails(database, rounds.filter((round) => detailed(round.at)), times, now, clock);
   return rounds;
 }
@@ -264,6 +267,13 @@ function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pul
   }) };
 }
 
+/** Every round that no later record replaced, spelled, numbered and dated as the other readers have it, in the order they started. */
+export function readChangeRounds(database: DatabaseSync): ReportRound[] {
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const times = seatTimes(database);
+  return readRounds(database, times).map(completeCorrection(database, times, display)).sort(inOrder);
+}
+
 /** What the seats of each asked pull request took over all its rounds, and the rounds since `since` that name none. The judge is left out: the store has no counts for it. */
 export function queryReviewTokens(database: DatabaseSync, { pullRequests, since }: NonNullable<ReviewsInput["tokens"]>): SourceSnapshot<"review-tokens"> {
   const { rounds, asked } = readAskedRounds(database, pullRequests);
@@ -285,11 +295,44 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
 }
 
 /** Each asked pull request's last round. Its number counts the rounds no later record replaced. */
-export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
+export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
+  required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
   const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }) => ({ repository, number, count: own?.length ?? 0, last: own?.at(-1) }));
   const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
-  return asked.map(({ repository, number, count, last }) => ({ repository, number, round: last === undefined ? null
-    : { number: count, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
-      ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> } }));
+  return asked.map(({ repository, number, count, last }, index) => {
+    const typed = last === undefined ? null
+      : { number: count, result: last.result ?? "not-recorded" as const, commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
+        ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> };
+    const group = pullRequests[index]!;
+    return { repository, number, round: group.head === undefined ? typed
+      : countedRound(database, { ...group, head: group.head }, typed, count, required) };
+  });
+}
+
+/**
+ * The round of a head commit as its stored reviews count it, with the findings of every recorded round of the commit.
+ * A head no run was stored for gets the count of the last reviewed commit, and the typed round where that has none either.
+ */
+function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
+  required: readonly ReviewCompany[]): ReviewRound | null {
+  let commit = asked.head;
+  let counted = countHead(database, asked, required);
+  if (!counted.stored) {
+    if (last === null) return null;
+    commit = last.commit;
+    // Merging the target branch changes the merge base, so the asked one says nothing about the older commit.
+    counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);
+    if (!counted.stored) return last;
+  }
+  const { count, at, unjudged } = counted;
+  if (count.result === "not-read") throw new Error(count.missing.join("; "));
+  if (count.result === "not-recorded" && last === null) return null;
+  const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
+    counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
+  const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
+    ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
+  // A review no round names yet counts as the next one, so that the number is never 0.
+  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit,
+    at: at ?? last!.at, ...findings, ...(lacking && { missing: lacking }) };
 }

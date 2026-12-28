@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { dropSettledGatewayStop, noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding, type GatewayWord } from "@cairn/contract/host-record";
+import { dropSettledGatewayStop, gatewaysRunOn, noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding, type GatewayWord } from "@cairn/contract/host-record";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
 import type { ProviderUsageOptions } from "../uplink/provider-usage.ts";
 
@@ -22,7 +22,7 @@ export type GatewayRecordGateOptions = Readonly<{
 
 function accessFor(standing: Exclude<GatewayStanding, { kind: "unreadable" }>): GatewayAccess {
   if (standing.kind === "serves" || standing.kind === "no-entry") return { kind: "serves" };
-  return { kind: standing.kind, line: standing.kind === "closed" ? `${standing.machine} runs the gateways.` : "Gateways are moving." };
+  return { kind: standing.kind, line: standing.kind === "closed" ? gatewaysRunOn(standing.machine) : "Gateways are moving." };
 }
 
 /** Why a seat of this gateway machine gets no way to the gateway now, or undefined. An unread record opens nothing. */

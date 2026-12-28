@@ -410,6 +410,7 @@ void test("every identifier a client message can carry has a decision about pane
     questionId: "a question of the agent the sessionId names", id: "an ask, an inbox entry, or a terminal that only the operator names", itemId: "a transcript item of the named session",
     reportId: "an inbox report", saveId: "a corpus save", storeId: "a corpus store", rootId: "a directory root",
     canonicalNodeId: "the corpus machine", memberIds: "rail group members, no pane action",
+    cairnAgentId: "names a stored setting; the pane beside it is checked as the pane",
     newName: "a gateway endpoint's new name, no pane", paidKey: "a paid key's name in Settings, no pane",
     switchId: "a saved switch on the named machine, no pane",
     agent: "an agent to name for a pull request, or a message target: agent-message.ts leaves out hidden panes",

@@ -136,7 +136,8 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const browser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [`${origin}/`] }, { nodeId: "host", onConnection: attach });
   const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
     nodeId: "host", onConnection: connection => attach({ ...connection,
-      operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Date.now() + ceiling },
+      // No assertion, as a local sign-in has none.
+      operatorAccess: { email: "operator@example.invalid", expiresAt: Date.now() + ceiling },
     }),
   });
   const automationBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {

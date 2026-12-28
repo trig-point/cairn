@@ -30,6 +30,8 @@ import {
 
 import fc from "fast-check";
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
+import { diskSpaceText, judgeDisk } from "../src/machine-disk.ts";
+import { parseMachineLoad } from "../src/fleet/machine-load.ts";
 import { MAX_PANE_RESIZE_DIMENSION, MIN_PANE_RESIZE_DIMENSION } from "../src/config.ts";
 import {
   newestPaneReadRows,
@@ -398,7 +400,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read",
+    "review_findings_record", "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read", "review_risk_wrong",
     "review_run_read", "review_run_record",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
@@ -2203,6 +2205,13 @@ void test("the heartbeat pair round-trips its nonce and its monotonic stamp", ()
   );
 });
 
+void test("a heartbeat carries the tool report, and an unknown one is left out without costing the heartbeat", () => {
+  const heartbeat = { type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1 } as const;
+  const corpusTools = { claude: "registered", codex: "missing" } as const;
+  assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ nonce: "tools", sentAtMilliseconds: 1, corpusTools })), { ...heartbeat, corpusTools });
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, corpusTools: { claude: "maybe" } })), heartbeat);
+});
+
 void test("machine load preserves valid fields without invalidating a heartbeat", () => {
   const heartbeat = { type: "connector.heartbeat", nonce: "load", sentAtMilliseconds: 1 } as const;
   const memory = { freeBytes: 0, totalBytes: 100 };
@@ -2211,6 +2220,34 @@ void test("machine load preserves valid fields without invalidating a heartbeat"
     ...heartbeat, machineLoad: { ...machineLoad, cpuBusy: null, loadAverage: null },
   });
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, machineLoad: { sequence: -1 } })), heartbeat);
+});
+
+void test("a machine's disks arrive with its load, and a wrong disk is unread without costing the load", () => {
+  const load = { sequence: 1, cpuBusy: 0.5, cpuCount: 4, loadAverage: [0, 0, 0], loadAverageUnsupported: false, memory: null };
+  const space = { freeBytes: 5, totalBytes: 100 };
+  for (const [sent, read] of [
+    [{ state: space }, { state: space }],
+    [{ state: space, lanes: { freeBytes: 101, totalBytes: 100 } }, { state: space, lanes: null }],
+    [{ state: { freeBytes: 0, totalBytes: 0 } }, { state: null }],
+    [{ state: { freeBytes: 0.5, totalBytes: 100 }, lanes: null }, { state: null, lanes: null }],
+    [{}, { state: null }],
+  ]) assert.deepEqual(parseMachineLoad({ ...load, disks: sent }), { ...load, disks: read });
+  for (const sent of [undefined, null, "full"]) assert.deepEqual(parseMachineLoad({ ...load, disks: sent }), load, "an older connector sends none");
+});
+
+void test("a disk is low below the larger limit and recovered only a tenth above it", () => {
+  const limit = { freeGigabytes: 20, freePercent: 5 };
+  const judged = (free: number, total: number) => {
+    const { limitBytes, low, recovered } = judgeDisk({ freeBytes: free * 1e9, totalBytes: total * 1e9 }, limit);
+    return [limitBytes / 1e9, low, recovered];
+  };
+  assert.deepEqual(judged(19, 100), [20, true, false]);
+  assert.deepEqual(judged(20, 100), [20, false, false]);
+  assert.deepEqual(judged(21, 100), [20, false, false]);
+  assert.deepEqual(judged(22, 100), [20, false, true]);
+  assert.deepEqual(judged(49, 1000), [50, true, false]);
+  assert.deepEqual(judged(55, 1000), [50, false, true]);
+  assert.equal(diskSpaceText({ freeBytes: 291_900_000, totalBytes: 994_700_000_000 }), "291 MB free of 994 GB");
 });
 
 void test("the echo reader claims a well-formed echo and nothing else", () => {

@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
+import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
@@ -80,6 +81,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
+  { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
   { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
@@ -128,6 +130,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
+  ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("It keeps this machine's gateways closed.", { state: ["gateway-fault.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {

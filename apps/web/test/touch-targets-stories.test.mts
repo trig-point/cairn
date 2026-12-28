@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { after, before, test } from "node:test";
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { closeStaticServer, startStaticServer, type StaticServer } from "./support/static-server.mts";
@@ -52,8 +53,8 @@ const requiredControls: ReadonlyMap<string, readonly (RequiredControl | LayoutCo
     { selector: "button[data-overview-lane]", onlyAt: "desktop-1280x900" },
     { selector: "button[data-overview-head]", onlyAt: "desktop-1280x900" },
   ]],
-  // Both scan sizes draw the app bar, whose Tidewaiter link is the way home from every page.
-  ["app-shell--composed-chrome", [{ role: "link", name: "Tidewaiter home" }]],
+  // Both scan sizes draw the app bar, whose name link is the way home from every page.
+  ["app-shell--composed-chrome", [{ role: "link", name: `${PRODUCT_NAME} home` }]],
   ["app-buildrevisionnotice--newer-build-available", [{ role: "button", name: "Reload" }]],
   ["chat-chatpanel-touch--link-and-short-output", [{ role: "region", name: "output of exec_command" }]],
   ["chat-chatpanel-touch--standalone-link", [{ role: "link", name: "open the retry steps" }]],

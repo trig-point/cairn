@@ -144,3 +144,4 @@
 - 2026-12-27 | 11.9 | dependency | operator | The operator chose the machine.
 - 2026-12-28 | 4.53, 7.62, 11.7, 11.8, 12.10, 12.11, 12.12, 16.1, 16.2, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8 | removed | operator | Each waits for 1.0.0, so it stands only in the project Known issues.
 - 2026-12-28 | 2.2, 2.5, 3.1, 3.2, 4.90, 6.8, 6.13, 7.5, 9.3, 9.7, 10.17, 11.10, 11.11, 11.12, 12.13, 13.6, 13.8, 14.1, 14.2, 14.3, 14.4, 15.12 | removed | operator | Each waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 13.3 | dependency | other | What it waited for is merged.

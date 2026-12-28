@@ -31,6 +31,7 @@ const entrySchema = z.strictObject({
   /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
   outcome: z.enum(["open", "started", "done", "went-back"]),
 }).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+export const hostRecordEntrySchema = entrySchema;
 const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
   .refine(({ entries }) => entries.every((entry, index) => {
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
@@ -151,6 +152,12 @@ function recordedGatewayStanding(entries: readonly HostRecordEntry[], nodeId: st
   return outcome === "open" ? { kind: "relay-check", machine, number } : { kind: "serves" };
 }
 
+/** The machine whose entry closes `nodeId`'s gateways, by the record alone and no saved stop. Throws for a record that can't be read. */
+export async function readClosingGatewayMachine(nodeId: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const standing = recordedGatewayStanding((await readRecordEntries(environment)).filter(({ role }) => role === "gateways"), nodeId);
+  return standing.kind === "closed" ? standing.machine : undefined;
+}
+
 /** The host's numbered statement of which machine carries the gateways. */
 export type GatewayWord = Readonly<{ machine: string; number: number }>;
 
@@ -258,15 +265,31 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
   }
 }
 
+export const gatewaysRunOn = (machine: string) => `${machine} runs the gateways.`;
+
 /** Why a command that changes a gateway must not run here, in one line, or undefined. An unreadable record refuses too. */
-export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. See: cairn role-move status` : undefined;
+    if (move?.role === "gateways") return `Gateways are moving to ${move.machine}. See: cairn role-move status`;
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
   }
+  const standing = await readGatewayStanding(environment, nodeId);
+  if (standing.kind === "unreadable") return `Can't read ${standing.path}: ${standing.cause}`;
+  return standing.kind === "closed" ? gatewaysRunOn(standing.machine) : undefined;
+}
+
+/** The first of the record, the stop file and the config that can't be read, with its cause. No answer may hide another. */
+export async function readGatewayUnreadable(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const entries = await readGatewayEntries(environment);
+  if (entries instanceof UnreadableHostFile) return entries.message;
+  const saved = await readHostFile(resolveHostRecordPaths(environment).gatewayFaultPath, faultSchema).catch(asUnreadable);
+  if (saved instanceof UnreadableHostFile) return saved.message;
+  if (entries.length === 0) return undefined;
+  try { await configuredNodeId(environment); } catch (error) { return asUnreadable(error).message; }
+  return undefined;
 }
 
 /**
