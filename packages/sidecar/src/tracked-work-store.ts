@@ -876,14 +876,29 @@ export class TrackedWorkStore {
       });
   }
 
-  /** Drops the stored status of every pull request filed under one of these lower-case repository names. */
-  public dropPrStatuses(repositories: ReadonlySet<string>): void {
-    writeTransaction(this.#database, () => {
-      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND external_id = ?");
-      for (const { external_id } of this.#database.prepare("SELECT external_id FROM observations WHERE role = ?").all(evidenceRoleSchema.enum["pr-status"])) {
-        const externalId = text(external_id);
-        if (repositories.has(externalId.split("#")[0]!.toLowerCase())) drop.run(evidenceRoleSchema.enum["pr-status"], externalId);
+  /**
+   * Drops what a removed repository name could still be read by: the statuses filed under it, the open links that hold an
+   * address under it, and the review token counts. Answers the tickets whose links went.
+   */
+  public dropFiledUnder(repositories: ReadonlySet<string>): Busy | Readonly<{ kind: "dropped"; tickets: readonly ExternalRef[] }> {
+    const { "pr-status": status, "open-links": openLinks, "review-tokens": tokens } = evidenceRoleSchema.enum;
+    const under = (address: string) => repositories.has(address.split("#")[0]!.split("~")[0]!.toLowerCase());
+    return writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
+      const rows = this.#database.prepare("SELECT role, connection_id, external_id, confirmed_snapshot FROM observations WHERE role IN (?, ?, ?)").all(status, openLinks, tokens);
+      const tickets: ExternalRef[] = [];
+      for (const row of rows) {
+        const [role, connectionId, externalId] = [text(row.role), text(row.connection_id), text(row.external_id)];
+        if (role === status && !under(externalId)) continue;
+        if (role === openLinks) {
+          if (row.confirmed_snapshot === null) continue;
+          const { links } = storedSnapshotSchemas["open-links"].parse(JSON.parse(text(row.confirmed_snapshot)));
+          if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
+          tickets.push({ connectionId, externalId });
+        }
+        drop.run(role, connectionId, externalId);
       }
+      return { kind: "dropped", tickets } as const;
     });
   }
 

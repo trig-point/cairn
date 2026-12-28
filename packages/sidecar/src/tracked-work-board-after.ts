@@ -65,7 +65,8 @@ export function boardReviewsToRead(store: TrackedWorkStore, nowMs: number, onErr
   if (projects.length === 0) return { tickets: [], pullRequests: [] };
   const { shown } = stepsOf(store, projects, nowMs);
   const tickets = new Map(shown.map(({ subject: { ref } }) => [refKey(ref), ref]));
-  return { tickets: [...new Set([...keysByTicket(store, shown).values()].flatMap((own) => [...own]))], pullRequests: [...new Set([...tickets.values()].flatMap((ticket) => pullsOf(store, ticket, storedRepositoryNames(store)).closed))] };
+  const names = storedRepositoryNames(store);
+  return { tickets: [...new Set([...keysByTicket(store, shown).values()].flatMap((own) => [...own]))], pullRequests: [...new Set([...tickets.values()].flatMap((ticket) => pullsOf(store, ticket, names).closed))] };
 }
 
 function rowOf({ ticketKey, answer, firstSeenMs, endedMs, endedAfterGap }: BoardStep, endMs: number, { facts, sources }: Seen, nowMs: number, names: RepositoryNames): Step {

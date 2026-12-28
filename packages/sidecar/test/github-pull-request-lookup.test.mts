@@ -349,3 +349,12 @@ void test("a lookup of a renamed repository asks by the present name under eithe
   assert.deepEqual([await asked("trig-point/cairn", 7), await asked("new-owner/engine", 7), await asked("trig-point/cairn", 8)],
     [["new-owner", "engine", "read"], ["new-owner", "engine", "read"], ["new-owner", "engine", "failed"]]);
 });
+
+void test("an answer kept from before a rename was recorded is not reused after it", async () => {
+  const run = setup();
+  await run.answer();
+  await run.answer();
+  run.reader.followRepositoryNames(() => repositoryNames([{ githubId: 7, present: "trig-point/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "trig-point/engine"] }]));
+  await run.answer();
+  assert.equal(run.calls.length, 2);
+});

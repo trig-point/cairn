@@ -21,6 +21,8 @@ import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type Tracke
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
+import { readReviewTokens } from "../src/host-review-reads.ts";
+import { REVIEW_TOKENS_BATCH } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
@@ -4039,19 +4041,43 @@ void test("a failed read at start is not stored, so the last answer stands", asy
 
 void test("a name that leaves the links takes the pull request statuses filed under that link with it", async () => {
   const store = openStore();
-  storeReviews(store, [RENAMED_LINK]);
-  const prs = ["trig-point/cairn#1", "new-owner/engine#2", "other/app#3"].map((externalId) => ({ connectionId: "github-work", externalId }));
-  for (const prRef of prs) {
-    const begun = store.beginRefresh(prRef, { role: "pr-status" }, NOW.toISOString());
+  const chain = { ...RENAMED_LINK, names: [...RENAMED_LINK.names, "mid/app"] };
+  storeReviews(store, [chain]);
+  const prs = ["trig-point/cairn#1", "mid/app#2", "other/app#3"].map((externalId) => ({ connectionId: "github-work", externalId }));
+  const put = <Scope extends Parameters<TrackedWorkStore["beginRefresh"]>[1]>(subject: ExternalRef, scope: Scope, snapshot: unknown) => {
+    const begun = store.beginRefresh(subject, scope, NOW.toISOString());
     assert.ok(begun.kind === "begun");
-    store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
-      snapshot: { repositoryRef: { connectionId: "github-work", externalId: prRef.externalId.split("#")[0]! }, state: "merged", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+    assert.equal(store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null, snapshot } as never).kind, "accepted");
+  };
+  for (const prRef of prs) {
+    put(prRef, { role: "pr-status" }, { repositoryRef: { connectionId: "github-work", externalId: prRef.externalId.split("#")[0]! }, state: "merged", draft: false, checks: "passed", headOid: "a".repeat(40) });
   }
-  const stored = () => prs.map((prRef) => "latest" in store.readObservation(prRef, { role: "pr-status" }));
+  const [mine, other] = ["1", "2"].map((externalId) => ({ connectionId: "linear-work", externalId }));
+  put(mine!, { role: "open-links" }, { links: [{ prRef: prs[0]!, addresses: ["new-owner/engine#1"] }] });
+  put(other!, { role: "open-links" }, { links: [{ prRef: prs[2]! }] });
+  put(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { pullRequests: [], unnamedRounds: [] });
+  const stored = () => [...prs.map((prRef) => "latest" in store.readObservation(prRef, { role: "pr-status" })),
+    ...[mine!, other!].map((ticket) => "latest" in store.readObservation(ticket, { role: "open-links" })),
+    "latest" in store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" })];
+  await startedWith(store, linkedReviews([chain]));
+  assert.deepEqual(stored(), [true, true, true, true, true, true]);
   await startedWith(store, linkedReviews([RENAMED_LINK]));
-  assert.deepEqual(stored(), [true, true, true]);
+  assert.deepEqual(stored(), [true, false, true, true, true, false], "only the name that left the chain");
+  put(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { pullRequests: [], unnamedRounds: [] });
   await startedWith(store, linkedReviews([]));
-  assert.deepEqual(stored(), [false, false, true]);
+  assert.deepEqual(stored(), [false, false, true, false, true, false]);
+});
+
+void test("a kept token count of a renamed repository is returned under the name that was asked", async () => {
+  const counts = (repository: string, number: number) => ({ repository, number, rounds: 1, counted: 0, uncounted: 1, withoutPool: 0, newInput: null, cachedInput: null, output: null });
+  let batch = 0;
+  const read: HostReviewRead = () => Promise.resolve(batch++ === 0
+    ? { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tokens: { pullRequests: [], unnamedRounds: [] } }) }] } }
+    : { outcome: "data-host-unreachable" } as unknown as Awaited<ReturnType<HostReviewRead>>);
+  const asked = { pullRequests: Array.from({ length: REVIEW_TOKENS_BATCH + 1 }, (_, index) => ({ repository: "trig-point/cairn", number: index + 1 })), since: NOW.toISOString() };
+  const result = await readReviewTokens(read, asked, { pullRequests: [counts("new-owner/engine", REVIEW_TOKENS_BATCH + 1)], unnamedRounds: [] }, new AbortController().signal, () => NOW,
+    (repository) => repository === "new-owner/engine" ? "trig-point/cairn" : repository);
+  assert.deepEqual(result.outcome === "read" ? result.snapshot.pullRequests.map(({ repository }) => repository) : result.outcome, ["trig-point/cairn"]);
 });
 
 void test("an address removed before the ticket was completed again does not vouch for itself", async () => {
@@ -4066,7 +4092,11 @@ void test("an address removed before the ticket was completed again does not vou
   };
   run.link("done", [address]);
   assert.deepEqual(await read(1, [address]), [address]);
-  assert.deepEqual(await read(2, []), []);
+  // The reopened ticket's open links no longer hold the address, and that read is the newest.
+  const issue = { connectionId: "linear-work", externalId: "done" };
+  const begun = run.store.beginRefresh(issue, { role: "open-links" }, new Date(NOW.getTime() + 2 * MINUTE).toISOString());
+  assert.ok(begun.kind === "begun");
+  run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: new Date(NOW.getTime() + 2 * MINUTE).toISOString(), sourceChangedAt: null, snapshot: { links: [] } });
   storeReviews(run.store, [RENAMED_LINK]);
   assert.deepEqual(await read(3, [address]), ["trig-point/cairn~waiting#1"]);
   await run.refresher.stop();

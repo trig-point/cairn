@@ -959,11 +959,11 @@ export class TrackedWorkRefresher {
   /** The one place a tracker's addresses are filed under a renamed repository's first linked name. */
   async #joinNames<Role extends "links" | "open-links">(issue: ExternalRef, names: RepositoryNames, result: RefreshResult<Role>, signal: AbortSignal): Promise<RefreshResult<Role>> {
     if (result.outcome !== "read") return result;
-    // Only the newest completion's links: an address removed long ago must not vouch.
-    const [completed] = this.#store.listObservations("links", issue).flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : [])
+    // Only the newest read of either kind: an address removed since must not vouch.
+    const [newest] = [...this.#store.listObservations("links", issue), ...this.#store.listObservations("open-links", issue)]
+      .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : [])
       .sort((left, right) => Date.parse(right.readAt) - Date.parse(left.readAt));
-    const held = [...completed?.snapshot.links ?? [], ...openLinksFor(this.#store, issue)];
-    const links = await joinLinks(result.snapshot.links, held, names,
+    const links = await joinLinks(result.snapshot.links, newest?.snapshot.links ?? [], names,
       async (repository, present) => this.#merges?.repositoryNumber(repository, present, signal));
     return { ...result, snapshot: { ...result.snapshot, links } };
   }
@@ -1435,14 +1435,21 @@ export class TrackedWorkRefresher {
     const named = new Set([...before, ...after].flatMap(lower));
     // Whoever has a removed name now must not get a status read for the link, and a merged one is never read again.
     const kept = new Set(after.flatMap(lower));
-    const lost = before.map(lower).filter((names) => names.some((name) => !kept.has(name)));
-    if (lost.length > 0) this.#store.dropPrStatuses(new Set(lost.flat()));
+    const lost = new Set(before.flatMap(lower).filter((name) => !kept.has(name)));
+    if (lost.size > 0) this.#dropFiledUnder(lost);
     for (const failures of [this.#mergeFailures, this.#statusTicks]) {
       for (const key of failures.keys()) {
         const [, externalId] = JSON.parse(key) as [string, string];
         if (named.has(externalId.split("#")[0]!.toLowerCase())) failures.delete(key);
       }
     }
+  }
+
+  #dropFiledUnder(repositories: ReadonlySet<string>): void {
+    const dropped = this.#store.dropFiledUnder(repositories);
+    if (dropped.kind === "busy") return this.#diagnostics("Tracked work: what a removed repository name was stored under was not dropped: the store was busy.");
+    // The links are due again at once, before any status is asked.
+    for (const ticket of dropped.tickets) this.#linkTicks.delete(refKey(ticket));
   }
 
   #latestTick(): number {

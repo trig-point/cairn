@@ -61,6 +61,10 @@ export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<
   const answers = new Map(kept.flatMap(({ pullRequests }) => pullRequests.map((counts) => [filed(counts), counts])));
   // Batches of one repository each count its unnamed rounds, so they are kept by repository and never added up.
   const unnamed = new Map(kept.flatMap(({ unnamedRounds }) => unnamedRounds.map((entry) => [firstName(entry.repository).toLowerCase(), entry])));
-  return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => answers.get(filed(pull)) ?? []),
+  return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => {
+    // A kept count may be under another spelling, and its readers look for the asked one.
+    const counts = answers.get(filed(pull));
+    return counts === undefined ? [] : [{ ...counts, repository: pull.repository }];
+  }),
     unnamedRounds: [...unnamed.values()], ...failure === undefined ? {} : { failure } } };
 }
