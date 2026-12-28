@@ -82,7 +82,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -198,7 +198,7 @@ import {
   type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
-import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { directorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
@@ -222,7 +222,7 @@ import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
-import { ReportPrompts } from "./router/report-prompts.ts";
+import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -1641,7 +1641,18 @@ async function composeStartedSidecar(
     observationLines: config.input.observationLines,
     activity: feedSessionActivity(consumer),
   });
+  const pinnedSizes = new PinnedSizes({
+    path: `${statePath}.pinned-sizes.sqlite`,
+    authority: machineAuthority,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    onDiagnostic: (message) => diagnostics(message),
+    // Columns are known only from this record, for the host's own panes.
+    onSent: (nodeId, paneId, outcome) => {
+      if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
+    },
+  });
   const paneSizing = composedPaneSizing({
+    pinned: pinnedSizes,
     machineAuthority,
     leases,
     consumer,
@@ -1838,7 +1849,8 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
+  const inboxAttempts = new ReportAttemptSource(diagnostics);
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -1846,6 +1858,7 @@ async function composeStartedSidecar(
     resizeDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
     fenceTimer: options.fenceReadinessTimer,
+    sizeFor: (nodeId, paneId, asked) => pinnedSizes.sizeFor(nodeId, paneId, asked),
     forgetSizes: (nodeId, paneId) => {
       paneSizing.forgetPane(nodeId, paneId);
       if (nodeId === config.daemon.nodeId) localAppliedPaneGeometry?.forget(paneId);
@@ -1917,7 +1930,7 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {
@@ -1965,7 +1978,7 @@ async function composeStartedSidecar(
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    onError: error => diagnostics(error),
+    attempts: inboxAttempts, onError: error => diagnostics(error),
   });
   const workflowChanges = workflowChangeDisposition({
     path: `${statePath}.workflow-changes.sqlite`,
@@ -2049,6 +2062,8 @@ async function composeStartedSidecar(
         diagnostics,
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
+        sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory,
@@ -2293,6 +2308,7 @@ async function composeStartedSidecar(
     controller.close();
     removeDaemonAvailabilitySubscription();
     paneSizing.removeSubscriptions();
+    pinnedSizes.close();
     removeAuthorityCapabilitySubscription?.();
     removeAuthorityLeaseSubscription?.();
     transcripts.removeSubscription();
@@ -2397,6 +2413,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           sessionTickets.close();
+          pinnedSizes.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
@@ -2481,7 +2498,8 @@ function composedPaneSizing(options: Readonly<{
   callDeadlineMs: number;
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
-}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; removeSubscriptions: () => void }> {
+  pinned: PinnedSizes;
+}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; sizeChanged: PaneSizeReconciler["sizeChanged"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
     options.uplink?.offeredCapabilitiesFor(nodeId) ?? [];
@@ -2493,8 +2511,11 @@ function composedPaneSizing(options: Readonly<{
     callDeadlineMs: options.callDeadlineMs,
     onDiagnostic: options.onDiagnostic,
     onResizeStarted: options.onResizeStarted,
+    sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked),
   });
   const removers = [
+    // Ahead of the reconciler, so a reading is known to the setting before a size is decided from it.
+    consumer.subscribe((message) => options.pinned.observeFeed(message)),
     consumer.subscribe((message) => reconciler.observeFeed(message)),
     leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
@@ -2502,11 +2523,12 @@ function composedPaneSizing(options: Readonly<{
         reconciler.leaseChanged(event.toKey);
       } else reconciler.leaseChanged(event.key);
     }),
-    machineAuthority.onFenceAcknowledged((nodeId) => reconciler.readinessChanged(nodeId)),
-    machineAuthority.onControlAdmitted((nodeId) => reconciler.readinessChanged(nodeId)),
+    machineAuthority.onFenceAcknowledged((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
+    machineAuthority.onControlAdmitted((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
   ];
   return {
     resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    sizeChanged: (nodeId, paneId) => reconciler.sizeChanged(nodeId, paneId),
     forgetPane: (nodeId, paneId) => reconciler.forgetPane(nodeId, paneId),
     removeSubscriptions: () => {
       for (const remove of removers) {

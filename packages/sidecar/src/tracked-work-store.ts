@@ -242,6 +242,8 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_items ADD COLUMN on_own INTEGER NOT NULL DEFAULT 0;
     UPDATE tracked_items SET on_own = 1 WHERE initiative_id IS NULL;
     ALTER TABLE tracked_initiatives ADD COLUMN added_by TEXT`,
+  // Kept apart from the ticket rows, which go away or change crews while the hour still runs.
+  "CREATE TABLE notice_hours (listener TEXT PRIMARY KEY, told_at TEXT NOT NULL) STRICT",
   // One row for each list a branch has had. An empty branch holds only why a repository with no list was not read.
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
@@ -602,6 +604,19 @@ export class TrackedWorkStore {
       const save = this.#database.prepare(`INSERT OR REPLACE INTO keel_notices
         (item_id, issue_id, outside_since, crew, told_times, director_told_at, last_notice_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
       for (const row of kept) save.run(itemId, row.issueId, row.outsideSince, row.crew, row.toldTimes, row.directorToldAt, row.lastNoticeAt, row.kind ?? "outside");
+      return { kind: "saved" } as const;
+    });
+  }
+
+  /** When a notice was last typed, or may have been, to one listener. */
+  public noticeToldAt(listener: string): string | undefined {
+    const row = this.#database.prepare("SELECT told_at FROM notice_hours WHERE listener = ?").get(listener);
+    return row === undefined ? undefined : timestamp.parse(row.told_at);
+  }
+
+  public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
       return { kind: "saved" } as const;
     });
   }

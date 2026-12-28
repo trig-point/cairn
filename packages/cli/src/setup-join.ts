@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import { loadConfig, parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
-import { parseSetupDestination, requireSetup, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { parseSetupDestination, requireSetup, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import { setupJoinPayload } from "./setup-selection.ts";
 
 const MAX_JOIN_BYTES = 4096;
