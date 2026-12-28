@@ -206,13 +206,15 @@ class FakePort implements RestartPort, SavedSwitchPort {
   /** A machine that refuses the save: a run is then seen by its one step, and ends there. */
   readonly link = {};
 
+  public switchWords = "A switch is already open";
+
   public connection(): object {
     return this.link;
   }
 
   public switchStep(_nodeId: string, _caller: RestartCaller, payload: AgentSwitchActionPayload): Promise<SwitchStep> {
     this.calls.push({ write: "switch", payload });
-    return Promise.resolve({ kind: "refused", code: "busy", words: "A switch is already open" });
+    return Promise.resolve({ kind: "refused", code: "busy", words: this.switchWords });
   }
 
   public promptWrapUp(): Promise<SwitchPromptStep> {
@@ -1917,6 +1919,14 @@ void test("each Claude click saves under a new switch ID, though the request ID 
   await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
   const ids = target.port.calls.flatMap((call) => call.write === "switch" ? [call.payload.switchId] : []);
   assert.equal(new Set(ids).size, 2);
+});
+
+void test("only a replaced process is answered as a restart, and an unread one keeps its own words", async () => {
+  for (const [words, shown] of [["Process changed", "The agent restarted meanwhile. Try again."], ["Process unread", "Process unread"]] as const) {
+    const target = world({ snapshot: claudeAgent() });
+    target.port.switchWords = words;
+    assert.equal(errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent)).message, shown);
+  }
 });
 
 void test("a Claude switch carries the gateway route only on a gateway machine", async () => {

@@ -302,19 +302,21 @@ async function wired(t: test.TestContext, over?: {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
   const path = join(directory, "agent-identities.json");
   const state = { now: 0, held: undefined as Promise<void> | undefined, reads: 0 };
+  const diagnostics: string[] = [];
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude"] }] };
   const reader = new AgentProcessReader({
     readProcessInfo: () => Promise.resolve(info),
     readStartedAtMs: async () => { state.reads += 1; await state.held; return 100; },
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
-    onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
+    onDiagnostic: (message) => { diagnostics.push(message); }, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
   const listed = { ...agent, cwd: directory, workspace_id: "w1", agent: "claude", agent_status: "idle",
     agent_session: { ...agent.agent_session, value: over?.agentSession ?? save.sessionId } };
   const sockets = fakeSockets();
   let feed: FeedEventListener | undefined;
   const connector = shutdownFixture({
     socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), actionClock: () => state.now, allowBypass: true,
+    onDiagnostic: (message: string) => { diagnostics.push(message); },
     feedSource: { nodeId: "gateway", subscribe: (listener) => { feed = listener; return () => { feed = undefined; }; } },
     agentIdentities: { ...identities, hintWriter: new IdentityHintWriter(async (updates) => await rewriteIdentityHints(path, updates), () => undefined) },
     ...(over === undefined ? {} : {
@@ -374,7 +376,7 @@ async function wired(t: test.TestContext, over?: {
     assert.ok(read.kind === "ok");
     return read.records[0]?.switch;
   };
-  return { path, state, ask, stored, list: () => feed?.({ event: "agent.list", agents: [] }) };
+  return { path, state, diagnostics, ask, stored, list: () => feed?.({ event: "agent.list", agents: [] }) };
 }
 
 void test("save and cancel go through the connector, and a refusal's words cross the wire", async (t) => {
@@ -402,6 +404,10 @@ void test("end refuses a changed pane conversation, a draft or unconfirmed trust
     const reply = await made.ask(end);
     assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
     assert.deepEqual(await made.stored(), before);
+    // Three comparisons share one answer, so the log says which one it was.
+    const named = made.diagnostics.filter((line) => line.startsWith("switch switch-1: conversation changed"));
+    assert.equal(named.length, "paneSession" in reading ? 1 : 0);
+    assert.doesNotMatch(named.join(), /[0-9a-z-]{13,}/u);
   }
   assert.deepEqual(signal.mock.calls, []);
 });

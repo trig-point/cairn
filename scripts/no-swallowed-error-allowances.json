@@ -601,7 +601,7 @@
   },
   "packages/cli/src/setup-mcp.ts": {
     "count": 1,
-    "reason": "withoutDefaultConfigHome: catch without a binding."
+    "reason": "withoutDefaultFolders: catch without a binding."
   },
   "packages/cli/src/setup-member-runtime.ts": {
     "count": 1,
@@ -1293,7 +1293,7 @@
   },
   "packages/contract/src/fleet/join-details.ts": {
     "count": 1,
-    "reason": "fetchJoinDestination: catch without a binding."
+    "reason": "fetchJoinDetails: catch without a binding."
   },
   "packages/contract/src/fleet/provider-account-usage.ts": {
     "count": 1,
@@ -1994,10 +1994,6 @@
   "packages/sidecar/src/parent/index.ts": {
     "count": 1,
     "reason": "handle: silent rejection handler."
-  },
-  "packages/sidecar/src/restart/index.ts": {
-    "count": 1,
-    "reason": "handle: catch without a binding."
   },
   "packages/sidecar/src/router/feed-lease.ts": {
     "count": 2,

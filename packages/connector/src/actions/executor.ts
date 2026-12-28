@@ -4363,9 +4363,10 @@ export class ActionExecutor {
     const tree = windows ? await this.switchWindowsTree(entry, target, await this.switchCheck("tree", readInfo)) : undefined;
     await this.resizesSettled(entry, paneId);
     const pane = await this.switchCheck("changed", () => this.readBoundLaunchPane(entry, paneId, terminalId));
-    if (pane.cwd !== home.cwd) throw switchRefusal("changed");
+    if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
     const sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
-    if (sessions?.get(target.pid) !== sessionId) throw switchRefusal("changed");
+    const running = sessions?.get(target.pid);
+    if (sessions === undefined || running !== sessionId) throw this.switchChanged(saved, `process conversation ${conversationKind(running, sessionId)}`);
     if ([...sessions].some(([pid, session]) => pid !== target.pid
       && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
     const info = await this.switchCheck("process", readInfo);
@@ -4486,10 +4487,21 @@ export class ActionExecutor {
     }
   }
 
-  private async requireSwitchIdleAndEmpty(entry: PendingAction, { home, sessionId }: SavedSwitch): Promise<number> {
+  /** The refusal every comparison shares, with a line naming which one it was. */
+  private switchChanged(saved: SavedSwitch, difference: string): Error {
+    this.onDiagnostic(`switch ${saved.id}: conversation changed from ${saved.sessionId.slice(0, 8)}: ${difference}`);
+    return switchRefusal("changed");
+  }
+
+  private async requireSwitchIdleAndEmpty(entry: PendingAction, saved: SavedSwitch): Promise<number> {
+    const { home, sessionId } = saved;
     const { paneId, terminalId } = home;
     const current = await this.switchCheck("changed", () => this.paneAgent(entry, paneId, { readOnly: true }));
-    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) throw switchRefusal("changed");
+    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) {
+      const listed = asOptionalRecord(asOptionalRecord(current)?.agent_session)?.value;
+      throw this.switchChanged(saved, `pane conversation ${conversationKind(listed, sessionId)}, terminal ${
+        asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
+    }
     const status = asOptionalRecord(current)?.agent_status;
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
@@ -8874,6 +8886,12 @@ function startRefusedWithoutEffect(error: unknown): boolean {
 
 function launchMayHaveStarted(launch: LaunchProgress, error: unknown): boolean {
   return launch.written && !startRefusedWithoutEffect(error);
+}
+
+/** None, the same, or another one with no more than its first eight characters. */
+function conversationKind(found: unknown, wanted: string): string {
+  if (typeof found !== "string") return "none";
+  return found === wanted ? "same" : `other ${found.slice(0, 8)}`;
 }
 
 function scriptCliRefusalCode(admitted: boolean) {
