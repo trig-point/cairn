@@ -305,17 +305,22 @@ export class SwitchStarts {
       if (held === UNPROVED || held === BUSY || held === UNREAD) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held === BUSY ? BUSY : UNPROVED);
       }
-      // Anything that may have reached the pane is looked for, never typed again.
-      if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
-      progress.failures = (progress.failures ?? 0) + 1;
-      // A Gemini refusal that passes by itself is judged as for a restart.
-      const passes = (claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause)?.retry) ?? this.sweep.passes(error);
-      if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
-        return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
-      }
-      this.pause(progress);
-      await this.takeBack(saved, held);
+      await this.refusedStart(saved, progress, error, held, claude);
     }
+  }
+
+  private async refusedStart(saved: SavedSwitch, progress: Progress, error: unknown, held: string | undefined,
+    claude: boolean): Promise<void> {
+    // Anything that may have reached the pane is looked for, never typed again.
+    if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
+    progress.failures = (progress.failures ?? 0) + 1;
+    // A Gemini refusal that passes by itself is judged as for a restart.
+    const passes = (claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause)?.retry) ?? this.sweep.passes(error);
+    if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
+      return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
+    }
+    this.pause(progress);
+    await this.takeBack(saved, held);
   }
 
   private async notFree(record: AgentIdentityRecord, saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<string | undefined> {

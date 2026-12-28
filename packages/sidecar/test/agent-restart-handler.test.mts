@@ -435,6 +435,14 @@ void test("a switch of a paid row needs the live operator, before anything is st
 
 
 
+void test("a Gemini click where the agent's mode cannot be read says that, and writes nothing", async () => {
+  const target = world();
+  target.port.readProcess = () => Promise.resolve(undefined);
+  const refused = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
+  assert.equal(refused.message, "Cairn can't read this agent's permission mode");
+  assert.deepEqual(target.port.writes(), []);
+});
+
 void test("a conversation that cannot be resumed ends the switch by name, before anything is written", async () => {
   for (const [held, outcome] of [["not-held", "no-conversation"], ["unreadable", "conversation-unreadable"],
     ["saved-twice", "conversation-saved-twice"], ["profile-unverified", "profile-pinned"]] as const) {

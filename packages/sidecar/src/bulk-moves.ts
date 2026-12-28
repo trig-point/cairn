@@ -4,7 +4,6 @@ import type { BulkMoveHoldResult, UplinkRefusalCode } from "@cairn/contract/flee
 import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
 import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
-import type { LeaseRegistry } from "./lease/index.ts";
 import { RestartHolds } from "./restart/holds.ts";
 
 type SourceHold = "held" | "clear" | "unknown";

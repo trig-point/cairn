@@ -287,7 +287,7 @@ export class AgentRestartHandler {
     if (refused !== undefined) return refused;
     if (target.kind === "gemini") {
       const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, target.sessionId);
-      if (process?.permissionMode === undefined) return this.#unavailable(message);
+      if (process?.permissionMode === undefined) return this.#unavailable(message, "Cairn can't read this agent's permission mode");
       if (process.permissionMode === message.permissionMode) return this.#result(message, "same-mode");
     }
     // Asked before the save: a paid row without its live operator saves nothing.

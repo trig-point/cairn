@@ -337,7 +337,7 @@ export class OccurrenceLeaseLifecycle {
 
   // The owner is told directly because the registry's broadcast skips the owner of a release.
   #releaseHolder(key: LeaseKey, ownerId: string, epoch: number, requestId: string): void {
-    const result = this.#leases.release(key, ownerId, epoch, requestId, "departure");
+    const result = this.#leases.release(key, ownerId, epoch, requestId);
     if (result.type !== "lease.released") {
       return;
     }
@@ -549,7 +549,6 @@ export class LeaseRegistry {
     ownerId: string,
     epoch: number,
     requestId: string,
-    source?: "departure",
   ): LeaseReleaseResult {
     this.#assertNotEmitting();
     this.#validateKeyAndOwner(key, ownerId);

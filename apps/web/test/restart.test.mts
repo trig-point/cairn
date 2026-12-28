@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import type { AgentRow } from "../src/shared/fleet/model.ts";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
 import { LeaseStateStore } from "../src/features/lease/state.ts";
-import { beginSwitch, claimAfterSwitch, restartSubjectOf,
+import { claimAfterSwitch,
   restartDetail,
   restartNotice,
   RestartStateStore,

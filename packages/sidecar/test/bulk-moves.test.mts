@@ -9,7 +9,6 @@ import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { BulkMoves, BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
-import { LeaseRegistry } from "../src/lease/index.ts";
 
 void test("bulk move replay agrees with keyed request and receipt records", () => {
   fc.assert(fc.property(fc.array(fc.record({
