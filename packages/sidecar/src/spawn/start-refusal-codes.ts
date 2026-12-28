@@ -1,5 +1,7 @@
 /** A spawn failure whose message is the whole line a person reads. */
 export const GEMINI_REFUSED_FAILURE = "gemini_refused";
+/** The host's own refusal of a Gemini route its machine reports as unusable, before any pane. */
+export const GEMINI_ROUTE_UNUSABLE_FAILURE = "gemini_route_unusable";
 /** A Gemini start whose delivery or outcome could not be proved empty. */
 export const GEMINI_UNCONFIRMED_FAILURE = "gemini_unconfirmed";
 /** A gateway refusal before any start write whose pane was closed. */

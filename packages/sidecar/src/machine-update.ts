@@ -23,6 +23,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
   opensTerminals: (nodeId: string) => boolean;
+  /** Whether the connected machine runs commands at all, also before it acknowledges a raised fence. */
+  runsCommands: (nodeId: string) => boolean;
   /** Each machine's build from the hellos that came before these updates were made. */
   reportedBuilds?: ReadonlyMap<string, string> | undefined;
   /** The agent kinds a machine has now, read at the click. */
@@ -80,7 +82,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       saveUpdate(db, run);
     }
     const going = checks.get(nodeId);
-    if (going !== undefined && going.runId !== run?.runId) {
+    if (going !== undefined && (going.runId !== run?.runId || run.check === undefined)) {
       going.controller.abort();
       checks.delete(nodeId);
     }
@@ -160,12 +162,12 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     }
   }
 
-  function check(nodeId: string): Failure | MachineUpdate {
+  function check(nodeId: string, isReady: (nodeId: string) => boolean): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
     // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
     if (update.needsPassword === true) return NEEDS_PASSWORD;
-    return options.opensTerminals(nodeId) ? update : NO_TERMINAL;
+    return isReady(nodeId) ? update : NO_TERMINAL;
   }
 
   /** `command` is present only for a run this click created. */
@@ -177,7 +179,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       // Another update starts only for a click made after its page showed how the latest one ended.
       // Nor while the latest one still waits for the machine's report.
       if (current !== undefined && (current.runId !== endedRunId || isBusy(current))) return { run: current };
-      const update = check(nodeId);
+      const update = check(nodeId, options.opensTerminals);
       if ("code" in update) return update;
       if (update.build !== build) return OTHER_BUILD;
       const run: UpdateRun = { runId, terminalId: randomUUID(), nodeId, state: "opening", close: "later", wantedBuild: update.build,
@@ -247,10 +249,10 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     guarded(undefined, db => {
       const run = latestUpdate(db, nodeId);
       if (run === undefined || run.reportedBuild === build) return;
-      // A machine that moved on after a failed check has nothing left to check.
-      const movedOn = run.check?.state === "failed" && FULL_COMMIT.test(build);
+      // A check that has not passed goes with its build; the wanted build is then checked afresh.
+      const movedOn = run.check !== undefined && run.check.state !== "passed" && FULL_COMMIT.test(build);
       if (!movedOn && (run.check !== undefined || machineUpdateOutcome(run) === "updated")) return;
-      saveUpdate(db, { ...run, reportedBuild: build, check: undefined, expectKinds: movedOn ? undefined : run.expectKinds });
+      saveUpdate(db, { ...run, reportedBuild: build, check: undefined });
       changed(db, nodeId);
     });
   }
@@ -311,12 +313,12 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       const run = terminalUpdate(db, terminalId);
       return run !== undefined && !runEnded(run);
     }),
-    /** Why the page shows no Update for a machine that has a command. The click makes the same checks. */
+    /** Why the page shows no Update for a machine that has a command. A click also needs the machine ready now. */
     updateBlocked(nodeId: string): UpdateBlock | undefined {
       // A refused machine sends no report, so its waiting run would block it forever.
       if (guarded(false, db => isBusy(latestUpdate(db, nodeId))) && options.updateFor(nodeId) !== undefined
-        && options.opensTerminals(nodeId)) return "updating";
-      const checked = check(nodeId);
+        && options.runsCommands(nodeId)) return "updating";
+      const checked = check(nodeId, options.runsCommands);
       if (checked === NEEDS_PASSWORD) return "mac-password";
       return checked === NO_TERMINAL ? "no-terminal" : undefined;
     },

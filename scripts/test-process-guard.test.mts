@@ -130,8 +130,9 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
 void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder under the guard folder and the XDG folders are unset, whether or not HOME was set", () => {
   const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
   const home = join(guardDirectory, "home");
-  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming" };
-  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache" };
+  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming", GH_CONFIG_DIR: "D:\\Profiles\\runner\\gh" };
+  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache",
+    CLAUDE_CONFIG_DIR: "D:\\Profiles\\runner\\claude", CODEX_HOME: "D:\\Profiles\\runner\\codex" };
   for (const inherited of [inheritedSet, {}]) {
     const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
     assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, join(home, "AppData", "Roaming")]);

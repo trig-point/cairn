@@ -38,6 +38,7 @@ function fakeGitHub() {
     account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
     conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
     installations: ((): Response => Response.json([])) as (page: string) => Response,
+    app: (): Response => Response.json({}),
     token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }], permissions: { checks: "write", metadata: "read" } }, { status: 201 }),
   };
   const request: typeof fetch = async (input, options) => {
@@ -45,6 +46,7 @@ function fakeGitHub() {
     calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), type: new Headers(options?.headers).get("content-type"), body: typeof options?.body === "string" ? options.body : "" });
     if (url.pathname.startsWith("/users/")) return answers.account();
     if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
+    if (url.pathname === "/app") return answers.app();
     if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
     if (url.pathname.endsWith("/installation")) return Response.json({ id: 9 });
     return answers.token();
@@ -222,6 +224,14 @@ void test("GitHub app finish tries the same code again after a 5xx or a time-out
   assert.equal(exchanges(), 3 + GITHUB_APP_EXCHANGE_ATTEMPTS);
 }));
 
+void test("GitHub app finish says to start again on the last unanswered exchange", () => using({}, async ({ begin, finish, github }) => {
+  const state = await begin();
+  github.answers.conversion = () => new Response("down", { status: 502 });
+  const said: (string | undefined)[] = [];
+  for (let attempt = 0; attempt < GITHUB_APP_EXCHANGE_ATTEMPTS; attempt++) said.push((await finish(state)).body.error);
+  assert.deepEqual([...new Set(said.slice(0, -1)), said.at(-1)], ["GitHub did not answer. Try again", "GitHub did not answer. Start again"]);
+}));
+
 void test("GitHub app finish uses up the mark on a 4xx from GitHub", () => using({}, async ({ begin, finish, github, exchanges }) => {
   const state = await begin();
   github.answers.conversion = () => new Response("{}", { status: 404 });
@@ -373,6 +383,21 @@ void test("a short-lived key finds the app of a renamed account by its number", 
   assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");
 }));
 
+void test("GitHub app status carries GitHub's own page address for the app, and no other address", () => using({}, async ({ begin, finish, send, github }) => {
+  await finish(await begin());
+  const url = async () => ((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0] as { url?: string }).url;
+  for (const [answer, expected] of [
+    [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/apps/renamed` }), `${GITHUB_WEB_ORIGIN}/apps/renamed`],
+    [() => Response.json({ html_url: `https://${["elsewhere", "example"].join(".")}/apps/renamed` }), undefined],
+    [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/settings` }), undefined],
+    [() => new Response("", { status: 500 }), undefined],
+  ] as const) {
+    github.answers.app = answer;
+    assert.equal(await url(), expected);
+  }
+  assert.ok(github.calls.find(call => call.path === "/app")!.authorization!.startsWith("Bearer "));
+}));
+
 void test("a planted key, code and short-lived key appear in no answer, log or error", () => using({}, async ({ begin, finish, send, github, saved, answers, logged }) => {
   const quoting = () => Promise.reject(new Error(`${CODE} ${SHORT_KEY} ${pem}`));
   const state = await begin();
@@ -419,7 +444,8 @@ void test("one account holds both kinds, each in its own vault, and each kind on
   const before = github.calls.length;
   github.answers.installations = () => Response.json([]);
   assert.deepEqual((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses!.map(row => row.status), ["not-installed", "unverified"]);
-  assert.equal(github.calls.length, before + 1);
+  // Both are the checks app's: the other app has no key to ask GitHub with.
+  assert.deepEqual(github.calls.slice(before).map(call => call.path).sort(), ["/app", "/app/installations"]);
 }));
 
 void test("a mark of one kind cannot finish the other", () => using({}, async ({ begin, finish, send, saved, workflow }) => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { createMachineCheck } from "../src/machine-check.ts";
+import { composeMachineCheck, createMachineCheck } from "../src/machine-check.ts";
 
 const TARGET = { nodeId: "member-a", build: "a".repeat(40), kinds: ["claude", "gemini"] };
 const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
@@ -64,4 +64,11 @@ void test("CAI-7329: a helper that dies, prints rubbish or reaches the limit is 
   await settle();
   slow.tick();
   assert.deepEqual([slow.killed, (await slow.verdict).code], [[true], "time-limit"]);
+});
+
+void test("CAI-7329: a Gemini is expected only where the machine says its route is configured", () => {
+  const present = { claude: "present", codex: "missing", gemini: "present" };
+  const kinds = (route: string | undefined) => composeMachineCheck("host", {}, () => [{ nodeId: "member-a", message: { agentCliPresence: present,
+    ...(route === undefined ? {} : { launchRoutes: { gemini: { route } } }) } }] as never, () => undefined).installedKinds("member-a");
+  assert.deepEqual([kinds("configured"), kinds("direct"), kinds(undefined)], [["claude", "gemini"], ["claude"], ["claude"]]);
 });

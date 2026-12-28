@@ -86,7 +86,7 @@ function world(context: TestContext) {
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
       installedKinds: () => kinds, check,
-      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals,
+      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.add(fire);
@@ -449,4 +449,22 @@ void test("CAI-7329: a host restart starts a going check again, and a run saved 
   old.updates.resume();
   const run = (await old.state())!;
   assert.deepEqual([run.reportedBuild, run.check, machineUpdateOutcome(run as never), state.checks.length], ["new", undefined, "updated", 2]);
+});
+
+void test("CAI-7329: another build ends a check that has not passed, and the wanted build is then checked again", async (context) => {
+  for (const before of ["going", "failed"] as const) {
+    const state = await checking(context);
+    const { sidecar } = state;
+    if (before === "failed") {
+      state.checks[0]!.verdict.resolve({ state: "failed", fault: "outside", code: "c", reason: "r" });
+      await settle();
+    }
+    const other = "b".repeat(40);
+    sidecar.updates.reported(NODE, other);
+    const run = (await sidecar.state())!;
+    assert.deepEqual([run.check, run.reportedBuild, state.checks[0]!.signal.aborted, sidecar.updates.updateBlocked(NODE)],
+      [undefined, other, before === "going", undefined], before);
+    sidecar.updates.reported(NODE, "new");
+    assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "checking" }, 2], before);
+  }
 });

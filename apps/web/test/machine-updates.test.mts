@@ -233,6 +233,15 @@ void test("a Mac with system services shows why and the command, on its line and
     await page.getByRole("tabpanel").getByText("Needs the Mac password").waitFor();
   }));
 
+void test("a machine that runs no commands says so on its line, beside the command to copy", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    await push(page, { updateBlocked: "no-terminal" });
+    await line(page).getByText("Can't run commands").waitFor();
+    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
+    await line(page).getByRole("button", { name: "Copy update command" }).waitFor();
+  }));
+
 void test("Updated survives a reload in the browser that saw the update going", async () => {
   let saved: string | null = null;
   await withFleet(async (page) => {

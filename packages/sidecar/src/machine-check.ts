@@ -127,13 +127,13 @@ export function createMachineCheck(options: CheckOptions): MachineCheck {
 }
 
 /** What the updates need from the running host: the kinds a machine has, and the check. */
-export function composeMachineCheck(hostNodeId: string, environment: NodeJS.ProcessEnv, balancers: readonly string[] | undefined,
+export function composeMachineCheck(hostNodeId: string, environment: NodeJS.ProcessEnv,
   statuses: () => readonly AttributedAgentFeedStatusMessage[], diagnostics: (message: string) => void) {
   const statusOf = (nodeId: string) => statuses().find(status => status.nodeId === nodeId)?.message;
   return {
-    // Without a Gemini gateway the check can never start a Gemini agent, so none is expected.
+    // Only a Gemini on the gateway is named: the check leaves a signed-out one of its own out with a line.
     installedKinds: (nodeId: string): string[] => SETUP_FINAL_AGENTS.filter(kind => statusOf(nodeId)?.agentCliPresence?.[kind] === "present"
-      && (kind !== "gemini" || balancers?.includes("gemini") === true)),
+      && (kind !== "gemini" || statusOf(nodeId)?.launchRoutes?.gemini?.route === "configured")),
     check: createMachineCheck({ hostNodeId, environment, diagnostics, ready(nodeId, build) {
       const status = statusOf(nodeId);
       return status?.status === "feed-available" && status.build === build && status.agentCliPresence !== undefined;
