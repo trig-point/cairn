@@ -115,9 +115,11 @@ void test("a local Codex review route opens only once the gateway accepts the ke
   const lane = Number(/127\.0\.0\.1:(\d+)/u.exec(opened.route.flags.join(" "))![1]);
   const held = createConnection(lane, "127.0.0.1");
   context.after(() => held.destroy());
+  // A connection the listener hasn't accepted yet is reset rather than closed; release ends it either way.
+  const ended = new Promise((resolve) => held.on("error", () => undefined).once("close", resolve));
   try { await once(held, "connect"); }
   finally { opened.release(); }
-  await once(held, "close");
+  await ended;
   await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
 
   const refusal = async (options?: Parameters<typeof openReviewCodexRoute>[1], target = connector) => {
