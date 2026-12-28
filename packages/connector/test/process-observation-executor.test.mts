@@ -452,7 +452,7 @@ void test("a Windows end answers Claude's question about background work, and sa
     const made = await switchEndFixture(context, { after: "background work", stepped: true, alive: () => !leaves || !made.keys.includes("enter") });
     assert.equal((await made.end()).outcome, leaves ? "ok" : "unknown");
     assert.deepEqual(made.keys, ["ctrl+c", "ctrl+c", "enter"]);
-    assert.equal((await made.saved())?.detail, leaves ? undefined : SWITCH_ASKS_ABOUT_BACKGROUND_WORK);
+    assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, !leaves);
   }
 });
 

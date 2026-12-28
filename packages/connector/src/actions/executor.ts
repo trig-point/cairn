@@ -4295,7 +4295,7 @@ export class ActionExecutor {
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,
       readBirth: async (pid) => await startProcessReader.readBirth(pid),
-      processExists,
+      processExists: (pid) => this.processAlive(pid),
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
@@ -4427,8 +4427,9 @@ export class ActionExecutor {
       return "endLate";
     }
     await this.askSwitchClaudeToLeave(entry, saved);
-    await this.answerBackgroundWorkDialog(entry, saved);
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
+    // A Claude that stays and is not idle may be asking about its background work.
+    if (lookedAtMs === undefined) await this.answerBackgroundWorkDialog(entry, saved);
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
     // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
