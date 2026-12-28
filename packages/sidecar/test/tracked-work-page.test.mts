@@ -1499,6 +1499,8 @@ void test("the build tokens count a merged pull request that is the only one of 
     });
     return { item: item(id), evidence: { ...rows, merges, links: rows.links.map((link) => ({ ...link, rows: link.rows.map((read) => aged(read, readMinute, { at: readMinute })) })) } };
   };
+  const staleMerges = <Project extends ReturnType<typeof ticketWith>>(project: Project) => ({ ...project, evidence: { ...project.evidence,
+    merges: project.evidence.merges.map((merge) => ({ ...merge, rows: merge.rows.map((read) => aged(read, -100, { at: -100 })) })) } });
   const ten = delivered("a", pulls(10));
   const medians = (atLeast = false) => ({ state: "measured", newInput: { median: 100, atLeast }, cachedInput: { median: 10, atLeast }, output: { median: 1, atLeast } });
   const left = (gap: string) => ({ ...medians(), measured: 10, total: 11, leftOut: [{ gap, pullRequests: 1 }] });
@@ -1507,6 +1509,7 @@ void test("the build tokens count a merged pull request that is the only one of 
     ["two merged ones of one ticket", [delivered("a", pulls(10)), ticketWith("b", { 11: "merged", 12: "merged" })], stored(12), { ...medians(), total: 12, leftOut: [{ gap: "several-pull-requests", pullRequests: 2 }] }],
     ["one beside an open one", [ten, ticketWith("b", { 11: "merged", 50: "open" })], stored(11), left("several-pull-requests")],
     ["one beside an open one of an archived repository", [ten, ticketWith("b", { 11: "merged", 50: "archived" })], stored(11), { ...medians(), measured: 11, total: 11, leftOut: [], sessions: 11, inFull: 11, notInFull: [], incomplete: false, readAt: iso(0) }],
+    ["beside an archived one whose read is old", [ten, staleMerges(ticketWith("b", { 11: "merged", 50: "archived" }))], stored(11), { ...medians(), measured: 11, total: 11, leftOut: [], sessions: 11, inFull: 11, notInFull: [], incomplete: false, readAt: iso(0) }],
     ["one beside an unread one", [ten, ticketWith("b", { 11: "merged", 50: null })], stored(11), left("links-not-read")],
     ["one of two tickets", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: "merged" })], stored(11), left("several-tickets")],
     ["one that a second ticket links, with no state stored for it", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: null })], stored(11), left("links-not-read")],
