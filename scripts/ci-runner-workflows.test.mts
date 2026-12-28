@@ -332,6 +332,8 @@ void test("platform paths select native suites without selecting ordinary PRs", 
   for (const file of ["packages/host-service/src/launchd.ts", "packages/cli/src/macos-service.ts", "packages/cli/src/darwin-file.ts", "packages/host-service/assets/service.plist", "packages/cli/test/macos-path.test.mts", "packages/host-service/test/launchd.test.mts", "packages/cli/test/darwin-path.test.mts", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"]) {
     assert.equal(selectPlatforms([file]).macos, true, file);
   }
+  // The macOS job tests only packages with changed files, so it would start for these and test nothing.
+  for (const file of ["scripts/test-process-guard.mts", "test-support/home-variables.mts"]) assert.deepEqual(selectPlatforms([file]), { windows: true, macos: false }, file);
   assert.deepEqual(selectPlatforms(null), { windows: true, macos: true });
 });
 void test("nightly inventory filters PR files, preserves nightly files and rejects malformed entries", () => {
