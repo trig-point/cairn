@@ -12,7 +12,7 @@ export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal): Promis
 
 export const readsTeamKeys = <Driver extends object>(driver: Driver): driver is Driver & TeamKeyReader => "readTeamKeys" in driver;
 
-type Running = Readonly<{ cancel: AbortController; done: Promise<void> }>;
+type Running = Readonly<{ cancel: AbortController; done: Promise<boolean> }>;
 
 /** Each Linear connection's last complete read of its team keys, held in memory only. */
 export class LinearTeamKeys {
@@ -24,16 +24,17 @@ export class LinearTeamKeys {
     this.#diagnostics = diagnostics;
   }
 
-  /** Joins a read already running. A failed read keeps what the last one found. */
-  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal): Promise<void> {
+  /** Joins a read already running. A failed read keeps what the last one found and answers false. */
+  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal): Promise<boolean> {
     const running = this.#running.get(connectionId);
     if (running !== undefined) return running.done;
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal]);
     const done = reader.readTeamKeys(signal).then((read) => {
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (read.kind === "read") this.#last.set(connectionId, read);
       else this.#diagnostics(`Linear team keys of ${connectionId} could not be read: ${read.reason}.`);
+      return read.kind === "read";
     }).finally(() => {
       if (this.#running.get(connectionId)?.cancel === cancel) this.#running.delete(connectionId);
     });
@@ -47,12 +48,29 @@ export class LinearTeamKeys {
     this.#running.delete(connectionId);
     this.#last.delete(connectionId);
     running?.cancel.abort();
-    return running?.done ?? Promise.resolve();
+    return running === undefined ? Promise.resolve() : running.done.then(() => undefined);
   }
 
   /** Whether the connection's own last read holds the team key. */
   holds(connectionId: string, teamKey: string): boolean {
     return this.#last.get(connectionId)?.teamKeys.includes(teamKey) === true;
+  }
+
+  /**
+   * Whether no connection has the team. A team made since the last read is not in the list, so each connection is
+   * read once more first; a read that fails or outlasts `timeUp` rules nothing out.
+   */
+  async lacks(teamKey: string, connections: readonly (readonly [string, object])[], shutdown: AbortSignal, timeUp: AbortSignal): Promise<boolean> {
+    const ids = connections.map(([connectionId]) => connectionId);
+    const held = () => ids.some((connectionId) => this.holds(connectionId, teamKey));
+    if (ids.length === 0 || this.list(ids).unread || held()) return false;
+    const reads = connections.map(([connectionId, reader]) => readsTeamKeys(reader) ? this.read(connectionId, reader, shutdown) : Promise.resolve(false));
+    const tooSlow = new Promise<false>((resolve) => {
+      if (timeUp.aborted) resolve(false);
+      else timeUp.addEventListener("abort", () => resolve(false), { once: true });
+    });
+    const answered = await Promise.race([Promise.all(reads).then((results) => results.every(Boolean)), tooSlow]);
+    return answered && !held();
   }
 
   /** The keys of the named connections, and whether any of them has never been read. */
