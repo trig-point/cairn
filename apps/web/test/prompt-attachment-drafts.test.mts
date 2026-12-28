@@ -794,3 +794,145 @@ void test("working delivery buttons route Enter, secondary click, and slash comm
     await page.close();
   }
 });
+
+void test("Cancel puts the messages back after what stands in the box, pictures with them", async () => {
+  await withComposer(async (page, box) => {
+    await box.input.fill("typed since");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two waiting");
+    await box.holds("typed since\n\nfirst waiting\n\nsecond waiting");
+    await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+    assert.equal(await page.getByRole("img", { name: "canceled-1.png" }).count(), 1);
+  });
+});
+
+void test("a refused Cancel says why and leaves the box as it is", async () => {
+  await withComposer(async (page, box) => {
+    await box.input.fill("typed since");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel one waiting");
+    await page.getByText("Other messages are waiting too").waitFor();
+    assert.equal(await box.input.inputValue(), "typed since");
+  });
+});
+
+void test("a Cancel whose answer is lost puts the text back once, when the record shows it", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("lost answer");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Lose the Cancel answer");
+    await page.getByText("Cancel unconfirmed").waitFor();
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("The record shows A's sends taken back");
+    await box.holds("lost answer");
+    await box.press("The record shows A's sends taken back");
+    assert.equal(await box.input.inputValue(), "lost answer");
+  });
+});
+
+void test("a Cancel answered after another agent is opened puts the text in the first agent's box", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("for A only");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Open draft-agent-b");
+    await box.holds("");
+    await box.press("Answer the Cancel");
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("Open draft-agent-a");
+    await box.holds("for A only");
+  });
+});
+
+for (const [title, answer, notice] of [
+  ["a Cancel refused over text in the input line says so", "Refuse the Cancel over line text", "Input line has text"],
+  ["a Cancel that took back more than asked says where it went", "Answer the Cancel partly", "Taken back into the input line"],
+  ["a Cancel refused over a line that could not be read says that", "Refuse the Cancel over an unread line", "Not canceled. Input line not read"],
+  ["an unconfirmed Cancel with an unread line says both", "Lose the record, line unread", "Cancel unconfirmed. Input line not read"],
+] as const) {
+  void test(title, async () => {
+    await withComposer(async (page, box) => {
+      await box.send("still waiting");
+      await page.getByRole("tab", { name: "Chat" }).click();
+      await box.press("Cancel A's sends");
+      await box.press(answer);
+      await page.getByText(notice, { exact: true }).first().waitFor();
+      assert.equal(await page.getByText("Other messages are waiting too").count(), 0);
+      assert.equal(await box.input.inputValue(), "");
+    });
+  });
+}
+
+void test("pictures over the box's limit are counted in the notice, and the text still comes back", async () => {
+  await withComposer(async (page, box) => {
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel five pictures");
+    await box.holds("five pictures\n\nno picture");
+    await page.getByText("1 picture not restored").waitFor();
+    assert.equal(await page.getByRole("img", { name: /canceled-/ }).count(), 4);
+  });
+});
+
+/** A real send with a Cancel out for it, which the fixture answers by hand. */
+async function cancelSent(page: Page, box: Composer): Promise<void> {
+  await box.send("still out");
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await box.press("Cancel A's sends");
+}
+
+void test("a second press while a Cancel is out asks the machine nothing", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Cancel A's sends");
+    await box.press("Answer the Cancel");
+    await box.holds("still out");
+    assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "1");
+  });
+});
+
+void test("a Cancel that was definitely not sent puts nothing back later", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Answer the Cancel not sent");
+    await page.getByText("Not canceled", { exact: true }).first().waitFor();
+    assert.equal(await page.getByText("Not sent", { exact: true }).count(), 0);
+    await box.press("The record shows A's sends taken back");
+    assert.equal(await box.input.inputValue(), "");
+  });
+});
+
+void test("a Cancel refused after a switch can be pressed again on the way back", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Open draft-agent-b");
+    await box.press("Answer the Cancel not sent");
+    await box.press("Open draft-agent-a");
+    await page.getByText("Not canceled", { exact: true }).first().waitFor();
+    await box.press("Cancel A's sends");
+    assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "2");
+  });
+});
+
+void test("a lost reply to a Cancel says the line was not read and drops the one shown before", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Refuse the Cancel over line text");
+    await page.locator("[data-input-line]").waitFor();
+    await box.press("Cancel A's sends");
+    await box.press("Lose the Cancel answer");
+    await page.getByText("Cancel unconfirmed. Input line not read", { exact: true }).first().waitFor();
+    assert.equal(await page.locator("[data-input-line]").count(), 0);
+  });
+});
+
+void test("a Cancel notice for an agent that is not open waits with its draft", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Open draft-agent-b");
+    await box.press("Answer the Cancel partly");
+    await box.press("Open draft-agent-a");
+    await page.getByText("Taken back into the input line").first().waitFor();
+    assert.equal(await box.input.inputValue(), "");
+  });
+});

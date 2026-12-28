@@ -1,4 +1,5 @@
 import { isSlashPrompt, resolvePromptDelivery, type EncodedPromptAttachment, type PromptDeliveryWay } from "@cairn/contract";
+import type { CancelReply } from "../../features/send/index.ts";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
 import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
@@ -9,12 +10,13 @@ import {
   canSendToAgent,
   formatTerminalAge,
   type KillEvidence,
+  type PromptSubmit,
   type SendSubmissionResult,
 } from "../../features/agent/surfaceState.ts";
 import type { AnswerTransportContextValue } from "../../features/answer/hooks/useAnswerState.ts";
 import type { ForgetTransportContextValue } from "../../features/forget/hooks/useForgetState.js";
 import type { TerminalDataSource } from "../../features/send/index.ts";
-import { realAgentName, type AgentRow, type FeedState } from "../../shared/fleet/model.ts";
+import { realAgentName, type AgentRow, type FeedState, type MachineFeed } from "../../shared/fleet/model.ts";
 
 function sendKeyForAgent(agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">): SendKey {
   return {
@@ -87,6 +89,18 @@ export function clearLineForAgent(
   return (rows) => clearInputLine({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), rows);
 }
 
+/** Undefined while this agent's waiting messages cannot be taken back from the page. */
+export function cancelWaitingForAgent(
+  agent: Readonly<{ machine: string; sessionId: string | null; occurrenceId?: string | undefined }>,
+  leaseState: LeaseState,
+  sendTransport: Pick<SendTransportContextValue, "cancelWaiting">,
+): ((sendIds: readonly string[]) => Promise<CancelReply>) | undefined {
+  const { cancelWaiting } = sendTransport;
+  const { machine, sessionId, occurrenceId } = agent;
+  if (cancelWaiting === undefined || sessionId === null || occurrenceId === undefined) return undefined;
+  return (sendIds) => cancelWaiting({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), sendIds);
+}
+
 export function sendPromptForAgent(
   agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId"> & Partial<Pick<AgentRow, "agentKind" | "assignment" | "background">>,
   feedState: FeedState,
@@ -119,6 +133,18 @@ export function sendPromptForAgent(
     return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt);
   }
   return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments, effectiveDelivery);
+}
+
+export function promptSubmitForAgent(
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId"> & Partial<Pick<AgentRow, "agentKind" | "assignment" | "background">>,
+  feedState: FeedState,
+  machineOs: MachineFeed["os"],
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+): PromptSubmit {
+  return (prompt, attachments, delivery) =>
+    namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
+      sendPromptForAgent(agent, feedState, leaseState, sendTransport, prompt, attachments, delivery, machineOs));
 }
 
 /** Runs one send and names the record it began, so a refusal is matched to this message alone. */

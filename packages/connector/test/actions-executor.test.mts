@@ -4,6 +4,8 @@ import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
+import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -64,6 +66,7 @@ import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import type { LocalResume } from "../src/local-resume.ts";
 import { launchArgsWith, ModelGateway } from "../src/model-gateway/index.ts";
+import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { once } from "node:events";
@@ -82,6 +85,7 @@ import { quote, runScript, withSharedPowerShell } from "@cairn/host-service";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { claudeProfileLaunchSettings } from "../src/claude-profile-launch.ts";
 import { CODEX_HOOK_TRUST_BYPASS_FLAG } from "../src/actions/launch-flags.ts";
 import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
@@ -328,6 +332,7 @@ function actionWorld(
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
     records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     commands?: Pick<ActionExecutorOptions, "commandProof">;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
@@ -345,9 +350,10 @@ function actionWorld(
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
+    reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -365,6 +371,8 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    laneHiddenSkills: options.laneHiddenSkills,
+    ...options.reading,
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
@@ -2048,6 +2056,32 @@ void test("a relaunch's ticket is recorded after the daemon write and replaces t
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
     assert.deepEqual(await ticketedRelaunch(context, false), { before: "CAI-1", outcome: "ok", daemonStarts: 1, after: "CAI-2" });
   });
+
+void test("a pinned Claude resume refused by a move says that the gateways move", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const pane = { pane_id: "pane-a", terminal_id: "terminal-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", { result: { type: "workspace_created", workspace: { workspace_id: "workspace-a" }, root_pane: pane } });
+  for (let reading = 0; reading < 3; reading++) client.enqueue("pane.get", { result: { type: "pane_info", pane } });
+  client.enqueue("agent.list", { result: { type: "agent_list", agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { diagnostics, claudeResume: {
+    verify: () => Promise.resolve(identity),
+    // What the launch's route check throws.
+    launch: () => Promise.reject(new Error("Gateways are moving")),
+    launchInPane: () => Promise.reject(new Error("unused")),
+  } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: "/work", label: "lane", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create"), world.link);
+  await until(() => replies(world.link).length === 1, context.signal);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: "/work", resumeSessionId: sessionId,
+  }, "start"), world.link);
+  await until(() => replies(world.link).length === 2, context.signal);
+  assert.ok(diagnostics.includes('agent.start refused: {"code":"gateway-unreachable","cause":"Gateways are moving"}'), diagnostics.join("\n"));
+});
 
 void test("a pinned Claude resume's report clears the older ticket", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-resume-ticket-")));
@@ -6164,10 +6198,10 @@ void test("cancelling a balancer account list aborts the read", async () => {
   assert.equal(signal?.aborted, true);
 });
 
-void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
+void test("a Claude account list reaches the Claude port, and reads not in the gateway without one", async (context) => {
   const unused = () => Promise.reject(new Error("unused"));
   const listed = { status: "unavailable", reason: "unsupported" } as const;
-  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-in-gateway" }]] as const) {
     const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
       codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
     world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
@@ -6781,6 +6815,605 @@ for (const scenario of clearLineCases) {
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => call.params), Array.from({ length: scenario.keys }, () => ({ pane_id: "pane-a", keys: ["ctrl+u"] })));
     assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u);
+  });
+}
+
+void test("agent.start hides configured skills for Claude and Codex lanes outside kept repositories and keeps them for other roles, Gemini, and kept repositories", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-lane-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const plain = join(root, "plain");
+  const keptRepoDir = join(root, "kept-repo");
+  const otherRepoDir = join(root, "other-repo");
+  const laneBin = join(root, "bin", "lane-bin");
+  for (const directory of [plain, keptRepoDir, otherRepoDir, laneBin]) mkdirSync(directory, { recursive: true });
+  for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
+  const keptGit = await gitHubFixture(keptRepoDir, context.signal);
+  assert.ok((await keptGit(keptRepoDir, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/Example/Kept-Repo.git`], context.signal)).ok);
+  const otherGit = await gitHubFixture(otherRepoDir, context.signal);
+  assert.ok((await otherGit(otherRepoDir, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/Example/Other-Repo.git`], context.signal)).ok);
+
+  const setting = { skills: ["alpha-skill", "beta-skill"], keepInRepositories: ["example/kept-repo"] };
+  const runStart = async (input: Readonly<{
+    kind: "claude" | "codex" | "gemini"; role?: "lane" | "orchestrator" | "director" | null; name?: string;
+    parentAgentId?: string | null; cwd: string;
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"]; id: string; withGithubCommands?: boolean;
+  }>) => {
+    const client = new FakeDaemonClient();
+    const recordSession = input.kind !== "gemini";
+    const threadId = randomUUID();
+    const cairnAgentId = recordSession ? randomUUID() : undefined;
+    const shell = { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: "zsh" }] };
+    if (recordSession) client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const ready = /'([^']+[\\/]ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1];
+      if (input.withGithubCommands !== false) assert.ok(ready !== undefined, "Missing ready marker");
+      if (ready !== undefined) writeFileSync(ready, "");
+    } });
+    for (let index = 0; index < 8; index += 1) {
+      client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+    }
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    if (recordSession) {
+      client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+      client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: threadId } } } });
+    }
+    const routeCalls: unknown[] = [];
+    const diagnostics: string[] = [];
+    const identitiesPath = resolveAgentIdentitiesPath(join(root, `claude-settings-${input.id}`, "dispatch-roster.json"));
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-settings-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    const identities = {
+      ...fileIdentities(identitiesPath),
+      newClaudeSessionId: () => threadId,
+      openCodexThread: () => Promise.resolve({ threadId, reap: () => Promise.resolve() }),
+    };
+    const world = actionWorld(client, {
+      ...sampledClock(),
+      diagnostics,
+      platform: "darwin",
+      laneHiddenSkills: input.laneHiddenSkills,
+      agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
+      ...(input.withGithubCommands === false ? {} : { githubLane: { githubLaneCommands: laneBin } }),
+      ...(recordSession ? {
+        sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+        identities,
+      } : {}),
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
+        routeCalls.push(extraSettings);
+        return launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings);
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: input.name ?? (input.role === "orchestrator" ? "orch" : "lane"), kind: input.kind, args: [],
+      workingDirectory: input.cwd,
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
+      ...(input.role === undefined ? {} : { agentRole: input.role }),
+      ...(input.parentAgentId === undefined ? {} : { parentAgentId: input.parentAgentId }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    const reply = replies(world.link)[0];
+    assert.equal(reply?.outcome, "ok", `${JSON.stringify(reply)}\n${diagnostics.join("\n")}`);
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    const rawStored = recordSession && existsSync(identitiesPath)
+      ? (JSON.parse(readFileSync(identitiesPath, "utf8")) as { records: Record<string, Record<string, unknown>> }).records[cairnAgentId!]
+      : undefined;
+    return { args, settings, routeCalls, rawStored, identitiesPath, cairnAgentId, threadId, diagnostics };
+  };
+
+  const claudePlain = await runStart({ kind: "claude", role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "claude-plain" });
+  assert.deepEqual(claudePlain.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+  assert.deepEqual(claudePlain.rawStored?.hiddenSkills, ["alpha-skill", "beta-skill"]);
+
+  const codexPlain = await runStart({ kind: "codex", role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "codex-plain" });
+  assert.ok(codexPlain.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"), JSON.stringify(codexPlain.args));
+  assert.deepEqual(codexPlain.rawStored?.hiddenSkills, ["alpha-skill", "beta-skill"]);
+
+  const codexUnknownParent = await runStart({ kind: "codex", role: null, cwd: plain, laneHiddenSkills: setting, id: "codex-unknown-parent" });
+  assert.ok(codexUnknownParent.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"));
+
+  const claudeOther = await runStart({ kind: "claude", role: "lane", cwd: otherRepoDir, laneHiddenSkills: setting, id: "claude-other" });
+  assert.deepEqual(claudeOther.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+
+  const codexOther = await runStart({ kind: "codex", role: "lane", cwd: otherRepoDir, laneHiddenSkills: setting, id: "codex-other" });
+  assert.ok(codexOther.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"));
+
+  const claudeKept = await runStart({ kind: "claude", role: null, parentAgentId: "term-orch", cwd: keptRepoDir, laneHiddenSkills: setting, id: "claude-kept" });
+  assert.equal(claudeKept.settings?.skillOverrides, undefined);
+  assert.equal(Object.hasOwn(claudeKept.rawStored!, "hiddenSkills"), false);
+
+  const codexKept = await runStart({ kind: "codex", role: "lane", cwd: keptRepoDir, laneHiddenSkills: setting, id: "codex-kept" });
+  assert.equal(codexKept.args.some((arg) => arg.includes("skills.config")), false);
+  assert.equal(Object.hasOwn(codexKept.rawStored!, "hiddenSkills"), false);
+
+  const claudeNoCommands = await runStart({ kind: "claude", role: "lane", cwd: keptRepoDir, laneHiddenSkills: setting, id: "claude-no-commands", withGithubCommands: false });
+  assert.deepEqual(claudeNoCommands.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+
+  const claudeColon = await runStart({
+    kind: "claude", role: null, parentAgentId: "term-orch", cwd: plain,
+    laneHiddenSkills: { skills: ["alpha-skill", "plugin:gamma"], keepInRepositories: [] }, id: "claude-colon",
+  });
+  assert.ok(claudeColon.diagnostics.some((line) => line.includes("plugin:gamma") && line.includes("skillOverrides")));
+
+  for (const [label, params] of [
+    ["orchestrator role", { kind: "codex" as const, role: "orchestrator" as const, cwd: plain, laneHiddenSkills: setting, id: "codex-orch" }],
+    ["director role", { kind: "claude" as const, role: "director" as const, cwd: plain, laneHiddenSkills: setting, id: "claude-dir" }],
+    ["null role with -orch name", { kind: "codex" as const, role: null, name: "team-orch", parentAgentId: "term-dir", cwd: plain, laneHiddenSkills: setting, id: "codex-null-orch" }],
+    ["null role with -director name", { kind: "claude" as const, role: null, name: "cairn-director", cwd: plain, laneHiddenSkills: setting, id: "claude-null-dir" }],
+    ["null role standalone parent null", { kind: "codex" as const, role: null, name: "solo-agent", parentAgentId: null, cwd: plain, laneHiddenSkills: setting, id: "codex-standalone" }],
+    ["gemini lane", { kind: "gemini" as const, role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "gemini-lane" }],
+    ["empty skills", { kind: "codex" as const, role: "lane" as const, cwd: plain, laneHiddenSkills: { skills: [], keepInRepositories: [] }, id: "codex-empty" }],
+    ["unset setting", { kind: "claude" as const, role: "lane" as const, cwd: plain, id: "claude-unset" }],
+  ] as const) {
+    const outcome = await runStart(params);
+    assert.equal(outcome.settings?.skillOverrides, undefined, label);
+    assert.equal(outcome.args.some((arg) => arg.includes("skills.config")), false, label);
+    assert.deepEqual(outcome.routeCalls, [undefined], label);
+    if (outcome.rawStored !== undefined) assert.equal(Object.hasOwn(outcome.rawStored, "hiddenSkills"), false, label);
+  }
+});
+
+void test("resuming a lane keeps the hidden skills from its start even when machine settings change or saved role is missing", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-resume-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const threadOne = "11111111-1111-4111-8111-111111111111";
+  const threadTwo = "22222222-2222-4222-8222-222222222222";
+  const threadNoRoleWithSkills = "33333333-3333-4333-8333-333333333333";
+  const identitiesPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  const baseIdentities = fileIdentities(identitiesPath);
+
+  const codexStart = async (input: Readonly<{
+    id: string; session?: string; cairnAgentId?: string; role?: "lane" | null; parentAgentId?: string | null; threadToMint?: string;
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
+  }>) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.session ?? input.threadToMint } } } });
+    const world = actionWorld(client, {
+      platform: "darwin",
+      laneHiddenSkills: input.laneHiddenSkills,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: {
+        ...baseIdentities,
+        openCodexThread: () => Promise.resolve({ threadId: input.threadToMint!, reap: () => Promise.resolve() }),
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root,
+      ...(input.cairnAgentId === undefined ? {} : { cairnAgentId: input.cairnAgentId }),
+      ...(input.role === undefined ? {} : { agentRole: input.role }),
+      ...(input.parentAgentId === undefined ? {} : { parentAgentId: input.parentAgentId }),
+      ...(input.session === undefined ? {} : { resumeSessionId: input.session }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    return (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+  };
+
+  const agentOne = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const startArgs = await codexStart({
+    id: "start-one", cairnAgentId: agentOne, role: null, parentAgentId: "term-orch", threadToMint: threadOne,
+    laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+  });
+  assert.ok(startArgs.includes("skills.config=[{name='alpha-skill',enabled=false}]"));
+
+  const resumedChanged = await codexStart({
+    id: "resume-changed", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedChanged.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedChanged));
+  assert.equal(resumedChanged.some((arg) => arg.includes("beta-skill")), false);
+
+  const resumedSecond = await codexStart({
+    id: "resume-second", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["gamma-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedSecond.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedSecond));
+
+  const resumedAsOrchClient = new FakeDaemonClient();
+  resumedAsOrchClient.enqueue("agent.list", { result: { agents: [] } });
+  resumedAsOrchClient.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+  resumedAsOrchClient.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  resumedAsOrchClient.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: threadOne } } } });
+  const orchWorld = actionWorld(resumedAsOrchClient, {
+    platform: "darwin",
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    identities: baseIdentities,
+  });
+  orchWorld.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-a", name: "team-orch", kind: "codex", args: [], workingDirectory: root,
+    cairnAgentId: agentOne, agentRole: null, resumeSessionId: threadOne,
+  }, "resume-as-orch"), orchWorld.link);
+  await until(() => replies(orchWorld.link).length > 0, context.signal);
+  assert.equal(replies(orchWorld.link)[0]?.outcome, "ok", JSON.stringify(replies(orchWorld.link)[0]));
+  const orchArgs = (resumedAsOrchClient.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+  assert.equal(orchArgs.some((arg) => arg.includes("skills.config")), false);
+  const storedAfterOrch = JSON.parse(readFileSync(identitiesPath, "utf8")) as { records: Record<string, { hiddenSkills?: string[] }> };
+  assert.deepEqual(storedAfterOrch.records[agentOne]?.hiddenSkills, ["alpha-skill"]);
+
+  const resumedBackAsLaneNoRole = await codexStart({
+    id: "resume-back-as-lane", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedBackAsLaneNoRole.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedBackAsLaneNoRole));
+
+  const agentTwo = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const startEmpty = await codexStart({ id: "start-empty", cairnAgentId: agentTwo, role: "lane", threadToMint: threadTwo });
+  assert.equal(startEmpty.some((arg) => arg.includes("skills.config")), false);
+
+  const resumedEmptyAfterSetting = await codexStart({
+    id: "resume-empty", cairnAgentId: agentTwo, session: threadTwo,
+    laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+  });
+  assert.equal(resumedEmptyAfterSetting.some((arg) => arg.includes("skills.config")), false);
+
+  const agentNoRole = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: agentNoRole, herdrSession: "default", agentKind: "codex",
+    tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: threadNoRoleWithSkills },
+    launchSettings: { permissionMode: "default" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const resumedMissingRoleWithSaved = await codexStart({
+    id: "resume-no-role", cairnAgentId: agentNoRole, session: threadNoRoleWithSkills,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedMissingRoleWithSaved.includes("skills.config=[{name='alpha-skill',enabled=false}]"));
+});
+
+void test("resuming a lane without saved hiddenSkills ignores current machine settings for Claude and Codex and logs unreadable store", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-resume-no-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const setting = { skills: ["alpha-skill"], keepInRepositories: [] };
+  const codexSession = "55555555-5555-4555-8555-555555555555";
+  const claudeSession = "66666666-6666-4666-8666-666666666666";
+  const codexUnrecorded = "77777777-7777-4777-8777-777777777777";
+  const identitiesPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", herdrSession: "default", agentKind: "codex",
+    tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: codexSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: claudeSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+
+  const runResume = async (input: Readonly<{
+    id: string; kind: "claude" | "codex"; sessionId: string; cairnAgentId?: string; unreadable?: true;
+  }>) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    if (input.cairnAgentId !== undefined) {
+      client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+      client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.sessionId } } } });
+    }
+    const routeCalls: unknown[] = [];
+    const diagnostics: string[] = [];
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    const base = fileIdentities(identitiesPath);
+    const world = actionWorld(client, {
+      diagnostics,
+      platform: "darwin",
+      laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: input.unreadable === true ? { ...base, read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }) } : base,
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
+        routeCalls.push(extraSettings);
+        return launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings);
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: input.kind, args: [], workingDirectory: root,
+      resumeSessionId: input.sessionId, agentRole: "lane",
+      ...(input.cairnAgentId === undefined ? {} : { cairnAgentId: input.cairnAgentId }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { args, settings, routeCalls, diagnostics };
+  };
+
+  const codexResumed = await runResume({ id: "codex-legacy", kind: "codex", sessionId: codexSession, cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" });
+  assert.equal(codexResumed.args.some((arg) => arg.includes("skills.config")), false);
+
+  const claudeResumed = await runResume({ id: "claude-legacy", kind: "claude", sessionId: claudeSession, cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" });
+  assert.equal(claudeResumed.settings?.skillOverrides, undefined);
+  assert.deepEqual(claudeResumed.routeCalls, [undefined]);
+
+  const codexMissing = await runResume({ id: "codex-unrecorded", kind: "codex", sessionId: codexUnrecorded });
+  assert.equal(codexMissing.args.some((arg) => arg.includes("skills.config")), false);
+
+  const codexUnreadable = await runResume({ id: "codex-unreadable", kind: "codex", sessionId: codexSession, unreadable: true });
+  assert.equal(codexUnreadable.args.some((arg) => arg.includes("skills.config")), false);
+  assert.ok(codexUnreadable.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("fixture")));
+
+  const transientSession = "55555555-5555-4555-8555-555555555555";
+  const transientId = "98989898-9898-4898-8898-989898989898";
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: transientId, herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: transientSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const baseTransient = fileIdentities(identitiesPath);
+  const runTransientResume = async (id: string, failSecondRead: boolean) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: transientSession } } } });
+    const diagnostics: string[] = [];
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    let reads = 0;
+    const world = actionWorld(client, {
+      diagnostics, platform: "darwin", laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: {
+        ...baseTransient,
+        read: () => failSecondRead && ++reads === 2
+          ? Promise.resolve({ kind: "unreadable", reason: "transient" })
+          : baseTransient.read(),
+      },
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) =>
+        launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings),
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: "claude", args: [], workingDirectory: root,
+      resumeSessionId: transientSession, agentRole: null, cairnAgentId: transientId, settingsFinal: true,
+    }, id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { settings, diagnostics };
+  };
+  const firstTransient = await runTransientResume("transient-1", true);
+  assert.equal(firstTransient.settings?.skillOverrides, undefined);
+  assert.ok(firstTransient.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("transient")));
+  const afterHealthy = await runTransientResume("transient-2", false);
+  assert.deepEqual(afterHealthy.settings?.skillOverrides, { "alpha-skill": "off" });
+});
+
+void test("pinned Claude resume for a lane includes skillOverrides in its verified settings", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const cwd = mkdtempSync(join(tmpdir(), "cairn-pinned-lane-skills-"));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const sessionId = "44444444-4444-4444-8444-444444444444";
+  const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const pane = { pane_id: "pane-a", terminal_id: "term-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-a" }, root_pane: pane } });
+  client.enqueue("pane.get", { result: { pane } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { ...pane, agent_session: { value: sessionId } } } });
+  const observedOverrides: unknown[] = [];
+  const world = actionWorld(client, {
+    platform: "darwin",
+    identities: fileIdentities(identitiesPath),
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    claudeResume: {
+      verify: () => Promise.resolve(identity),
+      launch: async ({ flags, skillOverrides, invoke, signal }) => {
+        observedOverrides.push(skillOverrides);
+        await invoke({ cwd, executable: process.execPath, sha256: identity.revision, flags, signal, env: {}, verify() {} });
+      },
+      launchInPane: () => Promise.resolve(0),
+    },
+  });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: cwd, label: "lane", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create"), world.link);
+  await until(() => replies(world.link).length === 1);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: cwd,
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  }, "resume"), world.link);
+  await until(() => replies(world.link).length === 2);
+  assert.equal(replies(world.link)[1]?.outcome, "ok", JSON.stringify(replies(world.link)[1]));
+
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-b" }, root_pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b", agent_session: { value: sessionId } } } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: cwd, label: "lane-2", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create-2"), world.link);
+  await until(() => replies(world.link).length === 3);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-b", name: "lane", kind: "claude", args: [], workingDirectory: cwd,
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  }, "resume-2"), world.link);
+  await until(() => replies(world.link).length === 4);
+  assert.equal(replies(world.link)[3]?.outcome, "ok", JSON.stringify(replies(world.link)[3]));
+  assert.deepEqual(observedOverrides, [{ "alpha-skill": "off" }, { "alpha-skill": "off" }]);
+  const builtSettings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }],
+    observedOverrides[0] as Record<string, "off">);
+  assert.deepEqual(builtSettings.skillOverrides, { "alpha-skill": "off" });
+  assert.equal(Object.hasOwn(claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }]), "skillOverrides"), false);
+});
+
+class ListReader implements TranscriptReader {
+  public read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "", reachedEnd: true }); }
+}
+const SEND = "a".repeat(32);
+const SECOND = "b".repeat(32);
+const mine = { content: "", sendId: SEND };
+const foreign = { content: "", sendId: undefined };
+const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
+const stillWaiting = { waiting: [mine], popped: [], taken: [] };
+const THIRTY = Array.from({ length: 30 }, (_, index) => `row ${String(index)}`);
+const LONG = Array.from({ length: 201 }, (_, index) => `row ${String(index)}`);
+const NONE = { rows: [] };
+for (const [title, waiting, told] of [
+  ["a newest page says that nothing waits with an empty list", [], []],
+  ["a newest page says nothing about a queue that holds something foreign", [SEND, undefined], undefined],
+] as const) {
+  void test(title, async () => {
+    class PageReader extends ListReader {
+      public override read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "c", reachedEnd: true, waiting }); }
+    }
+    const world = actionWorld(new FakeDaemonClient(), { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new PageReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 }, controlBufferedBytes: () => 0 } });
+    world.executor.receive(actionRequest("transcript.read", { vendor: "claude", sessionId: "session-a", direction: "before", limit: 10 }, "page"), world.link);
+    await flushActionWork(100);
+    assert.deepEqual((successfulResult(world.link) as { waiting?: unknown }).waiting, told);
+  });
+}
+const cancelCases: readonly Readonly<{
+  title: string; queues: readonly ClaudeQueue[];
+  /** What the read just before the key finds, when it differs from the first. */
+  beforeKey?: ClaudeQueue; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+}>[] = [
+  { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel presses nothing while something foreign waits", keys: [], queues: [{ waiting: [mine, foreign], popped: [], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "refused", inputLine: NONE } },
+  { title: "Cancel says already received when the record shows the agent took it", keys: [], queues: [{ waiting: [], popped: [], taken: [SEND] }],
+    screens: [[""]], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "Cancel says canceled again for a send an earlier press took back", keys: [], queues: [{ waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel says unknown when the record shows neither", keys: [], queues: [{ waiting: [], popped: [], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "Cancel leaves text in the input line alone", keys: [], queues: [stillWaiting], screens: [["half a draft"]],
+    result: { accepted: true, cancel: "refused", inputLine: { rows: ["half a draft"] } } },
+  { title: "Cancel leaves the line when more came back than was asked", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], ["take me", "typed elsewhere"]],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me", "typed elsewhere"] } } },
+  { title: "Cancel closes the typed history when the agent was quicker", keys: ["up", "down"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], ["an older prompt"], [""]],
+    result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "Cancel presses no Down on a screen it cannot read", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], "no box"],
+    result: { accepted: true, cancel: "already-received", inputLine: { unread: true } } },
+  { title: "Cancel says the line is unread when no screen after popAll shows it", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ...Array.from({ length: 12 }, () => "no box" as const)],
+    result: { accepted: true, cancel: "canceled", inputLine: { unread: true } } },
+  { title: "Cancel passes on that the rows left standing are too long to send", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], LONG], result: { accepted: true, cancel: "partly", inputLine: { tooLong: true } } },
+  { title: "Cancel clears a thirty row take-back to the end", keys: ["up", ...THIRTY.map(() => "ctrl+u")],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], THIRTY, ...THIRTY.flatMap((_, index) => [THIRTY.slice(0, THIRTY.length - index), index === THIRTY.length - 1 ? [""] : THIRTY.slice(0, THIRTY.length - index - 1)])],
+    result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel still answers canceled when the line cannot be cleared after popAll", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ["take me"], "no box", ["take me"]], result: { accepted: true, cancel: "canceled", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel reads again when popAll is recorded before the box shows the text", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel presses nothing when something foreign joins between the reading and the key", keys: [], queues: [stillWaiting],
+    beforeKey: { waiting: [mine, foreign], popped: [], taken: [] }, screens: [[""]], result: { accepted: true, cancel: "refused", inputLine: NONE } },
+  { title: "Cancel stops waiting once each send is popped or taken", keys: ["up"], sends: [SEND, SECOND], maxMs: 500,
+    queues: [{ waiting: [mine, { content: "", sendId: SECOND }], popped: [], taken: [] }, { waiting: [], popped: [taken(SEND)], taken: [SECOND] }],
+    screens: [[""], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel gives a silent record only a short wait", keys: ["up"], maxMs: 3_000,
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [] }], screens: [[""], [""]], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "Cancel says an unreadable line was not read, with no key", keys: [], queues: [stillWaiting], screens: ["no box"],
+    result: { accepted: true, cancel: "refused", inputLine: { unread: true } } },
+  { title: "Cancel reads the line for a refusal it gives without a key", keys: [], queues: [{ waiting: [mine, foreign], popped: [], taken: [] }],
+    screens: [["typed since"]], result: { accepted: true, cancel: "refused", inputLine: { rows: ["typed since"] } } },
+  { title: "Cancel leaves the line when another take-back reaches the record before the clear", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
+];
+
+for (const [title, reply] of [["Cancel never says Not sent once the Up may have gone out", "up"]] as const) {
+  void test(title, async () => {
+    const client = new FakeDaemonClient();
+    for (let index = 0; index < 8; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    client.enqueue("pane.read", screenRead([""]));
+    client.enqueue("pane.send_keys", { error: new Error(`the reply to ${reply} was lost`) });
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    class QueueReader extends ListReader {
+      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(stillWaiting); }
+    }
+    const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+      cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+    await flushActionWork(200);
+    assert.notEqual(replies(world.link)[0]?.outcome, "refused");
+    assert.equal(replies(world.link).length, 1);
+    assert.doesNotMatch(JSON.stringify(replies(world.link)), /Not sent/u);
+  });
+}
+
+for (const scenario of cancelCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
+    // One spare: the fake asks for a script before the check that may stop the key.
+    for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
+    class QueueReader extends ListReader {
+      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
+    await flushActionWork(4_000);
+    assert.deepEqual(successfulResult(world.link), scenario.result);
+    if (scenario.maxMs !== undefined) assert.ok(clock.nowMs <= scenario.maxMs, `waited ${String(clock.nowMs)} ms`);
+    const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+    assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
   });
 }
 
@@ -7712,6 +8345,22 @@ void test("the old gateway machine refuses every change by its own record, howev
   assert.deepEqual(reached, ["store", "list", "write"]);
 });
 
+void test("only an effort key that reached its pane is reported", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { error: new HerdrDaemonResponseError("pane_not_found", "pane not found") });
+  const sent: string[] = [];
+  const world = actionWorld(client, { terminals: { onEffortKey: (paneId) => sent.push(paneId) } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-c", keys: ["shift+up"] }, "gone"), world.link);
+  await flushActionWork();
+  assert.deepEqual(sent, ["pane-b"]);
+});
+
 void test("agent.prompt with delivery falls back to plain send when agent is at rest before typing or before picking keys", async () => {
   const RULE = "─".repeat(60);
   const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
@@ -7762,4 +8411,64 @@ void test("agent.prompt with delivery falls back to plain send when agent is at 
   while (replies(raceWorld.link).length === 0) await new Promise(setImmediate);
   assert.equal(replies(raceWorld.link)[0]?.outcome, "ok");
   assert.deepEqual(raceClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["enter"]]);
+
+  // 3. Done/idle at waitForDeliveryDraftBeforeKey, working at beforeWrite -> last look picks delivery.spec.keys, not ["enter"]
+  const reverseClient = new FakeDaemonClient();
+  const codexWorking = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const codexDone = { ...codexWorking, agent_status: "done" };
+  const codexDraft = [RULE, " \u001b[1m›\u001b[0m reversed", RULE].join("\n");
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  reverseClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexDone } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  reverseClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  const reverseClock = new FakeClock();
+  const reverseWorld = actionWorld(reverseClient, {
+    clock: reverseClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = reverseClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { reverseClock.advance(delayMs); reverseClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  reverseWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "reversed", delivery: "queue" }, "working-before-key"), reverseWorld.link);
+  while (replies(reverseWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(reverseWorld.link)[0]?.outcome, "ok");
+  assert.deepEqual(reverseClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["tab"]]);
+
+  // 4. Finished before connector's first look with verifySubmission: true -> runs plain text submission check (reports held when draft remains in Claude box)
+  const plainCheckClient = new FakeDaemonClient();
+  const claudeIdle = { agent: "claude", agent_status: "idle", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeStuckDraft = [RULE, "❯\u00a0still in line", RULE].join("\n");
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  plainCheckClient.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: claudeIdle } });
+  for (let check = 0; check < 3; check += 1) {
+    plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+    plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeStuckDraft } } });
+  }
+  const plainClock = new FakeClock();
+  const plainWorld = actionWorld(plainCheckClient, {
+    clock: plainClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = plainClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { plainClock.advance(delayMs); plainClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  plainWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "still in line", delivery: "queue", verifySubmission: true }, "rest-plain-verify"), plainWorld.link);
+  while (replies(plainWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(plainWorld.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(plainWorld.link) as { submission?: string }).submission, "held");
 });

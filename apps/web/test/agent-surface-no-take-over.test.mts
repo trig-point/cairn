@@ -107,21 +107,29 @@ void test("the degraded feed tooltip shows the machine name", () => {
   assert.match(markup, /title="Build host feed dropped[^"]*">Machine feed dropped/u);
 });
 
-void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+function assertHeaderCommandRule(label: "Compact" | "New conversation"): void {
   const story = surfaceStories.LeaseYours.args;
   const idle: AgentSurfaceProps["agent"] = { ...story.agent, agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, background: false } as unknown as AgentSurfaceProps["agent"];
   const button = (overrides: Partial<AgentSurfaceProps>) => renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
-    ...story, question: null, agent: idle, onCompact: {} as NonNullable<AgentSurfaceProps["onCompact"]>, ...overrides,
-  } as AgentSurfaceProps)).match(/<button[^>]*>Compact<\/button>/u)?.[0];
-  assert.doesNotMatch(button({}) ?? "disabled", /disabled=""/u);
+    ...story, question: null, agent: idle, onCommand: {} as NonNullable<AgentSurfaceProps["onCommand"]>, ...overrides,
+  } as AgentSurfaceProps)).match(new RegExp(`<button[^>]*>${label}</button>`, "u"))?.[0];
+  assert.doesNotMatch(button({}) ?? 'disabled=""', /disabled=""/u);
   assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
   assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question ?? null }) ?? "", /disabled=""/u);
   // A freshly opened page holds nothing, and sending takes control as a message does.
   const unheld = surfaceStories.LeaseUnclaimed.args.leaseState;
-  assert.doesNotMatch(button({ leaseState: unheld, takeoverAvailable: true }) ?? "disabled", /disabled=""/u);
+  assert.doesNotMatch(button({ leaseState: unheld, takeoverAvailable: true }) ?? 'disabled=""', /disabled=""/u);
   assert.match(button({ leaseState: unheld, takeoverAvailable: false }) ?? "", /disabled=""/u);
   assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
-  assert.equal(button({ onCompact: undefined }), undefined);
+  assert.equal(button({ onCommand: undefined }), undefined);
+}
+
+void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+  assertHeaderCommandRule("Compact");
+});
+
+void test("New conversation stands beside Compact and is on by the same rule", () => {
+  assertHeaderCommandRule("New conversation");
 });
 
 void test("Send now and Queue appear only while working on a proven system, with per-kind Enter default primary", () => {
@@ -156,7 +164,7 @@ void test("Send now and Queue appear only while working on a proven system, with
         questionId: null,
         sessionId: preSession ? null : story.agent.sessionId,
         ...(background ? { background: true as const } : {}),
-      } as AgentSurfaceProps["agent"],
+      },
       machineFeed: { ...story.machineFeed, feed: "live", ...(os === undefined ? {} : { os }) },
     }));
     const buttonTexts = [...markup.matchAll(/<button[^>]*data-walk="agent-send[^"]*"[^>]*>(.*?)<\/button>/gu)].map((match) => match[1]);
@@ -180,14 +188,14 @@ void test("Send now and Queue appear only while working on a proven system, with
 void test("InputLineNotice hides Clear line when clearable is false and shows it otherwise", () => {
   const clearable = renderToStaticMarkup(createElement(inputLineModule.InputLineNotice, {
     inputLine: { rows: ["draft text"] },
-    onClear: async () => ({ rows: [] }),
+    onClear: () => Promise.resolve({ rows: [] }),
     onChange: () => undefined,
   }));
   assert.match(clearable, />Clear line</u);
 
   const nonClearable = renderToStaticMarkup(createElement(inputLineModule.InputLineNotice, {
     inputLine: { rows: ["draft text"], clearable: false },
-    onClear: async () => ({ rows: [] }),
+    onClear: () => Promise.resolve({ rows: [] }),
     onChange: () => undefined,
   }));
   assert.doesNotMatch(nonClearable, />Clear line</u);
@@ -198,7 +206,7 @@ void test("queued message renders Queued without Sent before transcript receipt,
   const story = surfaceStories.LeaseYours.args;
   const queuedMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
     ...story,
-    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" } as AgentSurfaceProps["agent"],
+    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" },
     machineFeed: { ...story.machineFeed, feed: "live", os: "win32" },
     sends: [{
       id: "q-1", requestId: "q-1", kind: "prompt", nodeId: story.agent.machine,
@@ -210,7 +218,7 @@ void test("queued message renders Queued without Sent before transcript receipt,
 
   const seenMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
     ...story,
-    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" } as AgentSurfaceProps["agent"],
+    agent: { ...story.agent, agentKind: "claude", assignment: "working", liveness: "live" },
     machineFeed: { ...story.machineFeed, feed: "live", os: "win32" },
     sends: [{
       id: "q-1", requestId: "q-1", kind: "prompt", nodeId: story.agent.machine,

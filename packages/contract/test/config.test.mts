@@ -898,6 +898,46 @@ void test("connector restart supervisor targets are configurable, nullable, and 
   assert.equal(invalidLabelConfig.success, false);
 });
 
+void test("connector.laneHiddenSkills parses optional defaults and rejects malformed skill or repository entries", () => {
+  assert.equal(configSchema.parse(validConfigInput()).connector?.laneHiddenSkills, undefined);
+  assert.deepEqual(configSchema.parse({
+    ...validConfigInput(),
+    connector: { ...validConfigInput().connector, laneHiddenSkills: {} },
+  }).connector?.laneHiddenSkills, { skills: [], keepInRepositories: [] });
+  assert.deepEqual(configSchema.parse({
+    ...validConfigInput(),
+    connector: {
+      ...validConfigInput().connector,
+      laneHiddenSkills: { skills: [" alpha-skill ", "beta:skill"], keepInRepositories: ["Example/Kept-Repo"] },
+    },
+  }).connector?.laneHiddenSkills, { skills: ["alpha-skill", "beta:skill"], keepInRepositories: ["example/kept-repo"] });
+  for (const invalid of [
+    { skills: [""] },
+    { skills: ["bad'skill"] },
+    { skills: ['bad"skill'] },
+    { skills: ["bad\u2018skill"] },
+    { skills: ["bad\u2019skill"] },
+    { skills: ["bad\u201askill"] },
+    { skills: ["bad\u201bskill"] },
+    { skills: ["bad&skill"] },
+    { skills: ["bad|skill"] },
+    { skills: ["bad<skill"] },
+    { skills: ["bad>skill"] },
+    { skills: ["bad^skill"] },
+    { skills: ["bad%skill"] },
+    { skills: ["bad\nskill"] },
+    { skills: ["bad\u0007skill"] },
+    { keepInRepositories: ["example/repo.git"] },
+    { keepInRepositories: ["not-a-slug"] },
+    { skills: [], extra: true },
+  ]) {
+    assert.equal(configSchema.safeParse({
+      ...validConfigInput(),
+      connector: { ...validConfigInput().connector, laneHiddenSkills: invalid },
+    }).success, false, JSON.stringify(invalid));
+  }
+});
+
 void test("connector restart command, supervisor targets, and executables are complete", () => {
   assert.equal(CONNECTOR_RESTART_COMMAND, "cairn-connector restart");
   assert.deepEqual(DEFAULT_CONNECTOR_SUPERVISOR_TARGETS, {

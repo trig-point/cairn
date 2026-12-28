@@ -12,7 +12,7 @@ import {
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
-import { compactSender, type CompactReply } from "../src/features/agent/compactRun.ts";
+import { commandSender, startNewConversation, type CommandReply } from "../src/features/agent/commandRun.ts";
 import { NOTICE_VISIBLE_MS, noticeExpired } from "../src/features/agent/stopControl.ts";
 import type { AnswerRecord } from "../src/features/answer/state.ts";
 import type { LeaseState } from "../src/features/lease/state.ts";
@@ -273,14 +273,51 @@ void test("Compact is offered for Claude where the machine takes session command
   let offered = true;
   const transport = {
     sessionCommandsAvailable: () => offered,
-    sendSessionCommand: (...args: unknown[]): Promise<CompactReply> => { sent.push(args); return Promise.resolve({ outcome: "delivered" }); },
+    sendSessionCommand: (...args: unknown[]): Promise<CommandReply> => { sent.push(args); return Promise.resolve({ outcome: "delivered" }); },
   };
   const agent = { agentKind: "claude" as const, machine: "machine-a", sessionId: "session-a", occurrenceId: "occurrence-a" };
-  await compactSender(agent, connectionLostLease, transport)?.();
+  await commandSender(agent, connectionLostLease, transport)?.("/compact");
   assert.deepEqual(sent, [[{ nodeId: "machine-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" }, 4, "/compact"]]);
-  assert.equal(compactSender({ ...agent, agentKind: "codex" }, connectionLostLease, transport), undefined);
+  assert.equal(commandSender({ ...agent, agentKind: "codex" }, connectionLostLease, transport), undefined);
   offered = false;
-  assert.equal(compactSender(agent, connectionLostLease, transport), undefined);
+  assert.equal(commandSender(agent, connectionLostLease, transport), undefined);
+});
+
+void test("New conversation names every end and never claims the new session", async () => {
+  const run = async (reply: CommandReply, maySend = true, cancelAtOnce = false) => {
+    const notices: [string, boolean][] = [];
+    const sent: string[] = [];
+    const waits: { milliseconds: number; end: () => void }[] = [];
+    let cancelled = 0;
+    const cancel = startNewConversation({
+      send: (command) => { sent.push(command); return Promise.resolve(reply); },
+      maySend: () => maySend,
+      onNotice: (notice, running) => notices.push([notice, running]),
+      after: (milliseconds, end) => { waits.push({ milliseconds, end }); return () => { cancelled += 1; }; },
+    });
+    if (cancelAtOnce) cancel();
+    await Promise.resolve();
+    return { notices, sent, waits, cancel, cancelled: () => cancelled };
+  };
+  const delivered = await run({ outcome: "delivered" });
+  assert.deepEqual([delivered.sent, delivered.notices], [["/clear"], [["Starting", true]]]);
+  assert.deepEqual(delivered.waits.map((wait) => wait.milliseconds), [10_000]);
+  const early = await run({ outcome: "delivered" }, true, true);
+  assert.deepEqual([early.notices, early.waits], [[["Starting", true]], []], "cancelled before the reply");
+  delivered.waits[0]?.end();
+  assert.deepEqual(delivered.notices.at(-1), ["New conversation not confirmed", false]);
+  // The new session remounts the buttons, which cancels the run and its wait.
+  const followed = await run({ outcome: "delivered" });
+  followed.cancel();
+  assert.equal(followed.cancelled(), 1);
+  const ends: [CommandReply, string][] = [
+    [{ outcome: "refused", reason: "Agent session changed" }, "New conversation refused: Agent session changed"],
+    [{ outcome: "unknown" } as CommandReply, "New conversation delivery unknown"],
+    [{ outcome: "menu-open" } as CommandReply, "New conversation opened a menu"],
+  ];
+  for (const [reply, notice] of ends) assert.deepEqual((await run(reply)).notices.at(-1), [notice, false]);
+  const held = await run({ outcome: "delivered" }, false);
+  assert.deepEqual([held.sent, held.notices], [[], [["New conversation not sent", false]]]);
 });
 
 void test("heldSendOutcome surfaces delivery refusal lines with text restored, and leaves held out of the box", () => {

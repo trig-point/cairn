@@ -38,7 +38,7 @@ const dataUrl = ({ data }: Readonly<{ data: string }>): string => `data:image/${
 function toChatEcho(send: SendRecordFields, images: readonly Readonly<{ data: string }>[] | undefined): ChatSentPrompt {
   const echo = { sendId: send.id, text: send.text, sentAt: send.sentAt, ...(images === undefined ? {} : { images: images.map(dataUrl) }) };
   if (send.deliveryOutcome === "held") return { ...echo, statusLabel: "Held" };
-  if (send.status === "not-seen" || send.status === "unconfirmed") {
+  if (send.status === "not-seen" || send.status === "unconfirmed" || send.status === "unknown") {
     return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" ? "Not sent" : "Not confirmed" };
   }
   if (send.delivery === "queue" && (send.status === "sent" || send.status === "delivered" || send.status === "pending")) {
@@ -160,7 +160,9 @@ export class ChatEchoStore {
       }
       forgetCopies(tracking.copies, (sendId, imageId) => {
         const send = sends.get(sendId);
-        return send === undefined || (SETTLED_STATUSES.has(send.status) && send.pageImageIds?.includes(imageId) !== true);
+        // Past its time limit a send may still be named as waiting and taken back, pictures and all.
+        return send === undefined
+          || (send.status !== "not-received" && SETTLED_STATUSES.has(send.status) && send.pageImageIds?.includes(imageId) !== true);
       });
     }
     this.#onChange();

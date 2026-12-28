@@ -9,3 +9,6 @@
 - 2026-12-28 | 3.8 | added | operator | The operator asked whether they can see what the crews write to the director; today only the director can.
 - 2026-12-28 | 3.9 | added | bug | The operator set a role on a running agent, and nothing said that the session goes on as a lane.
 - 2026-12-28 | 6.2 | dependency | missed | This container is done only together with 6.5; with 6.1 done it would show as ready.
+- 2026-12-28 | 7.3, 7.4 | renumbered | operator | Setting a role is its own work, not a part of the inbox; they were 3.4 and 3.9.
+- 2026-12-28 | 4.2 | dependency | operator | Its trigger is a field now, not a word in the title.
+- 2026-12-28 | 1.3c, 1.4, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.8, 4.1, 4.2 | removed | operator | Waits for an event, for the operator to ask again or for version 1.0.0: only in Known issues now, order kept as blocked-by relations.

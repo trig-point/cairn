@@ -230,10 +230,31 @@ void test("a queued send shows Queued until the transcript receives it, never Se
   assert.equal(store.receive({ type: "prompt.delivered", requestId: "now-1", sessionId, epoch: 7 }), true);
   assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId).at(-1)?.statusLabel, undefined);
 
+  store.begin({ requestId: "lost-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "lost connection", delivery: "now" });
+  store.markConnectionLost();
+  assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId).at(-1)?.statusLabel, "Not confirmed");
+
   store.receivePage(receipt(requestId));
   store.receivePage(receipt("now-1"));
+  store.receivePage(receipt("lost-1"));
   assert.deepEqual(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId), []);
   assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
+});
+
+void test("waiting queued message can be canceled and shows Canceled without Queued or Send held", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
+  store.begin({ requestId: "q-cancel", kind: "prompt", nodeId: "machine-a", sessionId, text: "queued to cancel", delivery: "queue" });
+  store.receive({ type: "prompt.delivered", requestId: "q-cancel", sessionId, epoch: 7 });
+  store.receivePage({ nodeId: "machine-a", sessionId, items: [], waiting: ["q-cancel"] });
+  context.mock.timers.tick(PROMPT_RECEIPT_TIMEOUT_MS + 1);
+  assert.equal(store.get("q-cancel")?.status, "delivered");
+  assert.equal(chatSentPrompts(store.list("machine-a", sessionId))[0]?.statusLabel, "Queued");
+
+  store.receivePage({ ...receipt("q-cancel"), items: receipt("q-cancel").items.map((item) => ({ ...item, canceled: true })), waiting: [] });
+  assert.equal(store.get("q-cancel")?.status, "canceled");
+  assert.equal(latestSendOutcomeLine(store.list("machine-a", sessionId))?.text, "Canceled");
+  assert.deepEqual(chatSentPrompts(store.list("machine-a", sessionId)), []);
 });
 
 void test("delivery held names Held without restoring text, while unconfirmed keeps existing wording and refusals restore text", () => {
@@ -301,4 +322,28 @@ void test("a canceled record ends the echo of its own send only, and a later rec
   assert.equal(store.get(requestId)?.status, "canceled");
   store.receivePage(receipt(requestId));
   assert.equal(store.get(requestId)?.status, "seen");
+});
+
+void test("a send the machine names as waiting outlives the receipt limit and keeps its pictures", () => {
+  const timers: { run: () => void; live: boolean }[] = [];
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z", schedule: (run) => {
+    const timer = { run, live: true };
+    timers.push(timer);
+    return () => { timer.live = false; };
+  } });
+  const pass = () => { for (const timer of timers.splice(0)) if (timer.live) timer.run(); };
+  const named = (...waiting: string[]) => store.receivePage({ nodeId: "machine-a", sessionId, items: [], waiting });
+  store.begin({ requestId, kind: "prompt", nodeId: "machine-a", sessionId, text: "wait", attachments: [{ data: "aGk=" }] as never });
+  named(requestId);
+  pass();
+  assert.equal(store.get(requestId)?.status, "sent");
+  named();
+  pass();
+  assert.equal(store.get(requestId)?.status, "not-received");
+  named(requestId);
+  assert.deepEqual([store.get(requestId)?.status, store.attachmentsFor(requestId)?.length], ["sent", 1]);
+  // A page that does not say what waits starts no limit.
+  store.receivePage({ nodeId: "machine-a", sessionId, items: [] });
+  pass();
+  assert.equal(store.get(requestId)?.status, "sent");
 });

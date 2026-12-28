@@ -4,7 +4,7 @@ import "../src/styles.css";
 
 import { ComposerDraftsFixture } from "../src/features/agent/components/composerDraftsFixture.tsx";
 import { AgentSurface } from "../src/features/agent/components/AgentSurface.tsx";
-import { sendPromptForAgent, namedSend } from "../src/app/pages/agentSend.ts";
+import { promptSubmitForAgent } from "../src/app/pages/agentSend.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 import type { SendTransportContextValue } from "../src/features/send/hooks/useSendState.ts";
@@ -156,23 +156,21 @@ export function mountWorkingDeliveryComposer(container: HTMLElement) {
       sendStore: store,
       attachmentsAvailable: true,
       terminal: { frameState: "attached", droppedOutput: false, paneContent: null, protocolError: null },
-      onSendPrompt: (prompt, attachments, delivery) =>
-        namedSend(store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
-          sendPromptForAgent(agent, agent.feed, leaseState, transport, prompt, attachments, delivery, machineFeed.os)),
+      onSendPrompt: promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, transport),
     });
   }
 
   createRoot(container).render(createElement(WorkingSurface));
   return {
     takeSent: () => sent.splice(0, sent.length),
-    refuseWithDraft: (rows: readonly string[], clearable?: boolean) => {
+    refuseWithDraft: (rows: readonly string[], clearable?: false) => {
       const lastId = `req-${String(requestCounter)}`;
       store.receive({
         type: "error",
         requestId: lastId,
         code: "operator-session-required",
         message: "Prompt not typed: Input line has text",
-        inputLine: clearable === undefined ? { rows } : { rows, clearable },
+        inputLine: { rows: [...rows], ...(clearable === undefined ? {} : { clearable }) },
       });
     },
   };

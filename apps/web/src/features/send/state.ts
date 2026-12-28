@@ -97,6 +97,7 @@ export class SendStateStore {
   private readonly now: () => string;
   private readonly schedule: (callback: () => void, delayMs: number) => () => void;
   private readonly receiptTimers = new Map<string, () => void>();
+  private readonly held = new Set<string>();
   private readonly onProtocolError: (error: Error) => void;
 
   public constructor(options: SendStateStoreOptions = {}) {
@@ -155,18 +156,42 @@ export class SendStateStore {
     if (attachments !== undefined) {
       this.attachmentBatches.set(input.requestId, attachments);
     }
-    if (input.kind === "prompt" && !isSlashPrompt(input.text)) {
-      this.receiptTimers.set(input.requestId, this.schedule(() => {
-        this.receiptTimers.delete(input.requestId);
-        const record = this.records.get(input.requestId);
-        if (record === undefined || record.status === "seen" || record.status === "failed") return;
-        // A missing receipt does not prove the agent never received the prompt.
-        this.records.set(input.requestId, { ...record, status: "not-received" });
-        this.publish();
-      }, PROMPT_RECEIPT_TIMEOUT_MS));
-    }
+    if (input.kind === "prompt" && !isSlashPrompt(input.text)) this.awaitReceipt(input.requestId);
     this.publish();
     return true;
+  }
+
+  private awaitReceipt(requestId: string): void {
+    this.receiptTimers.set(requestId, this.schedule(() => {
+      this.receiptTimers.delete(requestId);
+      const record = this.records.get(requestId);
+      if (record === undefined || record.status === "seen" || record.status === "failed") return;
+      // A missing receipt does not prove the agent never received the prompt.
+      this.records.set(requestId, { ...record, status: "not-received" });
+      this.publish();
+    }, PROMPT_RECEIPT_TIMEOUT_MS));
+  }
+
+  /** A send the machine says is waiting has no time limit; the limit starts again once it stops being named. */
+  private holdWaiting(nodeId: string, sessionId: string, waiting: readonly string[]): void {
+    for (const requestId of this.held) {
+      const record = this.records.get(requestId);
+      if (record === undefined || record.nodeId !== nodeId || record.sessionId !== sessionId || waiting.includes(requestId)) continue;
+      this.held.delete(requestId);
+      if (record.status !== "seen" && record.status !== "failed" && record.status !== "canceled") this.awaitReceipt(requestId);
+    }
+    let revived = false;
+    for (const requestId of waiting) {
+      const record = this.records.get(requestId);
+      if (record === undefined || record.nodeId !== nodeId || record.sessionId !== sessionId) continue;
+      this.held.add(requestId);
+      this.receiptTimers.get(requestId)?.();
+      this.receiptTimers.delete(requestId);
+      if (record.status !== "not-received") continue;
+      this.records.set(requestId, { ...record, status: "sent" });
+      revived = true;
+    }
+    if (revived) this.publish();
   }
 
   public receive(message: ServerMessage): boolean {
@@ -311,12 +336,15 @@ export class SendStateStore {
   public reset(): void {
     for (const cancel of this.receiptTimers.values()) cancel();
     this.receiptTimers.clear();
+    this.held.clear();
     this.records.clear();
     this.publish();
   }
 
   /** A send is received once the host's page of its own machine and session names its ID. */
-  public receivePage({ nodeId, sessionId, items }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items">): void {
+  public receivePage({ nodeId, sessionId, items, waiting }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items" | "waiting">): void {
+    // A page that does not say what waits changes nothing about it.
+    if (waiting !== undefined) this.holdWaiting(nodeId, sessionId, waiting);
     const mine = (canceled: boolean): SendRecord[] => items
       .flatMap((item) => (item.kind === "you" && (item.canceled === true) === canceled ? item.sends ?? [] : []))
       .flatMap((requestId) => this.records.get(requestId) ?? [])
@@ -348,7 +376,9 @@ export class SendStateStore {
       }
     }
     for (const requestId of this.attachmentBatches.keys()) {
-      if (this.records.get(requestId)?.status !== "sent") {
+      const status = this.records.get(requestId)?.status;
+      // "not-received" keeps them: the machine may still say the message is waiting.
+      if (status !== "sent" && status !== "not-received") {
         this.attachmentBatches.delete(requestId);
       }
     }

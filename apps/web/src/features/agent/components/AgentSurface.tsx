@@ -2,6 +2,7 @@ import { AgentActionConfirmation } from "../../../shared/components/AgentActionC
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { usePaneHeightHold } from "../../../shared/usePaneHeightHold.ts";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -23,7 +24,7 @@ import {
   createUnclaimedLeaseState,
   type LeaseState,
 } from "../../lease/index.ts";
-import { encodedBatch } from "../../send/index.ts";
+import { encodedBatch, CancelWaitingContext, type CancelReply, type CanceledSend, type ClearLineReply } from "../../send/index.ts";
 import {
   AttachImageButton,
   AttachmentStrip,
@@ -88,12 +89,12 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
-import { AgentCompactControl } from "./AgentCompactControl.tsx";
-import { agentIsIdle, type CompactActions } from "../compactRun.ts";
+import { AgentCommandControls } from "./AgentCommandControls.tsx";
+import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
-import type { ClearLineReply } from "../../send/index.ts";
+import { cancelSends } from "../canceledSends.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -191,7 +192,6 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
 interface SurfaceTopBarProps {
   agent: AgentRow;
   machineNames: AgentSurfaceBaseProps["machineNames"];
-  hasEffortControls?: boolean;
   nameHeading?: React.ReactNode;
   currentUser: string;
   leaseOwner: string | null;
@@ -205,6 +205,7 @@ interface SurfaceTopBarProps {
 
 
 interface PromptInputProps {
+  onCancelWaiting?: AgentSurfaceProps["onCancelWaiting"];
   pageRef: RefObject<HTMLDivElement | null>;
   /** This agent's unsent text and images, kept while another agent is open. */
   draft: ComposerDraft;
@@ -467,6 +468,7 @@ interface KillConfirmProps {
   evidence: KillEvidence;
   onCancel?: (() => void) | undefined;
   onConfirm?: (() => void) | undefined;
+  readonly fallbackFocus: () => HTMLElement | null | undefined;
 }
 
 interface AgentSurfaceBaseProps {
@@ -483,6 +485,8 @@ interface AgentSurfaceBaseProps {
   sends?: readonly RecentSend[];
   /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
   onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
+  /** Takes the named waiting messages back at the agent; absent when that is unavailable. */
+  onCancelWaiting?: ((sendIds: readonly string[]) => Promise<CancelReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
@@ -491,7 +495,7 @@ interface AgentSurfaceBaseProps {
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
-  onCompact?: CompactActions | undefined;
+  onCommand?: CommandActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -623,7 +627,6 @@ function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: st
 function SurfaceTopBar({
   agent,
   machineNames,
-  hasEffortControls,
   nameHeading,
   currentUser,
   leaseOwner,
@@ -658,7 +661,7 @@ function SurfaceTopBar({
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
-      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortSource: true })}`}
       launchTitle={launchTitleForRow(agent)}
       role={markedRole(agent.role)}
       lineage={lineageLabel(agent, machineNames)}
@@ -1056,9 +1059,13 @@ function PromptInput({
   questionWaiting,
   sendStore,
   onClearLine,
+  onCancelWaiting,
   phone,
 }: PromptInputProps): React.JSX.Element {
-  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
+  useEffect(() => {
+    draft.notice = undefined;
+  }, [draft]);
   const [submittedAt, setSubmittedAt] = useState<string>();
   const [prompt, setPrompt] = useState(draft.text);
   const composerFormRef = useRef<HTMLFormElement>(null);
@@ -1104,6 +1111,17 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
+  const cancelRef = useContext(CancelWaitingContext);
+  const { setInputLine } = images;
+  useLayoutEffect(() => {
+    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine };
+    return () => { draft.box = undefined; };
+  }, [draft, setInputLine]);
+  useEffect(() => {
+    if (cancelRef === null || onCancelWaiting === undefined) return undefined;
+    cancelRef.current = (sends) => { cancelSends({ draft, sends, route: sendRoute, store: sendStore, request: onCancelWaiting }); };
+    return () => { cancelRef.current = undefined; };
+  }, [cancelRef, draft, onCancelWaiting, sendRoute, sendStore]);
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,
@@ -1310,6 +1328,7 @@ function KillConfirm({
   evidence,
   onCancel,
   onConfirm,
+  fallbackFocus,
 }: KillConfirmProps): React.JSX.Element | null {
   if (feedState !== "live" || killState !== "confirming") {
     return null;
@@ -1324,6 +1343,7 @@ function KillConfirm({
       confirmText="Confirm"
       onCancel={onCancel}
       onConfirm={onConfirm}
+      fallbackFocus={fallbackFocus}
     >
       {folder === null ? null : (
         <dl className="m-0 flex flex-wrap gap-x-3 text-step--1" data-kill-folder="">
@@ -1489,7 +1509,13 @@ function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["mac
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
 }
 
+/** The handler's place, only where the page can ask the machine to take a message back. */
+function offeredIf<Place>(request: unknown, place: Place): Place | null {
+  return request === undefined ? null : place;
+}
+
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
+  const cancelWaitingRef = useRef<((sends: readonly CanceledSend[]) => void) | undefined>(undefined);
   const {
     agent,
     currentUser,
@@ -1515,7 +1541,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
-    onCompact,
+    onCommand,
     onBack,
     backCount,
   } = props;
@@ -1601,6 +1627,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       onStop={onStop}
       sendStore={props.sendStore}
       onClearLine={props.onClearLine}
+      onCancelWaiting={props.onCancelWaiting}
       phone={phone}
     />
   ) : promptSlot ?? null;
@@ -1614,7 +1641,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const identity: SurfaceTopBarProps = {
     agent,
     machineNames: props.machineNames,
-    hasEffortControls,
     nameHeading: props.nameHeading,
     currentUser,
     leaseOwner,
@@ -1640,6 +1666,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
   // takes its own grid row.
   return (
+    <CancelWaitingContext value={offeredIf(props.onCancelWaiting, cancelWaitingRef)}>
     <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"} data-agent-kind={agent.agentKind}>
       <div className={classes.grid}>
         <div className={classes.head}>
@@ -1656,9 +1683,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   noticeTarget={noticeTarget}
                 />
               ) : null}
-              <HeaderCompact
+              <HeaderCommands
                 agent={agent}
-                actions={onCompact}
+                actions={onCommand}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
                 canSend={question === null && !promptComposerState({
@@ -1692,9 +1719,11 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       </div>
       {props.killState === "confirming" ? (
         <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
-          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm}
+          fallbackFocus={() => pageRef.current?.querySelector<HTMLElement>("[data-agent-controls]")} />
       ) : null}
     </div>
+    </CancelWaitingContext>
   );
 }
 
@@ -1755,9 +1784,9 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
-  actions: CompactActions | undefined;
+  actions: CommandActions | undefined;
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
@@ -1765,7 +1794,7 @@ function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
   if (agent.agentKind !== "claude") return null;
   const idle = agentIsIdle(agent);
   return (
-    <AgentCompactControl
+    <AgentCommandControls
       key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
       actions={actions}
       disabled={!canSend || !idle}
