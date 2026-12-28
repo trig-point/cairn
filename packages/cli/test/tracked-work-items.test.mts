@@ -165,6 +165,7 @@ void test("tracked-work may-start prints each answer in words and as JSON, and o
     [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
     [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
     [{ kind: "waits-for-event", event: "a vendor reply" }, "waits for: a vendor reply"],
+    [{ kind: "waits-for-blocker", blockers: ["CAI-8", "CAI-9"] }, "waits for CAI-8, CAI-9"],
     [{ kind: "not-in-plan", repository: "acme/app", ref: null, file: "openspec/changes/plan/tasks.md" }, "not in the plan: acme/app openspec/changes/plan/tasks.md on the default branch"],
     [{ kind: "no-project" }, "has no project"], [{ kind: "project-not-on-board" }, "project is not on the board"], [{ kind: "project-has-no-plan" }, "project has no plan"],
     [{ kind: "not-read", reason: "Host ran out of time" }, "not read: Host ran out of time"],
