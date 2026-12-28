@@ -384,7 +384,7 @@ function hasAgentShape(
     && snapshot.agent.trim().length > 0;
 }
 
-function displayNameForSnapshot(snapshot: AgentShapedSnapshot): string {
+export function displayNameForSnapshot(snapshot: Pick<RawAgentSnapshot, "name" | "pane_id">): string {
   const name = snapshot.name;
   return name === undefined || name === null || name.trim().length === 0
     ? `unnamed agent (${snapshot.pane_id})`

@@ -51,7 +51,7 @@ export function macStageReceipts() {
 }
 
 const guestRun = () => process.env.CAIRN_MACOS_GUEST === "1";
-export const installedAgents = () => process.env.CAIRN_INSTALLED_AGENT === undefined ? ["claude", "codex"] : [process.env.CAIRN_INSTALLED_AGENT];
+export const installedAgents = (): ("claude" | "codex")[] => process.env.CAIRN_INSTALLED_AGENT === undefined ? ["claude", "codex"] : [process.env.CAIRN_INSTALLED_AGENT as "claude" | "codex"];
 
 async function command(program: string, args: string[], input?: string, cwd?: string, timeout = 3_600_000): Promise<{ code: number; stdout: string; output: string }> {
   return new Promise((resolveResult, reject) => {
