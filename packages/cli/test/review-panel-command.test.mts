@@ -677,6 +677,11 @@ void test("writes a complete failed census under private run and sidecar parents
     if (priorState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = priorState;
     if (priorBilling === undefined) delete process.env.CRITIC_BILLING; else process.env.CRITIC_BILLING = priorBilling;
   });
+  // Both reviewers are set up, so the missing checkout is what each of them reports.
+  const setUp = ["MUSE_AUTH_PATH", "CAIRN_REVIEW_GATEWAY_BASE_URL"].map(name => [name, process.env[name]] as const);
+  process.env.MUSE_AUTH_PATH = join(scratch, "muse-auth");
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "";
+  context.after(() => { for (const [name, value] of setUp) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   const directory = await admissionFixture(context);
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
   const root = resolveReviewRunsRoot();
