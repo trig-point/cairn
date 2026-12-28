@@ -76,6 +76,16 @@ void test("list reads without a pane and prints a page as JSON, and build names 
   assert.partialDeepStrictEqual(requests, [{ action: "list", offset: 0 }, { action: "build", id: entry.id, tickets: ["CAI-2"] }]);
 });
 
+void test("pivot sends its four parts and the new entry, or that the decision ends, and refuses a missing part itself", { timeout }, async context => {
+  const { run, requests } = await member(context, { kind: "asked", askId: entry.id, outcome: "Asked the operator" });
+  const parts = ["--tried", "one", "--showed", "two", "--evidence", "https://example.invalid/log"];
+  assert.match((await run(["pivot", entry.id, ...parts, "--end"])).warned, /\(instead\)/u);
+  assert.equal(requests.length, 0);
+  const sent = await run(["pivot", entry.id.toUpperCase(), ...parts, "--instead", "three", "--end"]);
+  assert.deepEqual([sent.code, sent.printed], [0, "Asked the operator"], sent.warned);
+  assert.partialDeepStrictEqual(requests, [{ action: "pivot", paneId: "pane-lane", id: entry.id, tried: "one", instead: "three", end: true }]);
+});
+
 void test("help says that no agent can change an entry, and no command removes or edits one", { timeout }, async context => {
   const { run, requests } = await member(context, { kind: "list", decisions: [], total: 0 });
   assert.match((await run(["--help"])).printed, /An agent cannot change or remove an entry/u);

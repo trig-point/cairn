@@ -161,7 +161,7 @@ export function askAnswerDelivery(
         : `Operator ${answerLabel}:`;
       const pending = input.handleClientMessage({
         type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: 1,
-        prompt: `${heading}\n\n${ask.answer}`,
+        prompt: [heading, ask.answer, ask.decisionOutcome].filter((part) => part !== undefined).join("\n\n"),
         ...(ask.attachments === undefined ? {} : { attachments: ask.attachments }),
       }, ownerId, () => onLateDelivery({ ...destination, delivery: "delivered" }), undefined, lifetime, "operator", () => {
         if (targetPresent()) {

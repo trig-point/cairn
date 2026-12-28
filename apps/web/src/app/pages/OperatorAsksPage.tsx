@@ -21,6 +21,7 @@ import { AskCommand } from "./AskCommand.tsx";
 import { listOrchestrators } from "../../features/parent/state.ts";
 import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
+import { DesignDecisionList } from "./DesignDecisionList.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 import { AttachImageButton, AttachmentStrip, imageInputHandlers, refusePhoto } from "../../features/agent/components/PromptAttachments.tsx";
@@ -365,6 +366,7 @@ export function OperatorAsksPage(): React.JSX.Element {
       {offset > 0 && <Button variant="outline" onClick={() => setOffset(0)}>Back to first page</Button>}
       {list.data?.nextOffset != null && <Button variant="outline" onClick={() => setOffset(list.data?.nextOffset ?? 0)}>Next page</Button>}
     </div>
+    {connection !== 0 && client !== undefined && <DesignDecisionList client={client} connection={connection} />}
   </AskPage>;
 }
 
@@ -475,7 +477,7 @@ type AskReplyImages = DraftImageSnapshot & Readonly<{
 }>;
 
 type AskReplyProps = {
-  ask: Pick<OperatorAsk, "options" | "updatedAt">;
+  ask: Pick<OperatorAsk, "options" | "updatedAt" | "decision">;
   /** An answer the page offers beside the ask's own options; only the operator sends it. */
   prepared?: string | undefined;
   reply: string;
@@ -494,7 +496,9 @@ export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSe
     : undefined;
   const answer = [option, reply.trim()].filter(Boolean).join(": ");
   const tooLong = [...answer].length > 20_000;
-  const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong;
+  // The host takes a design decision answer only with one of its two options.
+  const chosen = ask.decision === undefined || option !== undefined;
+  const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong && chosen;
   const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add, refusePhoto);
   return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
     onDragOver={input?.onDragOver} onDrop={input?.onDrop}>

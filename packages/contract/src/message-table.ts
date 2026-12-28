@@ -223,7 +223,10 @@ const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
-  words: nonEmptyStringField,
+  // Empty when the operator chose an option and typed nothing.
+  words: { kind: "string" },
+  chose: { ...nonEmptyStringField, optional: true },
+  proposal: { ...nonEmptyStringField, optional: true },
   saidAt: nonEmptyStringField,
   receipt: { kind: "union", discriminator: "kind", variants: {
     message: { id: nonEmptyStringField, machine: nonEmptyStringField },
@@ -1575,7 +1578,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "design-decision.request" },
       requestId: requestIdField,
-      action: { kind: "enum", values: ["list", "add", "build"] },
+      action: { kind: "enum", values: ["list", "add", "build", "pivot"] },
       paneId: { ...requiredIdentifier, optional: true },
       offset: { kind: "integer", min: 0, optional: true },
       id: { ...askIdField, optional: true },
@@ -1590,6 +1593,11 @@ export const wireMessageTable = {
       conversation: { kind: "string", optional: true },
       tickets: { kind: "array", items: { kind: "string" }, optional: true },
       different: { kind: "boolean", optional: true },
+      tried: { kind: "string", optional: true },
+      showed: { kind: "string", optional: true },
+      evidence: { kind: "string", optional: true },
+      instead: { kind: "string", optional: true },
+      end: { kind: "boolean", optional: true },
     },
   },
   "design-decision.result": {
@@ -1603,6 +1611,7 @@ export const wireMessageTable = {
         variants: {
           saved: { decision: { kind: "object", fields: designDecisionViewFields } },
           same: { decision: { kind: "object", fields: designDecisionViewFields } },
+          asked: { askId: askIdField, outcome: nonEmptyStringField },
           list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, total: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, optional: true } },
           error: {
             code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"] },
@@ -1736,6 +1745,7 @@ export const wireMessageTable = {
         "get-answer": { id: askIdField },
         "open-answer": { id: askIdField },
         "list-answers": { offset: { kind: "integer", min: 0 } },
+        "list-decisions": { ended: { kind: "boolean" } },
       } },
     },
   },
@@ -1818,6 +1828,10 @@ export const wireMessageTable = {
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
+            /** The design decision this asks about; its answer needs one of the two options. */
+            decision: { ...askIdField, optional: true },
+            /** What the answer saved, for the agent that asked. */
+            decisionOutcome: { ...nonEmptyStringField, optional: true },
             /** An agent stuck while starting; the sidecar owns the ask and the operator answers in the terminal. */
             startup: { kind: "object", optional: true, fields: {
               nodeId: nonEmptyStringField, agentId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
@@ -1827,6 +1841,15 @@ export const wireMessageTable = {
               ...askDeliveryFields, machine: { ...nonEmptyStringField, optional: true },
             } },
           } },
+        },
+        decisions: {
+          decisions: { kind: "array", items: { kind: "object", fields: {
+            id: askIdField, words: { kind: "string" }, chose: { ...nonEmptyStringField, optional: true },
+            proposal: { ...nonEmptyStringField, optional: true }, saidAt: nonEmptyStringField,
+            tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
+            node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
+            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, replacedBy: { ...askIdField, optional: true } } },
+          } } },
         },
         answers: {
           answers: { kind: "array", maxItems: 50, items: { kind: "object", fields: answerSummaryFields } },

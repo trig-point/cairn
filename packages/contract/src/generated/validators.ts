@@ -646,7 +646,7 @@ export const workflowChangeResultSchema = zod.object({
 export const designDecisionRequestSchema = zod.object({
   "type": zod.literal("design-decision.request"),
   "requestId": zod.string().min(1),
-  "action": zod.enum(["list", "add", "build"]),
+  "action": zod.enum(["list", "add", "build", "pivot"]),
   "paneId": zod.string().min(1).optional(),
   "offset": zod.number().int().min(0).optional(),
   "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
@@ -661,6 +661,11 @@ export const designDecisionRequestSchema = zod.object({
   "conversation": zod.string().optional(),
   "tickets": zod.array(zod.string()).optional(),
   "different": zod.boolean().optional(),
+  "tried": zod.string().optional(),
+  "showed": zod.string().optional(),
+  "evidence": zod.string().optional(),
+  "instead": zod.string().optional(),
+  "end": zod.boolean().optional(),
 }).strict();
 export const designDecisionResultSchema = zod.object({
   "type": zod.literal("design-decision.result"),
@@ -669,7 +674,9 @@ export const designDecisionResultSchema = zod.object({
     "kind": zod.literal("saved"),
     "decision": zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
-      "words": zod.string().min(1),
+      "words": zod.string(),
+      "chose": zod.string().min(1).optional(),
+      "proposal": zod.string().min(1).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -702,7 +709,9 @@ export const designDecisionResultSchema = zod.object({
     "kind": zod.literal("same"),
     "decision": zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
-      "words": zod.string().min(1),
+      "words": zod.string(),
+      "chose": zod.string().min(1).optional(),
+      "proposal": zod.string().min(1).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -732,10 +741,16 @@ export const designDecisionResultSchema = zod.object({
       "writtenAt": zod.string().min(1),
     }).strip(),
   }).strict(), zod.object({
+    "kind": zod.literal("asked"),
+    "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+    "outcome": zod.string().min(1),
+  }).strict(), zod.object({
     "kind": zod.literal("list"),
     "decisions": zod.array(zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
-      "words": zod.string().min(1),
+      "words": zod.string(),
+      "chose": zod.string().min(1).optional(),
+      "proposal": zod.string().min(1).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -1131,6 +1146,9 @@ export const operatorAskRequestSchema = zod.object({
   }).strict(), zod.object({
     "action": zod.literal("list-answers"),
     "offset": zod.number().int().min(0),
+  }).strict(), zod.object({
+    "action": zod.literal("list-decisions"),
+    "ended": zod.boolean(),
   }).strict()]),
 }).strip();
 export const operatorAskRunSchema = zod.object({
@@ -1276,6 +1294,8 @@ export const operatorAskResultSchema = zod.object({
         "terminalId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       }).strip().optional(),
       "reviewReceipt": zod.enum(["pending", "saved", "unavailable", "already-approved"]).optional(),
+      "decision": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "decisionOutcome": zod.string().min(1).optional(),
       "startup": zod.object({
         "nodeId": zod.string().min(1),
         "agentId": zod.string().min(1),
@@ -1313,6 +1333,23 @@ export const operatorAskResultSchema = zod.object({
         "machine": zod.string().min(1).optional(),
       }).strip().optional(),
     }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("decisions"),
+    "decisions": zod.array(zod.object({
+      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+      "words": zod.string(),
+      "chose": zod.string().min(1).optional(),
+      "proposal": zod.string().min(1).optional(),
+      "saidAt": zod.string().min(1),
+      "tickets": zod.array(zod.string().min(1)),
+      "writtenBy": zod.string().min(1).optional(),
+      "node": zod.string().min(1),
+      "openAsk": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "ended": zod.object({
+        "at": zod.string().min(1),
+        "replacedBy": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      }).strip().optional(),
+    }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("answers"),
     "answers": zod.array(zod.object({
