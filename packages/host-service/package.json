@@ -80,6 +80,10 @@
       "types": "./dist/cliproxy-gemini-usage.d.ts",
       "import": "./dist/cliproxy-gemini-usage.js"
     },
+    "./cliproxy-google-quota": {
+      "types": "./dist/cliproxy-google-quota.d.ts",
+      "import": "./dist/cliproxy-google-quota.js"
+    },
     "./cliproxy-google": {
       "types": "./dist/cliproxy-google.d.ts",
       "import": "./dist/cliproxy-google.js"

@@ -16,6 +16,35 @@ const account = zod.strictObject({
   pausedUntil: timestamp.nullable(),
   counts,
 });
+/** Google is asked for one account's windows this often at most. */
+export const GOOGLE_LIMITS_ASK_AGAIN_MS = 30 * 60_000;
+/** A window measured this long ago reads as old: one missed question and some room. */
+export const GOOGLE_LIMITS_OLD_MS = 45 * 60_000;
+
+const noWindow = zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum(["refused", "failed", "not-understood", "not-asked"]) });
+const measured = { percentUsed: zod.int().min(0).max(100), resetAt: timestamp.nullable(), measuredAt: timestamp };
+/** As the gateway machine stores it: `after` says Google refused a later question. */
+const readingWindow = zod.discriminatedUnion("status", [
+  zod.strictObject({ status: zod.literal("read"), ...measured, after: zod.literal("refused").nullable() }),
+  noWindow,
+]);
+/** As the host answers, in the form of a Claude or Codex window. */
+const usageWindow = zod.discriminatedUnion("status", [
+  zod.strictObject({ status: zod.literal("available"), ...measured, stale: zod.boolean() }),
+  noWindow,
+]);
+const accountReading = account.extend({ limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
+const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
+const storedShare = zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }).nullable();
+/** The gateway machine's own file. Accounts are keyed by a hash of the balancer's file name, which can hold an address. */
+export const googleLimitsFileSchema = zod.strictObject({
+  version: zod.literal(1),
+  accounts: zod.record(zod.string(), zod.strictObject({
+    askedAt: timestamp, reading: zod.strictObject({ measuredAt: timestamp, fiveHour: storedShare, weekly: storedShare }).nullable(),
+  })),
+  refusal: zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() }).nullable(),
+});
+export type GoogleLimitsFile = zod.infer<typeof googleLimitsFileSchema>;
 const key = zod.strictObject({
   fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u),
   state: zod.enum(["active", "pending", "refreshing", "error", "disabled", "unavailable"]).nullable(),
@@ -27,7 +56,7 @@ function list<Row>(row: zod.ZodType<Row>) {
     zod.strictObject({ status: zod.literal("not-read"), reason: failure }),
   ]);
 }
-export const geminiListsShape = { accounts: list(account), keys: list(key) };
+export const geminiListsShape = { accounts: list(accountReading), keys: list(key) };
 
 /** A reading older than this reads as old, on the host and in the browser. */
 export const GEMINI_STALE_MS = 180_000;
@@ -41,12 +70,15 @@ function half<Row>(row: zod.ZodType<Row>) {
 }
 
 export const geminiUsageSchema = zod.discriminatedUnion("status", [
-  zod.strictObject({ status: zod.literal("available"), accounts: half(account), keys: half(key) }),
+  zod.strictObject({ status: zod.literal("available"), accounts: half(accountUsageRow), keys: half(key) }),
   zod.strictObject({ status: zod.literal("unavailable"), reason: notRead }),
   zod.strictObject({ status: zod.literal("not-installed") }),
 ]);
 
 export type GeminiUsage = zod.infer<typeof geminiUsageSchema>;
-export type GeminiAccountUsage = zod.infer<typeof account>;
+export type GeminiAccountUsage = zod.infer<typeof accountUsageRow>;
+export type GeminiAccountReading = zod.infer<typeof accountReading>;
+export type GeminiReadingWindow = zod.infer<typeof readingWindow>;
+export type GeminiUsageWindow = zod.infer<typeof usageWindow>;
 export type GeminiKeyUsage = zod.infer<typeof key>;
 export type GeminiLists = zod.infer<zod.ZodObject<typeof geminiListsShape>>;

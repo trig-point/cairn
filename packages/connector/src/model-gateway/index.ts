@@ -149,7 +149,7 @@ export class ModelGateway {
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
-      this.googleAccounts = createGoogleAccounts(keyStore);
+      this.googleAccounts = createGoogleAccounts({ ...keyStore, limits: { path: join(options.stateRoot, "google-limits.json") } });
       this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }
     this.keys = machineGatewayKeys({

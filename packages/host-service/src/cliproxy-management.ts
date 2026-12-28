@@ -1,6 +1,7 @@
 import { transportDebugEnabled } from "./transport-debug.ts";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
+import { googleQuotaCall } from "./cliproxy-google-quota.ts";
 export type CliproxyDocker = Readonly<{
   run: (args: readonly string[], mode?: "capture", signal?: AbortSignal) => Promise<Readonly<{ exitCode: number; stdout: string; stderr?: string }>>;
   runWithInput?: (args: readonly string[], input: (signal: AbortSignal) => Promise<string>,
@@ -68,6 +69,7 @@ type ManagementRequest =
     | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
+  | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;
 
 type ManagementResponse = Readonly<{ status: number; etag?: string; body: string }>;
@@ -137,7 +139,8 @@ function curlConfig(request: ManagementRequest, managementSecret: string): strin
   if (request.method === "PUT" || request.method === "PATCH" || request.method === "POST") {
     if (request.method !== "POST" && !CONFIG_ETAG.test(request.ifMatch)) throw new Error("Invalid CLIProxyAPI management ETag.");
     let body: string | undefined;
-    try { body = JSON.stringify(request.body); } catch { throw new Error("Invalid CLIProxyAPI management body."); }
+    const sent = "target" in request ? googleQuotaCall(request.authIndex, request.project) : request.body;
+    try { body = JSON.stringify(sent); } catch { throw new Error("Invalid CLIProxyAPI management body."); }
     if (body === undefined) throw new Error("Invalid CLIProxyAPI management body.");
     if (request.method !== "POST") lines.push(`header = ${JSON.stringify(`If-Match: ${request.ifMatch}`)}`);
     lines.push('header = "Content-Type: application/json"',
