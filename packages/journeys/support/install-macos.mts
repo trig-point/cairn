@@ -284,7 +284,7 @@ async function readInputs(): Promise<Inputs> {
 const gitHubHostsFile = () => join(process.env.GH_CONFIG_DIR ?? join(home, ".config", "gh"), "hosts.yml");
 
 async function signIns(): Promise<SignIns> {
-  const files = await existingPaths([".codex/auth.json", ".config/gh/hosts.yml", ".cloudflared/cert.pem"].map(path => join(home, path)));
+  const files = await existingPaths([".codex/auth.json", ".cloudflared/cert.pem"].map(path => join(home, path)));
   return { files: Object.fromEntries(files.map(path => [relative(home, path), "present"])), keys: keychainInventory(await checked("/usr/bin/security", ["dump-keychain"]), /Claude Code-credentials/iu) };
 }
 
@@ -360,7 +360,7 @@ async function inventory(): Promise<void> {
   await requireNoGitHubLogin("at the start", gitHubHostsFile());
   state.signInsBefore = await signIns();
   state.planted = await plantOwnedFiles(home, basename(runDirectory(state)), join(home, ".zprofile"), state.keysBefore.filter(isAbsolute));
-  await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[state.planted.profile.path, ...state.planted.files.map(file => file.path)].join("; ")}\nSign-ins that must survive: Claude Code keychain item, Codex auth.json, gh hosts, cloudflared cert.\n`);
+  await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[state.planted.profile.path, ...state.planted.files.map(file => file.path)].join("; ")}\nSign-ins that must survive: Claude Code keychain item, Codex auth.json, cloudflared cert.\n`);
   await privateJson(statePath, state);
 }
 

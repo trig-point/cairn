@@ -358,8 +358,6 @@ async function memberPreflight(): Promise<void> {
   const input = await memberInputs();
   await requireDesktopSession(input);
   requireJoinName(hostname(), input.nodeId);
-  await checked("gh", ["--version"]);
-  await requireNoGitHubLogin("at the start", windowsSignInPaths(home)[0]!);
   if (await present(controlDirectory())) throw new Error("Windows member attempt already has a work directory");
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
@@ -529,6 +527,8 @@ if (isEntry(import.meta.url, "install-windows-member")) {
   try {
     const stage = process.argv[2];
     if (stage === "preflight") {
+      // Outside the readiness check: that one turns every error into "not tested", and a login must be red.
+      await requireNoGitHubLogin("at the start", windowsSignInPaths(home)[0]!);
       if (await machineReady("Windows member", memberPreflight)) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
     }
     else if (stage === "wait-release") await waitForHostRelease();

@@ -178,6 +178,13 @@ async function launchMemberGuest(task: MemberTask, folder: string): Promise<void
   await launchPhase(folder, "task started");
 }
 
+/** Green only when every stage passed and both checks for a GitHub login said no. */
+export function memberLegPassed(report: MemberReport, stages: readonly string[], reinstall: boolean): boolean {
+  const logins = gitHubLoginProblems(report.gitHubLogins ?? []);
+  return report.finished && logins.length === 0 && Object.keys(report.stages).every(name => stages.includes(name))
+    && stages.every(name => name === "reinstall" && !reinstall || report.stages[name] === 0);
+}
+
 async function finishLeg(config: GuestConfig, id: Identity): Promise<void> {
   const work = (name: string) => join(config.workDirectory, name);
   if (await readGuest(config, work("install.json"), 15_000) === undefined) return;
@@ -194,12 +201,10 @@ async function finishLeg(config: GuestConfig, id: Identity): Promise<void> {
     ? inspectJourneyOutput([bytes], await signInPublicationSecrets([], () => guestSignInHistory(config, id, 120_000)))
     : bytes.toString("utf8");
   const report: MemberReport = guestReport(text, id);
-  const logins = gitHubLoginProblems(report.gitHubLogins ?? []);
   const productPair = process.env.CAIRN_PRODUCT_PAIR === "windows-host";
   if (!productPair || adopting) await reportMemberExit(report);
   const stages = adopting ? ADOPT_STAGES : STAGES;
-  const passed = report.finished && logins.length === 0 && (!productPair || report.image === config.image && process.env.CAIRN_PAIR_ADMISSION === "success") && Object.keys(report.stages).every(name => stages.includes(name))
-    && stages.every(name => name === "reinstall" && !reinstall || report.stages[name] === 0);
+  const passed = memberLegPassed(report, stages, reinstall) && (!productPair || report.image === config.image && process.env.CAIRN_PAIR_ADMISSION === "success");
   if (productPair && report.finished) {
     await recordMacPairOutcome(required("CAIRN_PAIR_MACHINE"), "member", report, passed);
   }

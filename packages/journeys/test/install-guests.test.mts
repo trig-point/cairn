@@ -9,7 +9,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { GuestError, errorTail, macBaseHashes, macBoot, macGate, macLocked, macProof, macReset, macReportOut, macTaskIn, parseResult, powershell, powershellScript, psQuote, taskName,
   windowsGate, windowsProof, windowsRecordBase, windowsStart, windowsTaskIn, checkFacts, windowsReset, windowsCarryIn, windowsCarryOut, windowsRunnerReady,
-  parseManifest, parseGuestConfig, checkpointOption, main, LOCK_OWNER_GRACE_MS, LOCK_RETRY_MS, LOCK_TIMEOUT_MS, RUNNER_READY_ATTEMPTS, windowsOps, fileStore, macCarry,
+  parseManifest, parseGuestConfig, checkpointOption, main, LOCK_OWNER_GRACE_MS, LOCK_RETRY_MS, LOCK_TIMEOUT_MS, RUNNER_READY_ATTEMPTS, windowsOps, fileStore, macCarry, isGitHubLogin,
   type CarryEntry, type CarryStore, type MacHost, type Result, type WindowsFacts, type WindowsOps } from "../support/install-guests.mts";
 
 const DEAD_PID = 2_147_483_646;
@@ -812,15 +812,17 @@ void test("carry-out writes back only changed rotating files, keeps the stored c
 
 void test("a store that still lists a GitHub login never gets it into a guest or back out, and needs no file for it", async () => {
   const login: CarryEntry = { name: "gh-hosts.yml", guest: "C:\\Users\\person\\AppData\\Roaming\\GitHub CLI\\hosts.yml", sddl, writeBack: true }, claude = entries[0]!.guest;
-  for (const held of [{}, { "gh-hosts.yml": "saved login" }]) {
+  const renamed = { ...login, name: "github.yml" }, moved = { ...renamed, guest: "C:\\Users\\person\\.config\\gh\\hosts.yml" }, named = { ...login, guest: "C:\\Users\\person\\elsewhere.yml" };
+  assert.equal(isGitHubLogin({ name: "claude.json", guest: "C:\\Users\\gh\\.claude.json" }), false);
+  for (const [listedLogin, held] of [[login, {}], [login, { "gh-hosts.yml": "saved login" }], [renamed, {}], [moved, {}], [named, {}]] as const) {
     const lines: string[] = [], { store, replaced } = memoryStore({ "claude.json": "{}", "windows.json": "{}", ...held });
-    const listed: CarryStore = { ...store, list: () => [login, ...entries] };
-    const { ops, inputs } = carryOps({ [claude]: "{\"t\":2}", [login.guest]: "login made in the guest" });
+    const listed: CarryStore = { ...store, list: () => [listedLogin, ...entries] };
+    const { ops, inputs } = carryOps({ [claude]: "{\"t\":2}", [listedLogin.guest]: "login made in the guest" });
     assert.equal(await windowsCarryIn(ops, config, listed, line => { lines.push(line); }), true);
     assert.deepEqual(inputs.map(({ values }) => values[0]), entries.map(entry => entry.guest));
     assert.equal(await windowsCarryOut(ops, config, listed, line => { lines.push(line); }), true);
     assert.deepEqual(replaced, ["claude.json"]);
-    assert.equal(lines.filter(line => line === "CARRY_SKIP gh-hosts.yml: no guest gets a GitHub login").length, 2);
+    assert.equal(lines.filter(line => line === `CARRY_SKIP ${listedLogin.name}: no guest gets a GitHub login`).length, 2);
   }
 });
 

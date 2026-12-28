@@ -72,6 +72,7 @@ export function guestConfig(value: unknown, protectedNames = PROTECTED_NAMES): G
   for (const key of ["root", "home", "workDirectory", "stateDirectory", "node", "codex", "claude", "vncModule", "uvx"] as const) {
     if (typeof config[key] !== "string" || !isAbsolute(config[key]) || resolve(config[key]) !== config[key]) throw new Error(`Invalid guest setting: ${key}`);
   }
+  if (config.store !== undefined && (typeof config.store !== "string" || !isAbsolute(config.store) || resolve(config.store) !== config.store)) throw new Error("Invalid guest setting: store");
   if (typeof config.image !== "string" || !config.image.trim()) throw new Error("Guest image is missing");
   if (typeof config.namePrefix !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{6,90}-$/u.test(config.namePrefix)) throw new Error("Guest name prefix is missing or invalid");
   for (const name of [...protectedNames, config.image]) if (name.startsWith(config.namePrefix) || config.namePrefix.startsWith(name)) throw new Error(`Guest name prefix overlaps ${name}`);
@@ -349,8 +350,10 @@ async function sweepLeg(config: GuestConfig, images: readonly string[], failures
 export async function savedLoginLine(config: GuestConfig): Promise<string> {
   const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous"].map(async name => {
     if (config.store === undefined) return `${name} unknown (no store in the settings)`;
-    try { await lstat(join(config.store, names(config).guest, name)); return `${name} there`; }
-    catch (error) { const { code } = error as NodeJS.ErrnoException; return code === "ENOENT" ? `${name} not there` : `${name} unknown (${code ?? "no code"})`; }
+    try {
+      await lstat(config.store);
+      return await lstat(join(config.store, names(config).guest, name)).then(() => `${name} there`, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return `${name} not there`; throw error; });
+    } catch (error) { return `${name} unknown (${(error as NodeJS.ErrnoException).code ?? "no code"})`; }
   }));
   return `Saved GitHub login for ${names(config).guest}: ${found.join(", ")}`;
 }
@@ -923,7 +926,7 @@ export function shouldExportFailureCaptures(report: Pick<GuestReport, "finished"
   return names.length > 0 || !report?.finished || Object.values(report.stages).some(code => code !== 0);
 }
 
-async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: string, staging: string, secrets: Map<string, string>, until: number, missing: string[], evidence: typeof import("./install-macos.mts").EVIDENCE): Promise<GuestReport | undefined> {
+async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: string, staging: string, secrets: Map<string, string>, until: number, missing: string[], failures: string[], evidence: typeof import("./install-macos.mts").EVIDENCE): Promise<GuestReport | undefined> {
   const remaining = () => Math.max(1000, Math.min(120_000, until - Date.now()));
   const step = async (name: string, work: () => Promise<void>) => {
     if (Date.now() >= until) { missing.push(`${name} (abandoned for destroy)`); return; }
@@ -939,7 +942,7 @@ async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: s
     await step(name, async () => {
       const bytes = await readGuest(config, source, remaining()) ?? (name === previousReceipt && previousReleaseMode() ? await readGuest(config, join(config.home, ".local/state/cairn-nightly-macos", previousReceipt), remaining()) : undefined);
       await writeFile(join(staging, bytes ? name : `${name}.absent`), bytes ?? "", { mode: 0o600 });
-      if (name === "summary.md") missing.push(...gitHubLoginProblems((bytes ?? "").toString().split("\n"), LOGIN_CHECKS.filter(moment => report?.stages[moment === "at the start" ? "inventory" : "verify"] === 0)));
+      if (name === "summary.md") failures.push(...gitHubLoginProblems((bytes ?? "").toString().split("\n"), LOGIN_CHECKS.filter(moment => report?.stages[moment === "at the start" ? "inventory" : "verify"] === 0)));
     });
   }
   await step("run evidence", async () => { // The raw logs too: a hung install stops the guest task before it writes the named copies.
@@ -1162,7 +1165,7 @@ async function exportQuiet(config: GuestConfig, id: Identity, staging: string, s
     ? await guestSignInHistory(config, id, remaining).catch(() => undefined) : undefined;
   try {
     const harness = await import("./install-macos.mts");
-    const report = await exportEvidence(config, id, harness.replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), staging, secrets, destroyAt, missing, harness.EVIDENCE);
+    const report = await exportEvidence(config, id, harness.replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), staging, secrets, destroyAt, missing, failures, harness.EVIDENCE);
     return { report, signInTokens };
   } catch { missing.push("guest evidence"); return { report: undefined, signInTokens }; }
 }

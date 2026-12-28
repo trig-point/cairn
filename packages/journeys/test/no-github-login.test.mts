@@ -57,3 +57,22 @@ void test("the Windows host's first and last stage end red when the guest holds 
     assert.match(verified.stdout, login ? /^GitHub login at the end: yes$/mu : /^GitHub login at the end: no$/mu);
   }
 });
+
+void test("the Windows member's start and end are red, never \"not tested\", when the guest holds a GitHub login or can't say", async context => {
+  const { directory, run } = await fakeWindowsMachine(context, "install-windows-member.mts");
+  const output = join(directory, "output"), control = join(directory, "cairn-windows-member-1-1");
+  for (const [login, answer] of [["1", "yes"], ["no gh", "not tested (gh auth status ended with 1)"], ["", "no"]] as const) {
+    await writeFile(output, "");
+    const started = run("preflight", { APPDATA: directory, FIXTURE_GITHUB_LOGIN: login });
+    assert.equal(started.status, answer === "no" ? 0 : 1, started.stderr);
+    assert.ok(started.stdout.split("\n").includes(`GitHub login at the start: ${answer}`), started.stdout);
+    // Only the guest without a login gets as far as the readiness check, which misses its inputs here.
+    assert.equal(await readFile(output, "utf8"), answer === "no" ? "not_tested=true\n" : "");
+  }
+  await mkdir(control);
+  await writeFile(join(control, "exit-code"), "0");
+  for (const [line, status] of [["GitHub login at the end: no", 0], ["GitHub login at the end: yes", 1], ["", 1]] as const) {
+    await writeFile(join(control, "summary.md"), `Windows member\r\n${line}\r\n`);
+    assert.equal(run("finish", { CAIRN_PRODUCT_PAIR: "true" }).status, status, line);
+  }
+});

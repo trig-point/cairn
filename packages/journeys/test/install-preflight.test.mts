@@ -347,6 +347,26 @@ void test("preflight aggregates failed checks, blocks install, and all-pass cont
   assert.deepEqual(await harnessChecks(names.map(name => ({ name, run: async () => {} }))), []);
 });
 
+void test("the harness preflight needs no saved GitHub login, and still needs every other saved file", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-login-")), summary = join(directory, "summary.md"), config = join(directory, "host.json");
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  context.mock.property(process, "env", { ...process.env, GITHUB_STEP_SUMMARY: summary });
+  await writeFile(config, "{}");
+  for (const [saved, code] of [[["codex.json", "claude.json"], 0], [["codex.json"], 1]] as const) {
+    const names = ["gh-hosts.yml", "codex.json", "claude.json"];
+    await writeFile(summary, "");
+    assert.equal(await preflight({
+      CARRY_MAX_BYTES: 10, parseGuestConfig: () => ({ vm: "guest", store: "store", secrets: "secrets", runnerDir: "runner" }), windowsGate: () => [],
+      fileStore: () => ({ list: () => names.map(name => ({ name, guest: name === "gh-hosts.yml" ? "C:\\Users\\person\\AppData\\Roaming\\GitHub CLI\\hosts.yml" : `C:\\Users\\person\\${name}` })),
+        read: name => (saved as readonly string[]).includes(name) ? Buffer.from("saved") : undefined }),
+      windowsOps: () => ({ storeCheck: () => Promise.resolve({ ok: true }), facts: () => Promise.resolve({ memoryGib: 8, freeGib: 16 }) }),
+    }, [{ name: "host", config, checkpoint: "clean" }]), code);
+    const report = await readFile(summary, "utf8");
+    assert.doesNotMatch(report, /gh-hosts/u);
+    if (code) assert.match(report, /claude\.json: saved file missing/u);
+  }
+});
+
 void test("fast host preflight checks declared saved files, checkpoints and memory without assuming input carry mappings", async context => {
   const directory = await mkdtemp(join(tmpdir(), "harness-preflight-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

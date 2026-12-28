@@ -792,10 +792,15 @@ try {
  'DATA:' + [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $stage (Split-Path -Leaf $path))))
 } finally { Remove-Item -Recurse -Force -LiteralPath $stage }`;
 
+/** By name and by path: the list lies on the test machine, and gh has two usual folders. */
+export function isGitHubLogin({ name, guest }: { name: string; guest: string }): boolean {
+  return name.toLowerCase() === "gh-hosts.yml" || /\\GitHub CLI\\|\\gh\\hosts\.yml$/iu.test(guest);
+}
+
 /** A guest never gets a person's GitHub login, also where a store still lists one. */
 function carriedEntries(store: CarryStore, say: Say): CarryEntry[] {
   return store.list().filter(entry => {
-    const login = /\\GitHub CLI\\/iu.test(entry.guest);
+    const login = isGitHubLogin(entry);
     if (login) say(`CARRY_SKIP ${entry.name}: no guest gets a GitHub login`);
     return !login;
   });

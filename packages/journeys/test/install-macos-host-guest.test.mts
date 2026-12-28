@@ -1149,6 +1149,8 @@ void test("the sweep names each saved login file as there, not there or unknown,
   assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there");
   assert.match(await line({}), /gh-hosts\.yml unknown \(no store in the settings\)/u);
   assert.match(await line({ store: notAFolder }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
+  assert.match(await line({ store: join(store, "gone") }), /gh-hosts\.yml unknown \(ENOENT\), gh-hosts\.yml\.previous unknown \(ENOENT\)/u);
+  for (const wrong of ["signins", "", 7]) assert.throws(() => guestConfig({ ...config, store: wrong }), /Invalid guest setting: store/u);
 });
 
 void test("service logs are kept privately before uninstall and a missing one is reported", async context => {
@@ -1914,8 +1916,9 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
     await writeFile(path!, contents!, { mode: 0o600 });
   }
   const report = { ...id, image: config.image, desktop: true, finished: true, stages: {} as Record<string, number> };
+  let loginLines: string[] = [];
   const guestFiles = { "report.json": () => JSON.stringify(report), "exit-code": () => "1", "started.json": () => '{"pid":123}',
-    "summary.md": () => "Fixture summary", "sidecar-token.absent": () => "", "41-1-sidecar.log": () => "service log", "failure-captures.jsonl": () => "{}",
+    "summary.md": () => `Fixture summary\n${loginLines.join("\n")}`, "sidecar-token.absent": () => "", "41-1-sidecar.log": () => "service log", "failure-captures.jsonl": () => "{}",
     "panes-browser-claude.log": () => "\x1b[32mready\x1b[0m" };
   mockCaptureCommands(context, (program, args) => {
     if (program === "gh") return ['[{"jobs":[{"name":"windows-member / windows-member","status":"completed","conclusion":"failure"}]}]', 0];
@@ -1964,6 +1967,16 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
   assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true"));
   assert.equal(process.exitCode, 1);
+  report.stages = { inventory: 0, verify: 0 };
+  for (const [lines, told] of [[["GitHub login at the start: no", "GitHub login at the end: no"], []], [["GitHub login at the start: yes"], ["GitHub login at the start: yes", "GitHub login at the end: not reported"]]] as const) {
+    loginLines = [...lines];
+    printed.mock.resetCalls();
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "carried"), "");
+    await finish();
+    const errors = printed.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("::error::") && line.includes("GitHub login"));
+    assert.deepEqual(errors, told.map(line => `::error::${line}`));
+  }
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {
