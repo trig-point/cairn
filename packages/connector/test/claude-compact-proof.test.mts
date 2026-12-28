@@ -30,6 +30,7 @@ const stopHook = [prompt("Stop hook feedback:\ngo on", { isMeta: true }), { type
 const queueTook = (operation: string, content?: string) =>
   ({ type: "queue-operation", operation, ...(content === undefined ? {} : { content }), timestamp: "2026-01-01T00:00:01Z" });
 const shellLine = { type: "user", message: { content: "<bash-input>ls</bash-input>" } };
+const report = "<task-notification>done</task-notification>";
 const askCall = { type: "assistant", message: { id: "m5", model: "claude", stop_reason: "tool_use", content: [{ type: "tool_use", id: "q", name: "AskUserQuestion" }] } };
 const answer = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q" }] }, toolUseResult: "the second" };
 const otherAnswers = { ...toolResult, toolUseResult: { answers: {} } };
@@ -41,7 +42,6 @@ const attached = (type: string) => ({ type: "attachment", attachment: { type } }
 const refusedResult = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", is_error: true }] } };
 const modelCommand = { type: "user", message: { content: "<command-name>/model</command-name>\n<command-args>opus</command-args>" } };
 const bookkeeping = ["system", "last-prompt", "file-history-snapshot", "api-request-route", "session-owner"].map((type) => ({ type }));
-const report = "<task-notification>done</task-notification>";
 
 const ASKED = prompt(`Bring the handoff up to date, then end with: ${LINE}`);
 const CONFIRMED = [ASKED, thinking("m1"), reply("m1", `Done.\n\n${LINE}`)];
