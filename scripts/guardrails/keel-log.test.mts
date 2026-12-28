@@ -43,3 +43,9 @@ void test("a pull request that changes only a log is refused for a bad line, and
     [`${log}:`, 'keel-log.md line 3 is not "- YYYY-MM-DD | tasks | what | reason | words"']);
   assert.deepEqual(guard({ [log]: "- 2026-12-23 | 1.1 | stalled | bug | Waiting.\n" }), []);
 });
+
+void test("a changed plan with a section named by a date is refused with the heading's line", () => {
+  const dated = `## 1. Added on Dec 19\n\n${keel(["1.1"])}`;
+  assert.deepEqual(guard({ [path]: dated }),
+    [`${path}:`, 'line 1: section "Added on Dec 19" names no work; move each open ticket to the section of its work']);
+});
