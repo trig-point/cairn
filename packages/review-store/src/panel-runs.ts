@@ -70,3 +70,20 @@ export function storedRunCommits(database: DatabaseSync): { repository: string; 
   if (!tableExists(database)) return [];
   return database.prepare(`SELECT DISTINCT repository, commit_id AS "commit" FROM main.${table}`).all() as { repository: string; commit: string }[];
 }
+
+/** Stored runs received in the window that started without knowing who works on the pull request, and those that say nothing. */
+export function unknownWorkerRuns(database: DatabaseSync, from: number, to: number) {
+  const reasons = new Map<string, number>();
+  let noAnswer = 0;
+  const rows = tableExists(database) ? database.prepare(`SELECT body_json FROM main.${table} WHERE received_at >= ? AND received_at < ? GROUP BY run_id`)
+    .all(new Date(from).toISOString(), new Date(to).toISOString()) as Pick<Row, "body_json">[] : [];
+  for (const { body_json } of rows) {
+    const answer = (JSON.parse(body_json) as Body).pullRequestAgent;
+    if (answer === undefined) noAnswer += 1;
+    else if (answer.state === "not-known" || answer.state === "not-open") {
+      const reason = answer.reason ?? "no reason given";
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    }
+  }
+  return { reasons: [...reasons].map(([reason, runs]) => ({ reason, runs })).sort((left, right) => right.runs - left.runs), noAnswer };
+}

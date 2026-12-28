@@ -20,6 +20,7 @@ import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
+import { easternDay } from "@cairn/contract/review-report";
 import { loadSql } from "./support.mts";
 
 const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
@@ -2034,6 +2035,28 @@ const panelRun = (more: object = {}) => ({ version: 1, runId: "panel-run-1", rep
   targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"], filesNotInPatch: [],
   cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
   seats: [panelSeat("codex", "Looks wrong.\nVERDICT: HOLD", { verdict: "SHIP" })], ...more });
+
+void test("the day's report counts each run that started without knowing once, by reason, and runs with no answer apart", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const answer = (state: string, reason?: string) => ({ pullRequestAgent: { commit: "a".repeat(40), askedAt: timestamp, state, ...reason && { reason } } });
+  const runs = [answer("not-known", "host away"), answer("not-known", "host away"), answer("not-open", "no open pull request"), answer("worker"), {}];
+  runs.forEach((more, index) => {
+    const reader = openReviewHistory(options);
+    try {
+      for (const node of index === 0 ? ["one", "two"] : ["one"]) {
+        dispatchReviewHistoryTool({ name: "review_run_record", arguments: panelRun({ runId: `run-${index}`, ...more }), operationId: "op" } as ReviewHistoryOperation,
+          { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId: `${node}-${index}` }, request) });
+      }
+    } finally { reader.close(); }
+  });
+  const reader = openReviewHistory(options);
+  context.after(() => reader.close());
+  const today = easternDay(Date.now());
+  const { day } = reader.queryReport(today, new Date().toISOString());
+  assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 2 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
+});
 
 void test("a stored panel run takes its verdict from the text, is never replaced, and is kept apart for each machine", (context) => {
   const { options, open, sql } = fixture(context);
