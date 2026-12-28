@@ -123,6 +123,10 @@ void describe("a lane's own copy", () => {
     });
     await assert.rejects(one.make(request1(main), limit.signal, free), /Run git fetch there, then repeat/u);
     await made(one, main, "attempt-2");
+    const offline = copies(() => Promise.reject(new Error("offline")));
+    await assert.rejects(offline.make(request1(main, "attempt-3"), running(), free), /fetch the main branch from GitHub/u);
+    git(main, "update-ref", "refs/remotes/origin/trunk", commit);
+    await assert.rejects(offline.make(request1(main, "attempt-4"), running(), free), /your checkout itself is fine/u);
   });
 
   void test("leaves no branch when a checkout filter fails", async context => {
