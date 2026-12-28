@@ -98,6 +98,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "director.crew.request", // A crew is a name, on whichever machine it runs.
   "repository.rename.request", // A repository belongs to no machine.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
+  "lane.copies.request", // Likewise.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
   "terminal.keys",

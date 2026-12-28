@@ -3,7 +3,7 @@ import { createHash, createHmac } from "node:crypto";
 import { fork } from "node:child_process";
 import { EventEmitter, getEventListeners, on, once } from "node:events";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { userInfo } from "node:os";
 import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { authenticateLocalServer, readLocalLine } from "../src/local-socket.ts";
@@ -15,7 +15,7 @@ const domain = "qualification-v1", observe = new AbortController().signal;
 async function workspace(context: TestContext) {
   const root = await mkdtemp("/private/tmp/cq-");
   context.after(() => rm(root, { recursive: true, force: true }));
-  const installedLength = Buffer.byteLength(join(homedir(), ".local/state/cairn/connector/review.sock"));
+  const installedLength = Buffer.byteLength(join(userInfo().homedir, ".local/state/cairn/connector/review.sock"));
   const directory = join(root, "s".repeat(installedLength - Buffer.byteLength(join(root, "s/q.sock")) + 1));
   return { root, directory, path: join(directory, "q.sock"), installedLength };
 }

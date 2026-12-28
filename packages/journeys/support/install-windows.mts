@@ -35,7 +35,7 @@ import { commandEnd, fetchPublished, publishedBuild, publishedCli } from "./inst
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
 import { requireNoGitHubLogin } from "./no-github-login.mts";
-import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
+import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, takeDayKey, takenDayKeys, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -836,7 +836,7 @@ export async function windowsAccountEvidenceSecrets(): Promise<string[]> {
   }
   const config = await optional(join(home, ".config", "cairn", "config.json"));
   try { values.push(config === undefined ? undefined : (JSON.parse(config ?? "") as { sidecar?: { authToken?: string } }).sidecar?.authToken); } catch { values.push(""); }
-  return values.filter((value): value is string => value !== undefined);
+  return [...values.filter((value): value is string => value !== undefined), ...takenDayKeys()];
 }
 
 /** This attempt's run state; undefined when the file is absent, unreadable or another attempt's. */
@@ -1546,6 +1546,7 @@ export function windowsFailureDetail(stage: string | undefined, error: unknown, 
 }
 
 if (isEntry(import.meta.url, "install-windows")) {
+  takeDayKey();
   const started = process.hrtime.bigint();
   try { await main(); }
   catch (error) {

@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { test, type Browser, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { SpawnPage, spawnPageSnapshot } from "../pages/spawn.mts";
 import { AgentPage } from "../pages/agent.mts";
@@ -19,6 +19,7 @@ import { reportWindowsBrowserRoot } from "../support/install-windows.mts";
 import { readSwapLane } from "../support/install-sidecar-swap.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 import { MODEL_PATHS, readStandInJournal } from "../support/stand-in-model.mts";
+import { loopbackSignIn } from "../support/loopback-sign-in.mts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 let timeoutDetail = () => "Installed journey did not reach command started";
@@ -136,22 +137,6 @@ async function passphraseOnlyRefusal(fixture: Fixture, origin: string, token: st
     assert.ok(!watcher.messages.some(message => message.type === "agent.state" && message.nodeId === start.nodeId && message.name === start.name), "The refused passphrase-only start left a pane");
     console.log(`INSTALLED_RED_CONTROL refused="Start identity unavailable"`);
   } finally { red.close(); }
-}
-
-// The page is served on loopback, so the web app asks for the passphrase; the proxy adds the fixture assertion only after that login socket opens.
-async function loopbackSignIn(context: BrowserContext, page: Page, fixture: Fixture, passphrase: string): Promise<void> {
-  const split = fixture.cookie.indexOf("=");
-  await context.addCookies([{ name: fixture.cookie.slice(0, split), value: fixture.cookie.slice(split + 1), url: fixture.proxyUrl, httpOnly: true, sameSite: "Strict" }]);
-  await page.goto(fixture.proxyUrl);
-  const disclosure = page.locator('[data-walk="login-passphrase-disclosure"]'), field = page.locator('[data-walk="login-passphrase"]');
-  const signInAgain = page.getByRole("button", { name: "Sign in again" });
-  await signInAgain.or(disclosure).or(field).first().waitFor({ state: "visible" });
-  if (await signInAgain.isVisible()) await signInAgain.click();
-  await disclosure.or(field).first().waitFor({ state: "visible" });
-  if (await disclosure.isVisible()) await disclosure.click();
-  await field.fill(passphrase);
-  await page.locator('[data-walk="login-submit"]').click();
-  await field.waitFor({ state: "hidden" });
 }
 
 // Each agent.spawn.managed the page sends is paired with the owner its own socket's hello.ack named.
