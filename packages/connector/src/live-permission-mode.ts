@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep, win32 } from "node:path";
-import { supportedAgentKindFor } from "@cairn/contract";
-import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
+import { agentKindAcceptsEffort, supportedAgentKindFor, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
+import type { RawAgentSnapshot, RawFeedEvent, RawLiveLaunch } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
-import type { SettingsBypass } from "./claude-settings-launch.ts";
+import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts";
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
+import { codexSessionFile } from "./sessions/tokens.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 
@@ -48,6 +49,17 @@ export function permissionModeFromRecord(harness: string, value: unknown): LiveP
 
 const MAX_READ_BYTES = 1024 * 1024;
 
+function turnLaunch(value: unknown): RawLiveLaunch | undefined {
+  const payload = object(object(value)?.payload);
+  const named = plausibleModel(typeof payload?.model === "string" ? payload.model : undefined);
+  if (named === undefined) return undefined;
+  const effort = payload?.effort;
+  return {
+    model: unpaidModel(named),
+    ...(typeof effort === "string" && agentKindAcceptsEffort("codex", effort) ? { effort: effort as AgentEffortLevel } : {}),
+  };
+}
+
 /** The thread's rollout file, only when it is this session's own file inside the Codex sessions folder. */
 export async function codexRolloutPath(server: CodexAppServerClient, codexHome: string, sessionId: string,
   signal?: AbortSignal): Promise<string | undefined> {
@@ -67,14 +79,41 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
   if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
   return path;
 }
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined };
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined };
+
+/** Moves the state's launch along the records, and returns the mode after the last one. */
+function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
+  let mode = before;
+  for (const line of lines) {
+    let record: unknown;
+    try { record = JSON.parse(line); } catch { mode = undefined; continue; }
+    if (isModelReply(record)) {
+      state.launch = state.pending ?? state.launch;
+      state.pending = undefined;
+    }
+    if (!isPermissionModeRecord("codex", record)) continue;
+    mode = permissionModeFromRecord("codex", record);
+    state.pending = turnLaunch(record);
+  }
+  return mode;
+}
+
+// What only the model writes. Codex records the turn's settings before it asks.
+function isModelReply(value: unknown): boolean {
+  const record = object(value);
+  if (record?.type !== "response_item") return false;
+  const payload = object(record.payload);
+  return payload?.type === "message" ? payload.role === "assistant"
+    : ["reasoning", "function_call", "custom_tool_call", "local_shell_call", "web_search_call"].includes(String(payload?.type));
+}
 
 export class CodexPermissionModeReader {
-  readonly #server: CodexAppServerClient;
+  readonly #server: CodexAppServerClient | undefined;
   readonly #home: string;
   readonly #states = new Map<string, RolloutState>();
 
-  public constructor(server: CodexAppServerClient, codexHome: string) {
+  /** Without a server, a session's file is looked for under the day its ID names. */
+  public constructor(server: CodexAppServerClient | undefined, codexHome: string) {
     this.#server = server;
     this.#home = codexHome;
   }
@@ -97,6 +136,10 @@ export class CodexPermissionModeReader {
       if (stat.size - start > MAX_READ_BYTES) {
         state.mode = undefined;
       }
+      if (reset || stat.size - start > MAX_READ_BYTES) {
+        state.launch = undefined;
+        state.pending = undefined;
+      }
       const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
       const buffer = Buffer.alloc(stat.size - boundedStart);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, boundedStart);
@@ -105,11 +148,7 @@ export class CodexPermissionModeReader {
       if (completeEnd >= 0) {
         const lines = buffer.subarray(0, completeEnd).toString("utf8").split("\n");
         if (boundedStart > start || (reset && boundedStart > 0)) lines.shift();
-        for (const line of lines) {
-          let record: unknown;
-          try { record = JSON.parse(line); } catch { mode = undefined; continue; }
-          if (isPermissionModeRecord("codex", record)) mode = permissionModeFromRecord("codex", record);
-        }
+        mode = followRecords(state, lines, mode);
         state.offset = boundedStart + completeEnd + 1;
       } else if (reset || boundedStart > start) {
         state.offset = boundedStart;
@@ -132,8 +171,13 @@ export class CodexPermissionModeReader {
   async #stateFor(sessionId: string): Promise<RolloutState | undefined> {
     const cached = this.#states.get(sessionId);
     if (cached !== undefined) return cached;
-    const path = await codexRolloutPath(this.#server, this.#home, sessionId);
+    const path = await (this.#server === undefined ? codexSessionFile(this.#home, sessionId) : codexRolloutPath(this.#server, this.#home, sessionId));
     return path === undefined ? undefined : { path, identity: "", offset: 0, anchor: "", mode: undefined };
+  }
+
+  /** The newest answered turn's model and effort, from the records `read` has followed. */
+  public launch(sessionId: string): RawLiveLaunch | undefined {
+    return this.#states.get(sessionId)?.launch;
   }
 
   public retain(sessionIds: ReadonlySet<string>): void {
@@ -159,6 +203,12 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
   // agy, agy.exe and the launch marker link all end in agy; any other leader is not the Gemini harness.
   const leaderIsAgy = ["agy", "agy.exe"].includes(win32.basename(harnessArgv(processInfo)?.[0] ?? ""));
   return pid === undefined || record === undefined || !leaderIsAgy ? undefined : geminiProcessPermissionMode(paneProcessInfoFrom(record), pid);
+}
+
+function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined): RawAgentSnapshot {
+  const session = agent.agent_session;
+  const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
+  return launch === undefined ? agent : { ...agent, live_launch: launch };
 }
 
 export class LivePermissionModeReader {
@@ -209,7 +259,8 @@ export class LivePermissionModeReader {
         this.#inFlight.add(reading);
       }
       const mode = this.#readings.get(key);
-      return mode === undefined ? withoutMode : { ...withoutMode, live_permission_mode: mode };
+      const stamped = withCodexLaunch(withoutMode, codex);
+      return mode === undefined ? stamped : { ...stamped, live_permission_mode: mode };
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
     for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);
