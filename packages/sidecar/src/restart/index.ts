@@ -21,7 +21,7 @@ import type {
   RosterCompleteListener,
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
-import type { LeaseRegistry } from "../lease/index.ts";
+import { afterTakeover, type LeaseRegistry, type LeaseTakeover } from "../lease/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
@@ -74,7 +74,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined | Promise<RestartAdmission | undefined>;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   port: RestartPort;
@@ -154,24 +154,27 @@ export class AgentRestartHandler {
   }
 
   public async handle(message: AgentRestartMessage, ownerId: string, origin: InputOrigin, operatorCurrent: () => boolean,
-    liveOperator: () => boolean = () => false): Promise<ServerMessage> {
+    liveOperator: () => boolean = () => false, takeover?: LeaseTakeover): Promise<ServerMessage> {
     if (origin !== "operator") return this.#operatorRequired(message);
     // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
     const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
-    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent);
-    if (prepared.kind === "reply") {
-      return prepared.reply;
-    }
+    // Before the take-over: a click that meets a running switch must leave it the control it writes under.
     const flightKey = `${message.nodeId}\u0000${message.agentId}`;
     if (this.#inFlight.has(flightKey)) {
       return this.#result(message, "in-progress");
     }
+    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent,
+      takeover);
+    if (prepared.kind === "reply") {
+      return prepared.reply;
+    }
     const { target } = prepared;
-    const admitted = this.#admit(target);
-    if (admitted === "refused") return this.#unavailable(message);
-    const { admission } = admitted;
     this.#inFlight.add(flightKey);
+    let admission: RestartAdmission | undefined;
     try {
+      const admitted = await this.#admit(target);
+      if (admitted === "refused") return this.#unavailable(message);
+      admission = admitted.admission;
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
@@ -187,10 +190,10 @@ export class AgentRestartHandler {
   }
 
   /** A move of the machine refuses a switch before anything is saved or typed. */
-  #admit({ message, record, sessionId, caller }: Switch): Readonly<{ admission: RestartAdmission | undefined }> | "refused" {
+  async #admit({ message, record, sessionId, caller }: Switch): Promise<Readonly<{ admission: RestartAdmission | undefined }> | "refused"> {
     if (this.#options.admitRestart === undefined) return { admission: undefined };
     try {
-      const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
+      const admission = await this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
       return admission === undefined ? "refused" : { admission };
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
@@ -214,7 +217,9 @@ export class AgentRestartHandler {
     return paid || snapshot.gemini_route === "gateway" ? undefined : this.#options.accountRefusalFor(nodeId, kind);
   }
 
-  #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+  #prepare(request: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean,
+    takeover: LeaseTakeover | undefined): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+    let message = request;
     const reply = (response: ServerMessage): Extract<PhaseEnd, { kind: "reply" }> => ({ kind: "reply", reply: response });
     const record = this.#options.feed.lookupKillTarget(message.nodeId, message.agentId);
     const snapshot = this.#snapshotOf(message.nodeId, message.agentId);
@@ -227,6 +232,9 @@ export class AgentRestartHandler {
       return reply(this.#result(message, "no-conversation"));
     }
     const leaseKey = { nodeId: message.nodeId, sessionId };
+    const taken = afterTakeover(message, leaseKey, takeover);
+    if ("code" in taken) return reply(taken);
+    message = taken;
     const authorization = this.#options.leases.authorizeSessionMutation(leaseKey, ownerId, message.epoch);
     if (!authorization.ok) {
       return reply(errorMessage(message.requestId, authorization.reason,

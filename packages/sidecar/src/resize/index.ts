@@ -6,7 +6,7 @@ import { leaseHolder, resolvePaneSizeTarget, viewerMayResize, type PaneSizeFeed 
 /** An agent pane's resize; a plain terminal's is the terminal view's. */
 type PaneResizeMessage = Extract<AnyPaneResize, { nodeId: string }>;
 
-export { PinnedSizes, directorPaneSizeDisposition } from "./pinned.ts";
+export { PinnedSizes, directorPaneSizeDisposition, operatorPaneSizeDisposition } from "./pinned.ts";
 export { PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./reconciler.ts";
 export type { PaneSizeFeed } from "./target.ts";
 

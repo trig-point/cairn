@@ -29,6 +29,8 @@ type TerminalDataListener = (input: string) => void;
 export interface TerminalAdapterTerminal {
   readonly cols: number;
   readonly options: { fontSize?: number };
+  /** xterm's hidden input, which it places at the cursor. */
+  readonly textarea?: { readonly style: { left: string; top: string } } | undefined;
   open(parentElement: HTMLElement): void;
   loadAddon(addon: TerminalAddonAdapter): void;
   onData(listener: TerminalDataListener): TerminalDataSubscription;
@@ -306,6 +308,8 @@ export function createTerminalAdapter(
       measureCell: (candidateSize) => probe.cellAt(candidateSize),
     });
     settleWatcherFont();
+    // Left at the cursor's old place, it keeps the box scrolling over the larger text until the cursor moves.
+    if (terminal.textarea !== undefined) terminal.textarea.style.left = terminal.textarea.style.top = "";
   };
   // The page's own fit at the operator's text size. A watcher's text is scaled to someone else's
   // grid, so the fit is measured at the operator's size and then the watcher's size is restored.

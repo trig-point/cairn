@@ -3,13 +3,16 @@ import {
   DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE, DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, readDesignDecisionDraft,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
-import { addDesignDecision, addDesignDecisionTickets, readDesignDecisionsInForce, type CheckedDesignDecision } from "./design-decision-store.ts";
+import {
+  addDesignDecision, addDesignDecisionTickets, findDesignDecision, replaceReceipt, sameWords, type CheckedDesignDecision,
+} from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
+import { briefSource, checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { displayNameOf, type SenderIdentityStore } from "./sender-identity.ts";
+import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
 
 type Result = DesignDecisionResultMessage["result"];
 type Refusal = Extract<Result, { kind: "error" }>;
@@ -51,6 +54,10 @@ export function designDecisionDisposition(options: Options): Handler {
     return () => clearTimeout(timer);
   });
 
+  const receipts: ReceiptCheckOptions = { database: options.database, identities: options.identities, onError: options.onError, now };
+  // At each host start, for results that can still change.
+  recheckReceipts(receipts);
+
   async function ticket(key: string, timeIsUp: () => boolean, again = false): Promise<Ticket> {
     try {
       const answer = (await options.lookUp(key))();
@@ -87,18 +94,20 @@ export function designDecisionDisposition(options: Options): Handler {
   }
   type ReadTickets = ReturnType<typeof ticketReader>["read"];
 
-  function view({ entry, check }: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
+  function view(decision: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
+    const { entry, check } = withSource(receipts, decision);
     const tickets = entry.tickets.map((key) => ({ key, state: read.get(key)?.state ?? "unread" }));
     return { ...entry, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
-    const inForce = readDesignDecisionsInForce(options.database, options.onError);
+    const inForce = recheckReceipts(receipts);
     if (inForce.kind === "unreadable") return UNREADABLE;
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
     const next = offset + DESIGN_DECISION_PAGE_SIZE;
-    return { kind: "list", decisions: page.map((decision) => view(decision, read)), total: inForce.decisions.length,
+    const brief = (decision: DesignDecisionView): DesignDecisionView => ({ ...decision, check: briefSource(decision.check) });
+    return { kind: "list", decisions: page.map((decision) => brief(view(decision, read))), total: inForce.decisions.length,
       ...(next < inForce.decisions.length ? { nextOffset: next } : {}) };
   }
 
@@ -137,14 +146,34 @@ export function designDecisionDisposition(options: Options): Handler {
       return { kind: "saved", decision: view(built, all) };
     }
 
+    return add(request, writer, readChecked, readTickets);
+  }
+
+  /** Asks for the receipt before anything is saved. Words that are not the operator's there are refused. */
+  async function add(request: DesignDecisionRequestMessage, writer: Parameters<typeof addDesignDecision>[2],
+    readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>, readTickets: ReadTickets): Promise<Result> {
     const given = readDesignDecisionDraft(request);
     if ("problem" in given) return refuse("invalid", given.problem);
-    const read = await readChecked(given.draft.tickets);
+    const { draft } = given;
+    // Every text of an entry is stored and shown. The words are looked at with their receipt.
+    const texts = { covers: draft.covers, proof: draft.proof, machine: request.machine, noMessageReason: request.noMessageReason, conversation: request.conversation };
+    const keyed = Object.entries(texts).find(([, text]) => text !== undefined && holdsKey(text));
+    if (keyed !== undefined) return refuse("invalid", `The ${keyed[0]} text holds a key, so it is not taken`);
+    const check = checkReceipt(receipts, draft.receipt, draft.words);
+    if ("refused" in check) return refuse("invalid", check.refused);
+    if (check.result === "not-in-words") return refuse("invalid", "The words are not in that message");
+    if (check.result === "not-from-operator") return refuse("invalid", "The operator did not send that message");
+    const read = await readChecked(draft.tickets);
     if ("kind" in read) return read;
     const db = options.database();
     if (db === undefined) return UNREADABLE;
-    const added = addDesignDecision(db, given.draft, writer, request.different === true, now());
-    return { kind: added.kind, decision: view(added.decision, added.kind === "saved" ? read : await readTickets(added.decision.entry.tickets)) };
+    const repeat = request.different === true ? undefined : findDesignDecision(db, draft);
+    if (repeat === undefined) return { kind: "saved", decision: view(addDesignDecision(db, draft, writer, check, now()), read) };
+    // The same words about another thing are no receipt for this entry.
+    const readable = repeat.check.result !== "found" && check.result === "found" && sameWords(repeat.entry.covers) === sameWords(draft.covers) ? checkReceipt(receipts, draft.receipt, repeat.entry.words) : undefined;
+    const kept = readable === undefined || "refused" in readable || readable.result !== "found"
+      ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
+    return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };
   }
 
   return {

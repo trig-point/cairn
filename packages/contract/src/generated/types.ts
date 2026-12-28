@@ -501,6 +501,35 @@ export type DesignDecisionRequestMessage = {
   different?: boolean | undefined;
 };
 
+export type ReceiptCheckRequestMessage = {
+  type: "receipt-check.request";
+  requestId: string;
+  words: string;
+  message?: string | undefined;
+  ask?: string | undefined;
+};
+
+export type ReceiptCheckResultMessage = {
+  type: "receipt-check.result";
+  requestId: string;
+  result: ({
+    kind: "checked";
+    check: {
+      result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+      how?: "said" | "chosen" | "not-known" | undefined;
+      reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+      text?: string | undefined;
+      textLength?: number | undefined;
+      question?: string | undefined;
+      questionLength?: number | undefined;
+    };
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "refused" | "unavailable";
+    detail: string;
+  });
+};
+
 export type DesignDecisionResultMessage = {
   type: "design-decision.result";
   requestId: string;
@@ -530,6 +559,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -563,6 +598,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -596,6 +637,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -2282,6 +2329,15 @@ export type AgentTicketSetMessage = {
   ticket: string;
 };
 
+export type AgentPaneSizeSetMessage = {
+  type: "agent.pane-size.set";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  cairnAgentId: string;
+  keep: boolean;
+};
+
 export type FleetMachineNameSavedMessage = {
   type: "fleet.machine.name.saved";
   requestId: string;
@@ -2846,6 +2902,7 @@ export type AgentStateMessage = {
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
   nativeColumns?: number | undefined;
+  paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;
@@ -2873,7 +2930,7 @@ export type AgentStateMessage = {
   }) | undefined;
   modelObservation?: {
     value: string;
-    source: "live" | "at-start";
+    source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   effortObservation?: {
     value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
@@ -3767,6 +3824,12 @@ export type AgentParentSetResultMessage = {
   outcome: "updated" | "parent-not-found" | "not-orchestrator" | "self-parent" | "cycle" | "agent-starting" | "unsupported" | "write-failed" | "stale-fence" | "stale-leg" | "stale-daemon-generation" | "budget-expired" | "budget-too-large" | "cancelled";
 };
 
+export type AgentPaneSizeSetResultMessage = {
+  type: "agent.pane-size.set.result";
+  requestId: string;
+  outcome: "done" | "unavailable";
+};
+
 export type AgentTicketSetResultMessage = {
   type: "agent.ticket.set.result";
   requestId: string;
@@ -3815,6 +3878,7 @@ export type ClientMessage =
   | DirectorInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
+  | ReceiptCheckRequestMessage
   | PullRequestAgentRequestMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
@@ -3883,6 +3947,7 @@ export type ClientMessage =
   | AgentKillMessage
   | AgentParentSetMessage
   | AgentTicketSetMessage
+  | AgentPaneSizeSetMessage
   | FleetMachineNameSetMessage
   | AgentRenameMessage
   | AgentRestartMessage
@@ -3903,6 +3968,7 @@ export type ServerMessage =
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
   | WorkflowChangeResultMessage
+  | ReceiptCheckResultMessage
   | DesignDecisionResultMessage
   | PullRequestAgentResultMessage
   | OperatorRulingResultMessage
@@ -3980,6 +4046,7 @@ export type ServerMessage =
   | AgentKillReportMessage
   | AgentForgetResultMessage
   | AgentParentSetResultMessage
+  | AgentPaneSizeSetResultMessage
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
   | AgentRestartResultMessage;

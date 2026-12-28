@@ -127,8 +127,10 @@ export function Shell({
 
 
   return (
+    // The frame and both scrollers are positioned, so that they clip hidden absolute text in their rows.
+    // Otherwise that text makes the whole page as long as the list.
     <div
-      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`relative grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (
@@ -155,7 +157,7 @@ export function Shell({
           >
             {/* A pinned ask row covers the rail's top edge and sets this scroller's clearance to its own height. */}
             <div
-              className="min-h-0 min-w-0 flex-1 overflow-auto [&:has([data-operator-asks-pinned])]:scroll-pt-11"
+              className="relative min-h-0 min-w-0 flex-1 overflow-auto [&:has([data-operator-asks-pinned])]:scroll-pt-11"
               data-rail-scroller=""
               ref={railScrollElement}
             >
@@ -164,7 +166,7 @@ export function Shell({
             {railShown ? railHandle : null}
           </div>
         </RailEffectiveWidthContext.Provider>
-        <main className="min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
+        <main className="relative min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
           {/* On a short inner screen the center keeps a working height and scrolls under the app bar. */}
           <div className={inner ? "h-full min-h-[28rem] has-[[data-soft-keyboard=open]]:min-h-0" : "contents"} data-shell-center="">{center}</div>
         </main>

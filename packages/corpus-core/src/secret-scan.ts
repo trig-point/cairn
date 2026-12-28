@@ -55,6 +55,8 @@ export const SECRET_PATTERNS: SecretPattern[] = [
 	// also matches 40-hex git SHAs (ubiquitous in AIDB docs). The assignment
 	// pattern below catches it in its real form (`aws_secret_access_key = …`).
 	{kind: "JWT", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/},
+	// The line that Cairn's own setup prints.
+	{kind: "Cairn sidecar passphrase", re: /\bSidecar passphrase: [A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/},
 	{kind: "PEM private key block", re: new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}-----`)},
 	// Generic `…secret… = "longvalue"` / `…token…: longvalue` assignment. The
 	// sensitive substring may sit INSIDE a compound key (e.g.

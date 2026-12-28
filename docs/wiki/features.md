@@ -36,6 +36,9 @@ shows the departure page.
   (`Rewound here · messages above were abandoned`).
 - **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
   marker you can click. A clipped tool result offers **Show full output**.
+- **Fixed size** keeps the agent's terminal at 120 columns by 40 rows on every device; each view shrinks
+  the text to fit, then scrolls. It can't be kept while something on that machine, such as an attached
+  Herdr window, sets its own size, and the page then says so.
 - Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
 - Chat works for Claude Code, Codex, Gemini (`agy`) and Muse agents. The tab reads
   `Chat · unavailable` when the machine's feed isn't live, or when the machine's connector is too old
@@ -92,6 +95,9 @@ the oldest message go first.
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
   the message box. It is off whenever **Compact** is.
+- A Claude Code or Codex agent's page has a **Model** list on such a machine. A pick switches that
+  agent for this session only, and it is off whenever **Compact** is. An agent on a paid key has none.
+  Until the next answer the page shows the model and effort as `changing`: a switch can move both.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -450,6 +456,8 @@ including `--template` for saved spawn templates.
 ## Design decisions
 
 When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
+
+`cairn receipt check --words <text> --message <id>` (or `--ask <id>`) says whether you wrote those words there, and changes nothing. It ends with 0 when they are found, 1 when they are not in it, 2 on wrong use, 3 when somebody else sent the message, 4 when it could not be read, 5 when it is not checked yet, 6 when the request is refused and 7 when the host cannot be reached.
 
 ## Handing in a workflow change
 

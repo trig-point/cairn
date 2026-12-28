@@ -1,11 +1,12 @@
+import { MODEL_SWITCH_WAYS, supportedAgentKindFor, type modelSwitchCommand } from "@cairn/contract";
 import type { ChatTranscriptHold, TranscriptItem } from "../chat/index.ts";
 import type { AgentRow, SessionAgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseState } from "../lease/index.ts";
 import type { SendTransportContextValue } from "../send/index.ts";
-import { inputEpoch } from "./sendKeysForAgent.ts";
+import { inputEpoch } from "../lease/index.ts";
 
 export type CommandReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
-type SessionCommand = "/compact" | "/clear";
+type SessionCommand = "/compact" | "/clear" | ReturnType<typeof modelSwitchCommand>;
 export type SendCommand = (command: SessionCommand) => Promise<CommandReply>;
 /** What the page gives the buttons: the send, and a hold on the chat's transcript of the same session. */
 export interface CommandActions {
@@ -24,8 +25,20 @@ export function commandSender(
   leaseState: LeaseState,
   sendTransport: Pick<SendTransportContextValue, "sessionCommandsAvailable" | "sendSessionCommand">,
 ): SendCommand | undefined {
+  if (agent.agentKind !== "claude") return undefined;
+  return sessionSender(agent, leaseState, sendTransport);
+}
+
+/** For a kind with a verified way to take another model; absent elsewhere. */
+export function modelSwitchSender(...[agent, leaseState, sendTransport]: Parameters<typeof commandSender>): SendCommand | undefined {
+  const kind = supportedAgentKindFor(agent.agentKind ?? "");
+  if (kind === undefined || MODEL_SWITCH_WAYS[kind] === undefined) return undefined;
+  return sessionSender(agent, leaseState, sendTransport);
+}
+
+function sessionSender(...[agent, leaseState, sendTransport]: Parameters<typeof commandSender>): SendCommand | undefined {
   const send = sendTransport.sendSessionCommand;
-  if (agent.agentKind !== "claude" || send === undefined || sendTransport.sessionCommandsAvailable?.(agent.machine) !== true) return undefined;
+  if (send === undefined || sendTransport.sessionCommandsAvailable?.(agent.machine) !== true) return undefined;
   const key = {
     nodeId: agent.machine,
     sessionId: agent.sessionId,

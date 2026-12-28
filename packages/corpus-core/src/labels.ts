@@ -37,6 +37,7 @@ import {docEmbedText} from "./chunk.ts";
 import type {Corpus} from "./corpus.ts";
 import {embedPassages} from "./embed.ts";
 import type {VecIndex} from "./hybrid.ts";
+import {runAtOnce} from "./turns.ts";
 
 /** Nearest neighbours considered per doc. */
 const K = 10;
@@ -255,9 +256,14 @@ export async function suggestLabelsForContent(
  *  descending confidence. The whole corpus is gap-checked, so this is the feed
  *  the CAI-124 review queue draws from. The caller caps for display. */
 export function suggestLabelsScan(corpus: Corpus, index: VecIndex): DocSuggestion[] {
+	return runAtOnce(labelScan(corpus, index));
+}
+
+export function* labelScan(corpus: Corpus, index: VecIndex): Generator<void, DocSuggestion[], void> {
 	const idx = buildLabelIndex(corpus, index);
 	const out: DocSuggestion[] = [];
 	for (const [docIdx, queryVector] of idx.vecs) {
+		yield;
 		const carriedLabels = idx.docLabels.get(docIdx) ?? new Set<LabelKey>();
 		for (const suggestion of suggestForVector(idx, corpus, queryVector, carriedLabels, docIdx)) {
 			out.push({path: corpus.docs[docIdx].path, ...suggestion});
