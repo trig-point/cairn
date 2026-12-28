@@ -26,8 +26,9 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
-import { deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
-import type { PanelSend } from "../review-request.ts";
+import { deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import { recordFindings } from "./record-findings.ts";
+import type { HistoryAsk, PanelSend } from "../review-request.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -231,6 +232,9 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
+  /** Asks the host about a run returned from before, and sends the decisions about one. */
+  isRunStored?: (runId: string, signal: AbortSignal) => Promise<boolean>;
+  askHistory?: HistoryAsk;
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
@@ -503,7 +507,7 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
 }
 
 async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
-  execution: ReviewExecution): Promise<number> {
+  execution: ReviewExecution, onReturned?: () => void): Promise<number> {
   const billing = options.mode === "approach" ? undefined : requestedBilling();
   const runId = options.requestId;
   const abort = new AbortController();
@@ -535,6 +539,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
+        onReturned?.();
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
         return await emitAndStore(recorded, output, start.store);
       }
@@ -850,8 +855,9 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
   let exitCode = 2;
   try {
     const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
-    const options = args[0] === "store" ? "store" : args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
+    const options = args[0] === "store" ? "store" : args[0] === "record" ? "record" : args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
     if (options === "store") exitCode = await storeSavedRun(args.slice(1), output, execution.sendPanelRun);
+    else if (options === "record") exitCode = await recordFindings(args.slice(1), output, execution.sendPanelRun, execution.askHistory);
     else if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
     else if (options === "help") {
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
@@ -860,11 +866,13 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       const brief = readApproachBrief(options.promptFile);
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {
-      exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+      let returned = false;
+      exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution, () => { returned = true; });
       // Only after the result is out, this command's or its caller's.
       if (execution.artifactRoot === undefined) {
         execution.beforeDelivery?.(exitCode);
-        await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        await nameRecordCommand(options.requestId, kept, returned, execution.isRunStored);
       }
     }
   } catch (error: unknown) {

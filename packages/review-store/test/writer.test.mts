@@ -2162,15 +2162,16 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
 });
 
-void test("the store counts a commit's runs, keeps a round's declined HOLDs and never reads a broken store as passed", (context) => {
+/** A store with receipts, and one call of its tools by a computer. */
+function storeCalls(context: TestContext) {
   const { options, open, sql } = fixture(context);
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: "review_record" | "review_run_record" | "review_run_read", sent: object, node = "one") => {
+  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record", sent: object, node = "one",
+    operationId = `op-${operation += 1}`) => {
     const reader = openReviewHistory(options);
     try {
-      const operationId = `op-${operation += 1}`;
       const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "review_run_read" && { operationId }) } as ReviewHistoryOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
@@ -2179,6 +2180,11 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
       reader.close();
     }
   };
+  return { sql, writer, call };
+}
+
+void test("the store counts a commit's runs, keeps a round's declined HOLDs and never reads a broken store as passed", (context) => {
+  const { sql, writer, call } = storeCalls(context);
   const at = { repository: "owner/repo", commit: "a".repeat(40) };
   const count = () => call("review_run_read", at).count as unknown as ReturnType<typeof countReview>;
   assert.equal(count().result, "not-recorded");
@@ -2238,4 +2244,126 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
   assert.equal(later.status, "recorded", JSON.stringify(later));
   sql.exec("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', 'gone')");
   assert.equal(count().result, "not-read");
+});
+
+type Recorded = { ok?: boolean; status?: string; code?: string; message?: string; roundKey?: string; supersedesRoundKey?: string; next?: string[];
+  count?: ReturnType<typeof countReview> };
+type StoredPayload = Omit<ReviewRoundInput, "declinedHolds"> & { declinedHolds?: { reviewer: string; recordedBy: string }[] };
+
+/** Stored runs, the decisions sent about them, and the rounds nothing has replaced. */
+function decisionStore(context: TestContext) {
+  const { sql, writer, call } = storeCalls(context);
+  const timed = { durationSource: "measured", timedOut: false };
+  const store = (more: object = {}, node = "one") => assert.equal(call("review_run_record", panelRun({ setUp: [{ seatId: sol, state: "set-up" }],
+    seats: [panelSeat(sol, "VERDICT: HOLD", timed), panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "sonnet" }),
+      panelSeat("conventions", "VERDICT: SHIP", timed)], ...more }), node).status, "recorded");
+  const decide = (decisions: object, node = "one", operationId?: string) =>
+    call("review_findings_record", { runId: "panel-run-1", findings: [], ...decisions }, node, operationId) as Recorded;
+  const active = () => (sql.prepare(`SELECT round_key, payload_json FROM review_round round WHERE correlation_id LIKE 'run:%' AND NOT EXISTS
+    (SELECT 1 FROM review_round later WHERE later.supersedes_round_key = round.round_key) ORDER BY round_key`)
+    .all() as { round_key: string; payload_json: string }[]).map((row) => ({ key: row.round_key, payload: JSON.parse(row.payload_json) as StoredPayload }));
+  const rounds = () => (sql.prepare("SELECT COUNT(*) AS rounds FROM review_round").get() as { rounds: number }).rounds;
+  return { sql, writer, call, timed, store, decide, active, rounds };
+}
+const accepted = { assessment: "accepted", summary: "A wrong row", severity: "high", locations: ["a.ts:1"], foundBy: "sonnet", critical: false, touches: [] };
+
+void test("an agent's decisions become the run's round, and each correction leaves exactly what the last file says", (context) => {
+  const { store, decide, active, rounds, call } = decisionStore(context);
+  store();
+  const first = { findings: [accepted], declinedHolds: [{ reviewer: "codex", reason: "not reachable" }], pr: 12 };
+  const second = { findings: [{ ...accepted, critical: true, touches: ["keys"] },
+    { assessment: "false_positive", summary: "No such row", severity: "low", foundBy: sol, reason: "The row exists" }] };
+  const said = (decisions: object) => {
+    const answer = decide(decisions);
+    const [round, ...others] = active();
+    assert.deepEqual([answer.status, others.length, answer.roundKey], ["recorded", 0, round!.key], JSON.stringify(answer));
+    return { answer, payload: round!.payload };
+  };
+  const one = said(first);
+  assert.deepEqual([one.answer.count!.result, one.payload.roundVerdict, one.payload.adjudicator, one.payload.version, one.payload.pr],
+    ["passed", "SHIP", "one", 11, 12], one.answer.count!.missing.join("; "));
+  assert.deepEqual(one.payload.declinedHolds!.map(({ reviewer, recordedBy }) => [reviewer, recordedBy]), [[sol, "one"]]);
+  assert.deepEqual(one.payload.census.map(({ seatId, voteWeight, durationSource }) => [seatId, voteWeight, durationSource]),
+    [[sol, 1, "measured"], ["conventions", 1, "measured"], ["sonnet", 1, "measured"]]);
+  const two = said(second);
+  assert.deepEqual([two.answer.count!.result, two.payload.roundVerdict, two.payload.pr, two.payload.declinedHolds, two.answer.supersedesRoundKey],
+    ["held", "HOLD", 12, undefined, one.answer.roundKey]);
+  assert.match(two.answer.next!.join("\n"), /codex holds in run panel-run-1.*"reviewer":"codex".*cairn review-panel record panel-run-1 --file/u);
+  const again = said(first);
+  assert.deepEqual([again.answer.count!.result, again.payload.roundVerdict, again.payload.findings], ["passed", "SHIP", one.payload.findings]);
+
+  // Back in the shape it was sent in, so a correction can start from it.
+  said(second);
+  const read = call("review_run_read", { machine: "one", runId: "panel-run-1" }) as unknown as { decisions: { findings: { reason?: string }[] } };
+  assert.deepEqual(read.decisions.findings.flatMap(({ reason }) => reason ?? []), ["The row exists"]);
+  const before = rounds();
+  assert.equal(decide(read.decisions, "two").code, "RUN_NOT_STORED", "another computer has no run of this ID");
+  assert.equal(decide({ ...read.decisions, machine: "one" }, "two").status, "already_recorded");
+  assert.equal(rounds(), before);
+});
+
+void test("a call repeated after a lost answer writes nothing, and its count is made anew", (context) => {
+  const { sql, store, decide, rounds } = decisionStore(context);
+  store();
+  const first = decide({ declinedHolds: [{ reviewer: sol, reason: "no" }] }, "one", "lost");
+  assert.equal(first.count!.result, "passed", first.count!.missing.join("; "));
+  store({ runId: "panel-run-2" }, "two");
+  const before = rounds();
+  const repeated = decide({ declinedHolds: [{ reviewer: sol, reason: "no" }] }, "one", "lost");
+  assert.deepEqual([repeated.status, repeated.roundKey, repeated.count!.result, rounds()], ["recorded", first.roundKey, "findings-not-recorded", before]);
+  assert.deepEqual(repeated.count!.unrecordedRuns, [{ machine: "two", runId: "panel-run-2" }]);
+  assert.match(repeated.next!.join("\n"), /No findings are recorded for run panel-run-2: cairn review-panel record panel-run-2 --machine two --file <path>/u);
+  const receipt = sql.prepare("SELECT result_json FROM review_operation_receipt WHERE operation_id = 'lost'").get() as { result_json: string };
+  assert.equal("count" in (JSON.parse(receipt.result_json) as object), false);
+});
+
+void test("a run stored by an older Cairn gets a round without a time, and a partial review can have found something", (context) => {
+  const { store, decide, active, timed } = decisionStore(context);
+  store({ changedFiles: ["a.ts", "left.ts"], filesNotInPatch: ["left.ts"], seats: [panelSeat("sonnet", "VERDICT: SHIP"),
+    panelSeat(sol, "Two of three", { status: "under_delivered" }), panelSeat("neon-agy", "", { status: "no_output", votes: false }),
+    panelSeat("musewonder-1.0", "", { status: "signed_out", ...timed })] });
+  const refused = decide({ findings: [{ ...accepted, foundBy: "gemini-neon" }], declinedHolds: [{ reviewer: "sonnet", reason: "no" }] });
+  assert.equal(refused.code, "BAD_INPUT");
+  assert.match(refused.message!, /"gemini-neon" is not one reviewer of this run with a review; use one of: sonnet, codex-gpt-6\.2-sol; "sonnet" is not one reviewer of this run with a HOLD; use one of: none/u);
+  assert.equal(decide({ findings: [{ ...accepted, foundBy: "codex", corroboratedBy: ["sonnet"] }] }).status, "recorded");
+  const [{ payload }] = active() as [ReturnType<typeof active>[number]];
+  assert.deepEqual(payload.census.map(({ seatId, outcome, inspected, durationSource, voteWeight }) =>
+    [seatId, outcome.status, "reason" in outcome ? outcome.reason : null, inspected, durationSource, voteWeight]), [
+    [sol, "under_delivered", "under delivered, no reason stored", ["a.ts"], undefined, 1],
+    ["musewonder-1.0", "unavailable", "signed out, no reason stored", [], "measured", 1],
+    ["neon-agy", "no_output", "no output, no reason stored", [], undefined, 0],
+    ["sonnet", "reviewed", null, ["a.ts"], undefined, 1]]);
+  assert.deepEqual([payload.version, payload.changedFiles, payload.findings[0]!.foundBy], [undefined, ["a.ts", "left.ts"], sol]);
+});
+
+void test("two repositories with one commit are counted apart", (context) => {
+  const { call, store, decide } = decisionStore(context);
+  const commit = "a".repeat(40);
+  store();
+  store({ runId: "other-run", repository: "owner/other" });
+  const holds = { declinedHolds: [{ reviewer: sol, reason: "no" }] };
+  assert.equal(decide(holds).count!.result, "passed");
+  assert.equal(decide({ ...holds, runId: "other-run", findings: [{ ...accepted, critical: true }] }).count!.result, "held");
+  const result = (repository: string) => (call("review_run_read", { repository, commit }).count as unknown as { result: string }).result;
+  assert.deepEqual([result("owner/repo"), result("owner/other")], ["passed", "held"], "the critical finding is the other repository's");
+});
+
+void test("a run whose recorded round names another run too, or that two rounds name, is refused with the round", (context) => {
+  const { call, store, decide, rounds } = decisionStore(context);
+  store();
+  store({ runId: "panel-run-2" });
+  const named = ["panel-run-1", "panel-run-2"].map((runId) => ({ machine: "one", runId }));
+  const round = { correlationId: "both", repo: "owner/repo", targetRef: "a".repeat(40), changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", outcome: { status: "harness_error", reason: "none" }, inspected: [] }], runs: named };
+  const { roundKey } = call("review_record", round) as unknown as { roundKey: string };
+  const both = decide({});
+  assert.equal(both.code, "ROUND_CONFLICT");
+  assert.ok(both.message!.includes(`round ${roundKey} names other runs`), both.message);
+  call("review_record", { ...round, correlationId: "again", runs: [named[0]] });
+  const before = rounds();
+  assert.match(decide({}).message!, /more than one recorded round names run panel-run-1 of one: .*both.*again/u);
+  assert.equal(rounds(), before);
+  const missing = decide({ runId: "never-sent" }, "two");
+  assert.equal(missing.code, "RUN_NOT_STORED");
+  assert.match(missing.message!, /run never-sent of two is not stored.*run there: cairn review-panel record never-sent --file <path>/u);
 });

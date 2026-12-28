@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, type ApproachRecord, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { approachRecorded, type ApproachRecord, type FindingsRecord, type PanelRunRecord } from "@cairn/contract/review-history-tools";
 import type { PanelRunWriteResult } from "./panel-runs.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { ReviewRecordResult } from "./types.ts";
+import type { RunFindingsResult } from "./run-findings.ts";
 import { isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
 import type { ClusterDispositionInput, ClusterDispositionResult, StoredClusterDisposition } from "./write-disposition.ts";
 import type { LegacyReactivationResult } from "./write-legacy.ts";
@@ -21,10 +22,11 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "cluster-disposition"; readonly input: ClusterDispositionInput; readonly timestamp: string }
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
+  | { readonly operation: "run-findings"; readonly input: FindingsRecord; readonly timestamp: string }
   | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
-  | PanelRunWriteResult
+  | PanelRunWriteResult | RunFindingsResult
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
 /** A panel run is keyed by its own table, so it takes no receipt. */
@@ -110,6 +112,8 @@ function isSuccess(operation: Operation, result: unknown): result is Success {
         disposition(result.disposition) && result.repo === result.disposition.repo && result.clusterKey === result.disposition.clusterKey;
     case "approach-check":
       return approachRecorded.safeParse(result).success;
+    case "run-findings":
+      return (result.status === "recorded" || result.status === "already_recorded") && typeof result.roundKey === "string" && record(result.round);
     case "legacy-reactivate":
       return result.status === "reactivated" && integer(result.fromBatchId, 1) && integer(result.activeBatchId, 1);
   }

@@ -1,0 +1,49 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { reportStoreError, runDecisionsInput } from "@cairn/contract/review-history-tools";
+import { askHistory, sendPanelRun, type HistoryAsk } from "../review-request.ts";
+import { storeWaitingRun } from "./stored-run.ts";
+
+const ANSWER_LIMIT_MILLISECONDS = 30_000;
+const usage = "usage: cairn review-panel record <run-id> --file <path> [--machine <id>]";
+
+function readDecisions(file: string) {
+  const parsed = runDecisionsInput.safeParse(JSON.parse(readFileSync(file, "utf8")));
+  if (parsed.success) return parsed.data;
+  throw new Error(`Nothing was recorded, ${file} needs a correction: ${parsed.error.issues.map(({ path, message }) => `${path.join(".") || "file"}: ${message}`).join("; ")}`);
+}
+
+/** One call under one operation ID. An answer that got lost is asked for once more, which writes nothing new. */
+async function askTwice(ask: HistoryAsk, operation: Parameters<HistoryAsk>[0]) {
+  const lost: unknown[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const reply = await ask(operation, AbortSignal.timeout(ANSWER_LIMIT_MILLISECONDS));
+      if (reply.kind !== "delivery-unconfirmed" && (reply.kind !== "fleet" || reply.result.outcome !== "delivery-unconfirmed")) return reply;
+    } catch (error) { lost.push(error); }
+  }
+  throw new Error("The host did not confirm the record. Run the same command again", { cause: lost });
+}
+
+/** `cairn review-panel record <run-id> --file <path>`: sends what an agent decided, and prints the receipt and the count. */
+export async function recordFindings(args: readonly string[], output: (text: string) => void, send = sendPanelRun, ask = askHistory): Promise<number> {
+  const { values: { file, machine }, positionals: [runId, ...rest] } = parseArgs({ args: [...args], allowPositionals: true,
+    options: { file: { type: "string" }, machine: { type: "string" } } });
+  if (!file || !runId || rest.length || !/^[a-z0-9][a-z0-9._-]{0,127}$/u.test(runId)) throw new Error(usage);
+  const decisions = readDecisions(file);
+  if (machine === undefined) await storeWaitingRun(runId, send);
+  const reply = await askTwice(ask, { name: "review_findings_record", operationId: randomUUID(),
+    arguments: { ...decisions, runId, ...(machine !== undefined && { machine }) } });
+  if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
+    throw new Error(`Nothing was recorded: ${JSON.stringify(reply.kind === "fleet" ? reply.result : reply)}`);
+  }
+  const { isError, content } = reply.result.result;
+  const body = String(content[0]?.text);
+  if (isError !== true) {
+    output(body);
+    return 0;
+  }
+  const refusal = reportStoreError.safeParse(JSON.parse(body));
+  throw new Error(`Nothing was recorded: ${refusal.success ? refusal.data.message : body}`);
+}

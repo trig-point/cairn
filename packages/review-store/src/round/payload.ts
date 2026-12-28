@@ -89,6 +89,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       assessment: findingAssessment(finding),
       ...(finding.critical === undefined ? {} : { critical: finding.critical }),
       ...(finding.touches === undefined ? {} : { touches: REVIEW_TOUCHES.filter((touch) => finding.touches?.includes(touch)) }),
+      ...(finding.reason === undefined ? {} : { reason: finding.reason }),
     })),
     adjudicator: round.adjudicator ?? "claude-code",
     ...(round.warnedFamilyIds === undefined
@@ -104,6 +105,14 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     ...(round.roundVerdict === undefined ? {} : { roundVerdict: round.roundVerdict }),
   });
 }
+export type StampedHold = NonNullable<ReviewRoundInput["declinedHolds"]>[number] & { recordedBy?: string; recordedAt?: string };
+export const unstamped = ({ machine, runId, reviewer, reason }: StampedHold) => ({ machine, runId, reviewer, reason });
+
+export function unstampedPayload(payloadJson: string): string {
+  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
+  return payload.declinedHolds ? JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map(unstamped) }) : payloadJson;
+}
+
 const REVIEW_VERDICT_VALUES: ReadonlySet<string> = new Set([
   "pass",
   "block",

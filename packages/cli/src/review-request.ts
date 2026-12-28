@@ -272,7 +272,7 @@ export async function runReviewRequest(args: readonly string[], io: RequestIO): 
 }
 
 type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
-  | { readonly stateRoot: string; readonly credentialPath: string; readonly unenrolledMember: boolean };
+  | { readonly stateRoot: string; readonly credentialPath: string; readonly nodeId: string; readonly unenrolledMember: boolean };
 
 // The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
 export function isUnenrolledMember(
@@ -294,7 +294,7 @@ async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
   }
   const { paths, uplink } = config.connector;
   const unenrolledMember = isUnenrolledMember(config.reviewHistory, config.daemon.nodeId);
-  return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
+  return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, nodeId: config.daemon.nodeId, unenrolledMember };
 }
 
 function installedRequestIO(input: RequestIO["input"], write: RequestIO["write"]): RequestIO {
@@ -339,7 +339,7 @@ export type PanelSend = (operation: ReviewHistoryOperation, signal: AbortSignal)
 /** Only these say the store will never take this write; anything else is tried again. */
 const REFUSED_FOR_GOOD: ReadonlySet<string> = new Set(["BAD_INPUT", "RUN_CONFLICT"]);
 
-export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<ReturnType<PanelSend>> {
+export function panelAnswer(reply: Awaited<ReturnType<HistoryAsk>>, runId: unknown): Awaited<ReturnType<PanelSend>> {
   if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
     return { kind: "unreached", why: JSON.stringify(reply.kind === "fleet" ? reply.result : reply) };
   }
@@ -354,13 +354,29 @@ export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<Return
   return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
 }
 
+export type HistoryAsk = (operation: ReviewHistoryOperation, signal: AbortSignal) => Promise<RequestReply | { readonly kind: "not-configured" }>;
+
+/** Asks the review store through this machine's connector. */
+export const askHistory: HistoryAsk = async (operation, signal) => {
+  const local = await loadInstalledReviewRoute();
+  if ("kind" in local) return local;
+  const progress = bindInstallProgress();
+  return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation, signal), progress);
+};
+
+/** Whether the host has this machine's run; throws where it did not say. */
+export async function isRunStored(runId: string, signal: AbortSignal, ask: HistoryAsk = askHistory): Promise<boolean> {
+  const local = await loadInstalledReviewRoute();
+  if ("kind" in local) throw new Error(local.kind);
+  const reply = await ask({ name: "review_run_read", arguments: { machine: local.nodeId, runId } }, signal);
+  if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError === true) throw new Error(JSON.stringify(reply));
+  return (JSON.parse(String(reply.result.result.content[0]?.text)) as { run: unknown }).run !== null;
+}
+
 /** Sends one pull request panel's run through this machine's connector. */
 export const sendPanelRun: PanelSend = async (operation, signal) => {
-  const local = await loadInstalledReviewRoute();
-  if ("kind" in local) return { kind: "unreached", why: local.kind };
-  const progress = bindInstallProgress();
   try {
-    const reply = await waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation, signal), progress);
+    const reply = await askHistory(operation, signal);
     return panelAnswer(reply, "runId" in operation.arguments ? operation.arguments.runId : undefined);
   } catch (error) {
     return { kind: "unreached", why: error instanceof Error ? error.message : String(error) };

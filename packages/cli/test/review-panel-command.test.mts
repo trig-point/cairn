@@ -24,7 +24,7 @@ import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, re
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
-import type { PanelSend } from "../src/review-request.ts";
+import type { HistoryAsk, PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -2857,6 +2857,90 @@ void test("a run the host cannot be reached for keeps its result, and store send
   fixture.answers({ kind: "stored" });
   assert.deepEqual(await fixture.store("stored-run-2"), { exitCode: 0, output: ["Stored review run stored-run-2"] });
   assert.deepEqual(fixture.unsent(), []);
+});
+
+const recordLine = /Record what you decided about the findings: cairn review-panel record (\S+) --file <path>/u;
+
+void test("the panel's last lines name the record command only for a run that is stored or waits", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const asked: string[] = [];
+  let known = true;
+  const execution = { ...fixture.execution, isRunStored: (runId: string) => { asked.push(runId); return Promise.resolve(known); } };
+  const named = async (id: string) => {
+    fixture.errors.length = 0;
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+      "--include", "codex-gpt-6.2-sol"], line => output.push(line), execution);
+    assert.equal(output.length, 1, "standard output is the result alone");
+    return recordLine.exec(fixture.errors.join(""))?.[1];
+  };
+  assert.equal(await named("last-stored"), "last-stored");
+  assert.deepEqual(asked, [], "its own delivery says so");
+  const { reason, durationSource, timedOut, usage } = fixture.sent[0]!.arguments.seats[0]!;
+  assert.deepEqual([reason, durationSource, timedOut, usage?.pool], [undefined, "measured", false, "codex-cap"]);
+  assert.equal(await named("last-stored"), "last-stored", "returned from before");
+  known = false;
+  assert.equal(await named("last-stored"), undefined, "returned, and the host has no such run");
+  assert.deepEqual(asked, ["last-stored", "last-stored"]);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  assert.equal(await named("last-waiting"), "last-waiting");
+  fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
+  assert.equal(await named("last-refused"), undefined);
+  known = true;
+  gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", gitIn(fixture.repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit-tree", "-m", "orphan", `${fixture.head}^{tree}`]).trim()]);
+  assert.equal(await named("last-unsaved"), undefined);
+});
+
+void test("record sends a waiting run before the decisions, repeats a lost answer under one ID and says why nothing was recorded", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("decided-run");
+  const file = join(fixture.repo, "..", "decisions.json");
+  writeFileSync(file, JSON.stringify({ findings: [] }));
+  const asked: Parameters<HistoryAsk>[0][] = [];
+  const said = (body: object, isError?: true) => ({ kind: "fleet", result: { outcome: "tool-result",
+    result: { ...isError && { isError }, content: [{ type: "text", text: JSON.stringify(body) }] } } }) as Awaited<ReturnType<HistoryAsk>>;
+  let answers = [said({ status: "recorded" })];
+  const record = async (...args: string[]) => {
+    fixture.errors.length = 0;
+    asked.length = 0;
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["record", ...args], line => output.push(line), { ...fixture.execution,
+      askHistory: operation => { asked.push(operation); return Promise.resolve(answers[Math.min(asked.length, answers.length) - 1]!); } });
+    return { exitCode, output, why: fixture.errors.join("") };
+  };
+  const waiting = await record("decided-run", "--file", file);
+  assert.deepEqual([waiting.exitCode, waiting.output, asked], [2, [], []]);
+  assert.match(waiting.why, /Run decided-run is not confirmed as stored, so nothing was recorded: host down/u);
+  assert.deepEqual(fixture.unsent(), ["decided-run.json"]);
+
+  fixture.answers({ kind: "stored" });
+  answers = [{ kind: "delivery-unconfirmed" }, said({ status: "recorded" })];
+  assert.deepEqual(await record("decided-run", "--file", file), { exitCode: 0, output: ['{"status":"recorded"}'], why: "" });
+  assert.deepEqual([fixture.unsent(), asked.length], [[], 2]);
+  assert.deepEqual(asked[0], asked[1], "the same operation ID");
+  assert.deepEqual(asked[0]!.arguments, { findings: [], declinedHolds: [], runId: "decided-run" });
+  const { operationId } = asked[0] as { operationId: string };
+  answers = [said({ status: "already_recorded" })];
+  await record("decided-run", "--file", file, "--machine", "other");
+  assert.notEqual((asked[0] as { operationId: string }).operationId, operationId, "a new call has its own");
+  assert.equal(asked[0]!.arguments.machine, "other");
+
+  answers = [said({ code: "RUN_NOT_STORED", message: "run decided-run of one is not stored" }, true)];
+  const missing = await record("decided-run", "--file", file);
+  assert.deepEqual([missing.exitCode, missing.output], [2, []]);
+  assert.match(missing.why, /Nothing was recorded: run decided-run of one is not stored/u);
+  answers = [{ kind: "delivery-unconfirmed" }];
+  assert.match((await record("decided-run", "--file", file)).why, /did not confirm the record. Run the same command again/u);
+
+  fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
+  await fixture.run("refused-run");
+  assert.match((await record("refused-run", "--file", file)).why, /refused run refused-run, so nothing was recorded/u);
+  writeFileSync(file, JSON.stringify({ findings: [{ assessment: "accepted", summary: "Row", severity: "low", foundBy: "codex", touches: [] }] }));
+  assert.match((await record("decided-run", "--file", file)).why, /needs a correction: findings\.0\.critical/u);
+  assert.deepEqual(asked, []);
+  assert.ok(existsSync(file));
 });
 
 void test("the next run gives its own result and sends itself before the waiting ones, and a refused write is not sent twice", posix, async context => {

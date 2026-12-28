@@ -63,3 +63,6 @@
 - 2026-12-28 | 11.2 | added | operator | A pull request without a lane has to be seen.
 - 2026-12-28 | 11.3 | added | operator | A review nobody acts on should not start.
 - 2026-12-28 | 1.4 | added | split | The board learns the new answers in a pull request of its own.
+- 2026-12-28 | 8.8 | added | split | Recording what an agent decided is a pull request of its own, before the instructions that name it.
+- 2026-12-28 | 8.4 | dependency | split | Its instructions name the command of 8.8.
+- 2026-12-28 | 1.6 | dependency | split | The scripts send their decisions through the operation of 8.8.

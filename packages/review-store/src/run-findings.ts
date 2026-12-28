@@ -1,0 +1,141 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { FindingsRecord } from "@cairn/contract/review-history-tools";
+import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
+import { countOrNotRead, readRunRound, readStoredRun, type StoredRun } from "./panel-runs.ts";
+import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
+import type { ReviewRoundInput } from "./round/index.ts";
+import { serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
+import { validateReviewRoundInput } from "./round/projection.ts";
+import type { ReviewRecordResult } from "./types.ts";
+
+type Seat = StoredRun["seats"][number];
+type Census = ReviewRoundInput["census"][number];
+type Refusal = { readonly ok: false; readonly code: "INVALID_ROUND" | "ROUND_CONFLICT" | "AMBIGUOUS_REPO" | "RUN_NOT_STORED"; readonly problems: readonly string[] };
+type Receipt = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly roundKey: string; readonly supersedesRoundKey?: string;
+  readonly round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr"> };
+/** The count and what is still to do come with the answer only, never with the stored receipt. */
+export type RunFindingsResult = Refusal | (Receipt & { readonly count?: ReviewCount; readonly next?: readonly string[] });
+
+const isTimed = (seat: Seat) => seat.durationSource !== undefined && seat.timedOut !== undefined;
+
+function outcomeOf(seat: Seat, current: boolean): SeatOutcome {
+  const { status, text, verdict, observedModel, usage = null } = seat;
+  const reason = seat.reason ?? `${status.replaceAll("_", " ")}, no reason stored`;
+  const model = observedModel === undefined ? {} : { observedModel };
+  if (status === "reviewed") {
+    // A stored round keeps the verdict beside the text, which the outcome's own type does not name.
+    const reviewed = { status, text, verdict, usage, ...model } as const;
+    return reviewed;
+  }
+  // The panel's own reader gives these two counts as 0.
+  if (status === "under_delivered") return { status, text, reason, announcedCount: 0, deliveredCount: 0, usage, ...model };
+  if (status === "harness_error") return { status, reason, ...(text !== "" && { text }) };
+  // A round takes Muse's own two reasons only in the current version, which an older run can't have.
+  if (isMuseRefusal(status)) return { status: current ? status : "unavailable", reason };
+  if (status === "unavailable") return { status, reason };
+  return { status, reason, usage } as SeatOutcome;
+}
+
+/** What each reviewer did, as the run stored it. A file left out of the patch was read by nobody. */
+function censusOf(run: StoredRun, current: boolean): Census[] {
+  const left = new Set(run.filesNotInPatch);
+  const inPatch = run.changedFiles.filter((path) => !left.has(path));
+  return run.seats.map((seat) => ({
+    seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
+    ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
+  }));
+}
+
+/** Finds the reviewers an agent named, by seat ID or by name, and collects every name that fits none or several. */
+function lookUp(problems: string[]) {
+  return (name: string, seats: readonly Seat[], what: string): string => {
+    const named = seats.filter((seat) => sameReviewer(seat.seatId, name));
+    const found = seats.find((seat) => seat.seatId === name) ?? (named.length === 1 ? named[0] : undefined);
+    if (found === undefined) problems.push(`"${name}" is not one reviewer of this run with ${what}; use one of: ${seats.map((seat) => seat.seatId).join(", ") || "none"}`);
+    return found?.seatId ?? name;
+  };
+}
+
+function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord) {
+  const problems: string[] = [];
+  const seatOf = lookUp(problems);
+  const answered = run.seats.filter(gaveAnswer);
+  const holding = run.seats.filter((seat) => seat.verdict === "HOLD");
+  const rows = findings.map((finding) => {
+    const foundBy = seatOf(finding.foundBy, answered, "a review");
+    const id = createHash("sha256").update(JSON.stringify([foundBy, finding.summary, [...finding.locations].sort()])).digest("hex").slice(0, 16);
+    return { ...finding, id, foundBy, corroboratedBy: finding.corroboratedBy.map((name) => seatOf(name, answered, "a review")) };
+  });
+  const twice = rows.find((row, index) => rows.findIndex(({ id }) => id === row.id) !== index);
+  if (twice) problems.push(`the finding "${twice.summary}" of ${twice.foundBy} is listed twice`);
+  const holds = declinedHolds.map(({ reviewer, reason }) =>
+    ({ machine: run.machine, runId: run.runId, reviewer: seatOf(reviewer, holding, "a HOLD"), reason }));
+  if (new Set(holds.map((hold) => hold.reviewer)).size !== holds.length) problems.push("a declined HOLD is listed twice");
+  return { problems, findings: rows, declinedHolds: holds };
+}
+
+/** Each replacement needs a key of its own, so going back to earlier decisions is a new round too. */
+function nextLabel(database: DatabaseSync, { machine, runId }: StoredRun): string {
+  const label = `run:${machine}:${runId}`;
+  const { rounds } = database.prepare("SELECT COUNT(*) AS rounds FROM review_round WHERE correlation_id = ? OR substr(correlation_id, 1, ?) = ?")
+    .get(label, label.length + 2, `${label}:r`) as { rounds: number };
+  return rounds === 0 ? label : `${label}:r${rounds + 1}`;
+}
+
+/** What a repeat is compared by: everything but the label, who sent it and what the host counted then. */
+const compared = (payloadJson: string) => JSON.stringify({ ...JSON.parse(unstampedPayload(payloadJson)) as object,
+  correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined });
+
+/** Builds the round of a stored run from an agent's decisions and records it, inside the caller's transaction. */
+export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsRecord, caller: string, required: readonly ReviewCompany[] = [],
+  record: (round: ReviewRoundInput) => ReviewRecordResult): RunFindingsResult {
+  const { runId, machine = caller } = input;
+  const run = readStoredRun(database, machine, runId);
+  if (run === undefined) {
+    return { ok: false, code: "RUN_NOT_STORED", problems: [`run ${runId} of ${machine} is not stored. ` +
+      `If it waits on ${machine}, run there: cairn review-panel record ${runId} --file <path>`] };
+  }
+  const { round: active, problem } = readRunRound(database, run);
+  if (problem !== undefined) return { ok: false, code: "ROUND_CONFLICT", problems: [problem] };
+  const { problems, findings, declinedHolds } = decided(run, input);
+  if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
+  const current = run.seats.every(isTimed);
+  const pr = input.pr ?? active?.payload.pr;
+  const seatIds = run.seats.map((seat) => seat.seatId);
+  const validated = validateReviewRoundInput({
+    ...(current && { version: currentEnvelopeVersion }), correlationId: nextLabel(database, run), repo: run.repository, targetRef: run.commit,
+    ...(pr !== undefined && { pr }), ...(active && { supersedesRoundKey: active.key }), changedFiles: run.changedFiles,
+    selectedSeatIds: seatIds, expectedSeats: seatIds.length, census: censusOf(run, current), findings, adjudicator: caller,
+    runs: [{ machine, runId }], declinedHolds,
+  }, run.repository);
+  if (!validated.ok) return validated;
+  const { round } = validated;
+  if (active && compared(active.payloadJson) === compared(serializeRoundPayload(round))) {
+    const { repo, correlationId, targetRef } = active.payload;
+    return { ok: true, status: "already_recorded", roundKey: active.key, round: { repo, correlationId, targetRef, pr } };
+  }
+  const { result } = countOrNotRead(database, run, required,
+    { of: active?.key, round: { runs: [{ machine, runId }], declinedHolds, findings } });
+  const recorded = record({ ...round, ...(result === "passed" && { roundVerdict: "SHIP" }), ...(result === "held" && { roundVerdict: "HOLD" }) });
+  if (!recorded.ok) return recorded;
+  const { status, roundKey, supersedesRoundKey } = recorded;
+  return { ok: true, status, roundKey, ...(supersedesRoundKey !== undefined && { supersedesRoundKey }),
+    round: { repo: round.repo, correlationId: round.correlationId, targetRef: round.targetRef, pr } };
+}
+
+/** The count of the run's commit as it is now, and the command for everything that is still open in it. */
+export function runFindingsAnswer(database: DatabaseSync, input: FindingsRecord, caller: string,
+  required: readonly ReviewCompany[] = []): { count: ReviewCount; next: string[] } {
+  const { runId, machine = caller } = input;
+  const run = readStoredRun(database, machine, runId);
+  if (run === undefined) throw new Error(`Run ${runId} of ${machine} is no longer stored`);
+  const count = countOrNotRead(database, run, required);
+  const command = (key: { machine: string; runId: string }) =>
+    `cairn review-panel record ${key.runId}${key.machine === caller ? "" : ` --machine ${key.machine}`} --file <path>`;
+  return { count, next: [
+    ...count.openHolds.map((hold) => `${hold.reviewer} holds in run ${hold.runId}. To decline it, add {"reviewer":"${hold.reviewer}","reason":"<why>"} ` +
+      `to declinedHolds in that run's whole file: ${command(hold)}`),
+    ...count.unrecordedRuns.map((key) => `No findings are recorded for run ${key.runId}: ${command(key)}`),
+  ] };
+}

@@ -57,7 +57,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent", "review_findings_record"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -934,6 +934,16 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
 		assert.equal(incomplete.isError, true);
 		assert.equal(asked.length, before + 1);
+		// The session has no role, and a lost answer is asked for again under the same ID.
+		const decided = {runId: "panel-run-1", findings: [], declinedHolds: []};
+		answerWith({outcome: "delivery-unconfirmed"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u);
+		const [first, second, ...rest] = asked.slice(before + 1) as {name: string; arguments: object; operationId: string}[];
+		assert.deepEqual([first, rest], [second, []]);
+		assert.deepEqual([first!.name, first!.arguments, first!.operationId.length], ["review_findings_record", decided, 36]);
+		const refusal = {code: "RUN_NOT_STORED", message: "If it waits on member, run there: cairn review-panel record panel-run-1 --file <path>"};
+		answerWith(stored(refusal, true));
+		assert.deepEqual(await call({name: "review_findings_record", arguments: decided}), {text: JSON.stringify(refusal), isError: true});
 		answerWith({outcome: "unavailable", reason: "data-host-unavailable"});
 		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
 	});
