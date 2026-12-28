@@ -1,3 +1,4 @@
+import type { ProcessIdentity } from "./agent-identities.ts";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -106,6 +107,25 @@ async function withSessionChange(update: SessionRotation, { sessionSettings, tim
   }
 }
 
+/** A process that cannot be read is not proved gone. */
+async function processReplacedOrGone({ pid, startedAtMs }: ProcessIdentity, reader: AgentProcessReader): Promise<boolean> {
+  if (processGone(pid)) return true;
+  const birth = await reader.readBirth(pid);
+  // It may have left during the read, and the look at the process is the last thing before the answer.
+  return birth === undefined ? processGone(pid) : birth.startedAtMs !== startedAtMs;
+}
+
+/** Only "no such process" proves it gone; a refusal to signal still names a live one. */
+function processGone(pid: number): boolean {
+  try { process.kill(pid, 0); }
+  catch (error: unknown) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return true;
+    if (code !== "EPERM") throw error;
+  }
+  return false;
+}
+
 export function createAgentIdentities(options: Readonly<{
   path: string;
   herdrSession: string;
@@ -141,10 +161,12 @@ export function createAgentIdentities(options: Readonly<{
       relaunch: async (request) => await relaunchAgentIdentity(options.path, request),
       forget: async (cairnAgentId, launchId) => await deleteAgentIdentity(options.path, cairnAgentId, launchId),
       saveSwitch: async (candidate, checks) => await saveAgentSwitch(options.path, candidate, checks),
-      cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
+      cancelSwitch: async (switchId, assertWanted, unmark, keepClosed) =>
+        await cancelAgentSwitch(options.path, switchId, assertWanted, unmark, keepClosed,
+          options.processReader === undefined ? undefined : async (target) => await processReplacedOrGone(target, options.processReader!)),
       peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
-      completeSwitch: async (switchId) => await completeAgentSwitch(options.path, switchId),
+      completeSwitch: async (switchId, launched) => await completeAgentSwitch(options.path, switchId, launched),
       newClaudeSessionId: () => randomUUID(),
       openCodexThread: async ({ configArgs, invocation, ...request }) => await openCodexThread({
         ...request,

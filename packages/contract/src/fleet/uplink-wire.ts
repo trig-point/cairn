@@ -1,3 +1,4 @@
+import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -245,6 +246,7 @@ export const UPLINK_ACTION_NAMES = [
   "workspace.create",
   "agent.start.attempt",
   "bulk-move.hold",
+  "lane.copy",
   "agent.start",
   "pane.occupancy",
   "pane.readiness",
@@ -699,6 +701,15 @@ export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
 
+/** A lane's own Git worktree. `attemptId` names the start: the same one gives the same copy. */
+export type LaneCopyActionPayload = Readonly<{ op: "make"; attemptId: string; lane: string; ticket: string; kind: string; workingDirectory: string }>
+  | Readonly<{ op: "remove"; attemptId: string }>;
+/** `line` is one sentence for the person who started the lane; it never carries Git's text. */
+export type LaneCopyActionResult =
+  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string }>
+  | Readonly<{ kind: "as-today" | "refused" | "kept"; line: string }>
+  | Readonly<{ kind: "removed" }>;
+
 /** A bound result is a create receipt. A consumed start may already have reached Herdr. */
 export type StartAttemptActionResult =
   | Readonly<{ kind: "missing" | "create-unconfirmed" }>
@@ -780,6 +791,8 @@ export type AgentStartActionPayload = Readonly<{
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
   agentRole?: AgentRole | null;
+  /** A resume only: every role stored for this machine by Cairn agent ID, sent when the role store was read. */
+  resumeRoles?: Readonly<Record<string, AgentRole>>;
   /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
 }>;
@@ -1282,7 +1295,7 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 /** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
-export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
 /** Either the model of a new start, or the conversation whose saved model its machine reads. */
 export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
@@ -1443,6 +1456,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   text: string | null;
   clip: TranscriptClip;
   abandoned: boolean;
+  /** The reader of this conversation serves no full output. */
+  noFullOutput?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -1477,6 +1492,7 @@ export type CorpusApprovalResult =
 type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
+  | Readonly<{ action: "lane.copy"; payload: LaneCopyActionPayload }>
   | Readonly<{ action: "agent.parent.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; parent: AgentParentLink | null }> }>
   | Readonly<{ action: "agent.ticket.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; ticket: string }> }>
   | Readonly<{ action: "workspace.create"; payload: WorkspaceCreateActionPayload }>
@@ -1815,6 +1831,7 @@ type UplinkActionReplyBase = Readonly<{
 
 type UplinkSuccessfulActionReply =
   | (UplinkActionReplyBase & Readonly<{ action: "bulk-move.hold"; outcome: "ok"; result: BulkMoveHoldResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "lane.copy"; outcome: "ok"; result: LaneCopyActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.start.attempt";
       outcome: "ok";
@@ -2039,6 +2056,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
@@ -3016,6 +3035,28 @@ function requiredStartAttemptId(payload: Record<string, unknown>, key: string): 
   return id;
 }
 
+function parseLaneCopyPayload(value: unknown): LaneCopyActionPayload {
+  const payload = asRecord(value, "Lane copy request");
+  const attemptId = requiredString(payload, "attemptId");
+  if (payload.op === "remove") return { op: "remove", attemptId };
+  if (payload.op !== "make") throw new UplinkWireError("Invalid lane copy operation");
+  const ticket = requiredString(payload, "ticket");
+  if (!isLaneTicketKey(ticket)) throw new UplinkWireError("Uplink lane.copy ticket is not a ticket key");
+  return { op: "make", attemptId, ticket, lane: requiredString(payload, "lane"), kind: requiredString(payload, "kind"),
+    workingDirectory: requiredString(payload, "workingDirectory") };
+}
+
+function parseLaneCopyResult(value: unknown): LaneCopyActionResult {
+  const result = asRecord(value, "Lane copy result");
+  switch (result.kind) {
+    case "removed": return { kind: "removed" };
+    case "as-today": case "refused": case "kept": return { kind: result.kind, line: requiredString(result, "line") };
+    case "copy": return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
+      mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch") };
+    default: throw new UplinkWireError("Invalid lane copy result");
+  }
+}
+
 function parseStartAttemptResult(value: unknown): StartAttemptActionResult {
   const result = asRecord(value, "Managed start attempt result");
   const refusal = result.refusal === undefined ? undefined
@@ -3167,13 +3208,27 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
-    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...parseResume(payload),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
     ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function parseResume(payload: Readonly<Record<string, unknown>>): Pick<AgentStartActionPayload, "resumeSessionId" | "resumeRoles"> {
+  return {
+    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...(payload.resumeRoles === undefined ? {} : { resumeRoles: requiredResumeRoles(payload.resumeRoles) }),
+  };
+}
+
+function requiredResumeRoles(value: unknown): Readonly<Record<string, AgentRole>> {
+  return Object.fromEntries(Object.entries(asRecord(value, "Uplink agent.start payload field resumeRoles")).map(([cairnAgentId, role]) => {
+    if (!isAgentRole(role)) throw new UplinkWireError("Uplink agent.start payload field resumeRoles holds an unknown role");
+    return [cairnAgentId, role];
+  }));
 }
 
 function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {
@@ -3500,6 +3555,7 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const payload = asRecord(value, context);
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
+  if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
   if (step !== "save") return { step, switchId };
   return {
     step,
@@ -3885,6 +3941,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         text,
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
+        ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
       };
     }
     case "divider":
@@ -3962,6 +4019,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       const payload = asRecord(record.payload, "Bulk move hold request");
       return { ...base, action, payload: { operationId: requiredStartAttemptId(payload, "operationId") } };
     }
+    case "lane.copy":
+      return { ...base, action, payload: parseLaneCopyPayload(record.payload) };
     case "agent.start.attempt": {
       const payload = asRecord(record.payload, "Managed start attempt request");
       return { ...base, action, payload: { attemptId: requiredStartAttemptId(payload, "attemptId"), revoke: requiredBoolean(payload, "revoke") } };
@@ -5406,6 +5465,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: { operationId: requiredStartAttemptId(result, "operationId"), inventory: { kind: "unknown", reason } },
       };
     }
+    case "lane.copy":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseLaneCopyResult(record.result), ...replyTiming };
     case "agent.start.attempt":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseStartAttemptResult(record.result), ...replyTiming };
     case "terminal.open":
@@ -5878,6 +5939,12 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
+// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
+  const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
+  return parsed.success ? { corpusTools: parsed.data } : {};
+}
+
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
   const route = result.route;
   if (route === undefined) return {};
@@ -5939,6 +6006,7 @@ function parseHelloFrame(
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
     ...geminiKindField(record),
+    ...corpusToolsField(record),
     ...directorRoleField(record),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,7 +21,7 @@ const plan: MovePlan = {
   role: "host", from: { nodeId: "node-one", name: "Machine one" }, to: { nodeId: "node-two", name: "Machine two" },
   moves: ["Corpus"], away: { minutes: 12, measuredAt: at(-3_600) }, copyCheckedAt: at(-60), modelCalls: "go-on",
   agents: [{ name: "lane-one", machine: "Machine one", kind: "lane", ends: true, busy: true, unsavedFiles: 3 }],
-  leftovers: [], wayBack: "The same move, the other way", waitsForWindowsSignIn: false, madeAt: at(-60),
+  leftovers: [], notReported: [], wayBack: "The same move, the other way", waitsForWindowsSignIn: false, madeAt: at(-60),
 };
 const waiting: HostMove = { plan, seenAt: at(-5) };
 
@@ -93,7 +95,7 @@ void test("a sign-in that ends before the yes is saved gives none", async (conte
 });
 
 void test("a yes counts only for the plan on the screen, in time and while the move program waits", async (context) => {
-  const rows: ReadonlyArray<Readonly<{ name: string; now?: HostMove; refused?: string }>> = [
+  const rows: ReadonlyArray<Readonly<{ name: string; now?: HostMove; refused?: string; because?: string }>> = [
     { name: "nothing changed", now: waiting },
     { name: "a lane became idle and saved a file", now: { ...waiting, plan: { ...plan, agents: [{ ...plan.agents[0]!, busy: false, unsavedFiles: 2 }] } } },
     { name: "the same plan with its fields in another order", now: { ...waiting, plan: Object.fromEntries(Object.entries(plan).reverse()) as MovePlan } },
@@ -103,10 +105,12 @@ void test("a yes counts only for the plan on the screen, in time and while the m
     { name: "no plan", refused: "changed" },
     { name: "the program is silent for 30 seconds", now: { ...waiting, seenAt: at(-30) }, refused: "program-silent" },
     { name: "a sign of life from the future", now: { ...waiting, seenAt: at(5) }, refused: "program-silent" },
+    { name: "the program's last check failed", now: { ...waiting, checkFailed: { reason: "Machine two has not reported.", at: at(-29) } }, refused: "check-failed", because: "Machine two has not reported." },
+    { name: "the check failed and then the program fell silent", now: { ...waiting, seenAt: at(-60), checkFailed: { reason: "Machine two has not reported.", at: at(-30) } }, refused: "program-silent" },
     { name: "a plan from the future", now: { ...waiting, plan: { ...plan, madeAt: at(3_600) } }, refused: "time-over" },
     { name: "the time is over", now: { ...waiting, plan: { ...plan, madeAt: new Date(NOW - MOVE_PLAN_VALID_MILLISECONDS).toISOString() } }, refused: "time-over" },
   ];
-  for (const { name, now, refused } of rows) {
+  for (const { name, now, refused, because } of rows) {
     const machine = await host(context);
     if (now !== undefined) await machine.offer(now);
     const shown = refused === "time-over" ? now!.plan : plan;
@@ -118,7 +122,9 @@ void test("a yes counts only for the plan on the screen, in time and while the m
       assert.deepEqual(yes, { version: 1, digest: movePlanDigest(plan), by: OPERATOR, how: "button", at: at(0) }, name);
     } else {
       assert.equal(answer.status, 409, name);
-      assert.equal(moveYesRefusalSchema.parse(answer.body).refused, refused, name);
+      const refusal = moveYesRefusalSchema.parse(answer.body);
+      assert.equal(refusal.refused, refused, name);
+      assert.equal(refusal.view.kind === "waiting" ? refusal.view.because : undefined, because, name);
       assert.equal(yes, undefined, name);
     }
     await assert.rejects(access(machine.recordPath), { code: "ENOENT" }, `${name}: the sidecar writes no record`);
