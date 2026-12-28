@@ -241,18 +241,23 @@ function GroupView({
 const READER_INPUT = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 
 /**
- * Scrolls to the named card when it first exists. Until the groups are read they can still move it, so
- * it scrolls again when they arrive, unless the reader has used the page meanwhile.
+ * Scrolls to the named card. Until the groups are read they can still move it, so it scrolls again
+ * when they arrive. The link is done once the reader has used the page, or the groups are read.
  */
 function useScrollToCard(fragment: string, targetKey: string | undefined, groupsRead: boolean): void {
+  const scrolledFor = useRef<string | null>(null);
   const settledFor = useRef<string | null>(null);
   useEffect(() => {
-    if (targetKey === undefined || settledFor.current === fragment) {
+    if (fragment.length === 0 || settledFor.current === fragment) {
       return undefined;
     }
-    document.querySelector(`[data-overview-card="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "start" });
+    if (targetKey !== undefined) {
+      document.querySelector(`[data-overview-card="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "start" });
+      scrolledFor.current = fragment;
+    }
     const settle = (): void => { settledFor.current = fragment; };
-    if (groupsRead) {
+    // A card never yet seen can still come with a late machine feed.
+    if (groupsRead && scrolledFor.current === fragment) {
       settle();
       return undefined;
     }

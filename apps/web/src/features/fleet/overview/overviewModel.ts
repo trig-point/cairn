@@ -204,13 +204,14 @@ function sameAgent(left: AgentRow, right: AgentRow): boolean {
 
 /**
  * The anchor of the card that shows this agent: its own card for an orchestrator, its orchestrator's
- * for a lane. `asHead` asks only for a card the agent heads that has lanes. Null when none does.
+ * for a lane. `asHead` asks only for a card the agent heads that has lanes. Null when none does, and for
+ * an agent with no orchestrator, whose card depends on the groups.
  */
 export function overviewCardAnchor(rows: readonly AgentRow[], agent: AgentRow, { asHead = false } = {}): string | null {
   const card = overviewCardTree(overviewCards(rows)).find((candidate) => (
-    candidate.head !== null && sameAgent(candidate.head, agent)
+    candidate.head !== null && (sameAgent(candidate.head, agent)
       ? !asHead || candidate.descendantLanes.length > 0
-      : !asHead && candidate.lanes.some((lane) => sameAgent(lane, agent))
+      : !asHead && candidate.lanes.some((lane) => sameAgent(lane, agent)))
   ));
   return card?.anchor ?? null;
 }

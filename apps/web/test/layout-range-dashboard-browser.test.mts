@@ -65,11 +65,11 @@ const scrollRows = [
 ];
 
 interface OverviewWindow {
-  showOverview(document: RailGroupsDocument | null): Promise<void>;
+  showOverview(document: RailGroupsDocument | null, rows?: AgentRow[]): Promise<void>;
 }
 
 /** Mounts the wide page in its own short scrolling box; null stands for groups not yet read. */
-async function mountOverview(page: Page, fragment: string): Promise<void> {
+async function mountOverview(page: Page, fragment: string, firstRows: AgentRow[] = scrollRows): Promise<void> {
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
   await page.evaluate(async ({ origin, rows, fragment }) => {
     const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
@@ -81,13 +81,13 @@ async function mountOverview(page: Page, fragment: string): Promise<void> {
     document.body.replaceChildren(box);
     const root = createRoot(box);
     const view = window as unknown as OverviewWindow;
-    view.showOverview = (groups) => act(async () => root.render(createElement(FleetOverview, {
-      rows, fragment, machineFeeds: [{ machine: "mac", feed: "live", since: null }],
+    view.showOverview = (groups, shown = rows) => act(() => { root.render(createElement(FleetOverview, {
+      rows: shown, fragment, machineFeeds: [{ machine: "mac", feed: "live", since: null }],
       railGroups: { read: groups === null ? { kind: "unreadable" } : { kind: "valid", document: groups }, writable: true, notSaved: false },
       onAgentSelect: () => undefined, onPreSessionSelect: () => undefined,
-    })));
+    })); });
     await view.showOverview(null);
-  }, { origin: sharedWebTestServerUrl(), rows: scrollRows, fragment });
+  }, { origin: sharedWebTestServerUrl(), rows: firstRows, fragment });
 }
 
 function showGroups(page: Page, groups: RailGroupsDocument): Promise<void> {
@@ -146,5 +146,21 @@ void test("a link to a grouped card with no orchestrator finds it", ceiling, asy
     await mountOverview(page, overviewBoard(scrollRows, groups).groups[0]?.cards.find((card) => card.head === null)?.anchor ?? "");
     await showGroups(page, groups);
     await cardReachesTop(page);
+    assert.equal(await page.locator('[data-overview-card][data-highlighted="true"] [data-overview-lane]').getAttribute("data-overview-lane"), "loose");
+  });
+});
+
+void test("a reader who scrolls before the linked card exists is not pulled to it", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const anchor = overviewBoard(scrollRows, null).ungrouped[9]?.anchor ?? "";
+    await mountOverview(page, anchor, scrollRows.filter((agent) => agent.name !== "orch-9"));
+    await page.locator("#overview-box").hover();
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction(() => (document.querySelector("#overview-box")?.scrollTop ?? 0) > 0);
+    const chosen = await page.locator("#overview-box").evaluate((box) => box.scrollTop);
+    await page.evaluate((rows) => (window as unknown as OverviewWindow).showOverview(null, rows), scrollRows);
+    await twoFrames(page);
+    assert.equal(await page.locator("#overview-box").evaluate((box) => box.scrollTop), chosen);
   });
 });

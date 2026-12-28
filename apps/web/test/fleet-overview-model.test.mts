@@ -195,6 +195,13 @@ void test("each of two orchestrators with one name keeps its link when one is in
   }
 });
 
+void test("a link names a card only when an orchestrator heads it", () => {
+  assert.deepEqual(
+    ["solo-a", "loose", "alpha-lane", "alpha-orch"].map((name) => overviewCardAnchor(groupedRows, groupedRows.find((agent) => agent.name === name) as AgentRow)),
+    [null, null, "alpha-orch@mac", "alpha-orch@mac"],
+  );
+});
+
 let overviewModule!: { FleetOverview: ComponentType<FleetOverviewProps> };
 before(async () => {
   [overviewModule] = await loadWebSsrModules(["/src/features/fleet/overview/FleetOverview.tsx"]) as [typeof overviewModule];
