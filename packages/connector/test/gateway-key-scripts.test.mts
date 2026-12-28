@@ -65,7 +65,7 @@ type TeamClaudeRig = Readonly<{
 async function teamClaudeRig(proxy: Readonly<Record<string, unknown>> = { port: 3456, clientKeys: [OPERATOR] }): Promise<TeamClaudeRig> {
   const root = mkdtempSync(join(tmpdir(), "cairn-tc-script-"));
   const configPath = join(root, "teamclaude.json");
-  writeFileSync(configPath, JSON.stringify({ proxy, accounts: [] }));
+  writeFileSync(configPath, JSON.stringify({ proxy, accounts: [], cairnSetPoolQuotaHeaders: true }));
   let reloads = 0;
   const reload: Reload = { status: 200, body: { ok: true, added: 0 } };
   const server: Server = createServer((request, response) => {
@@ -200,41 +200,31 @@ void test("TeamClaude script: with a shared apiKey the list may empty, because t
   }
 });
 
-void test("TeamClaude script: a list switches poolQuotaHeaders on over a false or absent entry and marks the file, changing nothing else", options, async () => {
+void test("TeamClaude script: a list only reads and says the marker is missing, then pool-quota switches the headers on and marks the file, changing nothing else", options, async () => {
   for (const before of [{ poolQuotaHeaders: false }, {}]) {
     const rig = await teamClaudeRig();
     try {
-      const original = { ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, switchThreshold: 1, ...before };
-      writeFileSync(rig.configPath, JSON.stringify(original));
-      assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [] });
-      assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), { ...original, poolQuotaHeaders: true, cairnSetPoolQuotaHeaders: true });
-      assert.equal(rig.reloads(), 1);
+      const original = JSON.stringify({ proxy: { port: 3456, clientKeys: [OPERATOR] }, accounts: [], switchThreshold: 1, ...before }, undefined, 2);
+      writeFileSync(rig.configPath, original);
+      assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [], poolQuotaUnmarked: true });
+      assert.equal(readFileSync(rig.configPath, "utf8"), original);
+      assert.deepEqual(JSON.parse((await rig.run({ op: "pool-quota" })).stdout), { done: true });
+      assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), { ...JSON.parse(original) as object, poolQuotaHeaders: true, cairnSetPoolQuotaHeaders: true });
+      assert.equal(rig.reloads(), 2);
     } finally {
       await rig.close();
     }
   }
 });
 
-void test("TeamClaude script: once the file is marked, a list writes nothing and a later false stays", options, async () => {
+void test("TeamClaude script: a marked file keeps a later false, and its list no longer says the marker is missing", options, async () => {
   const rig = await teamClaudeRig();
   try {
-    await rig.run({ op: "list" });
-    const switchedOff = JSON.stringify({ ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, poolQuotaHeaders: false }, undefined, 2);
-    writeFileSync(rig.configPath, switchedOff);
-    await rig.run({ op: "list" });
-    // The stub writes compact JSON, so any write would change these bytes.
-    assert.equal(readFileSync(rig.configPath, "utf8"), switchedOff);
-  } finally {
-    await rig.close();
-  }
-});
-
-void test("TeamClaude script: a list still reports the keys when the config write fails, and says the headers are unset", options, async () => {
-  const rig = await teamClaudeRig({ port: 3456, clientKeys: [{ name: nameOf("alpha", KEY), key: KEY }] });
-  try {
-    const unwritable = TEAMCLAUDE_STUB.replace("await updater(config);", "throw new Error(\"read-only\");");
-    assert.deepEqual(JSON.parse((await rig.run({ op: "list" }, unwritable)).stdout),
-      { entries: [{ name: nameOf("alpha", KEY), fingerprint: fingerprintOf(KEY) }], poolQuotaHeadersUnset: true });
+    const switchedOff = { ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, poolQuotaHeaders: false, cairnSetPoolQuotaHeaders: true };
+    writeFileSync(rig.configPath, JSON.stringify(switchedOff));
+    assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [] });
+    await rig.run({ op: "pool-quota" });
+    assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), switchedOff);
   } finally {
     await rig.close();
   }

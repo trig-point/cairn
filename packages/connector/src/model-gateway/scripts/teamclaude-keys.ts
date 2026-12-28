@@ -9,8 +9,9 @@
  *   first adds a placeholder key that nobody holds, because TeamClaude 1.1.21 lets every request
  *   through when it has no key at all (server.js:289 to 299).
  * - `list` reports the Cairn entries the live proxy loaded, by fingerprint. It reads the config,
- *   reloads, and reads again, and reports only when both reads agree. Before that it switches
- *   `poolQuotaHeaders` on, once in the life of the config file.
+ *   reloads, and reads again, and reports only when both reads agree. It also says when the
+ *   config file has no pool-quota marker.
+ * - `pool-quota` switches `poolQuotaHeaders` on and writes that marker, once in the life of the file.
  * - `retain` transfers only certified client entries to the connector's private pipe before deletion.
  * Writes go through TeamClaude's own `atomicConfigUpdate`, which holds the config lock across the
  * read and the write. The script refuses before writing when the module or its config path is not
@@ -41,21 +42,6 @@ function listing(entries) {
   return entries.filter(certified).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) }));
 }
 
-// TeamClaude writes false into every new config, so only the marker tells a person's later false from that default.
-async function poolQuotaHeadersSet(config) {
-  try {
-    if (Object.hasOwn(await config.loadConfig(), POOL_QUOTA_MARKER)) return true;
-    await config.atomicConfigUpdate((current) => {
-      if (Object.hasOwn(current, POOL_QUOTA_MARKER)) return;
-      current.poolQuotaHeaders = true;
-      current[POOL_QUOTA_MARKER] = true;
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function run() {
   let config;
   try {
@@ -72,11 +58,26 @@ async function run() {
       return { entries: entriesOf(await config.loadConfig()).filter(certified).map((entry) => ({ name: entry.name, key: entry.key })) };
     }
     if (INPUT.op === "list") {
-      const failed = await poolQuotaHeadersSet(config) ? {} : { poolQuotaHeadersUnset: true };
       const before = JSON.stringify(entriesOf(await config.loadConfig()));
-      if (!await reloaded()) return { unavailable: true, ...failed };
-      const after = entriesOf(await config.loadConfig());
-      return JSON.stringify(after) === before ? { entries: listing(after), ...failed } : { unavailable: true, ...failed };
+      if (!await reloaded()) return { unavailable: true };
+      const loaded = await config.loadConfig();
+      const after = entriesOf(loaded);
+      const unmarked = Object.hasOwn(loaded ?? {}, POOL_QUOTA_MARKER) ? {} : { poolQuotaUnmarked: true };
+      return JSON.stringify(after) === before ? { entries: listing(after), ...unmarked } : { unavailable: true, ...unmarked };
+    }
+    // TeamClaude writes false into every new config, so only the marker tells a person's later false from that default.
+    if (INPUT.op === "pool-quota") {
+      try {
+        await config.atomicConfigUpdate((current) => {
+          if (Object.hasOwn(current, POOL_QUOTA_MARKER)) return;
+          current.poolQuotaHeaders = true;
+          current[POOL_QUOTA_MARKER] = true;
+        });
+      } catch (error) {
+        // A message can quote the config file, so only the code or the class of the error leaves.
+        return { failed: String(error?.code ?? error?.name) };
+      }
+      return await reloaded() ? { done: true } : { failed: "reload refused" };
     }
     let taken = false;
     await config.atomicConfigUpdate((current) => {

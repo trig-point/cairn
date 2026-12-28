@@ -338,7 +338,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.79 Usage shows the limits of the computer's own Claude plan when no gateway is there (CAI-7508)
 
-- [ ] 4.80 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
+- [x] 4.80 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
 
 - [ ] 4.81 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
 
