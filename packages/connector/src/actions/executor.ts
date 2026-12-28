@@ -2470,14 +2470,9 @@ export class ActionExecutor {
     } catch (error: unknown) {
       if (error instanceof InputLineStands) return cancelAnswer("refused", inputLineRows(error.rows));
       if (error instanceof CancelHeld) return cancelAnswer(error.outcome, error.line);
-      // Past this point the Up may have gone out, so "Not sent" would not be true.
-      throw pressedAt === 0 ? error : new Error("Cancel stopped after a key", { cause: error });
+      throw error;
     }
-    try {
-      return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
-    } catch (error: unknown) {
-      throw new Error("Cancel stopped after a key", { cause: error });
-    }
+    return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
   }
 
   /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */
