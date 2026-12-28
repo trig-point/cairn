@@ -15,10 +15,10 @@ import { definitionRoot, withReleaseLink } from "./definition-root.ts";
 import { recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 
 export async function requiredHostServices(config: CairnConfig, configText: string, tunnelText: string | undefined, paths: HostPaths, context: HostInstallContext, cloudflared: string, herdr: string, problems: string[], record: InstallRecord): Promise<readonly Readonly<{ spec: ServiceSpec; digest: string }>[]> {
-  await recordInstalledAgentKinds(record, problems, context.resolveCli);
-  if (record.agentKinds?.length === 0) return [];
+  const { uncertain } = await recordInstalledAgentKinds(record, problems, context.resolveCli);
+  if (uncertain || record.agentKinds?.length === 0) return [];
   const previousProblems = problems.length;
-  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli);
+  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli, record, context.print);
   if (problems.length !== previousProblems) return [];
   const pairing = antigravityPaths == null ? {} : { antigravityPaths };
   const target = (name: string) => hostServiceTarget(context, name);

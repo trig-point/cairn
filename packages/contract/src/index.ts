@@ -20,6 +20,8 @@ export {
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
+  SETUP_FINAL_AGENTS,
+  SETUP_FINAL_CHECK_TIMEOUT_MS,
 } from "./protocol.ts";
 export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
@@ -48,6 +50,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
   agentKindForPeer,
@@ -56,7 +59,7 @@ export {
   herdrSessionSourceFor,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
-export type { AgentCliPresence, LaunchModels, SupportedAgentKind } from "./agent-kinds.ts";
+export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
@@ -185,7 +188,7 @@ export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
-export { CANNOT_RUN_COMMANDS, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
+export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
