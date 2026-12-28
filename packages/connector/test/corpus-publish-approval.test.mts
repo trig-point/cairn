@@ -439,7 +439,8 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
   await suite.test("a Windows folder above that another account can change means approval required", async (context) => {
     const { above, service, request, path, store, stored } = await windowsFixture(context);
     await everyoneCanChange(above);
-    assert.deepEqual(await service.save(request, admitted, admitted), { outcome: "refused" }, `save below ${above}`);
+    assert.deepEqual(await service.save(request, admitted, admitted),
+      { outcome: "refused", reason: "Another account can change a folder above the policy: [path redacted]" }, `save below ${above}`);
     await assert.rejects(readFile(path), { code: "ENOENT" });
     await store(false);
     await assertUnproven(stored(), `Another account can change a folder above the policy: ${above}`);
