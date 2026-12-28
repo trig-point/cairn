@@ -5,7 +5,7 @@ import { repairModels, type ReviewCompany } from "@cairn/contract/review-panel";
 import { repairClosing, storedRepairFindings, type PanelRunRead, type RepairAnswer, type RepairFinding, type RepairReady, type RepairReceipt,
   type RepairRecord, type RepairStart } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
-import { countOf, roundPayloads, runRepositories } from "./panel-runs.ts";
+import { countHead, roundPayloads, runRepositories } from "./panel-runs.ts";
 import { queryLastRounds } from "./report-rounds.ts";
 import { modelName } from "./review-count.ts";
 import { changeOneReviewRow } from "./write-round.ts";
@@ -51,7 +51,7 @@ type Basis = Omit<RepairReady, "result" | "models"> & { readonly repository: str
 function readBasis(database: DatabaseSync, repository: string, pr: number, required: readonly ReviewCompany[]): Basis | { readonly cause: string } {
   const round = queryLastRounds(database, [{ repository, number: pr }])[0]?.round;
   if (!round) return { cause: "no recorded review of this pull request" };
-  const { result, missing, mergeBase, targetBranch } = countOf(database, repository, round.commit, required);
+  const { result, missing, mergeBase, targetBranch } = countHead(database, { repository, head: round.commit }, required).count;
   if (result !== "passed" || mergeBase === undefined || targetBranch === undefined) {
     return { cause: `the review of ${round.commit} is ${result}${missing.length > 0 ? `: ${missing.join("; ")}` : ""}` };
   }
@@ -74,7 +74,7 @@ function receiptsOf(database: DatabaseSync, repository: string, head: string): R
 /** What stands for one head: a passed review of its own, or a receipt whose review and findings are still the same. */
 function answerFor(database: DatabaseSync, asked: { repository: string; commit: string; targetBranch?: string | undefined },
   required: readonly ReviewCompany[], pr?: number): RepairAnswer {
-  if (countOf(database, asked.repository, asked.commit, required, asked.targetBranch).result === "passed") return { result: "not-needed" };
+  if (countHead(database, { ...asked, head: asked.commit }, required).count.result === "passed") return { result: "not-needed" };
   const receipts = receiptsOf(database, asked.repository, asked.commit).filter((receipt) => (pr === undefined || receipt.pr === pr)
     && (asked.targetBranch === undefined || receipt.targetBranch === asked.targetBranch));
   // Two pull requests can share a head; a fail of either stands.

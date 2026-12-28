@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ReviewRound } from "@cairn/contract/tracked-work";
+import { COUNTED_ROUND_RESULTS, type ReviewRound } from "@cairn/contract/tracked-work";
 import { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import { BOARD_STEPS, BOARD_STOPS, boardStep, endsWithTicket, isStopGone, type BoardInput, type BoardSettings } from "../src/tracked-work-board-step.ts";
 
@@ -50,7 +50,8 @@ const STOPS: Readonly<Record<string, string>> = {
   "questions-not-read": "broken read-questions unread", "lanes-not-read": "broken read-lanes unread", "lane-state-unknown": "broken look-at-lane unread",
   "lane-not-visible": "broken connect-machine unread", "pull-requests-not-read": "broken read-pull-requests unread", "checks-not-read": "broken read-checks unread",
   "review-not-read": "broken read-reviews unread", "review-too-old": "broken read-reviews unread", "review-result-not-recorded": "broken record-round unread",
-  "review-worst-not-recorded": "broken record-round unread", "review-touches-not-recorded": "broken record-round unread", "class-not-read": "broken read-linear unread",
+  "review-worst-not-recorded": "broken record-round unread", "review-touches-not-recorded": "broken record-round unread",
+  "review-findings-not-recorded": "broken record-round unread", "review-no-result": "decision run-reviewers", "class-not-read": "broken read-linear unread",
   "approach-not-read": "broken read-reviews unread", "requirements-not-recorded": "broken look-for-requirements unread", "merge-not-read": "broken read-merge unread",
   "start-not-confirmed": "broken confirm-or-end-start", "same-stop-again": "broken find-cause",
   "waits-for-task": "waits finish-earlier-task", "waits-for-event": "waits take-event-out-of-plan", "waits-for-blocker": "waits finish-blocker", "checks-pending": "waits wait-for-checks",
@@ -140,6 +141,8 @@ const RULES: readonly Row[] = [
   ["a draft whose review was read before the last work", "review-too-old", { ...pull({ doubt: "older-than-work" }, { draft: true }), ...IDLE }],
   ["the round has no result", "review-result-not-recorded", pull(round("not-recorded", "A", "none"))],
   ["nobody recorded what the findings touch", "review-touches-not-recorded", pull(round("SHIP", "A", "none", { touches: ["not-recorded"] }))],
+  ["the stored reviews give no result", "review-no-result", pull(round("no-result", "A", "none"))],
+  ["a review's findings are in no round", "review-findings-not-recorded", pull(round("findings-not-recorded", "A", "none"))],
   ["SHIP, a low finding touches keys", "send-findings-back", { ...pull(round("SHIP", "A", "low", { touches: ["keys"] })), ...IDLE }],
   ["SHIP, high open", "send-findings-back", { ...pull(round("SHIP", "A", "high")), ...IDLE }],
   ["findings and no lane", "findings-without-lane", pull(round("HOLD", "A", "medium"))],
@@ -220,6 +223,9 @@ void test("who works on an open pull request decides where its findings go, and 
   const stopped = answer(unattended);
   assert.equal(stopped.kind === "stop" && nameOf(answer(unattended, { clearedCauses: new Set([stopped.cause]) })), "no-lane");
   assert.equal(nameOf(answer({ ...pull(round("SHIP", "A", "none")), agents: nobody })), "clear-to-merge");
+  const unanswered = pull(round("no-result", "A", "none"));
+  const waiting = answer(unanswered);
+  assert.equal(waiting.kind === "stop" && nameOf(answer(unanswered, { clearedCauses: new Set([waiting.cause]) })), "review-no-result");
   assert.equal(nameOf(answer({ ...pull(null), ...IDLE, agents: nobody })), "start-review-round");
   const two = [workers("worker", ["first"]), workers("nobody", [], "o/r#8")];
   const both = answer({ ...STARTED, ...opened("o/r#7", "o/r#8"), agents: two });
@@ -284,10 +290,10 @@ void test("a cleared stop that comes back on another commit or machine is a stop
 void test("the board's step, stop and action names are the ones the shared words cover", () => {
   const steps = ["approach-check", "copy-requirements", "start-build", "start-review-round", "send-findings-back", "clear-to-merge", "clean-up", "nothing-to-do"];
   const stops = ["tickets-not-read", "plan-not-read", "earlier-task-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "pull-requests-not-read",
-    "checks-not-read", "review-not-read", "review-too-old", "review-result-not-recorded", "review-worst-not-recorded", "review-touches-not-recorded", "class-not-read", "approach-not-read",
+    "checks-not-read", "review-not-read", "review-too-old", "review-result-not-recorded", "review-worst-not-recorded", "review-touches-not-recorded", "review-findings-not-recorded", "class-not-read", "approach-not-read",
     "requirements-not-recorded", "merge-not-read", "start-not-confirmed", "same-stop-again", "waits-for-task", "waits-for-event", "waits-for-blocker", "checks-pending", "two-lanes",
     "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "no-lane", "findings-without-lane",
-    "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "not-in-plan", "no-pull-request-task",
+    "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "review-no-result", "not-in-plan", "no-pull-request-task",
     "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered", "waits-for-description"];
   assert.deepEqual([Object.keys(BOARD_STEPS), Object.keys(BOARD_STEP_WORDS), Object.keys(BOARD_STOPS), Object.keys(BOARD_STOP_WORDS)], [steps, steps, stops, stops]);
   assert.deepEqual([...new Set(Object.values(BOARD_STOPS).map(({ action }) => action))].sort(), Object.keys(BOARD_ACTION_WORDS).sort());
@@ -336,6 +342,8 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "review-result-not-recorded": [pull(round("not-recorded", "A", "none")), SHIPPED, `${OVER} new-round`],
   "review-worst-not-recorded": [pull(round("SHIP", "A", "not-recorded")), SHIPPED, `${OVER} new-round`],
   "review-touches-not-recorded": [pull(round("SHIP", "A", "none", { touches: ["not-recorded"] })), SHIPPED, `${OVER} new-round`],
+  "review-no-result": [pull(round("no-result", "A", "none")), SHIPPED, `${OVER} new-round`],
+  "review-findings-not-recorded": [pull(round("findings-not-recorded", "A", "none")), SHIPPED, `${OVER} new-round`],
   "class-not-read": [ticket({ classLabels: null }), ticket(), "finished other-label"],
   "approach-not-read": [{ ...JUDGMENT, approach: { doubt: "not-read" } }, check("not-approved"), "finished other-label"],
   "requirements-not-recorded": [check("approved-with-requirements"), { requirements: { run: "run-2", inTicket: false } }, "finished other-label"],
@@ -462,4 +470,23 @@ void test("readiness follows plan task, plan event, description wait, blocker, u
   assert.equal(goneAfter(ticket({ descriptionWait: { words: "later" } }), ticket({ category: "started", descriptionWait: { words: "later" } })), true, "starting the ticket clears waits-for-description even if text stays");
   assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: undefined })), false, "unread description keeps tickets-not-read uncleared");
   assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: null, blockedBy: [] })), true, "reading both clears tickets-not-read");
+});
+
+void test("every result of a round decides the step, and a count without an answer never clears or starts a fix", () => {
+  const stops: Readonly<Record<ReviewRound["result"], string>> = { SHIP: "clear-to-merge", HOLD: "hold-without-findings",
+    "no-result": "review-no-result", "findings-not-recorded": "review-findings-not-recorded", "not-recorded": "review-result-not-recorded" };
+  for (const result of Object.values(COUNTED_ROUND_RESULTS)) {
+    assert.equal(nameOf(answer(pull(round(result, "A", "none")))), stops[result], result);
+  }
+  const head = "b".repeat(40), older = "c".repeat(40);
+  for (const result of ["no-result", "findings-not-recorded"] as const) {
+    // Serious open findings and a lane that waits would start a fix for any other result.
+    const serious = round(result, head, "critical", { touches: ["keys"], missing: ["two companies"] });
+    const ofOlder = { ...serious, commit: older };
+    assert.equal(nameOf(answer({ ...pull(serious, { head }), ...IDLE })), stops[result], `${result}, at the head`);
+    assert.equal(nameOf(answer({ ...pull(ofOlder, { head }), ...IDLE })), stops[result], `${result}, older commit`);
+    assert.equal(nameOf(answer({ ...pull(serious, { head, draft: true }), ...IDLE })), "draft", `${result}, draft`);
+    const named = answer(pull(serious, { head }));
+    assert.deepEqual(named.kind === "stop" && named.facts.missing, ["two companies"]);
+  }
 });

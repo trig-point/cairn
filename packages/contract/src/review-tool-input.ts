@@ -284,7 +284,9 @@ export const MAX_REVIEWS_TICKETS = 1_000;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
 /** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
-  pullRequests: z.array(reviewedPullRequest),
+  /** With a `head`, the answer is the count of that commit's stored reviews; no host sends one yet. */
+  pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
+    mergeBase: commitId.exactOptional() })),
   tickets: z.array(trimmedText),
   /** Also asks for the seat tokens of these pull requests, and for the rounds since then that name no pull request. The host sends these in batches, so a longer list is refused as invalid input. */
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),

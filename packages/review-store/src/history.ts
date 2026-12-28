@@ -278,7 +278,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
+        pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
