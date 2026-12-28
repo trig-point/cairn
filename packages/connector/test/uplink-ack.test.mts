@@ -105,6 +105,7 @@ const NOT_OFFERED_HERE: readonly string[] = [
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
+  "lane.copy",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
