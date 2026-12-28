@@ -42,6 +42,8 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
+import { PullRequestAgents } from "./pull-request-agents.ts";
+import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -62,6 +64,7 @@ import { MachineReports } from "./machine-reports.ts";
 import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
+import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -226,6 +229,7 @@ import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
+import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -1313,6 +1317,7 @@ async function composeStartedSidecar(
     path: `${statePath}.session-tickets.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1560,6 +1565,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      starts.close();
       sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
@@ -1760,6 +1766,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
+    starts,
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -1858,8 +1865,15 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
+    machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+  });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
-  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], reservations, leases, input: inputHandler, port: killPort,
+  // A message between agents counts as its lane's report, however the host delivers it.
+  const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -1939,7 +1953,8 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], timer: options.fenceReadinessTimer });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
+    messageWaiting, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {
@@ -2021,7 +2036,7 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2045,6 +2060,11 @@ async function composeStartedSidecar(
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
+  const pullRequestAgents = new PullRequestAgents({
+    path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, hosted: configuredUplink !== undefined, feed: consumer,
+    fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
+    onError: error => diagnostics(error),
+  });
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2053,6 +2073,7 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
+      "pull-request-agent.request": pullRequestAgents.disposition,
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -2132,6 +2153,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        starts,
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
@@ -2310,8 +2332,10 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    agentMessages?.close();
     inbox.close();
     workflowChanges.close();
+    pullRequestAgents.close();
     rulings.close();
     askRuns.close();
     updates.close();
@@ -2319,6 +2343,8 @@ async function composeStartedSidecar(
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
+    // A map read under way needs the names in Tracked work's store.
+    await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -2332,6 +2358,7 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
+    starts.close();
     sessionTickets.close();
     throw error;
   }
@@ -2347,6 +2374,7 @@ async function composeStartedSidecar(
     recoverLaneReservations();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
+    starts.drain();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   provenBuilds?.start();
@@ -2396,6 +2424,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        agentMessages?.close();
         startupAsks.current?.close();
         failedSwitchAsks.current?.close();
         reportPrompts.close();
@@ -2404,6 +2433,7 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         workflowChanges.close();
+        pullRequestAgents.close();
         rulings.close();
         askRuns.close();
         updates.close();
@@ -2415,6 +2445,8 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
+          // A map read under way needs the names in Tracked work's store.
+          await repositoryMaps?.stop();
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();
@@ -2432,6 +2464,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          starts.close();
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
@@ -2802,6 +2835,7 @@ function composeLaneReservations(options: Readonly<{
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    repositoryNames: () => options.github?.names(),
     accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,
@@ -2973,7 +3007,20 @@ function parentCandidates(consumer: FeedConsumer, readParentRoles: () => Readonl
   });
 }
 
+function composeReadinessStarts(statePath: string, sessionTickets: SessionTicketStore, reservations: LaneReservations | undefined,
+  diagnostics: (message: string) => void): ReadinessStartStore {
+  const starts = new ReadinessStartStore({
+    path: `${statePath}.readiness-starts.sqlite`,
+    lookup: resumeTicketLookup(sessionTickets, reservations),
+    proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
+  return starts;
+}
+
 function composedSpawnHandler(options: Readonly<{
+  starts: ReadinessStartStore;
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
@@ -3031,6 +3078,7 @@ function composedSpawnHandler(options: Readonly<{
     directoryResolver: options.directoryResolver,
   });
   const handler = new SpawnHandler({
+    starts: options.starts,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

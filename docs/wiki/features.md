@@ -56,14 +56,14 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
-Claude Code can have text standing in its input line, for example a message you stopped within a few
+Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
 seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
 text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
 slash command held back this way returns to the box too. On the Operator asks page the same notice
 names the agent, and **Retry delivery** sends the saved answer once the line is clear.
 
 Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
-Clear line yet, and for agents other than Claude Code.
+Clear line yet, and for agents other than Claude Code and Gemini.
 A starting agent's page shows the rows without **Clear line**.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
@@ -411,7 +411,8 @@ linked pull request given by a former name joins only when GitHub gives the same
 name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
 Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
 
-The architecture pages do not yet follow the link, so wait before renaming a repository they use.
+The architecture pages show a renamed repository once, under its present name, with its map and layout.
+Cairn's own map stays under the name Cairn shipped with.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction

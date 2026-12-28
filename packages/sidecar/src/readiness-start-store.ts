@@ -1,0 +1,367 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
+import type { SessionTicketStore } from "./session-ticket-store.ts";
+import type { AttemptProof } from "./spawn/reservations.ts";
+import { writeTransaction } from "./tracked-work-store.ts";
+
+export const READINESS_START_LIMITS = Object.freeze({ rows: 1_000, lookups: 100, busyMs: 50 });
+
+export type StartVia = "web" | "command" | "host" | "service" | "setup" | "unknown";
+export type StartOutcomeName = "started" | "not-sent" | "failed" | "unconfirmed";
+export type StartFacts = Readonly<{
+  /** Undefined for a start that no ID of the host's own names; the store then makes one. */
+  startId: string | undefined;
+  requestId: string | undefined;
+  attemptId: string | undefined;
+  via: StartVia;
+  requesterNode: string | undefined;
+  requesterName: string | undefined;
+  nodeId: string;
+  agentName: string;
+  agentKind: string;
+  resumeSessionId: string | undefined;
+  ticket: string | undefined;
+}>;
+type ResumeTicket = Readonly<{ kind: "ticket"; key: string; from: "session" | "attempt" }>
+  | Readonly<{ kind: "none" }> | Readonly<{ kind: "not-read"; cause: "session-history" | "attempts" | "conversation-unseen"; error?: unknown }>;
+export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => ResumeTicket;
+export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
+
+type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
+type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
+/** The row a queued start is written to, which is known only once it has been written. */
+type Ref = { id: string; dropped?: true };
+type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
+  | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
+  | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>;
+
+export type StartFilter = Readonly<{ startId?: string | undefined; ticket?: string | undefined; wouldRefuse?: true | undefined }>;
+export type StartsRead = Omit<ReadinessStarts, "readAt" | "leftOut"> & Readonly<{ matching: number }>;
+const WHERE = `WHERE (?1 IS NULL OR start_id = ?1 OR request_id = ?1) AND (?2 IS NULL OR ticket = ?2) AND (?3 = 0 OR would_refuse = 1)`;
+
+const SCHEMA_VERSION = 1;
+// The next step of the readiness ledger writes its answers here: a changed table would send the file back on an undo.
+const SCHEMA = `CREATE TABLE readiness_starts (
+  start_id TEXT PRIMARY KEY NOT NULL, request_id TEXT, attempt_id TEXT, started_ms INTEGER NOT NULL, ended_ms INTEGER,
+  via TEXT NOT NULL, requester_node TEXT, requester_name TEXT, node_id TEXT NOT NULL, agent_name TEXT NOT NULL,
+  agent_kind TEXT NOT NULL, resumed INTEGER NOT NULL, ticket TEXT, ticket_from TEXT,
+  outcome TEXT CHECK (outcome IN ('started', 'not-sent', 'failed', 'unconfirmed')),
+  answer TEXT, would_refuse INTEGER, reasons TEXT NOT NULL DEFAULT '[]', unread_causes TEXT NOT NULL DEFAULT '[]', facts_at_ms INTEGER,
+  CHECK (
+    (answer IS NULL AND would_refuse IS NULL)
+    OR (answer IS 'no-ticket' AND would_refuse IS 0)
+    OR (answer IS 'clear' AND would_refuse IS 0)
+    OR (answer IS 'waits' AND would_refuse IS 0)
+    OR (answer IS 'waits' AND would_refuse IS 1)
+    OR (answer IS 'not-read' AND would_refuse IS 0)
+    OR (answer IS 'not-read' AND would_refuse IS NULL))
+) STRICT;
+CREATE INDEX readiness_starts_time ON readiness_starts (started_ms);
+CREATE INDEX readiness_starts_attempt ON readiness_starts (attempt_id);
+CREATE TABLE host_runs (started_ms INTEGER PRIMARY KEY NOT NULL, lost INTEGER NOT NULL) STRICT;
+PRAGMA user_version = ${SCHEMA_VERSION};`;
+
+// A retry after "not sent" goes on in its row and keeps its time; an ID that comes back for another agent does not.
+const BEGIN = `INSERT INTO readiness_starts (start_id, request_id, attempt_id, started_ms, via, requester_node, requester_name,
+    node_id, agent_name, agent_kind, resumed, ticket, ticket_from, answer, would_refuse, unread_causes)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(start_id) DO UPDATE SET request_id = excluded.request_id, attempt_id = excluded.attempt_id, via = excluded.via,
+    requester_node = excluded.requester_node, requester_name = excluded.requester_name, resumed = excluded.resumed,
+    ticket = excluded.ticket, ticket_from = excluded.ticket_from, answer = excluded.answer, would_refuse = excluded.would_refuse,
+    unread_causes = excluded.unread_causes, outcome = NULL, ended_ms = NULL
+  WHERE outcome = 'not-sent' AND node_id = excluded.node_id AND agent_name = excluded.agent_name AND agent_kind = excluded.agent_kind`;
+
+/**
+ * The session's newest ticket the host saw, else its newest attempt's. Attempts stand in only for a history that was read.
+ * "No ticket" needs something that says so: silence, or a conversation the host never saw, reads not read.
+ */
+export function resumeTicketLookup(sessions: Pick<SessionTicketStore, "forSession">,
+  attempts: Readonly<{ newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined }> | undefined): ResumeTicketLookup {
+  return (sessionId, beforeMs) => {
+    const history = sessions.forSession(sessionId);
+    if (history.kind !== "read") return { kind: "not-read", cause: "session-history" };
+    const seen = history.rows.filter(({ firstSeenMs }) => firstSeenMs < beforeMs);
+    for (const { reading } of seen.toReversed()) {
+      if (reading.kind === "ticket") return { kind: "ticket", key: reading.key, from: "session" };
+    }
+    try {
+      const key = attempts?.newestTicketOfSession(sessionId, beforeMs);
+      // An attempt that knows the conversation but saved no word on its ticket overrules the history's "none".
+      if (key === "silent") return { kind: "not-read", cause: "conversation-unseen" };
+      if (typeof key === "string") return { kind: "ticket", key, from: "attempt" };
+      if (key === null || seen.some(({ reading }) => reading.kind === "none")) return { kind: "none" };
+      return { kind: "not-read", cause: seen.length === 0 ? "conversation-unseen" : "session-history" };
+    } catch (error: unknown) {
+      return { kind: "not-read", cause: "attempts", error };
+    }
+  };
+}
+
+const unread = (cause: UnreadCause): Judged => ({ ticket: null, from: null, answer: "not-read", cause });
+const withTicket = (ticket: string, from: NonNullable<Judged["from"]>): Judged => ({ ticket, from, answer: "not-read", cause: "not-judged-yet" });
+const NO_TICKET: Judged = { ticket: null, from: null, answer: "no-ticket", cause: null };
+
+// The one rule for an outcome: open < unconfirmed < not-sent or failed < started, and a word replaces only a weaker one.
+const rank = (word: string) => `CASE coalesce(${word}, '') WHEN '' THEN 0 WHEN 'unconfirmed' THEN 1 WHEN 'started' THEN 3 ELSE 2 END`;
+const outcomeOf = (rows: string) => `UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE ${rows} AND ${rank("?1")} > ${rank("outcome")}`;
+const OUTCOME_OF_START = outcomeOf("start_id = ?3");
+const OUTCOME_OF_ATTEMPT = outcomeOf("attempt_id = ?3");
+const OUTCOME_LEFT_OPEN = outcomeOf("outcome IS NULL AND started_ms < ?3");
+
+type StoreOptions = Readonly<{
+  path: string;
+  lookup: ResumeTicketLookup;
+  /** What the attempts prove, asked once for the rows a host before this one left unconfirmed. */
+  proofs?: (() => ReadonlyMap<string, AttemptProof>) | undefined;
+  now?: () => number;
+  schedule?: (drain: () => void) => void;
+  limits?: typeof READINESS_START_LIMITS;
+  onDiagnostic?: ((message: string, error: unknown) => void) | undefined;
+}>;
+
+/**
+ * Records every agent start. A start only puts a job in memory here, so nothing about this store can hold it up: the
+ * file is written afterwards, and a file that cannot be opened or written is tried again later.
+ */
+export class ReadinessStartStore {
+  readonly #options: StoreOptions;
+  readonly #now: () => number;
+  readonly #limits: typeof READINESS_START_LIMITS;
+  readonly #hostStartedMs: number;
+  readonly #jobs: Job[] = [];
+  readonly #open = new Set<Ref>();
+  readonly #reported = new Set<string>();
+  #database: DatabaseSync | undefined;
+  #scheduled = false;
+  #closed = false;
+  #lost = 0;
+
+  public constructor(options: StoreOptions) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+    this.#limits = options.limits ?? READINESS_START_LIMITS;
+    this.#hostStartedMs = this.#now();
+    this.#schedule();
+  }
+
+  public accepted(facts: StartFacts): RecordedStart {
+    const ref: Ref = { id: facts.startId ?? randomUUID() };
+    let waiting = 0;
+    let lookups = 0;
+    for (const job of this.#jobs) {
+      if (job.kind !== "begin") continue;
+      waiting += 1;
+      if (job.judged === undefined) lookups += 1;
+    }
+    if (this.#closed || waiting >= this.#limits.rows) {
+      this.#lost += 1;
+      ref.dropped = true;
+    } else {
+      const judged = facts.ticket !== undefined ? withTicket(facts.ticket, "named")
+        : facts.resumeSessionId === undefined ? NO_TICKET
+          : lookups >= this.#limits.lookups ? unread("queue-full") : undefined;
+      this.#open.add(ref);
+      this.#jobs.push({ kind: "begin", ref, facts, atMs: this.#now(), judged });
+      this.#schedule();
+    }
+    return { ended: (outcome) => {
+      if (ref.dropped === true || !this.#open.delete(ref)) return;
+      this.#jobs.push({ kind: "end", ref, outcome, atMs: this.#now() });
+      this.#schedule();
+    } };
+  }
+
+  /** A later proof about one attempt. */
+  public settled(attemptId: string, outcome: AttemptProof): void {
+    // Over the cap a proof simply goes: its row stays unconfirmed.
+    if (this.#closed || this.#jobs.filter(job => job.kind === "settle").length >= this.#limits.rows) return;
+    this.#jobs.push({ kind: "settle", attemptId, outcome, atMs: this.#now() });
+    this.#schedule();
+  }
+
+  /** Newest first, filtered before anything is cut. What still waits is written first. */
+  public read({ startId, ticket, wouldRefuse }: StartFilter): StartsRead {
+    this.drain();
+    const unread: StartsRead = { state: "not-read", rows: [], matching: 0, lost: this.#lost, waiting: this.#jobs.length, recordingSince: [] };
+    const database = this.#closed ? undefined : this.#openDatabase();
+    if (database === undefined) return unread;
+    try {
+      const filter = [startId ?? null, ticket ?? null, wouldRefuse === true ? 1 : 0] as const;
+      const runs = database.prepare("SELECT * FROM host_runs ORDER BY started_ms DESC").all();
+      return {
+        state: "read",
+        rows: database.prepare(`SELECT * FROM readiness_starts ${WHERE} ORDER BY started_ms DESC, rowid DESC LIMIT ${READINESS_STARTS_MAX_ROWS}`)
+          .all(...filter).map(startOf),
+        matching: Number(database.prepare(`SELECT COUNT(*) AS n FROM readiness_starts ${WHERE}`).get(...filter)!.n),
+        lost: runs.reduce((sum, run) => sum + Number(run.lost), this.#lost),
+        waiting: this.#jobs.length,
+        recordingSince: runs.slice(0, 10).map(run => isoOf(Number(run.started_ms))),
+      };
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return unread;
+    }
+  }
+
+  public close(): void {
+    if (this.#closed) return;
+    for (const job of this.#jobs) if (job.kind === "begin") job.judged ??= unread("host-stopped");
+    for (const ref of this.#open) this.#jobs.push({ kind: "end", ref, outcome: "unconfirmed", atMs: this.#now() });
+    this.#open.clear();
+    this.drain();
+    this.#closed = true;
+    this.#database?.close();
+    this.#database = undefined;
+  }
+
+  /** Writes what waits. The host also calls this on a timer, so a locked file is not left until the next start. */
+  public drain(): void {
+    if (this.#closed) return;
+    // Lookups first: they read other stores, which must not happen inside this file's write lock.
+    for (const job of this.#jobs) if (job.kind === "begin") job.judged ??= this.#judgeResume(job.facts.resumeSessionId!, job.atMs);
+    const database = this.#openDatabase();
+    if (database === undefined) return;
+    const ids = new Map<Ref, string>();
+    try {
+      const busy = writeTransaction(database, () => {
+        for (const job of this.#jobs) this.#write(database, job, ids);
+        if (this.#lost > 0) database.prepare("UPDATE host_runs SET lost = lost + ? WHERE started_ms = ?").run(this.#lost, this.#hostStartedMs);
+      });
+      if (busy !== undefined) throw new Error("the file is locked");
+    } catch (error: unknown) {
+      this.#report("written", error);
+      return;
+    }
+    for (const [ref, id] of ids) ref.id = id;
+    this.#jobs.length = 0;
+    this.#lost = 0;
+    this.#reported.delete("written");
+  }
+
+  #write(database: DatabaseSync, job: Job, ids: Map<Ref, string>): void {
+    if (job.kind === "settle") {
+      database.prepare(OUTCOME_OF_ATTEMPT).run(job.outcome, job.atMs, job.attemptId);
+      return;
+    }
+    if (job.kind === "end") {
+      database.prepare(OUTCOME_OF_START).run(job.outcome, job.atMs, ids.get(job.ref) ?? job.ref.id);
+      return;
+    }
+    const { facts, ref } = job;
+    const judged = job.judged!;
+    const begin = database.prepare(BEGIN);
+    const insert = (id: string) => begin.run(id, facts.requestId ?? null, facts.attemptId ?? null, job.atMs, facts.via,
+      facts.requesterNode ?? null, facts.requesterName ?? null, facts.nodeId, facts.agentName, facts.agentKind,
+      facts.resumeSessionId === undefined ? 0 : 1, judged.ticket, judged.from, judged.answer,
+      judged.answer === "no-ticket" ? 0 : null, JSON.stringify(judged.cause === null ? [] : [{ kind: judged.cause }]));
+    if (insert(ref.id).changes === 1) return;
+    const other = randomUUID();
+    insert(other);
+    ids.set(ref, other);
+  }
+
+  #judgeResume(sessionId: string, beforeMs: number): Judged {
+    try {
+      const found = this.#options.lookup(sessionId, beforeMs);
+      if (found.kind === "not-read") {
+        if (found.error !== undefined) this.#report("read", found.error);
+        return unread(found.cause);
+      }
+      return found.kind === "none" ? NO_TICKET : withTicket(found.key, found.from);
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return unread("session-history");
+    }
+  }
+
+  /** Tried again on every use until it succeeds. The version is read before anything is written, so an unknown file stays as it is. */
+  #openDatabase(): DatabaseSync | undefined {
+    if (this.#database !== undefined) return this.#database;
+    let database: DatabaseSync | undefined;
+    try {
+      const { path } = this.#options;
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      closeSync(openSync(path, "a", 0o600));
+      const opened = new DatabaseSync(path);
+      database = opened;
+      opened.exec(`PRAGMA busy_timeout = ${this.#limits.busyMs}`);
+      const version = opened.prepare("PRAGMA user_version").get()?.user_version;
+      if (version !== 0 && version !== SCHEMA_VERSION) throw new Error(`version ${String(version)} is not supported`);
+      opened.exec("PRAGMA journal_mode = WAL");
+      // Read before the write lock is taken, like every look into another store.
+      const proofs = this.#attemptProofs();
+      const busy = writeTransaction(opened, () => {
+        if (version === 0) opened.exec(SCHEMA);
+        // "Recording since": a host that died shows as a gap before this line.
+        opened.prepare("INSERT OR IGNORE INTO host_runs VALUES (?, 0)").run(this.#hostStartedMs);
+        opened.prepare(OUTCOME_LEFT_OPEN).run("unconfirmed", null, this.#hostStartedMs);
+        // A proof a host before this one heard but never wrote. One transaction, so the open costs one commit.
+        if (proofs !== undefined) this.#prove(opened, proofs);
+      });
+      if (busy !== undefined) throw new Error("the file is locked");
+      this.#reported.delete("opened");
+      this.#database = opened;
+      return opened;
+    } catch (error: unknown) {
+      database?.close();
+      this.#report("opened", error);
+      return undefined;
+    }
+  }
+
+  #attemptProofs(): ReadonlyMap<string, AttemptProof> | undefined {
+    try {
+      return this.#options.proofs?.();
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return undefined;
+    }
+  }
+
+  #prove(database: DatabaseSync, proofs: ReadonlyMap<string, AttemptProof>): void {
+    const waiting = database.prepare("SELECT attempt_id FROM readiness_starts WHERE outcome = 'unconfirmed' AND attempt_id IS NOT NULL").all();
+    const prove = database.prepare(OUTCOME_OF_ATTEMPT);
+    for (const { attempt_id: attemptId } of waiting) {
+      const proof = proofs.get(String(attemptId));
+      if (proof !== undefined) prove.run(proof, this.#now(), attemptId!);
+    }
+  }
+
+  #schedule(): void {
+    if (this.#scheduled || this.#closed) return;
+    this.#scheduled = true;
+    const run = () => {
+      this.#scheduled = false;
+      this.drain();
+    };
+    if (this.#options.schedule === undefined) setImmediate(run).unref();
+    else this.#options.schedule(run);
+  }
+
+  #report(failure: "opened" | "read" | "written", error: unknown): void {
+    if (this.#reported.has(failure)) return;
+    this.#reported.add(failure);
+    this.#options.onDiagnostic?.(`Agent starts at ${this.#options.path} could not be ${failure}`, error);
+  }
+}
+
+const isoOf = (ms: number) => new Date(ms).toISOString();
+
+function startOf(row: Record<string, SQLOutputValue>): ReadinessStart {
+  const text = (column: string) => row[column] as string | null;
+  const time = (column: string) => row[column] === null ? null : isoOf(Number(row[column]));
+  return {
+    startId: text("start_id")!, requestId: text("request_id"), startedAt: isoOf(Number(row.started_ms)), endedAt: time("ended_ms"),
+    via: text("via") as ReadinessStart["via"], requesterNode: text("requester_node"), requesterName: text("requester_name"),
+    nodeId: text("node_id")!, agentName: text("agent_name")!, agentKind: text("agent_kind")!, resumed: row.resumed === 1,
+    ticket: text("ticket"), ticketFrom: text("ticket_from") as ReadinessStart["ticketFrom"],
+    outcome: text("outcome") as ReadinessStart["outcome"], answer: text("answer") as ReadinessStart["answer"],
+    wouldRefuse: row.would_refuse === null ? null : row.would_refuse === 1,
+    reasons: JSON.parse(text("reasons")!) as ReadinessStart["reasons"],
+    unreadCauses: JSON.parse(text("unread_causes")!) as ReadinessStart["unreadCauses"],
+    factsAt: time("facts_at_ms"),
+  };
+}

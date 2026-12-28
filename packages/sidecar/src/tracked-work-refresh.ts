@@ -73,6 +73,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   webhooks?: LinearWebhookRegistry | undefined;
   /** Called when a project read first brings a Keel link, or brings a different one. */
   onKeelSource?: ((repository: string) => void) | undefined;
+  /** Called once a review answer, with its repository links, is stored. */
+  onReviewsStored?: (() => void) | undefined;
   ticketReads?: KeptReads<TicketRead> | undefined;
   /** Reads the review store; unset where the host has none to read. */
   readReviewHistory?: HostReviewRead | undefined;
@@ -198,6 +200,7 @@ export class TrackedWorkRefresher {
   readonly #teamKeys: LinearTeamKeys | undefined;
   readonly #webhooks: LinearWebhookRegistry | undefined;
   readonly #onKeelSource: (repository: string) => void;
+  readonly #onReviewsStored: () => void;
   readonly #ticketReads: KeptReads<TicketRead> | undefined;
   /** The stored webhook signals; unset while webhooks are off or stopping. */
   #signals: Pick<WebhookStore, "pending" | "settle"> | undefined;
@@ -223,6 +226,7 @@ export class TrackedWorkRefresher {
     this.#teamKeys = options.teamKeys;
     this.#webhooks = options.webhooks;
     this.#onKeelSource = options.onKeelSource ?? (() => {});
+    this.#onReviewsStored = options.onReviewsStored ?? (() => {});
     this.#ticketReads = options.ticketReads;
     this.#readReviewHistory = options.readReviewHistory;
     this.#buildTokens = options.buildTokens;
@@ -1424,6 +1428,7 @@ export class TrackedWorkRefresher {
     }
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
+    this.#onReviewsStored();
     this.#forgetNameFailures(linksBefore, this.#storedLinks());
     // Queued behind the connection's pass, so one connection never has two of these reads at once.
     for (const [connectionId] of this.#registry.connections()) void this.#enqueue(connectionId, () => this.#readTicketRequirements(connectionId));
@@ -1731,6 +1736,8 @@ export async function startTrackedWork(options: Readonly<{
   /** The fleet, director, questions and pane transport for the notices about tickets; without them none is sent. */
   keelNotices?: KeelNoticeReaders & Readonly<{ onLaneList?: (listener: () => void) => () => void }> | undefined;
   onKeelSource?: ((repository: string) => void) | undefined;
+  /** Called once a review answer, with its repository links, is stored. */
+  onReviewsStored?: (() => void) | undefined;
   readReviewHistory?: HostReviewRead | undefined;
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
@@ -1817,7 +1824,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();
