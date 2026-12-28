@@ -13,7 +13,7 @@ export async function fakeClaudeFixture(home: string, environmentNode = false) {
     await writeFile(join(home, "fake-claude.jsonl"), "");
   };
   const calls = async () => (await readFile(join(home, "fake-claude.jsonl"), "utf8")).trim().split("\n").filter(Boolean)
-    .map(line => JSON.parse(line) as { args: string[]; environment: Record<string, string> });
+    .map(line => JSON.parse(line) as { args: string[]; environmentNames: string[] });
   const copyExecutable = async (destination: string) => {
     const loader = join(dirname(destination), "fake-executable-loader.mts");
     await copyFile(new URL("./fake-executable-loader.mts", import.meta.url), loader);
