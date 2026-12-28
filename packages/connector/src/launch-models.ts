@@ -488,11 +488,10 @@ export async function probeAgentCliKindPresence(
 
 /** Only a clean status answer of signed out refuses a start; every failure to read it is unknown. */
 export async function readAgentSignIn(
-  kind: "claude" | "codex" | "muse",
+  kind: "claude" | "codex",
   options: CodexCatalogRunnerOptions = {},
 ): Promise<Readonly<{ reading: AgentSignIn; cause?: string }>> {
-  const args = kind === "claude" ? ["auth", "status", "--json"]
-    : kind === "codex" ? ["login", "status"] : ["usage", "--json"];
+  const args = kind === "claude" ? ["auth", "status", "--json"] : ["login", "status"];
   const run = await agentCommandRunner(kind, args, options)();
   if (run.kind !== "exited" || run.code === null) return { reading: "unknown", cause: run.kind === "exited" ? "killed" : run.kind };
   const reading = parseAgentSignIn(kind, { exitCode: run.code, stdout: run.stdout, stderr: run.stderr ?? "" });
@@ -511,7 +510,7 @@ export async function claudeStopsAtFirstStart(ownSignIn: boolean, neverOpened: (
 
 /** Only an agent's own login is read: a route, or a key the panes may hold, can sign it in without one. */
 export async function agentSignedOut(
-  kind: "claude" | "codex" | "muse",
+  kind: "claude" | "codex",
   waitMs: number,
   options: CodexCatalogRunnerOptions & Readonly<{
     ownSignIn: () => boolean;
@@ -520,7 +519,7 @@ export async function agentSignedOut(
     observeSignIn?: () => ((reading: AgentSignIn) => void) | undefined;
   }>,
 ): Promise<boolean> {
-  if (kind !== "muse" && (!options.ownSignIn() || options.route(kind) !== "none" || !options.paneKeyAbsent(kind))) return false;
+  if (!options.ownSignIn() || options.route(kind) !== "none" || !options.paneKeyAbsent(kind)) return false;
   const observe = options.observeSignIn?.();
   const signIn = await readAgentSignIn(kind, { ...options, deadlineMs: Math.min(waitMs, CODEX_CATALOG_DEADLINE_MS) })
     .catch((error: unknown) => ({ reading: "unknown" as const, cause: error instanceof Error ? error.message : String(error) }));
