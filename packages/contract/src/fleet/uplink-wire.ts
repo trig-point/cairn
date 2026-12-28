@@ -70,6 +70,8 @@ import {
   supportedAgentKindFor,
   type AgentCliPresence,
   type LaunchModels,
+  type CodexModelEfforts,
+  isAgentEffortLevel,
   type SupportedAgentKind,
 } from "../agent-kinds.ts";
 import { agentFeedStatusSchema } from "../generated/validators.ts";
@@ -2095,6 +2097,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
   /** Each agent CLI's launch route on this machine. Advisory: a bad entry is dropped, never refused. */
@@ -2958,6 +2961,27 @@ function optionalLaunchModelsOf(
     onDropped?.(dropped);
   }
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
+}
+
+/** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
+function optionalCodexModelEffortsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): CodexModelEfforts | undefined {
+  const value = record.codexModelEfforts;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    onDropped?.(["codexModelEfforts: not a list"]);
+    return undefined;
+  }
+  const entries = (value as readonly unknown[]).flatMap((entry) => {
+    const { model, efforts } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const levels = Array.isArray(efforts)
+      ? efforts.filter((level): level is Parameters<typeof isAgentEffortLevel>[0] => typeof level === "string").filter(isAgentEffortLevel) : [];
+    return typeof model === "string" && model.length > 0 && levels.length > 0 ? [{ model, efforts: levels }] : [];
+  });
+  if (entries.length < value.length) onDropped?.(["codexModelEfforts: unreadable entry"]);
+  return entries.length === 0 ? undefined : entries;
 }
 
 const WIRE_REASON_CODE_PATTERN = /^[a-z][a-z-]{0,63}$/u;
@@ -6038,6 +6062,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6077,6 +6102,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),

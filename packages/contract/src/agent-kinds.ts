@@ -1,3 +1,4 @@
+import type { AgentEffortLevel } from "./agent-effort.ts";
 export const SUPPORTED_AGENT_KINDS = ["claude", "codex", "muse", "gemini"] as const;
 
 export type SupportedAgentKind = (typeof SUPPORTED_AGENT_KINDS)[number];
@@ -69,6 +70,9 @@ export type AgentCliPresence = Readonly<{
  * The models a machine offers per agent kind. A kind is absent, never empty, when its list could
  * not be produced, so a reader falls back to BUILT_IN_LAUNCH_MODELS for that kind alone.
  */
+/** The effort levels each Codex model accepts, from the machine's own catalog. A model not listed is unknown. */
+export type CodexModelEfforts = readonly Readonly<{ model: string; efforts: readonly AgentEffortLevel[] }>[];
+
 export type LaunchModels = Readonly<Partial<Record<SupportedAgentKind, readonly string[]>>>;
 
 /**

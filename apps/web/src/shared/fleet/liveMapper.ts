@@ -659,6 +659,7 @@ function reduceFeedStatus(
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
     ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
+    ...(message.codexModelEfforts === undefined ? {} : { codexModelEfforts: message.codexModelEfforts }),
     ...agentPresenceField(message.agentCliPresence),
     ...(message.launchRoutes === undefined ? {} : { launchRoutes: message.launchRoutes }),
     ...(message.launchEnvironment === undefined ? {} : { launchEnvironment: message.launchEnvironment }),

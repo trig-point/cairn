@@ -34,6 +34,7 @@ import {
   type AgentCliPresence,
   type LaunchEnvironment,
   type LaunchModels,
+  type CodexModelEfforts,
   type LaunchRoutes,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -436,6 +437,7 @@ type AdmittedLeg = {
   /** True when the hello offered resume; a connector without it would start a new conversation. */
   resume: boolean;
   launchModels: LaunchModels | undefined;
+  codexModelEfforts?: CodexModelEfforts | undefined;
   agentCliPresence: AgentCliPresence | undefined;
   /** From the hello, then refreshed by every heartbeat that carries a readable value. */
   launchRoutes: LaunchRoutes | undefined;
@@ -1226,6 +1228,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg?.launchModels;
   }
 
+  public codexModelEffortsFor(nodeId: string): CodexModelEfforts | undefined {
+    return this.connections.get(nodeId)?.leg?.codexModelEfforts;
+  }
+
   public agentCliPresenceFor(nodeId: string): AgentCliPresence | undefined {
     return this.connections.get(nodeId)?.leg?.agentCliPresence;
   }
@@ -1691,6 +1697,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.bypass = frame.bypass;
     leg.resume = frame.resume === true;
     leg.launchModels = agentKindReportForPeer(frame.launchModels, leg.geminiKind === true);
+    leg.codexModelEfforts = frame.codexModelEfforts;
     leg.agentCliPresence = agentKindReportForPeer(frame.agentCliPresence, leg.geminiKind === true);
     leg.launchRoutes = agentKindReportForPeer(frame.launchRoutes, leg.geminiKind === true);
     leg.managedRoutes = frame.managedRoutes;

@@ -18,7 +18,7 @@ import {
   AgentCliPresenceProbe,
   LaunchModelProbe,
   claudeLaunchModels,
-  parseCodexCatalog,
+  parseCodexCatalog, parseCodexEfforts,
   codexCatalogRunner,
   readAgentSignIn,
   readAgentVersion,
@@ -473,3 +473,13 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
   }
 });
 
+void test("codex effort levels are read per model, hidden ones too, and a model without them is left out", () => {
+  const stdout = readFileSync(new URL("./fixtures/codex-debug-models-efforts.json", import.meta.url), "utf8");
+  assert.deepEqual(parseCodexEfforts(stdout), [
+    { model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
+    { model: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "max"] },
+    { model: "gpt-5.5", efforts: ["low", "xhigh"] },
+  ]);
+  assert.deepEqual(parseCodexCatalog(stdout), ["gpt-6-astra", "gpt-6-luna", "gpt-unreadable"]);
+  assert.equal(parseCodexEfforts('{"models":[{"slug":"a","visibility":"list","priority":1}]}'), undefined);
+});

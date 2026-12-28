@@ -870,6 +870,7 @@ export async function buildConnector(
       readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
+    codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),

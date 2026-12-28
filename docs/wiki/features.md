@@ -516,7 +516,8 @@ why. A failed start removes its copy only while the copy holds no work.
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
-shows the model and effort Muse itself recorded.
+shows the model and effort Muse itself recorded. For Codex, **effort** offers the levels the chosen model accepts;
+with no model, or one whose levels aren't known, it reads `Agent decides`.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
 and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved

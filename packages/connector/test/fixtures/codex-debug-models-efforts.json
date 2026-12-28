@@ -1,0 +1,13 @@
+{
+  "models": [
+    { "slug": "gpt-6-astra", "visibility": "list", "priority": 2, "default_reasoning_level": "medium", "supported_reasoning_levels": [
+      { "effort": "low", "description": "" }, { "effort": "medium", "description": "" }, { "effort": "high", "description": "" },
+      { "effort": "xhigh", "description": "" }, { "effort": "max", "description": "" }, { "effort": "ultra", "description": "" } ] },
+    { "slug": "gpt-6-luna", "visibility": "list", "priority": 9, "default_reasoning_level": "medium", "supported_reasoning_levels": [
+      { "effort": "low", "description": "" }, { "effort": "medium", "description": "" }, { "effort": "high", "description": "" },
+      { "effort": "xhigh", "description": "" }, { "effort": "max", "description": "" } ] },
+    { "slug": "gpt-5.5", "visibility": "hide", "priority": 15, "supported_reasoning_levels": [
+      { "effort": "low", "description": "" }, { "effort": "xhigh", "description": "" } ] },
+    { "slug": "gpt-unreadable", "visibility": "list", "priority": 20 }
+  ]
+}

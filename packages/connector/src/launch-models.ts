@@ -11,6 +11,9 @@ import {
   type SetupAgentKind,
   type SupportedAgentKind,
   type LaunchModels,
+  type AgentEffortLevel,
+  type CodexModelEfforts,
+  isAgentEffortLevel,
 } from "@cairn/contract";
 
 import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
@@ -72,6 +75,26 @@ export function parseCodexCatalog(stdout: string): readonly string[] | undefined
     return undefined;
   }
   return listed.sort((left, right) => left.priority - right.priority).map((entry) => entry.slug);
+}
+
+/** Levels for every model in the catalog, hidden ones too, since a person can type such a name. */
+export function parseCodexEfforts(stdout: string): CodexModelEfforts | undefined {
+  let catalog: unknown;
+  try {
+    catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
+  } catch {
+    return undefined;
+  }
+  const models = (catalog as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return undefined;
+  const read = (models as readonly unknown[]).flatMap((model) => {
+    const { slug, supported_reasoning_levels: levels } = (model ?? {}) as Record<string, unknown>;
+    const efforts = Array.isArray(levels) ? (levels as readonly unknown[])
+      .map((level) => (level as { effort?: unknown } | null)?.effort)
+      .filter((effort): effort is AgentEffortLevel => typeof effort === "string" && isAgentEffortLevel(effort)) : [];
+    return typeof slug === "string" && slug.length > 0 && efforts.length > 0 ? [{ model: slug, efforts }] : [];
+  });
+  return read.length === 0 ? undefined : read;
 }
 
 /** Claude Code lists no models, so this is produced here rather than probed: aliases, then names. */
@@ -594,6 +617,7 @@ export class LaunchModelProbe {
   readonly #onDiagnostic: (message: string) => void;
   readonly #agyTimer: UplinkTimer;
   #codex: readonly string[] | undefined;
+  #codexEfforts: CodexModelEfforts | undefined;
   #gemini: readonly string[] | undefined;
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
@@ -616,6 +640,10 @@ export class LaunchModelProbe {
   public current(): LaunchModels {
     void this.refresh();
     return this.reading();
+  }
+
+  public codexEfforts(): CodexModelEfforts | undefined {
+    return this.#codexEfforts;
   }
 
   public reading(): LaunchModels {
@@ -668,10 +696,12 @@ export class LaunchModelProbe {
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
       this.#codex = codex;
+      this.#codexEfforts = run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined;
       return;
     }
     if (run.kind === "missing") {
       this.#codex = undefined;
+      this.#codexEfforts = undefined;
       this.#onDiagnostic(`codex not found (${run.reason}); codex launch list absent`);
       return;
     }

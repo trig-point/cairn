@@ -36,7 +36,7 @@ import {
   type SpawnRecord,
 } from "../state.js";
 import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
-import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGeminiModelEffort } from "../launchOptions.ts";
+import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, knownModelsForKind, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
@@ -312,6 +312,8 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
   const effortOptions = effortOptionsForKind(kind, model, machineFeed);
   const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
   const unsetLabel = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind) ? "Use session setting" : "the harness default";
+  const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
+  const effortLeftToAgent = !resuming && followsModelCatalog(kind, machineFeed);
   return (
     <>
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
@@ -339,11 +341,11 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
           data-walk="spawn-effort"
           id="spawn-effort"
           className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-          value={usesModelEffort ? "" : draft.effort}
+          value={(effortOptions as readonly string[]).includes(draft.effort) ? draft.effort : ""}
           onChange={(changeEvent) => onChange("effort", changeEvent.currentTarget.value)}
           disabled={disabled || effortOptions.length === 0}
         >
-          <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
+          <option value="">{usesModelEffort ? "set by model" : effortLeftToAgent ? "Agent decides" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
           {effortOptions.map((effortLevel) => (
             <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
           ))}
@@ -566,10 +568,6 @@ function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; r
     case "failed": return { label: "Retry start", retryArgs: [record.requestId] };
     default: return { label: "spawn agent", retryArgs: [] };
   }
-}
-
-function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
-  return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
 }
 
 /** A key may be typed in small letters; the host takes capitals only. */
