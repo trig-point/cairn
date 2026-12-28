@@ -506,7 +506,8 @@ void test("Muse skills are listed without the disabled ones, and a failed read l
     { name: "bad name", description: "Invalid", activation: "on" },
   ] }));
   assert.deepEqual(listed, [{ name: "/plan", description: "Plan the change" }]);
-  assert.equal(museSkillCommands("not json"), undefined);
+  assert.throws(() => museSkillCommands("not json"), SyntaxError);
+  assert.equal(museSkillCommands("{}"), undefined);
 
   const root = await mkdtemp(join(tmpdir(), "slash-muse-"));
   try {

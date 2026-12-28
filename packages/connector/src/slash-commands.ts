@@ -373,11 +373,9 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
   return [...entries.values()].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
 }
 
-/** The skills Muse lists as not off, as commands; undefined when the list cannot be read. */
+/** The skills Muse lists as not off, as commands; undefined or a throw when the list cannot be read. */
 export function museSkillCommands(stdout: string): SlashCommand[] | undefined {
-  let listed: unknown;
-  try { listed = object(JSON.parse(stdout))?.skills; }
-  catch { return undefined; }
+  const listed = object(JSON.parse(stdout))?.skills;
   if (!Array.isArray(listed)) return undefined;
   const found = new Map<string, SlashCommand>();
   const valid = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");

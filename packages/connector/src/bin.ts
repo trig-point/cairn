@@ -28,7 +28,7 @@ import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
-import { museSkillCommands, SlashCommandReader } from "./slash-commands.ts";
+import { museSkillCommands, SlashCommandReader, type ReadMuseSkills } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
@@ -152,6 +152,18 @@ import {
 } from "./restart.ts";
 
 const MUSE_MODELS_WAIT_MS = 10_000;
+
+function museModelsOption(modelGateway: ModelGateway | undefined) {
+  return modelGateway === undefined ? {} : { readMuse: () => modelGateway.museModels(MUSE_MODELS_WAIT_MS) };
+}
+
+function museSkillsReader(options: CodexCatalogRunnerOptions): ReadMuseSkills {
+  const run = museSkillsRunner(options);
+  return async () => {
+    const listed = await run();
+    return listed.kind === "output" ? museSkillCommands(listed.stdout) : undefined;
+  };
+}
 
 export class ConnectorStartupError extends Error {
   public constructor(message: string) {
@@ -518,8 +530,7 @@ export async function buildConnector(
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
-  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
-    ...(modelGateway === undefined ? {} : { readMuse: () => modelGateway.museModels(MUSE_MODELS_WAIT_MS) }) });
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic, ...museModelsOption(modelGateway) });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
@@ -640,14 +651,10 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
-  const runMuseSkills = museSkillsRunner({ ...probeOptions, cwd: homedir() });
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
-    readMuseSkills: async () => {
-      const run = await runMuseSkills();
-      return run.kind === "output" ? museSkillCommands(run.stdout) : undefined;
-    },
+    readMuseSkills: museSkillsReader({ ...probeOptions, cwd: homedir() }),
     onDiagnostic,
   });
   await slashCommands.refresh();
