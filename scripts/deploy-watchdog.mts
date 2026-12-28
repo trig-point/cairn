@@ -146,7 +146,7 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
     found.push({ key: "build", what: `Cairn serves the wrong build (${served?.slice(0, 8) ?? "unreadable"})`, release });
   }
   // Without an access file the address is not behind a sign-in, so there is none to miss.
-  if (up && machine.accessFile !== undefined && host.signIn === "off") found.push({ key: "sign-in-off", what: "Cairn's sign-in check is off", release });
+  if (up && machine.accessFile !== undefined && (host.signIn === "off" || host.signIn === "local")) found.push({ key: "sign-in-off", what: "Cairn's sign-in check is off", release });
   return [...found, ...await judgeAddress(machine, up, release, deps)];
 }
 

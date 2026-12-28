@@ -11,7 +11,7 @@ import { test, type TestContext } from "node:test";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { ensureSetupProbeDirectory, runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
 import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
@@ -221,17 +221,25 @@ await test("runtime crosses a real child process and retains raw output with the
   assert.equal(Object.hasOwn(reset, "output"), false);
 });
 
-await test("Windows final runtime opts into EOF cancellation", TEST, async context => {
-  const world = await fixture(context);
+await test("the final runtime opts into EOF cancellation, and the screen says once that the check waits for the tool reports, while its time goes on", TEST, async context => {
   const member: SetupPlaneReport = { ...report(), machines: [{ nodeId: "member", kinds: ["codex"] }],
     results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
-  await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
-  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
-  const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
-  const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
-  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member",
-    expect: { kinds: ["codex"], build: "a".repeat(40) } }, new AbortController().signal);
-  assert.deepEqual(passed, member, world.lines.join("\n"));
+  // On Windows both are one run, which keeps this file within its PowerShell start allowance.
+  for (const platform of new Set([process.platform, "win32"] as const)) {
+    const world = await fixture(context);
+    await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
+    await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); for (const line of ${JSON.stringify([SETUP_TOOLS_WAIT_LINE, SETUP_TOOLS_WAIT_LINE, JSON.stringify(member)])}) console.log(line);`);
+    const environment = { ...world.context.environment, ...(platform === "win32" ? { SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } : {}) };
+    const runtime = createSetupFinalRuntime({ ...world.context, platform, environment });
+    const shown: string[] = [];
+    let now = 0, tick: (() => void) | undefined;
+    const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, machine: "member", expect: { kinds: ["codex"], build: "a".repeat(40) },
+      clock: { now: () => now, schedule: callback => { tick = callback; return () => undefined; } },
+      progress: { isTerminal: true, write: text => { shown.push(text); if (text.includes("tool reports")) { now = 5_000; tick!(); } } } }, new AbortController().signal);
+    assert.deepEqual(passed, member, world.lines.join("\n"));
+    assert.deepEqual(shown.slice(0, 4), ["cairn: checking plane agents (0s)", "\n", "cairn: waiting up to 30s for the machines' tool reports\n", "cairn: checking plane agents (5s)"], platform);
+    assert.equal(shown.filter(text => text.includes("tool reports")).length, 1, platform);
+  }
 });
 
 await test("a check the time limit ends says time-limit, not interrupted", TEST, async context => {

@@ -1744,7 +1744,7 @@ export type TransportDropMessage = {
   startedAtMs: number;
   durationMs: number;
   closeCode?: 1000 | 1001 | 1002 | 1003 | 1005 | 1006 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 | 1013 | 1014 | 1015 | undefined;
-  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | undefined;
+  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | "signed-out" | undefined;
   httpStatus?: number | undefined;
 };
 
@@ -2295,6 +2295,15 @@ export type AgentTicketSetMessage = {
   agentId: string;
   occurrenceId: string;
   ticket: string;
+};
+
+export type AgentPaneSizeSetMessage = {
+  type: "agent.pane-size.set";
+  requestId: string;
+  nodeId: string;
+  paneId: string;
+  cairnAgentId: string;
+  keep: boolean;
 };
 
 export type FleetMachineNameSavedMessage = {
@@ -2861,6 +2870,7 @@ export type AgentStateMessage = {
   sidecarNow?: string | undefined;
   nativeRows?: number | undefined;
   nativeColumns?: number | undefined;
+  paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;
@@ -3782,6 +3792,12 @@ export type AgentParentSetResultMessage = {
   outcome: "updated" | "parent-not-found" | "not-orchestrator" | "self-parent" | "cycle" | "agent-starting" | "unsupported" | "write-failed" | "stale-fence" | "stale-leg" | "stale-daemon-generation" | "budget-expired" | "budget-too-large" | "cancelled";
 };
 
+export type AgentPaneSizeSetResultMessage = {
+  type: "agent.pane-size.set.result";
+  requestId: string;
+  outcome: "done" | "unavailable";
+};
+
 export type AgentTicketSetResultMessage = {
   type: "agent.ticket.set.result";
   requestId: string;
@@ -3898,6 +3914,7 @@ export type ClientMessage =
   | AgentKillMessage
   | AgentParentSetMessage
   | AgentTicketSetMessage
+  | AgentPaneSizeSetMessage
   | FleetMachineNameSetMessage
   | AgentRenameMessage
   | AgentRestartMessage
@@ -3995,6 +4012,7 @@ export type ServerMessage =
   | AgentKillReportMessage
   | AgentForgetResultMessage
   | AgentParentSetResultMessage
+  | AgentPaneSizeSetResultMessage
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
   | AgentRestartResultMessage;

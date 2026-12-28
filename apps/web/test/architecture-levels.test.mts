@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { checkArchitectureModel, drawLevel, type ArchitectureModel, type GroupedArchitectureModel } from "@cairn/contract/architecture";
 import { crumbSearch, layoutLevel, openParts, searchOf, sectionGaps, selectBox, trail, viewOf } from "../src/features/architecture/levels.ts";
+import { MAP_REWRITE_COMMAND, mapFormProblem, writtenMap } from "./support/architecture-map-form.mts";
 
 const pointers = [{ path: "packages/sidecar/src/server.ts", symbol: "export async function handleUpgrade(" }];
 const box = (id: string, kind: ArchitectureModel["boxes"][number]["kind"], parent: string | null) => ({ id, kind, name: id, technology: "TypeScript", description: id, parent, pointers });
@@ -141,4 +142,17 @@ void test("the repository's architecture map passes the check: every text fits i
   };
   const model: unknown = JSON.parse(read("apps/web/src/features/architecture/cairn-architecture.json")!);
   assert.deepEqual(checkArchitectureModel(model, read), []);
+  assert.equal(mapFormProblem(read("apps/web/src/features/architecture/cairn-architecture.json")!), undefined);
+});
+
+void test("Cairn's map in any other form is refused, with the command that rewrites it", () => {
+  const model = { boxes: [{ id: "one", pointers: [] }] };
+  for (const other of [JSON.stringify(model), JSON.stringify(model, null, 4), JSON.stringify(model, null, 2)]) {
+    assert.ok(mapFormProblem(other)?.endsWith(`rewrite it with: ${MAP_REWRITE_COMMAND}`), other);
+  }
+  assert.equal(mapFormProblem(writtenMap(model)), undefined);
+});
+
+void test("Cairn's map with Windows line ends is in the accepted form", () => {
+  assert.equal(mapFormProblem(writtenMap({ boxes: [] }).replaceAll("\n", "\r\n")), undefined);
 });
