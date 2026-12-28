@@ -257,6 +257,17 @@ void test("a round of the change's own pull request is not a recent round", asyn
   assert.ok(!(await reasons(1)).includes("no-recent-round"));
 });
 
+void test("a round that replaces a round that is not stored is left out and named", async (context) => {
+  const reader = history(context);
+  const sql = new DatabaseSync(reader.databasePath);
+  sql.exec(`PRAGMA foreign_keys = OFF;
+    UPDATE review_round SET supersedes_round_key = 'gone', correlation_id = 'no-number', payload_json = '{}', round_key = 'broken'`);
+  sql.close();
+  const answer = await assessReview(target, github({ ".cairn/risk-map.json": mapText(), ...workflow }), reader);
+  assert.deepEqual([answer.reasons.includes("unread-store"), answer.causes.map(String)],
+    [false, ["Round left out, it replaces a round that is not stored: broken"]]);
+});
+
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 function repositoryPaths(folder = root): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {

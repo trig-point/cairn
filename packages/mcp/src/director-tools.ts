@@ -8,8 +8,8 @@ import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/c
 import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
-import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
+import {reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -511,7 +511,7 @@ function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
 }
 
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
-async function readReviewReport({environment}: DirectorToolOptions, date: string, data: boolean) {
+async function askReviewHistory({environment}: DirectorToolOptions, operation: ReviewHistoryOperation) {
 	let config: Awaited<ReturnType<typeof loadConfig>>;
 	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
 	catch (error) {
@@ -522,7 +522,25 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	const {connector, reviewHistory} = config;
 	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
 	const paths = {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
-	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
+	return {reply: await requestLocalReviewHistory(paths, operation)};
+}
+
+async function readReviewReport(options: DirectorToolOptions, date: string, data: boolean) {
+	const asked = await askReviewHistory(options, {name: "review_report", arguments: {date}});
+	return "reply" in asked ? reportAnswer(asked.reply, data) : asked;
+}
+
+async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
+	const asked = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
+	if (!("reply" in asked)) return asked;
+	const {reply} = asked;
+	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
+	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
+	const {result} = reply;
+	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
+	const parsed = result.outcome === "tool-result" ? reportReplyText.safeParse(result.result) : undefined;
+	if (!parsed?.success) return reportFailure("invalid-reply");
+	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
 }
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
@@ -655,6 +673,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: reportReadInput,
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("review_risk_read", {
+		roles: LANE_STARTERS,
+		title: "Read how much review a commit needs",
+		description: "Returns as JSON the recorded risk answer for one commit: none, quick or full with its reasons and score, " +
+			"could-not-decide with the input that was not read, or calculating, after which ask again. " +
+			"It records only and is no permission to skip a panel. repo is owner/name and commit the full 40 characters.",
+		inputSchema: riskReadInput,
+		annotations: {readOnlyHint: true},
+	}, question => readRiskAnswer(options, question));
 	registrar.registerTool("agent_command", {
 		roles: LANE_STARTERS,
 		title: "Run an approved command in another agent's session",

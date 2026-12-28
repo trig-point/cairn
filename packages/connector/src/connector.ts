@@ -1022,6 +1022,7 @@ export class FleetConnector {
     const control = this.controlLink;
     this.controlLink = undefined;
     this.reviewHistory.close();
+    budget.attempt(() => this.options.reviewHistory?.close?.());
     this.activeControlToken = undefined;
     this.receiptAdmittedLink = undefined;
     this.options.laneCredentials?.bind(undefined, undefined);

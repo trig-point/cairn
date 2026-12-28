@@ -100,6 +100,15 @@ export const storedFindingMarks = z.array(roundInput.shape.findings.element
   .pick({ severity: true, assessment: true, critical: true, touches: true }).strip());
 export type FindingMarks = z.output<typeof storedFindingMarks>;
 
+/** How much review does this commit need? Only the recorded answer is given. */
+export const riskReadInput = z.strictObject({
+  repo: z.string().regex(/^[\w-]+\/(?!\.\.?$)[\w.-]+$/u),
+  pr: z.number().int().positive().optional(),
+  commit: text,
+  base: text.optional(),
+});
+export type RiskReadInput = z.output<typeof riskReadInput>;
+
 export const queryInput = z.strictObject({
   repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
   roundKey: text.optional(), seat: text.optional(), verdict: verdict.optional(),

@@ -15,6 +15,7 @@ import {
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { storeApproachCheck } from "../review-request.ts";
+import { askRiskQuestion } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
@@ -642,6 +643,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
+    // Not awaited: the seats start as before.
+    if (context && git && !calibration) void askRiskQuestion(git, { head: context.head, remote: options.baseRemote, base: options.targetBranch }, signal);
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
     const billed = await sharedStep("Review origin", abort,
       () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null));

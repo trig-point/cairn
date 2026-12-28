@@ -625,6 +625,10 @@ export async function buildConnector(
   const reviewHistoryHost = await configureReviewHistoryHost({
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
+    riskAccess: {
+      requestToken: (owner, signal) => connector.requestGitHubToken(owner, signal),
+      report: (message, cause) => onDiagnostic(message, cause),
+    },
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
   const connector = new FleetConnector({

@@ -11,6 +11,7 @@ import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
+import { earliestRoundTime, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
@@ -240,6 +241,8 @@ export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: s
 
 export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHistory & ReviewToolReads & ReviewScorecardRead & {
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
+  readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
+  earliestRoundTime(roundKey: string): string | undefined;
 } {
   let database: DatabaseSync | undefined;
   try {
@@ -269,6 +272,8 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
+      readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
+      earliestRoundTime: (roundKey) => readWithin(opened, () => earliestRoundTime(opened, roundKey)),
       close: () => {
         if (!opened.isOpen) return;
         if (opened.isTransaction) throw new ReviewHistoryError("invalid-use", "Cannot close an active review history transaction");

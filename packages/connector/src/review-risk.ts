@@ -1,0 +1,154 @@
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import type { RiskReadInput } from "@cairn/contract/review-history-tools";
+import type { openReviewHistory } from "@cairn/review-store";
+import type { ReviewRoundInput } from "@cairn/review-store/round";
+import type { RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/review-store/risk";
+
+const BUDGET_MS = 10_000;
+const AT_ONCE = 2;
+const MAX_WAITING = 100;
+const NOTE = "recording only, this is no permission to skip a panel";
+
+type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "earliestRoundTime" | "readTransaction">;
+
+export type ReviewRiskOptions = Readonly<{
+  /** Each call opens the store, runs and closes it. */
+  read: <Result>(run: (reader: Reader) => Result) => Result;
+  write: (answer: StoredRiskAnswer) => void;
+  requestToken: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
+  report: (message: string, cause: unknown) => void;
+  fetch?: typeof fetch;
+  now?: () => Date;
+  /** Aborts the signal after the time; `clear` drops the timer. */
+  deadline?: (milliseconds: number) => Readonly<{ signal: AbortSignal; clear: () => void }>;
+}>;
+
+type Question = Readonly<{
+  key: RiskAnswerKey;
+  pr: number | undefined;
+  askedBy: StoredRiskAnswer["askedBy"];
+  /** Absent when a panel asks before its round exists: the time of the calculation. */
+  roundKey?: string;
+}>;
+
+function timer(milliseconds: number) {
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(new Error("Risk calculation ran out of time")), milliseconds);
+  return { signal: controller.signal, clear: () => clearTimeout(handle) };
+}
+
+// A request that ignores its signal must not keep the calculation's place.
+function untilAborted<Value>(work: Promise<Value>, signal: AbortSignal): Promise<Value> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason as Error);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+const fullCommit = (target: string) => /(?:^|@)([0-9a-f]{40})$/iu.exec(target)?.[1]?.toLowerCase();
+
+export async function createReviewRisk(options: ReviewRiskOptions) {
+  const { assessReview, RISK_RULES, SCORE_VERSION } = await import("@cairn/review-store/risk");
+  const now = options.now ?? (() => new Date());
+  const waiting = new Map<string, Question>();
+  const running = new Set<string>();
+  const closing = new AbortController();
+
+  const keyOf = (repository: string, commit: string, base: string): RiskAnswerKey =>
+    ({ repository: repository.toLowerCase(), commit, base, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version });
+
+  function github(repository: string, signal: AbortSignal) {
+    const owner = repository.split("/")[0]!;
+    let token: Promise<GitHubTokenResult> | undefined;
+    return async (endpoint: string): Promise<unknown> => {
+      const access = await untilAborted(token ??= options.requestToken(owner, signal), signal);
+      if (access.kind !== "available") throw new Error(`No GitHub token for ${owner}: ${access.kind}`);
+      const response = await untilAborted((options.fetch ?? fetch)(`${GITHUB_API_ORIGIN}/${endpoint}`, {
+        signal, redirect: "error",
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${access.token}`, "user-agent": "cairn" },
+      }), signal);
+      if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+      return untilAborted(response.json(), signal);
+    };
+  }
+
+  async function calculate({ key, pr, askedBy, roundKey: recorded }: Question): Promise<void> {
+    const limit = (options.deadline ?? timer)(BUDGET_MS);
+    const signal = AbortSignal.any([limit.signal, closing.signal]);
+    try {
+      if (options.read((reader) => reader.readRiskAnswer(key))?.level) return;
+      const at = recorded === undefined ? now().toISOString() : options.read((reader) => reader.earliestRoundTime(recorded));
+      const history: RoundHistory = { readTransaction: (run) => options.read((reader) => reader.readTransaction(run)) };
+      const answer = at === undefined ? undefined : await assessReview(
+        { repository: key.repository, pr, base: key.base || undefined, headSha: key.commit, at },
+        github(key.repository, signal), history);
+      if (closing.signal.aborted) return;
+      const level = answer === undefined || answer.level === "could-not-decide" ? null : answer.level;
+      const input = answer === undefined ? "cut-off"
+        : answer.reasons.find((reason) => reason.startsWith("unread-") || (reason.startsWith("map-") && reason !== "map-changed"));
+      options.write({
+        ...key, mergeBase: answer?.mergeBaseSha ?? null, pr: answer?.pr ?? pr ?? null, cutOff: at ?? null, askedBy,
+        answeredAt: now().toISOString(), level,
+        answer: {
+          reasons: answer?.reasons ?? [], ...(answer?.score === undefined ? {} : { score: answer.score }),
+          ...(level === null && input !== undefined ? { input } : {}), causes: (answer?.causes ?? []).map(String),
+        },
+      });
+    } finally {
+      limit.clear();
+    }
+  }
+
+  function pump(): void {
+    for (const [id, question] of waiting) {
+      if (running.size >= AT_ONCE) return;
+      if (running.has(id)) continue;
+      waiting.delete(id);
+      running.add(id);
+      void calculate(question)
+        .catch((cause: unknown) => options.report("Risk answer was not calculated", cause))
+        .finally(() => {
+          running.delete(id);
+          pump();
+        });
+    }
+  }
+
+  // Started on the next turn, so the caller's reply is sent first.
+  function start(question: Question): void {
+    const id = JSON.stringify(question.key);
+    if (closing.signal.aborted || running.has(id) || waiting.size >= MAX_WAITING) return;
+    waiting.set(id, question);
+    setImmediate(pump);
+  }
+
+  return {
+    /** The stored answer or "calculating", at once. An unread answer is shown and calculated again. */
+    ask(input: RiskReadInput): Record<string, unknown> {
+      const commit = fullCommit(input.commit);
+      if (commit === undefined) return { state: "could-not-decide", input: "no commit", note: NOTE };
+      const key = keyOf(input.repo, commit, input.base ?? "");
+      const stored = options.read((reader) => reader.readRiskAnswer(key));
+      if (!stored?.level) start({ key, pr: input.pr, askedBy: "panel-start" });
+      if (stored === undefined) return { state: "calculating", note: NOTE };
+      return {
+        state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
+        ...stored.answer, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, note: NOTE,
+      };
+    },
+    /** A round was recorded; the review-bot sweep's rounds are no panel and start nothing. */
+    recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">, roundKey: string): void {
+      if (round.correlationId.startsWith("backfill:")) return;
+      const commit = fullCommit(round.targetRef);
+      if (commit === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
+      start({ key: keyOf(round.repo, commit, ""), pr: round.pr, askedBy: "recording", roundKey });
+    },
+    close(): void {
+      closing.abort(new Error("The connector is closing"));
+      waiting.clear();
+    },
+  };
+}
