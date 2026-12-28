@@ -1,7 +1,7 @@
 import { stableAgentRef, type AgentRolesSnapshotMessage } from "@cairn/contract";
 import { createContext } from "react";
 
-import type { AgentRow } from "./model.ts";
+import { realAgentName, type AgentRow } from "./model.ts";
 
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type AgentRoleRef = AgentRoleEntry["ref"];
@@ -29,10 +29,33 @@ export function agentRoleRefs(row: AgentRow): readonly AgentRoleRef[] {
   return [stable, session].filter((ref) => ref !== undefined);
 }
 
+const sameRef = (left: AgentRoleRef, right: AgentRoleRef): boolean =>
+  left.kind === right.kind && left.node === right.node && left.value === right.value;
+
 export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly AgentRoleEntry[]): AgentRoleEntry | undefined {
   for (const ref of refs) {
-    const found = entries.find(({ ref: held }) => held.kind === ref.kind && held.node === ref.node && held.value === ref.value);
+    const found = entries.find(({ ref: held }) => sameRef(held, ref));
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** Who set the role. A director goes by its name of now, read from the only row that holds its ref. */
+export function roleSetter({ setByDirector }: Pick<AgentRoleEntry, "setByDirector">, agents: readonly AgentRow[]): string {
+  if (setByDirector === undefined) return "you";
+  const [director, ...others] = agents.filter((agent) => agent.isParentStub !== true && agentRoleRefs(agent).some((ref) => sameRef(ref, setByDirector.ref)));
+  if (director === undefined || others.length > 0) return "the director";
+  // A name Cairn restored is in the list, but the agent itself publishes a placeholder.
+  const name = director.publishedName === undefined ? realAgentName(director) : director.name;
+  return name === undefined ? "the director" : `director ${name}`;
+}
+
+// Both roles must be known: a wrong note is worse than none.
+export function roleAwaitsRestart({ role, startedRole, feed, away }: Pick<AgentRow, "role" | "startedRole" | "feed" | "away">): boolean {
+  return feed === "live" && away !== true && role !== undefined && startedRole !== undefined && role !== startedRole;
+}
+
+// A resume takes the set role for these kinds.
+export function roleRestartHint({ agentKind }: Pick<AgentRow, "agentKind">): string | undefined {
+  return agentKind === "claude" || agentKind === "codex" || agentKind === "gemini" ? "End the agent and resume its conversation" : undefined;
 }

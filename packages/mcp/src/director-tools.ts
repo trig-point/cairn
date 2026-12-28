@@ -790,7 +790,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Give an agent the role Orchestrator, or take it back",
 		description: `Sets or clears an agent's role, the same as cairn director role. ${FOR_WHOM} It gives Orchestrator only, ` +
-			"never to yourself, and a role the operator set stays. A running agent's rights change at once and its MCP tools only after a new start. " +
+			`never to yourself, and a role the operator set stays. ${ROLE_TOOLS_NOTE} ` +
 			"agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));
