@@ -25,6 +25,12 @@ beforeAll(async () => {
 
 afterAll(async () => { await rm(root, {recursive: true, force: true}); });
 
+// Every look at the clock finds a turn's time used up, so each turn is one batch.
+function steps(): () => number {
+	let time = 0;
+	return () => (time += 1_000);
+}
+
 const vector = () => new Float32Array([1, 0]);
 const scans: [string, () => Generator<void, unknown, void>][] = [
 	["bridges", () => bridgeScan(corpus, {vecs: corpus.docs.map(() => [vector()]), texts: corpus.docs.map(() => ["words"])})],
@@ -35,7 +41,7 @@ const scans: [string, () => Generator<void, unknown, void>][] = [
 it.each(scans)("the %s scan gives way and stops when canceled", async (_name, scan) => {
 	const controller = new AbortController();
 	setImmediate(() => controller.abort());
-	await expect(runInTurns(scan(), controller.signal)).rejects.toThrow(/aborted/iu);
+	await expect(runInTurns(scan(), controller.signal, steps())).rejects.toThrow(/aborted/iu);
 });
 
 it("a read that compares the files during a long scan does not wait one batch per file", async () => {
@@ -45,9 +51,30 @@ it("a read that compares the files during a long scan does not wait one batch pe
 		// The ceiling only ends a scan whose read never comes back.
 		while (!answered && turns < 100_000) { turns++; yield; }
 	}
-	const scan = runInTurns(long());
+	const scan = runInTurns(long(), undefined, steps());
 	await loadCorpus({aidbRoot: root, forceFresh: true});
 	answered = true;
 	await scan;
-	expect(turns).toBeLessThan(DOCS / 4);
+	// One batch before the comparison and one or two as it ends, however long it takes.
+	expect(turns).toBeLessThan(4);
+});
+
+it("a long scan ends while comparisons follow each other without a gap", async () => {
+	let ended = false;
+	function* long(): Generator<void, void, void> {
+		for (let batch = 0; batch < 20; batch++) yield;
+	}
+	const scan = runInTurns(long(), undefined, steps()).then(() => { ended = true; });
+	const compare = () => loadCorpus({aidbRoot: root, forceFresh: true});
+	let running = compare();
+	let comparisons = 1;
+	// The ceiling only ends the reads of a scan that stands still.
+	for (; !ended && comparisons < 200; comparisons++) {
+		const waiting = compare();
+		await running;
+		running = waiting;
+	}
+	await running;
+	await scan;
+	expect(comparisons).toBeLessThan(100);
 });
