@@ -521,7 +521,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, a move's plan and yes, and workflow changes and their press. Other routes serve the built page, never paths outside its folder. Static HTML has a CSP. /ws upgrades pass the access check and hello handshake before routing.",
+      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, and workflow changes and their press. Other routes serve the built page, never paths outside its folder. Static HTML has a CSP. /ws upgrades pass the access check and hello handshake before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -548,7 +548,7 @@
       "name": "Access check",
       "technology": "Token and Cloudflare Access JWT",
       "description": "Admits a verified Access user or the token; a bad assertion is refused even with the token; tokenless on loopback.",
-      "details": "This runs on every browser socket upgrade. It first requires an allowed Origin and rejects credentials sent in an Authorization header or the URL. It then verifies the Cloudflare Access assertion (header or cookie) and, when it is valid, admits that person by email. An assertion that fails verification is refused even if the token is right. Without an assertion, the token is compared in constant time, and a sidecar with no token is only allowed when bound to loopback.",
+      "details": "This runs on every browser socket upgrade. It first requires an allowed Origin and rejects credentials sent in an Authorization header or the URL. It then verifies the Cloudflare Access assertion (header or cookie) and, when it is valid, admits that person by email. An assertion that fails verification is refused even if the token is right. Without an assertion, the token is compared in constant time, and a sidecar with no token is only allowed when bound to loopback. A sign-in made with cairn open is taken only from the claimed localhost origin. The host stores each sign-in hashed, in JSON.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -802,7 +802,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "Uplink is the WebSocket client that dials the sidecar. It pings and sends heartbeats, so a dead link shows behind a proxy. Each heartbeat carries load and gateway health. Where usage is configured, it also reads each balancer's account limits once a minute and publishes them. For Settings, as admin, it lists, adds, renames, removes and signs in codex-lb and TeamClaude accounts, edits CLIProxyAPI endpoints, adds Gemini and paid keys and signs a Google account in. On request it reads the request counts of Google accounts and Gemini keys. A refused dial reports why; a close triggers a redial.",
+      "details": "Uplink is the WebSocket client that dials the sidecar. It pings and sends heartbeats, so a dead link shows behind a proxy. Each heartbeat carries load, gateway health and which agents get Cairn's tools. Where usage is on, it reads each balancer's account limits every minute and publishes them. For Settings, as admin, it lists, adds, renames, removes and signs in codex-lb and TeamClaude accounts, edits CLIProxyAPI endpoints, adds Gemini and paid keys and signs a Google account in. On request it reads request counts of Google accounts and Gemini keys. A refused dial reports why; a close redials.",
       "parent": "connector",
       "pointers": [
         {
@@ -2181,6 +2181,23 @@
       ]
     },
     {
+      "id": "cli-open",
+      "from": "cli",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Asks for a one-time sign-in code",
+      "pointers": [
+        {
+          "path": "packages/cli/src/open-command.ts",
+          "symbol": "export async function runOpenCommand("
+        },
+        {
+          "path": "packages/sidecar/src/local-sign-in.ts",
+          "symbol": "const mint = async ("
+        }
+      ]
+    },
+    {
       "id": "mcp-reads-review-report",
       "from": "mcp-server",
       "to": "connector-core",
@@ -2692,7 +2709,12 @@
           "name": "Browser entry",
           "boxes": [
             "sidecar-web-server",
-            "sidecar-access",
+            "sidecar-access"
+          ]
+        },
+        {
+          "name": "Message routing",
+          "boxes": [
             "sidecar-router"
           ]
         },

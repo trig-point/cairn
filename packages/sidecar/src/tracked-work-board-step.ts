@@ -34,6 +34,7 @@ export const BOARD_STOPS = {
   "review-result-not-recorded": { group: "broken", action: "record-round", unread: true },
   "review-worst-not-recorded": { group: "broken", action: "record-round", unread: true },
   "review-touches-not-recorded": { group: "broken", action: "record-round", unread: true },
+  "review-findings-not-recorded": { group: "broken", action: "record-round", unread: true },
   "class-not-read": { group: "broken", action: "read-linear", unread: true },
   "approach-not-read": { group: "broken", action: "read-reviews", unread: true },
   "requirements-not-recorded": { group: "broken", action: "look-for-requirements", unread: true },
@@ -61,6 +62,7 @@ export const BOARD_STOPS = {
   "round-needs-operator": { group: "decision", action: "ask-operator", unread: false },
   "step-needs-operator": { group: "decision", action: "ask-operator", unread: false },
   "draft": { group: "decision", action: "mark-ready-or-close", unread: false },
+  "review-no-result": { group: "decision", action: "run-reviewers", unread: false },
   "not-in-plan": { group: "decision", action: "add-to-plan", unread: false },
   "no-pull-request-task": { group: "decision", action: "do-task-by-hand", unread: false },
   "no-class": { group: "decision", action: "set-class", unread: false },
@@ -132,6 +134,9 @@ const needsFix = ({ worst, touches }: ReviewRound): boolean => isSerious({ worst
 const isSerious = ({ worst, touches }: Pick<ReviewRound, "worst" | "touches">): boolean => worst === "critical" || touches.some((touch) => touch !== "not-recorded");
 
 function roundGap({ result, worst, touches }: ReviewRound): StopType | null {
+  // A count without an answer comes before what the findings say: neither may clear a merge or start a fix lane.
+  if (result === "no-result") return "review-no-result";
+  if (result === "findings-not-recorded") return "review-findings-not-recorded";
   if (result === "not-recorded") return "review-result-not-recorded";
   if (worst === "not-recorded") return "review-worst-not-recorded";
   return touches.includes("not-recorded") ? "review-touches-not-recorded" : null;
@@ -151,7 +156,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const cause = JSON.stringify([issue, type, known]);
     const { group, action, unread } = BOARD_STOPS[type];
     // "No lane" returns whenever a named agent ends, yet still counts only after its five minutes.
-    if (group !== "waits" && !unread && type !== "no-lane" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
+    if (group !== "waits" && !unread && type !== "no-lane" && type !== "review-no-result" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
       return { kind: "stop", type: "same-stop-again", ...groupAndAction("same-stop-again"), facts: { ...known, ...seen, stop: type }, cause, notJudged };
     }
     return { kind: "stop", type, group, action, facts: { ...known, ...seen }, cause, notJudged };
@@ -255,7 +260,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const { number, result, worst, touches, commit } = round;
     const about = { pullRequest: id, round: number, result, worst, touches };
     const gap = roundGap(round);
-    if (gap !== null) return stop(gap, about, { commit });
+    if (gap !== null) return stop(gap, about, { commit, ...(round.missing && { missing: round.missing }) });
     if (commit !== head) {
       // Repairs after a passed round get no new round, whatever they touch; only a critical finding keeps it from passing.
       // A short or named commit may be the head itself, so only a full ID is known to be an earlier one.
@@ -430,6 +435,8 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "review-not-read": { isGone: reviewIsRead },
   "review-too-old": { isGone: reviewIsRead },
   "review-result-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "not-recorded") },
+  "review-no-result": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "no-result" && round.result !== "not-recorded") },
+  "review-findings-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "findings-not-recorded" && round.result !== "not-recorded") },
   "review-worst-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.worst !== "not-recorded") },
   "review-touches-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && !round.touches.includes("not-recorded")) },
   "class-not-read": { isGone: (input) => labelsOf(input) !== null },
