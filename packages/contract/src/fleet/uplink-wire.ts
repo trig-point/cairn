@@ -1,3 +1,7 @@
+import {
+  PROMPT_DELIVERY_WAYS,
+  type PromptDeliveryWay,
+} from "./prompt-delivery.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
@@ -485,6 +489,8 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
+  "prompt-delivery-not-proven",
+  "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
   "prompt-image-draft-held",
@@ -1190,6 +1196,8 @@ export type PromptInputActionPayload = Readonly<{
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
+  /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
+  delivery?: PromptDeliveryWay;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
   expectedAgent?: Readonly<{ sessionId: string; terminalId: string }>;
 }>;
@@ -3266,6 +3274,9 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   }
   const first = promptIdentity(payload.firstClaudeBrief, "firstClaudeBrief");
   const expected = promptIdentity(payload.expectedAgent, "expectedAgent");
+  const delivery = payload.delivery === undefined
+    ? undefined
+    : requiredMember(payload, "delivery", PROMPT_DELIVERY_WAYS, "Uplink agent.prompt payload");
   const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
   const base = {
     paneId: requiredString(payload, "paneId"),
@@ -3276,6 +3287,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
       ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
+    ...(delivery === undefined ? {} : { delivery }),
     ...offeredFlag(payload, "inputLineCheck"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
@@ -3326,7 +3338,13 @@ function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["cle
 
 function parseInputLine(value: unknown): InputLineRows {
   const record = asRecord(value, "Uplink pane.keys inputLine");
-  return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
+  if (record.clearable !== undefined && record.clearable !== false) {
+    throw new UplinkWireError("Uplink inputLine clearable may only be false");
+  }
+  return {
+    ...(record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) }),
+    ...(record.clearable === false ? { clearable: false } : {}),
+  };
 }
 
 function parseDirectoryListPayload(value: unknown): DirectoryListActionPayload {

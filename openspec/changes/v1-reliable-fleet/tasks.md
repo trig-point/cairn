@@ -54,6 +54,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 ## 6. Connector reliability
 
 - [x] 6.1 CAI-6299: the connector drops cached process readings when its Herdr feed unsubscribes, so a register during a control-link outage is not refilled with a dead process
+- [ ] 6.2 CAI-7388: agents on the host read and search through the host's own process, so that each agent's tool server stays under 200 MB
+- [ ] 6.3 CAI-7414: after a write, the topic suggestions come from that process too, so that an agent's tool server never loads the search model
 
 ## 7. Tests safe on a live machine
 
@@ -83,7 +85,7 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "3.4", "ticket": "CAI-6033", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.1", "ticket": "CAI-6002", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.2", "ticket": "CAI-6027", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "2.5", "2.6", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2"], "complexity": null, "gate": null },
+    { "task": "4.3", "ticket": "CAI-6030", "noPr": "OPS", "dependsOn": ["1.2", "1.3", "1.4", "1.5", "2.1", "2.2", "2.4", "2.5", "2.6", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2", "6.3"], "complexity": null, "gate": null },
     { "task": "5.1", "ticket": "CAI-6256", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.2", "ticket": "CAI-6260", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.3", "ticket": "CAI-6261", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
@@ -102,6 +104,8 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "5.14", "ticket": "CAI-6266", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.15", "ticket": "CAI-6426", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": null },
     { "task": "6.1", "ticket": "CAI-6299", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
+    { "task": "6.2", "ticket": "CAI-7388", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7292 and CAI-7365 of the work board are merged; they come first.", "complexity": "judgment", "gate": null },
+    { "task": "6.3", "ticket": "CAI-7414", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": null },
     { "task": "7.1", "ticket": "CAI-6311", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null }
   ]
 }
