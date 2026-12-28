@@ -19,3 +19,16 @@
 - 2026-12-27 | 6.2 | dependency | split | It needs the button of 4.6, which was part of 4.3.
 - 2026-12-27 | 5.5 | added | split | The app from Settings is about 1,400 lines; the host's half stays in 5.1, the page is its own task.
 - 2026-12-27 | 5.2 | dependency | split | It needs a real app, which the page of 5.5 creates.
+- 2026-12-27 | 5.6 | added | split | Only the operator may sign in to GitHub's pages, so making the real app left 5.5 and is his part.
+- 2026-12-27 | 5.2 | dependency | split | It needs the real app, which 5.6 creates and no longer 5.5.
+- 2026-12-27 | 8.7 | added | split | How instructions reach an agent doesn't depend on reviews, and three other texts wait for it.
+- 2026-12-27 | 8.4 | dependency | split | It adds its text to what 8.7 delivers.
+- 2026-12-27 | 8.10 | added | operator | With Gemini alone on Windows there would be no reviewer at all.
+- 2026-12-27 | 2.2 | dependency | other | Linear had it waiting for CAI-7365 on the board's plan; the plan didn't say so.
+- 2026-12-27 | 5.4 | dependency | other | It also waits for the trial of the workflow button, CAI-7574.
+- 2026-12-27 | 3.4 | removed | operator | It goes into 4.5: both change agent-config's scripts and fit in one pull request.
+- 2026-12-27 | 4.5 | dependency | operator | It takes in 3.4 and needs the switch for starts.
+- 2026-12-27 | 4.7 | removed | operator | It goes into 4.6: both change the same rows of the board.
+- 2026-12-27 | 4.6 | dependency | operator | It takes in 4.7 and with it the wait for CAI-7365.
+- 2026-12-27 | 5.3 | removed | operator | It goes into 5.2, which handles the app's keys anyway.
+- 2026-12-27 | 7.1 | removed | operator | It goes into 2.2, whose proof already ran old merges through the same rules.
