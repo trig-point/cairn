@@ -733,6 +733,7 @@ export class FleetConnector {
       return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
     });
     this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      nodeId: options.credential.nodeId,
       readyLink: () => {
         const link = this.controlLink;
         return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;

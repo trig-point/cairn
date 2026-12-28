@@ -1,4 +1,4 @@
-import { corpusLinkNotReadyMessage } from "@cairn/contract";
+import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
@@ -2279,7 +2279,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     };
     const router = this.corpusReads;
     if (router === undefined) {
-      answer({ outcome: "refused", refusal: "not-canonical-host", message: "This host has no corpus configured" });
+      answer({ outcome: "refused", refusal: "not-canonical-host", message: corpusNoHostMessage(frame.canonicalNodeId) });
       return;
     }
     if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) {

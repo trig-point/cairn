@@ -1,4 +1,4 @@
-import { corpusHostSilentMessage, corpusHostUnreachableMessage, corpusReadLimitMessage } from "@cairn/contract";
+import { corpusHostSilentMessage, corpusHostUnreachableMessage, corpusReadLimitMessage, corpusWrongHostMessage } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
 import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE } from "@cairn/contract/fleet";
 import type {
@@ -61,7 +61,7 @@ export class CorpusReadRouter {
       return Promise.resolve({
         outcome: "refused",
         refusal: "not-canonical-host",
-        message: `Corpus reads go to the canonical machine ${this.#canonicalNodeId}, not ${frame.canonicalNodeId}`,
+        message: corpusWrongHostMessage(this.#canonicalNodeId, frame.canonicalNodeId),
       });
     }
     const open = this.#inFlight.get(memberNodeId) ?? 0;

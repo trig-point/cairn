@@ -4,7 +4,7 @@
  * is never sent again under a new request ID.
  */
 import { randomUUID } from "node:crypto";
-import { wantsTypedCorpusRead, corpusHostSilentMessage, corpusHostUnreachableMessage, corpusLinkNotReadyMessage } from "@cairn/contract";
+import { wantsTypedCorpusRead, corpusHostSilentMessage, corpusOwnLinkLostMessage, corpusLinkNotReadyMessage } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   KNOWLEDGE_READ_UPGRADE_REQUIRED,
@@ -34,6 +34,8 @@ export type CorpusRelayRequesterOptions = Readonly<{
   knowledgeQuizUpgrade?: (link: CorpusRelayLink) => string | undefined;
   /** The control link once the host has admitted it and it has carried a feed frame; otherwise undefined. */
   readyLink: () => CorpusRelayLink | undefined;
+  /** This machine, named when its own link is lost. */
+  nodeId: string;
   /** The host's protocol version when its last answer was a version refusal. */
   refusedPlaneVersion: () => number | undefined;
   timer: UplinkTimer;
@@ -275,7 +277,7 @@ export class CorpusRelayRequester {
   }
 
   #unreachable(canonicalNodeId: string): CorpusReadResult {
-    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId, message: corpusHostUnreachableMessage(canonicalNodeId, "own-link-lost") };
+    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId, message: corpusOwnLinkLostMessage(this.#options.nodeId, canonicalNodeId) };
   }
 
   #notReady(operationId: string): CorpusRelayLocalReply {

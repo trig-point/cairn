@@ -76,6 +76,13 @@ export {
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {
   corpusAvailabilityLine,
+  corpusConnectorDownMessage,
+  corpusConnectorFullMessage,
+  corpusConnectorLostMessage,
+  corpusConnectorRefusedMessage,
+  corpusNoHostMessage,
+  corpusOwnLinkLostMessage,
+  corpusWrongHostMessage,
   corpusHostSilentMessage,
   corpusHostUnreachableMessage,
   corpusLinkNotReadyMessage,
