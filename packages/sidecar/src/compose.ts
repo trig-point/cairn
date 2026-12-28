@@ -2019,7 +2019,7 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.

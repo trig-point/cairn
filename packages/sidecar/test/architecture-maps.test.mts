@@ -458,7 +458,7 @@ void test("an open pull request or a current lane is looked up again after five 
   for (const [pulls, wait, lane] of [[found({ open: pull(3) }), MAP_OPEN_PULL_MS, undefined], [found({ closed: pull(1) }), MAP_STALE_MS, undefined],
     [found({ closed: pull(1) }), MAP_OPEN_PULL_MS, "Drafting map"]] as const) {
     const { maps, remote, looked } = await setup(context);
-    maps.useOnboardingStarts({ isStarting: () => false, laneStep: () => lane, lastFailure: () => undefined });
+    maps.useOnboardingStarts({ isStarting: () => false, laneStep: () => lane, lastFailure: () => undefined, forgetFailures: () => {} });
     remote.pulls = pulls;
     await looked(0);
     await looked(wait - 1);
@@ -625,7 +625,7 @@ void test("the first failure of a run is reported, and again after a success", a
 void test("a running start wins over an open pull request, and the current lane only over a closed one", async context => {
   const { maps, remote, row, looked, refreshed } = await setup(context);
   const startFailure = { code: "start-failed", message: "The lane did not start" };
-  const starts = { isStarting: () => true, laneStep: (_names: readonly string[], newest: number | null) => newest === 4 ? "Lane waiting" : undefined, lastFailure: () => startFailure };
+  const starts = { isStarting: () => true, laneStep: (_names: readonly string[], newest: number | null) => newest === 4 ? "Lane waiting" : undefined, lastFailure: () => startFailure, forgetFailures: () => {} };
   maps.useOnboardingStarts(starts);
   remote.files = {};
   remote.pulls = found({ open: pull(4), closed: pull(3) });
@@ -802,4 +802,78 @@ void test("Cairn's bundled map shows once, under the name it shipped with, after
   assert.deepEqual(await rows(maps), [[CAIRN, at(5000)]]);
   assert.deepEqual(await maps.open("owner/renamed"), { kind: "map", response: { model: null, commit: null, refreshing: false, layout: "layered", repository: CAIRN } });
   assert.equal(remote.heads, 0);
+});
+
+void test("a read under way when the links change saves no map under a name that is lost afterwards", async context => {
+  for (const refusal of ["rate-limited", undefined]) {
+    const { maps, store, remote, open, refreshed, advance } = await setup(context);
+    await refreshed(0);
+    assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
+    const gate = Promise.withResolvers<void>();
+    Object.assign(remote, { gate: gate.promise, commit: SECOND, refusal });
+    advance(MAP_STALE_MS);
+    await open();
+    remote.links = renamed(MOVED, REPOSITORY, MOVED);
+    maps.refile();
+    gate.resolve();
+    await maps.settled();
+    remote.links = [];
+    maps.refile();
+    await store.written();
+    const stored = await store.maps();
+    assert.deepEqual([[...stored!.keys()], stored!.get(MOVED)?.accepted?.commit, stored!.get(MOVED)?.failure], [[MOVED], FIRST, undefined], refusal);
+    assert.deepEqual([...(await store.layouts())!.keys()], [MOVED], refusal);
+  }
+});
+
+void test("a lookup under way when the links change leaves no waiting time and no learned move", async context => {
+  for (const answer of [{ kind: "moved", repository: "third-owner/repo" }, { kind: "could-not-check", reason: "rate-limited" }] as const) {
+    const { maps, store, source, remote, at } = await setup(context);
+    const gate = Promise.withResolvers<void>();
+    const answered = source.pulls;
+    let sent = false;
+    Object.assign(source, { pulls: async () => { sent = true; await gate.promise; return [answer]; } });
+    await maps.list();
+    await until(() => sent);
+    remote.links = renamed(MOVED, REPOSITORY, MOVED);
+    maps.refile();
+    gate.resolve();
+    await maps.settled();
+    remote.links = [];
+    Object.assign(source, { pulls: answered });
+    store.record(REPOSITORY, at(5000));
+    assert.deepEqual(await rows(maps), [[MOVED, at(0)], [REPOSITORY, at(5000)]], answer.kind);
+    assert.deepEqual([remote.lookups.flat().includes(REPOSITORY), remote.reported], [true, []], answer.kind);
+  }
+});
+
+void test("a rename recorded and forgotten with no page read in between leaves nothing under the lost name", async context => {
+  const { maps, store, remote, refreshed } = await setup(context);
+  await refreshed(0);
+  remote.links = renamed(MOVED, REPOSITORY, MOVED);
+  maps.refile();
+  remote.links = [];
+  maps.refile();
+  await store.written();
+  assert.deepEqual([...(await store.maps())!.keys()], [MOVED]);
+});
+
+void test("of two names' stored maps the newer accepted copy stays, and a bare failure replaces nothing", async context => {
+  const old = new Date(START - 1000).toISOString();
+  const read = new Date(START).toISOString();
+  const later = new Date(START + 1000).toISOString();
+  const map = (commit: string, readAt: string, checkedAt: string) => ({ checkedAt, decided: { commit, outcome: "accepted" }, accepted: { model: model(), commit, readAt } });
+  const failed = { checkedAt: later, failure: { reason: "rate-limited", count: 1 } };
+  for (const [former, present, expected] of [
+    [{ ...map(FIRST, old, later), failure: failed.failure }, map(SECOND, read, read), map(SECOND, read, read)],
+    [failed, { checkedAt: read, decided: { commit: FIRST, outcome: "no-map" } }, { checkedAt: read, decided: { commit: FIRST, outcome: "no-map" } }],
+    [failed, undefined, undefined],
+  ] as const) {
+    const text = JSON.stringify({ version: 1, repositories: {}, maps: { [REPOSITORY]: former, ...(present === undefined ? {} : { [MOVED]: present }) } });
+    const { maps, store, remote } = await setup(context, { text });
+    remote.links = renamed(MOVED, REPOSITORY, MOVED);
+    maps.refile();
+    await store.written();
+    assert.deepEqual((await store.maps())!.get(MOVED), expected);
+  }
 });

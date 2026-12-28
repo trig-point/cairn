@@ -961,13 +961,12 @@ function failedReadsOf(selection: Selection, derived: Derived, input: PageInput)
   const causes = causesElsewhere(selection, input);
   if (reads.length + causes.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
-  const names = namesOfReviews(input.reviews);
   return {
     failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null
-        : (role === "links" ? byRef.get(refKey(subject))?.identifier ?? subject.externalId : presentAddress(subject.externalId, names)).slice(0, 200),
+        : (role === "links" ? byRef.get(refKey(subject))?.identifier ?? subject.externalId : presentAddress(subject.externalId, selection.names)).slice(0, 200),
       failure: oneLine(failure),
     }))],
   };
