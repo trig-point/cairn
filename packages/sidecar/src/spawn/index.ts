@@ -1602,7 +1602,14 @@ export class SpawnHandler {
     return requester.startOnly === undefined ? this.#agentArgs : [];
   }
 
-  private async preflightSpawn(
+  /** A ticket the start may not carry is refused before anything about the machine is checked. */
+  private async preflightSpawn(message: AgentSpawnMessage, requester: SpawnRequester, placed = false) {
+    const refused = await requester.ticketRefusal?.();
+    if (refused === undefined) return await this.preflightLaunch(message, requester, placed);
+    return { kind: "error" as const, response: this.preSendError(message, "validation-failed", refused, "ticket") };
+  }
+
+  private async preflightLaunch(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
     placed = false,
@@ -1610,8 +1617,6 @@ export class SpawnHandler {
     ReadySpawn
     | Readonly<{ kind: "error"; response: ErrorMessage }>
   > {
-    const refusedTicket = await requester.ticketRefusal?.();
-    if (refusedTicket !== undefined) return { kind: "error", response: this.preSendError(message, "validation-failed", refusedTicket, "ticket") };
     let machineConnected: boolean;
     try {
       machineConnected = this.#machines.isConnected(message.nodeId);

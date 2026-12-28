@@ -496,9 +496,12 @@ const ticketKey = (typed: string | undefined): string => typed?.trim().toUpperCa
 
 const TICKET_REFUSAL = "Not a ticket key, such as ABC-123.";
 
-function TicketField({ value, refusal, onChange }: Readonly<{ value: string; refusal: string | null; onChange: (value: string) => void }>): React.JSX.Element {
+function TicketField({ value = "", localError, record, onChange }: Readonly<{
+  value: string | undefined; localError: string | null; record: SpawnRecord | undefined; onChange: (value: string) => void;
+}>): React.JSX.Element {
   const [left, setLeft] = useState(false);
   const typed = ticketKey(value);
+  const refusal = localError === TICKET_REFUSAL ? TICKET_REFUSAL : fieldError(record, "ticket");
   // A half-typed key is not an error yet.
   const shown = refusal ?? (left && typed !== "" && !isLaneTicketKey(typed) ? TICKET_REFUSAL : null);
   return (
@@ -640,7 +643,8 @@ function SpawnStatusNotices({
   );
 }
 
-function OwnCopyNotice({ line, onOpenAgent }: Readonly<{ line: string | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
+function OwnCopyNotice({ record, onOpenAgent }: Readonly<{ record: SpawnRecord | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
+  const line = record?.status === "acknowledged" ? record.spawnedAgent?.ownCopyLine : undefined;
   if (line === undefined) return null;
   return (
     <div className="grid justify-items-start gap-2 border border-border bg-bg-sunk px-3 py-2">
@@ -668,7 +672,8 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   const recordError = record?.status === "failed" || record?.status === "unknown" || record?.status === "reusable"
     ? spawnErrorNotice(record) : null;
   return {
-    displayedError: localError ?? recordError,
+    // The ticket's refusal is said at its field, not a second time above the form.
+    displayedError: localError === TICKET_REFUSAL ? null : localError ?? recordError,
     pendingNotice: record?.status === "pending" ? spawnDeliveredNotice(record) ?? spawnPendingNotice(record.status) : null,
     acknowledgedNotice: record?.status === "acknowledged" && startingNotice === null
       ? spawnAcknowledgedNotice(record.status, startedState) : null,
@@ -877,8 +882,8 @@ export function SpawnForm({
         <h1 className="m-0 text-step-3 font-semibold tracking-tight text-ink">Spawn an agent</h1>
       </header>
 
-      <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError === TICKET_REFUSAL ? null : localError)} />
-      <OwnCopyNotice line={pendingRecord?.status === "acknowledged" ? pendingRecord.spawnedAgent?.ownCopyLine : undefined} onOpenAgent={onOpenAgent} />
+      <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError)} />
+      <OwnCopyNotice record={pendingRecord} onOpenAgent={onOpenAgent} />
 
       <form className="grid grid-cols-[minmax(0,1fr)] gap-4" onSubmit={handleSubmit} aria-busy={isPending}>
         <fieldset className="contents" disabled={formLocked}>
@@ -1037,8 +1042,9 @@ export function SpawnForm({
         />
 
         <TicketField
-          value={draft.ticket ?? ""}
-          refusal={localError === TICKET_REFUSAL ? TICKET_REFUSAL : fieldError(pendingRecord, "ticket")}
+          value={draft.ticket}
+          localError={localError}
+          record={pendingRecord}
           onChange={(ticket) => updateDraft("ticket", ticket)}
         />
 

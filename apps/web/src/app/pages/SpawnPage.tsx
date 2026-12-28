@@ -94,6 +94,14 @@ export function usePaidKeys(operator: boolean) {
   return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
+/** A start with no copy says why on the form, so the page waits for the person to open the agent. */
+function useStayForCopyLine(spawned: Readonly<{ ownCopyLine?: string | undefined; occurrenceId: string }> | undefined, canOpen: boolean) {
+  const [openedAgent, setOpenedAgent] = useState<string>();
+  const staysForLine = spawned?.ownCopyLine !== undefined && openedAgent !== spawned.occurrenceId;
+  const onOpenAgent = staysForLine && canOpen ? () => setOpenedAgent(spawned.occurrenceId) : undefined;
+  return { staysForLine, onOpenAgent };
+}
+
 export function SpawnPage(): React.JSX.Element {
   const navigate = useNavigate();
   const search = useSearch({ from: "/_authenticated/agents/new" });
@@ -165,9 +173,7 @@ export function SpawnPage(): React.JSX.Element {
     );
   }, [handoverIsDeparted, requestId, spawnTransport.store]);
 
-  // A start with no copy says why here, so the page waits for the person to open the agent.
-  const [openedAgent, setOpenedAgent] = useState<string>();
-  const staysForLine = spawnedAgent?.ownCopyLine !== undefined && openedAgent !== spawnedAgent.occurrenceId;
+  const { staysForLine, onOpenAgent } = useStayForCopyLine(spawnedAgent, destination !== undefined);
 
   useEffect(() => {
     if (spawnedAgent === undefined) {
@@ -279,7 +285,7 @@ export function SpawnPage(): React.JSX.Element {
               paidKeysSwitchedOn={switchedOn}
               paidKeysUnread={paidKeysUnread}
               onPaidKindChosen={readPaidKeys}
-              onOpenAgent={staysForLine && destination !== undefined ? () => setOpenedAgent(spawnedAgent.occurrenceId) : undefined}
+              onOpenAgent={onOpenAgent}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {
                 const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);
