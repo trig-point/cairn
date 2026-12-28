@@ -181,14 +181,10 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
 });
 
-void test("CAI-7813: the numbers start folded, count what was not read, and open again where they were left open", (context) => {
+void test("CAI-7813: the numbers start folded and count what was not read", () => {
   const stops = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
-  const markup = () => renderToStaticMarkup(createElement(NumberLines, { numbers: { directorWait: { state: "not-read" } }, stops }));
-  assert.match(markup(), /aria-expanded="false"[^>]*>Numbers, 2 not read<\/button><ul[^>]*hidden=""/u);
-  context.after(() => { Reflect.deleteProperty(globalThis, "window"); });
-  Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => (key === "cairn.trackedWork.numbersOpen" ? "1" : null), setItem: () => {} } } });
-  assert.match(markup(), /aria-expanded="true"/u);
-  assert.doesNotMatch(markup(), /hidden=""/u);
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: { directorWait: { state: "not-read" } }, stops }));
+  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 2 not read<\/button><ul[^>]*hidden=""/u);
 });
 
 type Status = RailEntry["status"];

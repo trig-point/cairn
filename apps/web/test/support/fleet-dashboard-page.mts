@@ -165,6 +165,8 @@ export interface DashboardPageOptions {
   readonly trackedWork?: boolean;
   /** Served in place of the sample's detail when its project is selected. */
   readonly trackedWorkDetail?: ProjectDetail;
+  /** The numbers above the projects; the sample page has none. */
+  readonly trackedWorkNumbers?: TrackedWorkPage["numbers"];
   /** Serves the real-size Web V1 project through the real reader, from a sidecar that pages it or one that predates paging. */
   readonly realSize?: "paged" | "legacy";
   readonly railGroupsUnavailable?: boolean;
@@ -213,7 +215,7 @@ export async function openDashboardPage(
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -445,7 +447,7 @@ export async function openDashboardPage(
         ] };
         const selection = trackedWorkDetail !== null && trackedWorkDetail.itemId === request.project ? { kind: "project", detail: trackedWorkDetail }
           : sample.selection.kind === "project" && sample.selection.detail.itemId === "installer" ? { ...sample.selection, detail: { ...sample.selection.detail, keel } } : sample.selection;
-        const page = { ...sample, rail, ...request.project === "antigravity" ? { notSetUp: ["keel"] } : {}, selection: tooLarge ? { kind: "too-large", itemId: "tracker" } : selection };
+        const page = { ...sample, rail, ...trackedWorkNumbers === null ? {} : { numbers: trackedWorkNumbers }, ...request.project === "antigravity" ? { notSetUp: ["keel"] } : {}, selection: tooLarge ? { kind: "too-large", itemId: "tracker" } : selection };
         return { type: "tracked-work.page.snapshot", requestId: message.requestId, page: JSON.stringify(page) };
       };
       const bridge = (module as typeof import("../../src/features/transport/tracked-work.ts")).createTrackedWorkReader((text) => {
@@ -672,7 +674,7 @@ export async function openDashboardPage(
         : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }

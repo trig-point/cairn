@@ -87,3 +87,17 @@ void test("CAI-7813: on a phone the boxes are stacked, each as tall as its own t
   const { below } = await readUnevenMap({ width: 412, height: 915 });
   assert.ok(below, "the second box stands under the first");
 });
+
+void test("CAI-7813: the numbers row opens as it was left on this computer, and keeps the next choice", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkNumbers: { directorWait: { state: "not-read" } },
+      prepare: async (context) => { await context.addInitScript(() => { localStorage.setItem("cairn.trackedWork.numbersOpen", "1"); }); },
+    });
+    const row = page.getByRole("button", { name: /^Numbers/u });
+    assert.equal(await row.getAttribute("aria-expanded"), "true");
+    await row.click();
+    assert.deepEqual([await row.getAttribute("aria-expanded"), await page.evaluate(() => localStorage.getItem("cairn.trackedWork.numbersOpen"))], ["false", "0"]);
+    await closeDashboardPage(page);
+  });
+});
