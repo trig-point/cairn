@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { stringify, parse } from "yaml";
 import { runGuardrails } from "./run-guardrails.mts";
-import { checkCiLayout, checkGuardrailsLayout, checkNightlyLegLimits, nightlyLegCheckApplies, checkTestTimeouts, checkTargetEdits } from "./guardrails/ci-layout.mts";
+import { checkCiLayout, checkGuardrailsLayout, checkNightlyLegLimits, nightlyLegCheckApplies, checkTestTimeouts, checkTargetEdits, dispatchJobName, MAIN_CI_FORMS } from "./guardrails/ci-layout.mts";
+import { evaluateExpression } from "../ci/install-workflow-expressions.mts";
 void test("guardrail runner reports rejection and still runs every file", () => {
   const files = ["ci-layout.mts", "pr-tests-lines.mts", "sibling-tests.mts"];
   for (const failing of [...files, undefined]) {
@@ -166,4 +167,55 @@ void test("CI layout judges the nightly leg limits on a PR only when the PR chan
   assert.equal(nightlyLegCheckApplies("pull_request", [".github/workflows/nightly.yml"]), true);
   assert.equal(nightlyLegCheckApplies("push", []), true);
   assert.equal(nightlyLegCheckApplies(undefined, []), true);
+});
+
+type CiSource = { on: Record<string, unknown>; jobs: Record<string, { name?: string; if?: string; steps?: { if?: string }[] }> };
+// Written out here so a wrong string in the guard cannot agree with itself.
+const CI_FORMS = {
+  push: { triggers: { push: { branches: ["main"] } }, condition: "github.event_name == 'push'" },
+  workflow_dispatch: { triggers: { workflow_dispatch: null }, condition: "github.event_name != 'pull_request'" },
+};
+/** The real ci.yml rewritten into one form, whichever form it is in now. */
+function ciInForm(event: keyof typeof CI_FORMS): CiSource {
+  const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as CiSource;
+  workflow.on = { pull_request: workflow.on.pull_request, ...CI_FORMS[event].triggers };
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    for (const form of Object.values(CI_FORMS)) if (job.if !== undefined) job.if = job.if.replaceAll(form.condition, CI_FORMS[event].condition);
+    if (name === "ci-result" || name === "platform-result") {
+      if (event === "push") delete job.name;
+      else job.name = dispatchJobName(name);
+    }
+  }
+  return workflow;
+}
+void test("CI layout accepts the push form and the dispatch form of ci.yml", () => {
+  for (const event of ["push", "workflow_dispatch"] as const) assert.doesNotThrow(() => checkCiLayout(stringify(ciInForm(event))), event);
+});
+void test("CI layout refuses a ci.yml between the push and dispatch forms", () => {
+  for (const [event, other] of [["push", "workflow_dispatch"], ["workflow_dispatch", "push"]] as const) {
+    const refused = (change: (workflow: CiSource) => void, message: RegExp) => {
+      const workflow = ciInForm(event);
+      change(workflow);
+      assert.throws(() => checkCiLayout(stringify(workflow)), message, event);
+    };
+    refused((workflow) => { Object.assign(workflow.on, CI_FORMS[other].triggers); }, /by push or by workflow_dispatch/u);
+    refused((workflow) => { workflow.on = { pull_request: workflow.on.pull_request }; }, /by push or by workflow_dispatch/u);
+    refused((workflow) => { workflow.jobs.route!.if = `\${{ ${CI_FORMS[other].condition} || github.event.pull_request.draft == false }}`; }, /route mixes/u);
+    refused((workflow) => { workflow.jobs["ci-result"]!.name = event === "push" ? dispatchJobName("ci-result") : "ci-result"; }, /ci-result must/u);
+    refused((workflow) => { workflow.jobs["platform-result"]!.name = event === "push" ? dispatchJobName("platform-result") : "platform-result"; }, /platform-result must/u);
+    refused((workflow) => { workflow.jobs.checks!.steps![0]!.if = CI_FORMS[other].condition; }, /checks mixes/u);
+  }
+});
+void test("the guard's two CI forms are the ones written here", () => {
+  assert.deepEqual(MAIN_CI_FORMS, {
+    push: { triggers: { push: { branches: ["main"] } }, mainCondition: "github.event_name == 'push'" },
+    workflow_dispatch: { triggers: { workflow_dispatch: null }, mainCondition: "github.event_name != 'pull_request'" },
+  });
+});
+void test("a dispatch off main reports no required check name", () => {
+  const name = ciInForm("workflow_dispatch").jobs["ci-result"]!.name!;
+  const reported = (event_name: string, ref: string) => evaluateExpression(name, { github: { event_name, ref } });
+  assert.equal(reported("workflow_dispatch", "refs/heads/main"), "ci-result");
+  assert.equal(reported("pull_request", "refs/pull/1/merge"), "ci-result");
+  assert.equal(reported("workflow_dispatch", "refs/heads/agent/example"), "ci-result-off-main");
 });
