@@ -61,7 +61,7 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead) {
   return { page, more: rows.length > pageSize, runs: rows.slice(0, pageSize).map((row) => {
     const { seats, brief, changedFiles, filesNotInPatch, ...body } = JSON.parse(row.body_json) as Body;
     return { machine: row.node_id, receivedAt: row.received_at, ...body, brief, changedFiles: changedFiles.length, filesNotInPatch,
-      seats: seats.map(({ text: _text, ...seat }) => seat) };
+      seats: seats.map(seat => ({ ...seat, text: undefined })) };
   }) };
 }
 
