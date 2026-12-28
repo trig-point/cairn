@@ -172,11 +172,12 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   if (Object.values(workflow.jobs).some(({ needs }) => needs === "coverage" || (Array.isArray(needs) && needs.includes("coverage")))) throw new Error("CI jobs must not depend on coverage");
   const form = mainCiForm(workflow.on);
   checkMainCiForm(form, workflow.jobs);
-  const draftSkipping = `\${{ always() && (${draftCondition(form)}) }}`;
-  // ci-result also accepts the CAI-4120 condition, which runs on drafts so a skipped required check cannot pass.
-  for (const [job, needs, conditions] of [["ci-result", ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"], [draftSkipping, "${{ always() }}"]], ["platform-result", ["route", "windows", "macos"], [draftSkipping]]] as const) {
+  const draftSkipping = (status: string) => `\${{ ${status} && (${draftCondition(form)}) }}`;
+  // GitHub lets a skipped required check pass, so ci-result may carry no second condition that could skip it (CAI-4120).
+  // Both forms are accepted until ci.yml has the new one: always() keeps a cancelled run open until its result jobs ran (CAI-7812).
+  for (const [job, needs, conditions] of [["ci-result", ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"], ["${{ always() }}", "${{ !cancelled() }}"]], ["platform-result", ["route", "windows", "macos"], [draftSkipping("always()"), draftSkipping("!cancelled()")]]] as const) {
     if (JSON.stringify(workflow.jobs[job]?.needs) !== JSON.stringify(needs)) throw new Error(`${job} must need exactly its result jobs`);
-    if (!(conditions as readonly string[]).includes(workflow.jobs[job]?.if ?? "")) throw new Error(`${job} must run after failures and cancellations`);
+    if (!(conditions as readonly string[]).includes(workflow.jobs[job]?.if ?? "")) throw new Error(`${job} must run after failures, with exactly one of these conditions: ${conditions.join(" or ")}`);
   }
   if (workflow.concurrency["cancel-in-progress"] !== "${{ github.event_name == 'pull_request' }}") throw new Error("Main runs must not cancel each other");
   if (workflow.concurrency.group !== "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}") throw new Error("Main concurrency groups must include github.sha");
@@ -188,7 +189,7 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   if (guardrailsSource !== undefined) checkGuardrailsLayout(guardrailsSource);
 }
 export function checkGuardrailsLayout(source: string): void {
-  const workflow = parse(source) as { on: { pull_request: Record<string, unknown> }; permissions: Record<string, string>; concurrency: { "cancel-in-progress": boolean }; jobs: Record<string, { if?: unknown; needs?: unknown; permissions?: Record<string, string>; steps: GuardrailStep[] }> };
+  const workflow = parse(source) as { on: { pull_request: Record<string, unknown> }; permissions: Record<string, string>; concurrency: { "cancel-in-progress": unknown }; jobs: Record<string, { if?: unknown; needs?: unknown; permissions?: Record<string, string>; steps: GuardrailStep[] }> };
   const trigger = workflow.on.pull_request;
   const required = ["opened", "synchronize", "reopened", "ready_for_review", "edited", "labeled", "unlabeled"];
   if (Object.keys(trigger).length !== 1 || !Array.isArray(trigger.types) || JSON.stringify((trigger.types as unknown[]).map(String).sort()) !== JSON.stringify(required.sort())) throw new Error("Guardrails must run for every PR event without filters");
@@ -198,7 +199,8 @@ export function checkGuardrailsLayout(source: string): void {
   for (const permission of ["contents", "issues", "pull-requests", "actions"]) if (workflow.permissions[permission] !== "read") throw new Error("Guardrails require explicit read permissions");
   if (Object.values(workflow.permissions).some((value) => value !== "read")) throw new Error("Guardrails workflow defaults must be read-only");
   if (job.permissions !== undefined && Object.values(job.permissions).some((permission) => permission !== "read")) throw new Error("Guardrails job permissions must be read-only");
-  if (workflow.concurrency?.["cancel-in-progress"] !== false) throw new Error("Guardrails runs must finish without cancellation");
+  const cancels = workflow.concurrency?.["cancel-in-progress"];
+  if (cancels !== false && cancels !== "${{ github.event_name == 'pull_request' }}") throw new Error("Guardrails may cancel only an older run of the same pull request");
   const trusted = job.steps.find((step) => step.uses === "actions/checkout@v4" && step.with?.path === ".guardrails-base");
   if (trusted?.with?.ref !== "${{ steps.trusted-ref.outputs.result }}" || trusted.with["persist-credentials"] !== false) throw new Error("Guardrails must use a trusted base checkout");
   const runner = job.steps.find((step) => step.run === "node .guardrails-base/scripts/run-guardrails.mts");
