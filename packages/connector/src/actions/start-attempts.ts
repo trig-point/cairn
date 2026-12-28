@@ -353,6 +353,11 @@ export class StartAttempts {
     return undefined;
   }
 
+  /** True once an agent.start was consumed and nothing has proved it was never written. */
+  public launchMayBeWritten(id: string): boolean {
+    return this.get(id)?.started === 1 && this.launchSettlement(id) === undefined;
+  }
+
   public settleUnmarkedStart(requestId: string, attemptId: string): void {
     // Inventory stays unresolved until the daemon lists the agent as interactive.
     this.open().prepare(`
