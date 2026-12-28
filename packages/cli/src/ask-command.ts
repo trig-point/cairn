@@ -248,10 +248,10 @@ const ASK_FIELD_LIMITS = {
   options: "Choices: at most 12, each one line of 1 to 120 characters",
 };
 
-function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean): void {
+function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean, fromFile: boolean): void {
   const limited = Object.entries(ASK_FIELD_LIMITS).find(([field]) => invalidField(field));
   if (operation?.action === "post" && invalidField("id")) {
-    console.error("Invalid --id: expected a UUID");
+    console.error(`Invalid ${fromFile ? "id" : "--id"}: expected a UUID`);
   } else if (command === "ask" && limited !== undefined) {
     console.error(limited[1]);
   } else if (invalidField("text")) {
@@ -273,6 +273,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let retryId: string | undefined;
+  const fromFile = args.some(arg => arg === "--file" || arg.startsWith("--file="));
   try {
     const usage = command === "ask" ? ASK_USAGE : ANSWER_USAGE;
     if (args.length === 1 && args[0] === "--help") {
@@ -283,7 +284,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     const operation = command === "ask" ? await readOperation(args, checkPane, progress) : await readAnswerOperation(args);
     const request = operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: randomUUID(), operation });
     if (!request.success) {
-      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.includes(field)));
+      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.includes(field)), fromFile);
       return exitCode = 2;
     }
     await checkReceiptDirectory(request.data.operation);
@@ -339,7 +340,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     if (request.data.operation.action === "post" && reply.kind === "detail" && reply.ask.status === "open") {
       console.error(reply.ask.deliveryPane === undefined
         ? `cairn ask: the answer will not be typed in. Read it with: cairn ask get ${reply.ask.id}`
-        : `cairn ask: the answer will be typed into pane ${reply.ask.deliveryPane}`);
+        : `cairn ask: the answer may be typed into pane ${reply.ask.deliveryPane}. Check with: cairn ask get ${reply.ask.id}`);
     }
     const posted = request.data.operation.action === "post" ? request.data.operation.command : undefined;
     if (posted !== undefined && reply.kind === "detail" && reply.folderUnchecked === true) console.error(`cairn ask: folder not checked on ${posted.nodeId}`);
@@ -348,7 +349,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     return exitCode;
   } catch (error) {
     console.error(`cairn ${command}: ${error instanceof Error ? error.message : String(error)}`);
-    if (retryId !== undefined) console.error(`Post unconfirmed. Retry with the same input and --id ${retryId}.`);
+    if (retryId !== undefined) console.error(fromFile ? "Post unconfirmed. Run the same command again." : `Post unconfirmed. Retry with the same input and --id ${retryId}.`);
     return exitCode;
   } finally { await emitCommandRun("ask-command.ts", started, exitCode, process.env); }
 }

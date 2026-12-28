@@ -14,7 +14,7 @@ import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 /** Every successful post says whether the answer is typed in; a test of its own checks that line. */
-const exceptDelivery = (lines: readonly unknown[]): unknown[] => lines.filter(line => !String(line).startsWith("cairn ask: the answer will "));
+const exceptDelivery = (lines: readonly unknown[]): unknown[] => lines.filter(line => !String(line).startsWith("cairn ask: the answer "));
 const firstEnvironments = new WeakMap<TestContext, NodeJS.ProcessEnv>();
 async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "askReplies">) {
   const root = await mkdtemp(join(tmpdir(), "cairn-ask-"));
@@ -479,7 +479,7 @@ void test("ask post sends an inherited pane only when it is confirmed, and says 
   }
   const confirmed = await post(() => Promise.resolve(undefined));
   assert.deepEqual([confirmed.code, confirmed.pane], [0, "w1:p1"]);
-  assert.match(confirmed.said, /the answer will be typed into pane w1:p1/u);
+  assert.match(confirmed.said, /the answer may be typed into pane w1:p1\. Check with: cairn ask get /u);
   const refused = await post(() => Promise.resolve({ refusal: "not-in-pane" }));
   assert.deepEqual([refused.code, refused.pane], [0, undefined]);
   assert.match(refused.said, /pane not used\. Herdr does not show this session in the pane it names/u);
@@ -520,7 +520,7 @@ void test("ask post --file sends the file's text as written, repeats as the same
     [{ ...ask, title: "t".repeat(121) }, [], /title must be one line of 1 to 120 characters/u],
     [{ ...ask, crew: "a\nb" }, [], /crew must be one line of 1 to 120 characters/u],
     [{ ...ask, options: ["o".repeat(121)] }, [], /Choices: at most 12, each one line of 1 to 120 characters/u],
-    [{ ...ask, id: "one" }, [], /Invalid --id: expected a UUID/u],
+    [{ ...ask, id: "one" }, [], /Invalid id: expected a UUID/u],
     [{ ...ask, id: undefined }, [], /Invalid id: expected a UUID/u],
     [{ ...ask, extra: 1 }, [], /unknown field: extra/u],
     ["{", [], /Ask file is not JSON/u],
@@ -533,4 +533,16 @@ void test("ask post --file sends the file's text as written, repeats as the same
     assert.deepEqual([reply.code === 0, reply.sent.length], [false, 0], String(line));
     assert.match(reply.said, line);
   }
+});
+void test("ask post --file says to run the same command again after a dropped connection", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { root } = await lanePlane(context, { askReplies: receiptHost(new Map()) });
+  const errors = context.mock.method(console, "error", () => undefined);
+  delete process.env.HERDR_PANE_ID;
+  const file = join(root, "ask.json");
+  await writeFile(file, JSON.stringify({ id: "6f1d2c3b-4a59-4e6d-8c7b-0a1b2c3d4e5f", crew: "build", title: "Plan?", body: "Which plan?" }));
+  const dropped: OpenPlaneConnection = async (endpoint, signal) => ({ ...await openPlaneConnection(endpoint, signal),
+    waitFor: () => Promise.reject(new PlaneConnectionError("plane connection closed (1012)", { close: 1012 })) });
+  assert.equal(await runAskCommand(["post", "--file", file], undefined, "ask", { open: dropped }), 1);
+  assert.deepEqual(errors.mock.calls.map(call => String(call.arguments[0])),
+    ["cairn ask: plane connection closed (1012)", "Post unconfirmed. Run the same command again."]);
 });

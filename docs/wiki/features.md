@@ -204,8 +204,8 @@ Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
-cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
     [--command-file <path> --machine <node> --folder <path>]
+cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
 cairn ask get <id> [--delivery]
