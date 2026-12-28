@@ -90,7 +90,7 @@ import { readMachineCredential } from "./uplink/credential.ts";
 import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, museSkillsRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";

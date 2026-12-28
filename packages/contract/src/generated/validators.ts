@@ -2760,7 +2760,7 @@ export const agentFeedStatusSchema = zod.object({
   "launchModels": zod.object({
     "claude": zod.array(zod.string().min(1)).min(1).optional(),
     "codex": zod.array(zod.string().min(1)).min(1).optional(),
-    "muse": zod.array(zod.string().min(1)).min(1).optional(),
+    "muse": zod.array(zod.string().min(1)).optional(),
     "gemini": zod.array(zod.string().min(1)).min(1).optional(),
   }).strip().optional(),
   "agentCliPresence": zod.object({
