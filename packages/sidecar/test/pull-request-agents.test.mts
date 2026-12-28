@@ -54,7 +54,7 @@ function host(context: TestContext) {
     listed: (_node: string) => {}, asked: [] as number[] };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
-  const build = () => new PullRequestAgents({ path: join(directory, "agents.sqlite"), hosted: true, fleet,
+  const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
     tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: async ({ number }) => { world.asked.push(number); return () => world.github; }, now: () => world.now, onError: assert.ifError });
@@ -79,7 +79,7 @@ function host(context: TestContext) {
     (await ask(number, { action: "name", ...target === undefined ? {} : { agent: target } }, caller)).kind;
   /** SQLite's own counter of commits that another connection made. */
   const watch = () => {
-    const database = new DatabaseSync(join(directory, "agents.sqlite"));
+    const database = new DatabaseSync(join(directory, "named"));
     context.after(() => database.close());
     return () => Number(database.prepare("PRAGMA data_version").get()!.data_version);
   };

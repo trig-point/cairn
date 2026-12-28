@@ -276,16 +276,18 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
     "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
 });
 
-void test("a lane's gh reports the pull request it created, and keeps its output and exit code", async context => {
+// The watching is the same on every system, and each gh run on Windows starts PowerShell several times.
+void test("a lane's gh reports the pull request it created, and keeps its output and exit code", { skip: process.platform === "win32" }, async context => {
   const root = await makePrivateFixtureDirectory("cai-gh-report-", profileScratchParent());
   const secret = "machine-fixture-secret";
   const credentialPath = join(root, "key.json");
   await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
   await setFixturePrivacy(credentialPath, "file", true);
+  const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5);
   const socketPath = resolveSpawnRelaySocketPath(root);
   const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
     relay: () => Promise.reject(new Error("Unexpected spawn")),
-    readGitHubToken: () => Promise.resolve({ kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) }),
+    readGitHubToken: () => Promise.resolve({ kind: "available", token }),
   });
   // The stand-in for gh is node, which runs the file named like gh's first argument.
   const address = `https://${GITHUB_HOST}/First/Repo/pull/7`;
