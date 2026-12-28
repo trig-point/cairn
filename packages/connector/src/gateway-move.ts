@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import type { CairnConfig } from "@cairn/contract/config";
 import { resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { readLocalLine } from "./local-socket.ts";
-import { loadSpawnRelayKey, withSpawnRelayConnection } from "./spawn-relay-client.ts";
+import { loadSpawnRelayKeyInOpenSession, withSpawnRelayConnection } from "./spawn-relay-client.ts";
 
 export const GATEWAYS_MOVING_REQUEST = "gateways.moving";
 /** A local answer: a connector that takes longer counts as none. */
@@ -46,9 +46,9 @@ async function askConnector(connector: NonNullable<CairnConfig["connector"]>, si
   });
   const ask = async () => {
     const socketPath = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
-    // Loading the key starts PowerShell on Windows, which costs seconds where no connector runs.
+    // Loading the key needs PowerShell on Windows, which is nothing to spend where no connector runs.
     await requireListener(socketPath, limit);
-    const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
+    const key = await loadSpawnRelayKeyInOpenSession(connector.uplink.credentialPath, connector.paths.stateRoot);
     return await withSpawnRelayConnection(socketPath, key, limit, async (socket) => {
       socket.write(`${JSON.stringify({ type: GATEWAYS_MOVING_REQUEST })}\n`);
       const reply: unknown = JSON.parse(await readLocalLine(socket, 4096, limit));
