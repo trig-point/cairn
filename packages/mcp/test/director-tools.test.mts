@@ -28,7 +28,8 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "lane_copies_read", "repository_renamed", "repository_forget", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+DIRECTOR_TOOLS.splice(DIRECTOR_TOOLS.indexOf("agents_not_back_dismiss") + 1, 0, "lane_copies_read");
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -690,6 +691,16 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
+
+	// The risk answer takes the same route.
+	answer = stored({state: "calculating"});
+	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
+	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
+	assert.deepEqual(asked.slice(reached), [{name: "review_risk_read", arguments: request.arguments}]);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const unanswered = await call(request);
+	assert.equal(unanswered.isError, true);
+	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
