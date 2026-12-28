@@ -21,7 +21,7 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, RESUME_TASK_NAME, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -72,7 +72,7 @@ export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 export type GateFacts = {
   target: string; track: Track; checkConclusions: string[]; compareStatus: string; processes: string[]; agents: Agent[];
   skewMs: number; runnerSha256: string; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
-  runnerState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
+  runnerState: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
 };
 
@@ -168,6 +168,9 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push("installed runner differs from the repo's");
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
+  // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
+  if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
+  else if (facts.resumeState !== "Ready") problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
@@ -449,7 +452,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -497,11 +500,18 @@ export function pollScript(digest: string): string {
 ${hostReading(digest)}`;
 }
 
-function hostReading(digest: string, publication = false): string {
+/** Health as the runner reads it, and the restores that began and did not end. A read that fails is no answer. */
+const ADOPTION_READS = String.raw`try { $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'); $health=$(if($body.status -ceq 'ok' -and $body.accessVerification -ceq 'on'){'ok'}else{'not ok'}) } catch { $health='unreadable: '+$_ }
+$private=Join-Path $root 'private'
+$unfinishedRestores=@(Get-ChildItem -LiteralPath $private -Directory -ErrorAction Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -ErrorAction Stop).Count }).Count`;
+
+const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
+
+function hostReading(digest: string, more = ""): string {
   return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
 $state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
 $receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } }
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt${publication ? ";served=$served" : ""}})`;
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt${more}})`;
 }
 
 /**
@@ -613,7 +623,7 @@ function requireLiveDeploy(statePath: string, watchdog: WatchdogState): Watchdog
   const hold = readHeldDeploy(statePath, watchdog.expected);
   if (hold === undefined) throw new Error("Watchdog has no live deploy");
   const recovery = hold.restartRequired
-    ? `\nVerify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${hold.digest}.` : "";
+    ? `\nCairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${hold.digest} only once the new release or the old one serves again.` : "";
   throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}${recovery}`);
 }
 
@@ -690,7 +700,7 @@ function readDigestArgs(args: string[], command: "publish-only" | "adopt-held") 
 
 export const readPublishOnlyArgs = (args: string[]) => readDigestArgs(args, "publish-only");
 
-type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
+type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; earlier?: { outcome?: unknown }; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
 
 export function adoptHeld(statePath: string, originalState: Buffer, digest: string, readHost: () => Record<string, unknown>): void {
   const state = JSON.parse(originalState.toString("utf8")) as WatchdogState;
@@ -706,12 +716,15 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
     || before.expected !== previous.release || basename(previous.stage) !== go.rollback.stage) throw new Error("Held deployment records do not match");
   const reading = readHost();
   const receipt = reading.receipt as PublicationReceipt | undefined;
-  if (reading.served !== hold.target || reading.claimed !== true || !isStopped(reading.taskState)
-    || receipt?.digest !== digest || receipt.mode !== "run" || receipt.outcome !== hold.outcome
+  // The old release came back since: by a person, or by the restore at sign-in, which keeps the held receipt in its own.
+  const wentBack = reading.served === go.rollback.sha && reading.unfinishedRestores === 0;
+  const heldReceipt = wentBack && receipt?.outcome === "ROLLED-BACK" ? receipt.earlier : receipt;
+  if (!wentBack && reading.served !== hold.target || reading.health !== "ok" || reading.claimed !== true || !isStopped(reading.taskState)
+    || receipt?.digest !== digest || receipt.mode !== "run" || heldReceipt?.outcome !== hold.outcome
     || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
-    || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
+    || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and a healthy served build, and the old one only without an unfinished restore");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
-  replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
+  replaceFile(statePath, wentBack ? readFileSync(hold.beforePath) : watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
   rmSync(heldPath(statePath), { force: true });
 }
 
@@ -790,7 +803,7 @@ function readPublicationFacts(alias: string, watchdog: WatchdogState, digest: st
   if (watchdog.deploy?.mode !== "live" || watchdog.deploy.goDigest !== digest) {
     throw new Error("Publication requires the matching live deploy receipt and served build");
   }
-  return hostJson(alias, "host-deploy-publication-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, timeout);
+  return hostJson(alias, "host-deploy-publication-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, ";served=$served")}`, timeout);
 }
 
 function deployArgs(args: string[]) {
@@ -833,7 +846,7 @@ async function main(): Promise<number> {
     const { digest, alias, machinePath } = readDigestArgs(args, "adopt-held");
     const statePath = readMachine(machinePath).stateFile;
     adoptHeld(statePath, readFileSync(statePath), digest, () =>
-      hostJson(alias, "host-deploy-adopt-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, PUBLICATION_READ_TIMEOUT_MS));
+      hostJson(alias, "host-deploy-adopt-readback", adoptionScript(digest), PUBLICATION_READ_TIMEOUT_MS));
     console.log(JSON.stringify({ adopted: digest }));
     return 0;
   }
@@ -863,7 +876,7 @@ async function main(): Promise<number> {
   const runnerSource = readFileSync(fileURLToPath(new URL("./host-deploy-runner.mts", import.meta.url)));
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
   const gateFacts: GateFacts = {
-    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState),
+    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), resumeState: String(facts.resumeState),
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
