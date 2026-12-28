@@ -11,6 +11,7 @@ import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
+import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
@@ -1964,7 +1965,12 @@ export async function startTrackedWork(options: Readonly<{
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
-        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }) },
+        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
+        startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics }),
+        startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
+          const driver = snapshot.registry.driverFor(connectionId);
+          return "readLinks" in driver ? driver : undefined;
+        }) },
     },
     stop: async () => {
       open = false;

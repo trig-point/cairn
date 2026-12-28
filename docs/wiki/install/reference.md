@@ -466,6 +466,8 @@ It asks, closes every gateway and waits until each one has saved its data. Stop 
 `You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
 starts the closed gateways again.
 During a move of the gateways, `stop` starts nothing again, and `cairn model-gateway start` is refused.
+On a machine that the record says doesn't run the gateways, `stop` also starts nothing again, and the gateways don't
+come back with WSL. `start`, `login` and `update` are refused there.
 
 To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
 WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's

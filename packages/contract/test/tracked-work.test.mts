@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { classifyTransition, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
+import { classifyTransition, COUNTED_ROUND_RESULTS, REVIEW_COUNT_RESULTS, REVIEW_MISSING_LIMITS, pullRequestReview, scopeKey, sourceSnapshotSchemas, storedSnapshotSchemas, type Observation, type PullRequestReview, type ReviewRound, type RefreshScope, ticketApproach, type TicketApproach } from "../src/tracked-work.ts";
 
 const ref = (externalId: string, connectionId = "linear-work") => ({ connectionId, externalId });
 const completion = { sourceChangedAt: "2026-12-05T10:00:00.000Z", sequence: 3, startedAt: "2026-12-05T10:01:00.000Z" };
@@ -194,4 +194,18 @@ void test("CAI-5376: a reopen needs a terminal-to-open move and a same-category 
     ["completed", "completed", "other"], ["canceled", "canceled", "other"], ["started", "backlog", "other"],
   ] as const;
   for (const [fromCategory, toCategory, kind] of cases) assert.equal(classifyTransition({ fromCategory, toCategory }), kind, `${fromCategory} to ${toCategory}`);
+});
+
+void test("a round says every answer of the review count but a failed read, and a stored row from before reads as before", () => {
+  assert.deepEqual({ ...COUNTED_ROUND_RESULTS }, { passed: "SHIP", held: "HOLD", "no-result": "no-result",
+    "findings-not-recorded": "findings-not-recorded", "not-recorded": "not-recorded" });
+  assert.deepEqual([...REVIEW_COUNT_RESULTS], [...Object.keys(COUNTED_ROUND_RESULTS), "not-read"]);
+  const stored = { number: 2, result: "SHIP", commit: "a".repeat(40), at: "2026-12-28T12:00:00.000Z" };
+  const row = (round: object) => ({ pullRequests: [{ repository: "owner/repo", number: 7, round }] });
+  assert.deepEqual(storedSnapshotSchemas.reviews.parse(row(stored)), row({ ...stored, worst: "not-recorded", touches: ["not-recorded"] }));
+  const counted = { ...stored, result: "no-result", worst: "none", touches: [], missing: ["two companies"] };
+  assert.deepEqual(sourceSnapshotSchemas.reviews.parse({ ...row(counted), tickets: [] }).pullRequests[0]!.round, counted);
+  for (const missing of [Array.from({ length: REVIEW_MISSING_LIMITS.entries + 1 }, () => "x"), ["x".repeat(REVIEW_MISSING_LIMITS.characters + 1)]]) {
+    assert.equal(sourceSnapshotSchemas.reviews.safeParse({ ...row({ ...counted, missing }), tickets: [] }).success, false);
+  }
 });
