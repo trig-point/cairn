@@ -8,7 +8,7 @@ import { LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME } from "@cairn/contract/host-move";
-import { HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
+import { GATEWAY_FAULT_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -21,11 +21,11 @@ import { contains, directoryNames, entryAt, isGitCheckout, plainRealpath, qualif
 import { keptLine, refusedPath, type KeptPath, type StateEntry, type StateLayout, type RetainedOwnership } from "./uninstall-state.ts";
 
 export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?: string; APPDATA?: string; ZDOTDIR?: string; CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string;
-  PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; SystemRoot?: string }>;
+  PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; CAIRN_REVIEW_DB?: string; SystemRoot?: string }>;
 type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
 // The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
-const SENT_IMAGES_SUFFIX = ".sent-images";
+export const SENT_IMAGES_SUFFIX = ".sent-images";
 // The sidecar's run lock, its holder records and SQLite's side files, named after the fleet state file.
 function runLockFiles(statePath: string): string[] {
   const { runLockPath } = resolveFleetStateLockPaths(statePath);
@@ -40,7 +40,7 @@ const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, LOCAL_SIGN_IN_FILE_NAME, "setup-lo
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),
   resolveProvenBuildsPath("fleet-revocation.json"),
-  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME,
+  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, GATEWAY_FAULT_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME,
   MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
@@ -53,14 +53,14 @@ const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
 const LEFT_BESIDE = new RegExp(`${LEFT_BY_A_RESTORE}$`, "u");
-const KEPT_PICTURES = /\.changed-\d+\.sent-images$/u;
+export const KEPT_PICTURES = /\.changed-\d+\.sent-images$/u;
 /** What a host restore left beside these files: it holds the same keys and settings, so it goes with them. */
 async function leftBeside(files: readonly string[]): Promise<string[]> {
   const found = await Promise.all([...new Set(files.map((path) => dirname(path)))].map(async (folder) => (await directoryNames(folder)).map((name) => join(folder, name))));
   return found.flat().filter((path) => LEFT_BESIDE.test(path) && files.includes(path.replace(LEFT_BESIDE, "")));
 }
 
-/** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
+/** The vector database, embedding model and cockpit handoffs, which rebuild; also the review history, which does not and stays (`personalData`). */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
 /** Where the config points writers outside Cairn's folders. */
@@ -101,7 +101,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[], 
   return entries;
 }
 
-function withJournals(name: string): string[] { return [name, `${name}-wal`, `${name}-shm`, `${name}-journal`]; }
+export function withJournals(name: string): string[] { return [name, `${name}-wal`, `${name}-shm`, `${name}-journal`]; }
 
 /** The bootstrap's own folders: `tools` (Node, gh, herdr, cloudflared) and the launcher folder. */
 export function bootstrapPaths(environment: UninstallEnvironment, platform: NodeJS.Platform, home: string) {

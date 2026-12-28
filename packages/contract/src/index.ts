@@ -21,7 +21,7 @@ export {
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
+export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
   findSentIds, formatPromptSenderLine, isSlashPrompt, WRITES_LANDED_PHRASE, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, type ToolsReconnectNotice, withoutSenderLine,
@@ -175,7 +175,8 @@ export type {
 } from "./message-table.ts";
 export * from "./generated/index.ts";
 export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
-export { directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
+export { directorCrewToolInputSchema, directorPaneSizeToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
+export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
@@ -201,7 +202,7 @@ export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
-export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -234,6 +235,7 @@ export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
 export * from "./workflow-change-send.ts";
+export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,

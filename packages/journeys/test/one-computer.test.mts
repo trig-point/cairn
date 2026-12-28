@@ -186,7 +186,7 @@ void test("a Windows step given another account than the run started with ends r
 
 void test("a one-computer run leaves no GitHub sign-in in the Windows guest or in what it saves, and stops when gh or git finds one or can't say", async context => {
   const { directory, run } = await fakeWindowsMachine(context);
-  for (const [account, answer, refusal] of [["claude", "", undefined], ["", "", undefined], ["claude", "keyring", /The guest still has a GitHub sign-in/u],
+  for (const [account, answer, refusal] of [["claude", "", undefined], ["", "", /GitHub login at the start: yes/u], ["claude", "keyring", /The guest still has a GitHub sign-in/u],
     ["claude", "gh-missing", /GitHub CLI doesn't run in the guest/u], ["claude", "gh-broken", /GitHub CLI didn't say whether the guest is signed in; it ended with 4/u],
     ["claude", "gh-killed", /GitHub CLI didn't say whether the guest is signed in; it ended with a signal/u], ["claude", "git", /Git in the guest still has a GitHub sign-in/u],
     ["claude", "git-broken", /Git didn't say whether the guest is signed in; it ended with 128/u], ["claude", "netrc", /The guest has a _netrc/u]] as const) {
@@ -204,8 +204,8 @@ void test("a one-computer run leaves no GitHub sign-in in the Windows guest or i
     if (refusal) { assert.match(inventory.stderr, refusal); continue; }
     const kept = step("save");
     assert.equal(kept.status, 0, kept.stderr);
-    const { signIns } = JSON.parse(await readFile(join(windowsHarnessDirectory(home, "1-1"), "state.json"), "utf8")) as { signIns: { path: string }[] };
-    assert.deepEqual(signIns.map(({ path }) => path), account ? [] : [saved]);
+    const { signIns } = JSON.parse(await readFile(join(windowsHarnessDirectory(home, "1-1"), "state.json"), "utf8")) as { signIns: unknown[] };
+    assert.deepEqual(signIns, []);
   }
 });
 

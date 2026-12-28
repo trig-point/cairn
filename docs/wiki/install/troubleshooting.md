@@ -322,6 +322,23 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 `Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
 
+## This machine doesn't run the gateways
+
+A gateway machine stops serving when your record names another machine for the gateways. Agents
+and review seats on it then refuse to start with `<machine> runs the gateways.`,
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. There is
+no alert yet, and machines that only use the gateways aren't affected.
+
+The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
+names another gateway machine at a contact, and keeps that in `gateway-fault.json` beside the record,
+so it stays stopped after a restart. It serves again once the record has that move or a newer one.
+
+An old disk that was put back and can't reach the host is noticed only at its next contact with the
+host.
+
+If the record can't be read when the connector starts, nothing of the gateways opens until it can.
+After you repair the file, the gateways open within five minutes, without a restart.
+
 ## No move can start
 
 The sidecar log has a line such as:

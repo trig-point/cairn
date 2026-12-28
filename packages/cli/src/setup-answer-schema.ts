@@ -1,4 +1,5 @@
 import { validMemberId, canonicalMemberUplink } from "./member-install-config.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import { parseGithubRepository } from "./backup/git.ts";
 import { isAbsolute } from "node:path";
 import { isOperatorEmail } from "@cairn/contract/config";
@@ -34,7 +35,6 @@ type SetupNames = Pick<NonNullable<SetupAnswers["cloudflare"]>, "browserHostname
 export function setupHostnames(names: SetupNames): string[] {
   return [names.browserHostname, names.uplinkHostname, names.relayHostname, names.webhookHostname].filter((name) => name !== undefined);
 }
-export class SetupInputError extends Error {}
 export function requireSetup(condition: unknown, message: string): asserts condition {
   if (!condition) throw new SetupInputError(message);
 }

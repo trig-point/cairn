@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { savedLoginLine, chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -43,7 +43,7 @@ import { runUninstallChecks } from "../support/install-inventory.mts";
 const guestTool = fileURLToPath(new URL("../support/install-guests.mts", import.meta.url));
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
   workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
-  claude: "/usr/local/bin/claude", store: "/signins", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
+  claude: "/usr/local/bin/claude", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
 
 void test("capture export diagnostics retain the OS error without exception text", () => {
   const denied = { operation: "locate capture folder", category: "PermissionDenied", type: "UnauthorizedAccessException", hresult: -2147024891, message: "private original exception" };
@@ -1164,14 +1164,18 @@ void test("only a disposable guest with no gateway skips balancer sign-ins, and 
   assert.deepEqual(installedAgents(), ["codex"]);
 });
 
-void test("the carried gh token is the only carried secret, and a store without one refuses publication", async context => {
-  const store = await mkdtemp(join(tmpdir(), "carried-")), folder = join(store, "cai3840-host-run");
+void test("the sweep names each saved login file as there, not there or unknown, and never what is in it", async context => {
+  const store = await mkdtemp(join(tmpdir(), "saved-login-")), folder = join(store, "cai3840-host-run"), line = (settings: object) => savedLoginLine(guestConfig({ ...config, ...settings }));
   context.after(() => rm(store, { recursive: true, force: true }));
+  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there");
   await mkdir(folder);
-  await writeFile(join(folder, "gh-hosts.yml"), "user: example\n", { mode: 0o600 });
-  assert.deepEqual(await carriedSecrets(guestConfig({ ...config, store })), [""]);
-  await writeFile(join(folder, "gh-hosts.yml"), "oauth_token: FAKE-GH-TOKEN-0000000000\n", { mode: 0o600 });
-  assert.deepEqual(await carriedSecrets(guestConfig({ ...config, store })), ["FAKE-GH-TOKEN-0000000000"]);
+  const notAFolder = join(folder, "gh-hosts.yml.previous");
+  await writeFile(notAFolder, "private text");
+  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there");
+  assert.match(await line({}), /gh-hosts\.yml unknown \(no store in the settings\)/u);
+  assert.match(await line({ store: notAFolder }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
+  assert.match(await line({ store: join(store, "gone") }), /gh-hosts\.yml unknown \(ENOENT\), gh-hosts\.yml\.previous unknown \(ENOENT\)/u);
+  for (const wrong of ["signins", "", 7]) assert.throws(() => guestConfig({ ...config, store: wrong }), /Invalid guest setting: store/u);
 });
 
 void test("service logs are kept privately before uninstall and a missing one is reported", async context => {
@@ -1927,11 +1931,23 @@ void test("product receipts distinguish each browser and fail on missing evidenc
   }
 });
 
+async function everyLoginProblemIsNamed(teardownPrints: (stages: Record<string, number>, lines: string[]) => Promise<string[]>): Promise<void> {
+  const start = "GitHub login at the start:", end = "GitHub login at the end:";
+  for (const [stages, lines, told] of [
+    [{ inventory: 0, verify: 0 }, [`${start} no`, `${end} no`], []], [{ inventory: 0, verify: 0 }, [`${start} no`], [`${end} not reported`]],
+    // A guest that says yes ends that stage with 1; a stage can also fail before it asks.
+    [{ inventory: 1 }, [`${start} yes`], [`${start} yes`]], [{ inventory: 0, verify: 1 }, [`${start} no`, `${end} yes`], [`${end} yes`]], [{ inventory: 1 }, [], []],
+  ] as const) {
+    const errors = (await teardownPrints(stages, [...lines])).filter(line => line.startsWith("::error::") && line.includes("GitHub login"));
+    assert.deepEqual(errors, told.map(line => `::error::${line}`));
+  }
+}
+
 void test("Mac teardown isolates fixture evidence and records failed host pair stages", async context => {
   const printed = context.mock.method(console, "log", () => undefined);
   const root = await mkdtemp(join(tmpdir(), "cairn-pair-teardown-")), exitCode = process.exitCode;
   const id = { run: "41", attempt: "1", sha: "a".repeat(40) }, folder = join(root, `${config.namePrefix}41-1`);
-  const guest = guestConfig({ ...config, root, stateDirectory: root, store: root });
+  const guest = guestConfig({ ...config, root, stateDirectory: root });
   const settings = { GITHUB_RUN_ID: id.run, GITHUB_RUN_ATTEMPT: id.attempt, GITHUB_REPOSITORY: "fixture/repo", RUNNER_TEMP: root,
     CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_ONE_COMPUTER_ACCOUNT: "", CAIRN_REPLICA_INPUT: join(root, "replica"),
     NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE: join(root, "token"), CAIRN_REPLICA_ACCESS_FILE: join(root, "access"),
@@ -1944,14 +1960,14 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   });
   Object.assign(process.env, settings);
   await writeReceiptFile(root, "machine.json", { platform: "macos", run: id.run, attempt: id.attempt, build: id.sha, image: config.image, instance: "fixture" });
-  await mkdir(join(root, `${config.namePrefix}run`));
   for (const [path, contents] of [[settings.CAIRN_REPLICA_INPUT, "{}"], [settings.NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE, "test-cloudflare-secret"],
-    [settings.CAIRN_REPLICA_ACCESS_FILE, '{"clientSecret":"test-access-secret"}'], [join(root, `${config.namePrefix}run`, "gh-hosts.yml"), "oauth_token: test-gh-secret"]]) {
+    [settings.CAIRN_REPLICA_ACCESS_FILE, '{"clientSecret":"test-access-secret"}']]) {
     await writeFile(path!, contents!, { mode: 0o600 });
   }
   const report = { ...id, image: config.image, desktop: true, finished: true, stages: {} as Record<string, number> };
+  let loginLines: string[] = [];
   const guestFiles = { "report.json": () => JSON.stringify(report), "exit-code": () => "1", "started.json": () => '{"pid":123}',
-    "summary.md": () => "Fixture summary", "sidecar-token.absent": () => "", "41-1-sidecar.log": () => "service log", "failure-captures.jsonl": () => "{}",
+    "summary.md": () => `Fixture summary\n${loginLines.join("\n")}`, "sidecar-token.absent": () => "", "41-1-sidecar.log": () => "service log", "failure-captures.jsonl": () => "{}",
     "panes-browser-claude.log": () => "\x1b[32mready\x1b[0m" };
   mockCaptureCommands(context, (program, args) => {
     if (program === "gh") return ['[{"jobs":[{"name":"windows-member / windows-member","status":"completed","conclusion":"failure"}]}]', 0];
@@ -2000,6 +2016,15 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
   assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has no account, but this run started with the account claude"));
   assert.equal(process.exitCode, 1);
+  await everyLoginProblemIsNamed(async (stages, lines) => {
+    report.stages = stages;
+    loginLines = lines;
+    printed.mock.resetCalls();
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "carried"), "");
+    await finish();
+    return printed.mock.calls.map(call => String(call.arguments[0]));
+  });
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {
