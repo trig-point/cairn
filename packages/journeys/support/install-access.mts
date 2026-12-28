@@ -601,7 +601,8 @@ export async function requireAuthenticatedHealth(origin: string, secret: Service
     fail("ACCESS_APP_RESPONSE");
   }
   const html = await app.text().catch(() => fail("ACCESS_APP_RESPONSE"));
-  if (!html.includes("<title>Cairn</title>") || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
+  // A run can test a build from before the rename, so the old title is accepted too.
+  if (!/<title>(?:Tidewaiter|Cairn)<\/title>/u.test(html) || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
 }
 
 export async function probeInstalledAccessHealth(directory: string, replica: Replica, run: string, apiFile: string, configFile: string, confirmed: () => Promise<void>): Promise<void> {
