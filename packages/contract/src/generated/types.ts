@@ -2152,6 +2152,7 @@ export type AgentFeedStatusMessage = {
   } | null | undefined;
   machineName?: string | undefined;
   nodeId?: string | undefined;
+  os?: "darwin" | "linux" | "win32" | undefined;
   status: "feed-available" | "feed-unavailable";
   rosterComplete?: boolean | undefined;
   reason?: string | undefined;

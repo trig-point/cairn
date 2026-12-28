@@ -211,6 +211,49 @@ void test("a prompt sent before its chat was ever opened is never shown there an
   assert.equal(store.get(requestId)?.status, "seen");
 });
 
+void test("a queued send shows Queued until the transcript receives it, never Sent before", () => {
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
+  const echoes = new ChatEchoStore();
+  const scope = { nodeId: "machine-a", vendor: "claude", paneId: "pane-a" } as const;
+  echoes.pending(scope, [], sessionId);
+  store.begin({ requestId, kind: "prompt", nodeId: "machine-a", sessionId, text: "queued task", delivery: "queue" });
+
+  assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Queued", detail: null });
+  assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId)[0]?.statusLabel, "Queued");
+
+  assert.equal(store.receive(delivered), true);
+  assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Queued", detail: null });
+  assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId)[0]?.statusLabel, "Queued");
+
+  store.receivePage(receipt(requestId));
+  assert.deepEqual(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId), []);
+  assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
+});
+
+void test("delivery held names Held without restoring text, while unconfirmed keeps existing wording and refusals restore text", () => {
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z" });
+  store.begin({ requestId: "held-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "held prompt", delivery: "queue" });
+  store.receive({ type: "error", requestId: "held-1", code: "delivery-unconfirmed", message: "Prompt not submitted" });
+  assert.equal(store.get("held-1")?.deliveryOutcome, "held");
+  assert.equal(chatSentPrompts([store.get("held-1")!])[0]?.statusLabel, "Held");
+  assert.deepEqual(latestSendOutcomeLine([store.get("held-1")!]), { text: "Send held", detail: "Prompt not submitted" });
+  assert.equal(heldSendOutcome(store.get("held-1")).kind, "settled");
+
+  store.begin({ requestId: "unconf-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "unconf prompt", delivery: "now" });
+  store.receive({ type: "error", requestId: "unconf-1", code: "delivery-unconfirmed", message: "Prompt submission unconfirmed" });
+  assert.equal(store.get("unconf-1")?.deliveryOutcome, "unconfirmed");
+  assert.equal(chatSentPrompts([store.get("unconf-1")!])[0]?.statusLabel, "Not confirmed");
+  assert.deepEqual(latestSendOutcomeLine([store.get("unconf-1")!]), { text: "Send not seen in the pane", detail: "Prompt submission unconfirmed" });
+  assert.equal(heldSendOutcome(store.get("unconf-1")).kind, "settled");
+
+  store.begin({ requestId: "refused-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "refused prompt", delivery: "queue" });
+  store.receive({ type: "error", requestId: "refused-1", code: "operator-session-required", message: "Prompt not typed on machine m1: Gemini Queued Messages setting is not Queue or could not be read" });
+  assert.deepEqual(heldSendOutcome(store.get("refused-1")), {
+    kind: "refused",
+    notice: "Gemini Queued Messages setting is not Queue or could not be read",
+  });
+});
+
 void test("a refused plain text with a long technical line says Not sent, keeps the line as detail and adds nothing to the chat", () => {
   const store = beginPrompt();
   const message = "Failed to deliver session input to pane p1: Remote agent.prompt was refused for machine machine-a: internal";

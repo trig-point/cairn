@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   PROMPT_DELIVERY_MODES,
   codexPasteMarker,
+  promptDeliveryChoices,
+  promptDeliveryDefault,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,
@@ -10,7 +12,7 @@ import {
   type PromptDeliveryWay,
 } from "../src/fleet/prompt-delivery.ts";
 import { parseSidecarFrame, parseConnectorFrame, serializeFrame, type ConnectorActionRequestFrame } from "../src/fleet.ts";
-import { inputLineRows, sessionPromptSchema, errorSchema } from "../src/index.ts";
+import { agentFeedStatusSchema, inputLineRows, sessionPromptSchema, errorSchema } from "../src/index.ts";
 
 function promptActionFrame(payload: Readonly<Record<string, unknown>>): string {
   return serializeFrame({
@@ -154,4 +156,25 @@ void test("inputLineRows and wire schemas preserve clearable false for non-Claud
     inputLine: { rows: ["line 1"], clearable: false },
   });
   assert.deepEqual(parsedError.inputLine, { rows: ["line 1"], clearable: false });
+});
+
+void test("promptDeliveryDefault and promptDeliveryChoices derive Enter defaults and choices from the table", () => {
+  assert.equal(promptDeliveryDefault("claude"), "queue");
+  assert.equal(promptDeliveryDefault("codex"), "now");
+  assert.equal(promptDeliveryDefault("gemini"), "queue");
+  assert.equal(promptDeliveryDefault("muse"), undefined);
+  assert.equal(promptDeliveryDefault(undefined), undefined);
+
+  assert.deepEqual(promptDeliveryChoices("claude", "win32", false), { ways: ["queue", "now"], defaultWay: "queue" });
+  assert.deepEqual(promptDeliveryChoices("claude", "darwin", true), { ways: ["queue", "now"], defaultWay: "queue" });
+  assert.deepEqual(promptDeliveryChoices("codex", "win32", false), { ways: ["queue", "now"], defaultWay: "now" });
+  assert.deepEqual(promptDeliveryChoices("gemini", "darwin", false), { ways: ["queue", "now"], defaultWay: "queue" });
+  assert.equal(promptDeliveryChoices("codex", "win32", true), undefined);
+  assert.equal(promptDeliveryChoices("gemini", "darwin", true), undefined);
+  assert.equal(promptDeliveryChoices("claude", "linux", false), undefined);
+  assert.equal(promptDeliveryChoices("claude", undefined, false), undefined);
+  assert.equal(promptDeliveryChoices("muse", "win32", false), undefined);
+
+  assert.equal(agentFeedStatusSchema.parse({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available", os: "win32" }).os, "win32");
+  assert.equal(agentFeedStatusSchema.parse({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available" }).os, undefined);
 });

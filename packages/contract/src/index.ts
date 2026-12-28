@@ -248,6 +248,10 @@ export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from ".
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
   codexPasteMarker,
+  promptDeliveryChoices,
+  resolvePromptDelivery,
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
+  type PromptDeliveryChoices,
+  type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";

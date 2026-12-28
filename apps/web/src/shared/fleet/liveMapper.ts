@@ -630,6 +630,7 @@ function reduceFeedStatus(
   const nextFeed: MachineFeed = {
     machine,
     ...(message.machineName === undefined ? {} : { machineName: message.machineName }),
+    ...(message.os === undefined ? {} : { os: message.os }),
     feed,
     since,
     ...rosterCompleteField(message),

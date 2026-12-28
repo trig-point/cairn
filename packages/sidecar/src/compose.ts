@@ -1179,7 +1179,10 @@ async function composeStartedSidecar(
         },
         saveMachineReport: (nodeId, generation, report) => {
           // A refused connector dials again several times a second, so only a change goes to the pages.
-          if (machineReports.record(nodeId, generation, report)) restateHost();
+          if (machineReports.record(nodeId, generation, report)) {
+            restateHost();
+            if (nodeId !== config.daemon.nodeId) composedConsumer.current?.restateStatuses([nodeId]);
+          }
           reportedBuilds.set(nodeId, report.build);
           machineUpdates.current?.reported(nodeId, report.build);
         },
@@ -1333,6 +1336,7 @@ async function composeStartedSidecar(
     },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
+    osFor: (nodeId: string) => machineReports.read(nodeId)?.os,
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],

@@ -46,6 +46,30 @@ export type PromptDeliveryResolution =
   | Readonly<{ kind: "ok"; spec: PromptDeliverySpec }>
   | Readonly<{ kind: "refused"; reason: string }>;
 
+export type PromptDeliveryChoices = Readonly<{
+  ways: readonly PromptDeliveryWay[];
+  defaultWay: PromptDeliveryWay;
+}>;
+
+/** Preserves existing Enter behavior when a turn is running: Codex steers immediately, Claude and Gemini queue. */
+export function promptDeliveryDefault(kind: string | undefined): PromptDeliveryWay | undefined {
+  if (!isPromptDeliveryAgentKind(kind)) return undefined;
+  return PROMPT_DELIVERY_MODES[kind].now.submit === "enter" ? "now" : "queue";
+}
+
+export function promptDeliveryChoices(
+  kind: string | undefined,
+  platform: string | undefined,
+  hasAttachments = false,
+): PromptDeliveryChoices | undefined {
+  if (platform === undefined) return undefined;
+  const defaultWay = promptDeliveryDefault(kind);
+  if (defaultWay === undefined) return undefined;
+  if (resolvePromptDelivery(kind, "now", platform, hasAttachments).kind !== "ok") return undefined;
+  if (resolvePromptDelivery(kind, "queue", platform, hasAttachments).kind !== "ok") return undefined;
+  return { ways: ["queue", "now"], defaultWay };
+}
+
 function isPromptDeliveryAgentKind(kind: string | undefined): kind is PromptDeliveryAgentKind {
   return kind === "claude" || kind === "codex" || kind === "gemini";
 }

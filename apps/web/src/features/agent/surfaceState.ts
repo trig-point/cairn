@@ -5,7 +5,7 @@ import type {
   FeedState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
-import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment, type InputLineRows } from "@cairn/contract";
+import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment, type InputLineRows, type PromptDeliveryWay } from "@cairn/contract";
 import type { AnswerRecord } from "../answer/index.ts";
 import { ANSWER_ATTACHMENT_TEXT, FRAME_TOO_LARGE_TEXT } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
@@ -40,6 +40,8 @@ export interface RecentSend {
   attachmentCount?: number;
   unknownReason?: string;
   deliveryNote?: string;
+  delivery?: PromptDeliveryWay;
+  deliveryOutcome?: "held" | "unconfirmed";
   startedBy?: "working" | "text";
   waitedMs?: number;
 }
@@ -133,6 +135,8 @@ const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
   "Input line has text",
   "the pane could not be read",
   "the agent is waiting for interactive input",
+  "this delivery way is not proven for this agent on this machine",
+  "Gemini Queued Messages setting is not Queue or could not be read",
   ...(["count", "image-size", "total-size", "type"] as const).map(promptAttachmentProblemText),
 ]);
 
@@ -162,7 +166,7 @@ export function heldSendOutcome(send: RecentSend | undefined): HeldSendOutcome {
     return { kind: "refused", notice: line !== undefined && HOST_REFUSAL_LINES.has(line) ? line : NOT_SENT_NOTICE,
       ...(send.inputLine === undefined ? {} : { inputLine: send.inputLine }) };
   }
-  return send.status === "unconfirmed" && send.deliveryNote !== undefined
+  return send.status === "unconfirmed" && send.deliveryOutcome !== "held" && send.deliveryNote !== undefined
     ? { kind: "settled", notice: send.deliveryNote }
     : { kind: "settled" };
 }
@@ -180,6 +184,7 @@ export function draftRouteChanged(draftRoute: string | null, currentRoute: strin
 export type PromptSubmit = (
   prompt: string,
   attachments?: readonly EncodedPromptAttachment[],
+  delivery?: PromptDeliveryWay,
 ) => SendSubmissionResult;
 
 /** Composer text answers a question that has a text field; anything else goes out as a prompt. */
@@ -532,8 +537,17 @@ export function latestSendOutcomeLine(sends: readonly RecentSend[]): SendOutcome
       latest = send;
     }
   }
-  const text = latest === undefined ? null : SEND_OUTCOME_LINES[latest.status] ?? null;
-  if (latest === undefined || text === null || (latest.kind === "input" && latest.status === "seen")) {
+  if (latest === undefined || (latest.kind === "input" && latest.status === "seen")) {
+    return null;
+  }
+  if (latest.deliveryOutcome === "held") {
+    return { text: "Send held", detail: latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };
+  }
+  if (latest.delivery === "queue" && (latest.status === "sent" || latest.status === "delivered")) {
+    return { text: "Queued", detail: null };
+  }
+  const text = SEND_OUTCOME_LINES[latest.status] ?? null;
+  if (text === null) {
     return null;
   }
   if (latest.status === "seen") {

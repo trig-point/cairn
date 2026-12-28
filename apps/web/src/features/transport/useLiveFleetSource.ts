@@ -34,6 +34,7 @@ import type {
   SessionInputMessage,
   SessionKeysMessage,
   InputLineRows,
+  PromptDeliveryWay,
   TranscriptItemReadMessage,
   TranscriptReadMessage,
 } from "@cairn/contract";
@@ -213,6 +214,7 @@ export interface UseLiveFleetSourceResult {
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ) => boolean;
   attachmentsNegotiated: () => boolean;
   sendAnswer: (
@@ -320,6 +322,7 @@ export interface LiveFleetSocketBridge {
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ) => boolean;
   attachmentsNegotiated: () => boolean;
   sendAnswer: (
@@ -1109,6 +1112,7 @@ export function createLiveFleetSocketBridge(
     kind: SendKind,
     terminalKeystroke = false,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ): boolean => {
     const takeover = inputTakesOver(key);
     if (!inputPermitted(key, epoch, takeover) || refusesOccurrenceTarget(key)) {
@@ -1129,6 +1133,7 @@ export function createLiveFleetSocketBridge(
       ...(key.targetOccurrenceId === undefined ? {} : { targetOccurrenceId: key.targetOccurrenceId }),
       text,
       ...(attachments === undefined ? {} : { attachments }),
+      ...(delivery === undefined ? {} : { delivery }),
     })) {
       return false;
     }
@@ -1154,6 +1159,7 @@ export function createLiveFleetSocketBridge(
           epoch,
           prompt: text,
           ...(attachments === undefined ? {} : { attachments }),
+          ...(delivery === undefined ? {} : { delivery }),
           ...takeoverField,
         };
     const payload = JSON.stringify(message);
@@ -1186,7 +1192,8 @@ export function createLiveFleetSocketBridge(
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
-  ): boolean => sendSessionText(key, epoch, text, "prompt", false, attachments);
+    delivery?: PromptDeliveryWay,
+  ): boolean => sendSessionText(key, epoch, text, "prompt", false, attachments, delivery);
 
   const sendKeys: UseLiveFleetSourceResult["sendKeys"] = (key, epoch, data, onHeldDelivery, purpose) => {
     if (purpose === "stop") {

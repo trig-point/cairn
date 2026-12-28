@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { EncodedPromptAttachment, InputLineRows } from "@cairn/contract";
+import type { EncodedPromptAttachment, InputLineRows, PromptDeliveryWay } from "@cairn/contract";
 import {
   SendStateStore,
   type SendRecord,
@@ -60,6 +60,7 @@ export interface SendTransportContextValue {
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ) => boolean;
   /** Whether this connection's sidecar offered prompt images in its hello acknowledgement; absent means no. */
   readonly attachmentsNegotiated?: () => boolean;

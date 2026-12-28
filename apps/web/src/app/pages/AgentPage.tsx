@@ -339,9 +339,9 @@ function createAgentSurfaceProps({
     sendStore: sendTransport.store,
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
-    onSendPrompt: (prompt, attachments) => {
+    onSendPrompt: (prompt, attachments, delivery) => {
       return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
-        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments));
+        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments, delivery, machineFeed.os));
     },
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
     onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,

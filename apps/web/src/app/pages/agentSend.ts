@@ -1,11 +1,10 @@
-import type { EncodedPromptAttachment } from "@cairn/contract";
+import { isSlashPrompt, resolvePromptDelivery, type EncodedPromptAttachment, type PromptDeliveryWay } from "@cairn/contract";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
 import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
 import type { ClearLineReply, SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
 import type { KillRecord, KillTarget } from "../../features/kill/state.js";
 import { inputEpoch } from "../../features/agent/sendKeysForAgent.ts";
-import { isSlashPrompt } from "@cairn/contract";
 import {
   canSendToAgent,
   formatTerminalAge,
@@ -89,16 +88,25 @@ export function clearLineForAgent(
 }
 
 export function sendPromptForAgent(
-  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId">,
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId"> & Partial<Pick<AgentRow, "agentKind" | "assignment">>,
   feedState: FeedState,
   leaseState: LeaseState,
   sendTransport: SendTransportContextValue,
   prompt: string,
   attachments?: readonly EncodedPromptAttachment[],
+  delivery?: PromptDeliveryWay,
+  machineOs?: string,
 ): SendSubmissionResult {
   if (!canSendToAgent(feedState, leaseState, sendTransport.takeoverAvailable?.() === true)) {
     return false;
   }
+  const hasAttachments = attachments !== undefined;
+  const effectiveDelivery = delivery !== undefined
+    && agent.assignment === "working"
+    && machineOs !== undefined
+    && resolvePromptDelivery(agent.agentKind, delivery, machineOs, hasAttachments).kind === "ok"
+    ? delivery
+    : undefined;
   if (isSlashPrompt(prompt)) {
     if (prompt.includes("\n") || prompt.includes("\r")) {
       return "slash commands must contain one line";
@@ -106,9 +114,9 @@ export function sendPromptForAgent(
     if (attachments !== undefined) {
       return "Slash commands can't carry images.";
     }
-    return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt);
+    return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, undefined, effectiveDelivery);
   }
-  return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments);
+  return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments, effectiveDelivery);
 }
 
 /** Runs one send and names the record it began, so a refusal is matched to this message alone. */
