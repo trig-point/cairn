@@ -2,7 +2,7 @@
 import {
   GITHUB_WEB_ORIGIN, githubBranchRulesSchema, githubBranchSchema, githubCommitOnBranchSchema, githubMadeCommitSchema,
   githubInstallationRepositoriesSchema, githubRefusedCommitSchema, githubRefusedRightSchema, githubSendRepositorySchema, githubUserInstallationsSchema,
-  githubUserRightSchema, githubUserSchema, type WorkflowChangeFile,
+  githubUserRightSchema, githubUserSchema, workflowTitleLineProblem, type WorkflowChangeFile,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import type { GitHubAppDependencies } from "./github-app.ts";
@@ -28,6 +28,7 @@ const UNREADABLE = "GitHub could not be read.";
 const NO_RIGHT = "GitHub gave no access.";
 const UNKNOWN_RIGHT = "Not known whether GitHub gave access.";
 const OTHER_ACCOUNT = "GitHub gave access for another account.";
+const NOT_BACK = "Not known whether GitHub took the access back.";
 const NOT_MADE = "GitHub didn't make the commit.";
 const UNKNOWN = "Not known whether GitHub took the commit.";
 
@@ -42,8 +43,12 @@ const unsent = (reason: string): Outcome => ({ outcome: "not-sent", reason, comm
 const unknown: Outcome = { outcome: "unknown", reason: UNKNOWN, commit: null };
 const sent = (commit: string): Outcome => ({ outcome: "sent", reason: null, commit });
 
+/** A refused read, already written with its status. */
+class RefusedRead extends Error {}
+
 /** The name only: a fetch or parse message can quote what it was given. */
 function report(dependencies: GitHubAppDependencies, step: string, error: unknown): void {
+  if (error instanceof RefusedRead) return;
   dependencies.diagnostics(`Workflow change ${step} failed: ${error instanceof Error ? error.name : "unknown"}`);
 }
 
@@ -60,16 +65,19 @@ function call(dependencies: GitHubAppDependencies, url: URL, init: RequestInit, 
   return dependencies.fetch(url, { ...init, redirect: "error", signal: dependencies.deadline(limit) });
 }
 
-async function read<T>(dependencies: GitHubAppDependencies, token: string, path: string, schema: { parse: (body: unknown) => T }): Promise<{ body: T; more: boolean }> {
+async function read<T>(dependencies: GitHubAppDependencies, token: string, step: string, path: string, schema: { parse: (body: unknown) => T }): Promise<{ body: T; more: boolean }> {
   const response = await call(dependencies, new URL(path, GITHUB_API_ORIGIN), { headers: headers(`Bearer ${token}`) });
-  if (!response.ok) throw new Error("GitHub refused a read");
+  if (!response.ok) {
+    reportRefusal(dependencies, `${step} read`, response.status);
+    throw new RefusedRead();
+  }
   return { body: schema.parse(await response.json()), more: response.headers.get("link")?.includes('rel="next"') ?? false };
 }
 
-async function readPages<T, Item>(dependencies: GitHubAppDependencies, token: string, path: string, schema: { parse: (body: unknown) => T }, items: (body: T) => Item[]): Promise<Item[]> {
+async function readPages<T, Item>(dependencies: GitHubAppDependencies, token: string, step: string, path: string, schema: { parse: (body: unknown) => T }, items: (body: T) => Item[]): Promise<Item[]> {
   const all: Item[] = [];
   for (let page = 1; page <= PAGES; page++) {
-    const { body, more } = await read(dependencies, token, `${path}?per_page=100&page=${String(page)}`, schema);
+    const { body, more } = await read(dependencies, token, step, `${path}?per_page=100&page=${String(page)}`, schema);
     all.push(...items(body));
     if (!more) return all;
   }
@@ -94,7 +102,8 @@ async function exchange({ code, codeVerifier, callback, app }: Code, repositoryN
     const right = githubUserRightSchema.safeParse(body);
     if (right.success) return { kind: "given", token: right.data.access_token, ends: right.data.expires_in !== undefined };
     reportRefusal(dependencies, "code exchange", response.status);
-    return { kind: githubRefusedRightSchema.safeParse(body).success ? "refused" : "unclear" };
+    // A server failure proves nothing, whatever its body says.
+    return { kind: response.status < 500 && githubRefusedRightSchema.safeParse(body).success ? "refused" : "unclear" };
   } catch (error) {
     report(dependencies, "code exchange", error);
     return { kind: "unclear" };
@@ -124,17 +133,17 @@ async function handBack(app: App, token: string, dependencies: GitHubAppDependen
 
 /** Why the right must not be used, or undefined. GitHub drops `repository_id` silently, so the reach is read. */
 async function accountProblem(accountId: number, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
-  const user = await read(dependencies, token, "/user", githubUserSchema);
+  const user = await read(dependencies, token, "account", "/user", githubUserSchema);
   return user.body.id === accountId ? undefined : OTHER_ACCOUNT;
 }
 
 async function rightProblem({ accountId, repository, repositoryNumber }: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
   const other = await accountProblem(accountId, token, dependencies);
   if (other !== undefined) return other;
-  const installations = await readPages(dependencies, token, "/user/installations", githubUserInstallationsSchema, (body) => body.installations);
+  const installations = await readPages(dependencies, token, "installations", "/user/installations", githubUserInstallationsSchema, (body) => body.installations);
   let found = false;
   for (const { id } of installations) {
-    const repositories = await readPages(dependencies, token, `/user/installations/${String(id)}/repositories`, githubInstallationRepositoriesSchema, (body) => body.repositories);
+    const repositories = await readPages(dependencies, token, "repositories", `/user/installations/${String(id)}/repositories`, githubInstallationRepositoriesSchema, (body) => body.repositories);
     for (const one of repositories) {
       if (one.id !== repositoryNumber || one.full_name.toLowerCase() !== repository) return "The access reaches another repository.";
       found = true;
@@ -148,12 +157,12 @@ const repositoryPath = (repository: string) => `/repos/${repository.split("/").m
 async function branchProblem({ repository, repositoryNumber, branch, head }: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<string | undefined> {
   const path = repositoryPath(repository);
   const name = encodeURIComponent(branch);
-  const found = await read(dependencies, token, path, githubSendRepositorySchema);
+  const found = await read(dependencies, token, "repository", path, githubSendRepositorySchema);
   if (found.body.id !== repositoryNumber) return "This is no longer the approved repository.";
   if (found.body.default_branch === branch) return "Workflow changes can't go to the default branch.";
-  const rules = await read(dependencies, token, `${path}/rules/branches/${name}`, githubBranchRulesSchema);
+  const rules = await read(dependencies, token, "rules", `${path}/rules/branches/${name}`, githubBranchRulesSchema);
   if (rules.body.length > 0 || rules.more) return "The branch has a rule.";
-  const current = await read(dependencies, token, `${path}/branches/${name}`, githubBranchSchema);
+  const current = await read(dependencies, token, "branch", `${path}/branches/${name}`, githubBranchSchema);
   if (current.body.protected) return "The branch is protected.";
   return current.body.commit.sha === head ? undefined : "The branch has moved.";
 }
@@ -162,9 +171,9 @@ async function branchProblem({ repository, repositoryNumber, branch, head }: Wor
 async function lookAtBranch({ repository, branch, head, files }: WorkflowSendInput, refused: boolean, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
   try {
     const path = repositoryPath(repository);
-    const tip = (await read(dependencies, token, `${path}/branches/${encodeURIComponent(branch)}`, githubBranchSchema)).body.commit.sha;
+    const tip = (await read(dependencies, token, "branch", `${path}/branches/${encodeURIComponent(branch)}`, githubBranchSchema)).body.commit.sha;
     if (tip === head) return refused ? unsent(NOT_MADE) : unknown;
-    const { body: commit, more } = await read(dependencies, token, `${path}/commits/${tip}`, githubMadeCommitSchema);
+    const { body: commit, more } = await read(dependencies, token, "commit", `${path}/commits/${tip}`, githubMadeCommitSchema);
     if (more || commit.parents.length !== 1 || commit.parents[0]!.sha !== head) return unknown;
     // GitHub can report a deletion and an addition of similar texts as one rename.
     const changed = new Map(commit.files.flatMap((file) => [
@@ -184,10 +193,10 @@ async function lookAtBranch({ repository, branch, head, files }: WorkflowSendInp
 }
 
 /** Git shows the headline, an empty line, then the body. */
-function commitMessage(message: string): { headline: string; body: string } | undefined {
+function commitMessage(message: string): { headline: string; body: string } {
   const gap = message.indexOf("\n\n");
   const headline = gap === -1 ? message : message.slice(0, gap);
-  return headline.includes("\n") ? undefined : { headline, body: gap === -1 ? "" : message.slice(gap + 2) };
+  return { headline, body: gap === -1 ? "" : message.slice(gap + 2) };
 }
 
 async function commit(input: WorkflowSendInput, message: { headline: string; body: string }, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
@@ -222,7 +231,8 @@ async function commit(input: WorkflowSendInput, message: { headline: string; bod
 
 async function checkAndCommit(input: WorkflowSendInput, token: string, dependencies: GitHubAppDependencies): Promise<Outcome> {
   const message = commitMessage(input.commitMessage);
-  if (message === undefined) return unsent("The commit title must be one line.");
+  const line = workflowTitleLineProblem(message.headline);
+  if (line !== undefined) return unsent(line);
   try {
     const problem = await rightProblem(input, token, dependencies) ?? await branchProblem(input, token, dependencies);
     if (problem !== undefined) return unsent(problem);
@@ -260,5 +270,6 @@ export async function handBackWorkflowAccess(input: Code & Readonly<{ accountId:
   } finally {
     deleted = await handBack(input.app, right.token, dependencies);
   }
-  return { handedBack: deleted && reason === null, reason };
+  if (!deleted) reason ??= NOT_BACK;
+  return { handedBack: reason === null, reason };
 }

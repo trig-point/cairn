@@ -98,7 +98,8 @@ void test("an approved change becomes one commit with the exact bytes, and the g
 
 void test("a right that may not be used is handed back without a commit", async (context) => {
   const second = [repository(9, "trig-point/tare"), repository(10, "trig-point/other")];
-  const cases: [string, Plays, string][] = [
+  const cases: [string, Plays, string, Partial<WorkflowSendInput>?][] = [
+    ["a title of two lines", {}, "The title must be one line", { commitMessage: "Run\rCI" }],
     ["a second repository", { [REPOSITORIES]: reach(...second) }, "The access reaches another repository."],
     ["a second repository on a later page", { [REPOSITORIES]: [json({ repositories: [second[0]] }, 200, { link: '<x>; rel="next"' }), reach(second[1]!)] }, "The access reaches another repository."],
     ["no repository", { [REPOSITORIES]: reach() }, "The access doesn't reach this repository."],
@@ -111,10 +112,10 @@ void test("a right that may not be used is handed back without a commit", async 
     ["a moved branch", { [BRANCH]: tip(MADE) }, "The branch has moved."],
     ["an unreadable rule answer", { [RULES]: json({ message: "no" }, 403) }, "GitHub could not be read."],
   ];
-  for (const [name, plays, reason] of cases) {
+  for (const [name, plays, reason, over] of cases) {
     await context.test(name, async () => {
       const played = github(plays);
-      assert.deepEqual(await sendWorkflowChange(input, played.dependencies), refused(reason));
+      assert.deepEqual(await sendWorkflowChange({ ...input, ...over }, played.dependencies), refused(reason));
       assert.equal(played.of(COMMIT).length, 0);
       assert.equal(played.of(DELETE).length, 1);
     });
@@ -184,7 +185,8 @@ void test("handing back has a time limit that the work before it can't use up", 
 });
 
 void test("an exchange without a right says whether one may exist", async () => {
-  const cases = [[json({ error: "bad_verification_code" }), "GitHub gave no access.", true], [lost(), "Not known whether GitHub gave access.", false]] as const;
+  const cases = [[json({ error: "bad_verification_code" }), "GitHub gave no access.", true], [lost(), "Not known whether GitHub gave access.", false],
+    [json({ error: "server_error" }, 500), "Not known whether GitHub gave access.", false]] as const;
   for (const [answer, reason, handedBack] of cases) {
     const played = github({ [TOKEN]: answer });
     assert.deepEqual(await sendWorkflowChange(input, played.dependencies), { ...refused(reason), handedBack });
@@ -196,6 +198,7 @@ void test("a fresh code only hands access back, and proves it for the same accou
   const cases: [string, Plays, object][] = [
     ["the same account", {}, { handedBack: true, reason: null }],
     ["another account", { "GET /user": json({ id: 7 }) }, { handedBack: false, reason: "GitHub gave access for another account." }],
+    ["a deletion not proven", { [DELETE]: empty(403) }, { handedBack: false, reason: "Not known whether GitHub took the access back." }],
     ["an unreadable account", { "GET /user": lost() }, { handedBack: false, reason: "GitHub could not be read." }],
   ];
   for (const [name, plays, expected] of cases) {
@@ -213,6 +216,7 @@ void test("a refusal by GitHub leaves one line with the step and status", async 
     [TOKEN, json({ error: "bad_verification_code" }), "code exchange refused: 200"],
     [COMMIT, json({ message: SECRETS.join(" ") }, 422), "commit refused: 422"],
     [DELETE, empty(403), "handing back refused: 403"],
+    [RULES, empty(429), "rules read refused: 429"],
   ];
   for (const [at, answer, line] of cases) {
     const played = github({ [at]: answer });
