@@ -74,6 +74,9 @@ export function switchReading({ state, permissionMode, reason, detail }: RowSwit
 export const showsSwitch = ({ agentSwitch, sessionId }: Pick<AgentRow, "agentSwitch" | "sessionId">): boolean =>
   sessionId !== null && agentSwitch !== undefined && switchReading(agentSwitch) !== undefined;
 
+/** An agent away for its switch is kept on its row but is not running, so its switch offers Start. */
+export const runsOnRow = ({ away }: Pick<AgentRow, "away">): boolean => away !== true;
+
 /** A switch that can still take effect, or still waits for the person. */
 export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
   saved !== undefined && saved.state !== "closed" && saved.state !== "switched";

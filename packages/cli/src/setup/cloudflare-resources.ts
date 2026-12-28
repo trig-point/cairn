@@ -19,7 +19,9 @@ const conflict = (reason: string): CloudflareCheck<never> => ({ state: "conflict
 const identifier = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(value);
 const dnsPath = (input: CloudflareResources): string => `/zones/${input.zoneId}/dns_records`;
 const appsPath = (input: Pick<CloudflareResources, "accountId">): string => `/accounts/${input.accountId}/access/apps`;
-const appName = (input: CloudflareResources): string => `Cairn (${input.browserHostname})`;
+const appName = (input: Pick<CloudflareResources, "browserHostname">): string => `Cairn (${input.browserHostname})`;
+// Setup creates only under appName; the second name is recognised so a renamed application is still found.
+export const appNames = (input: Pick<CloudflareResources, "browserHostname">): string[] => [appName(input), `Tidewaiter (${input.browserHostname})`];
 function valid(input: CloudflareResources): boolean {
   const names = setupHostnames(input);
   return identifier(input.accountId) && identifier(input.zoneId) && identifier(input.identityProviderId)
@@ -104,7 +106,7 @@ function applicationDomains(value: Record<string, unknown>): string[] {
 }
 function applicationMatches(value: unknown, input: CloudflareResources): boolean {
   if (!record(value)) return false;
-  if (value.name === appName(input)) return true;
+  if (appNames(input).some((name) => value.name === name)) return true;
   const names = [input.browserHostname, input.uplinkHostname, ...(input.relayHostname ? [input.relayHostname] : [])];
   return applicationDomains(value).some((domain) => names.some((name) => hostname(domain) === hostname(name)));
 }
@@ -139,13 +141,17 @@ export async function checkCloudflareAccess(input: CloudflareResources, signal?:
     const apps = await input.client.list(appsPath(input), signal);
     const matching = apps.filter((app) => applicationMatches(app, input));
     if (matching.length === 0) return { state: "absent", reason: "Create the Access application." };
+    const names = appNames(input);
+    if (names.every((name) => matching.some((app) => record(app) && app.name === name))) {
+      return conflict(`Choose another hostname for Access: both "${names.join('" and "')}" exist.`);
+    }
     if (matching.length !== 1) return conflict("Choose another hostname for Access.");
     const listed = matching[0]!;
     if (!basicApp(listed)) return unknown();
-    if (listed.name !== appName(input) || listed.domain !== input.browserHostname || listed.type !== "self_hosted") return conflict("Choose another hostname for Access.");
+    if (!names.includes(listed.name) || listed.domain !== input.browserHostname || listed.type !== "self_hosted") return conflict("Choose another hostname for Access.");
     const { result: app } = await input.client.request(`${appsPath(input)}/${listed.id}`, { signal });
     if (!basicApp(app) || app.id !== listed.id || typeof app.aud !== "string" || !/^[a-f0-9]{64}$/i.test(app.aud) || !Array.isArray(app.allowed_idps)) return unknown();
-    if (app.name !== appName(input) || app.type !== "self_hosted" || app.domain !== input.browserHostname
+    if (app.name !== listed.name || app.type !== "self_hosted" || app.domain !== input.browserHostname
       || app.allowed_idps.length !== 1 || app.allowed_idps[0] !== input.identityProviderId
       || (app.self_hosted_domains as string[] | undefined)?.some((domain) => domain !== input.browserHostname)
       || (app.destinations as { uri: string; overrides?: unknown[] }[] | undefined)?.some((destination) => destination.uri !== input.browserHostname

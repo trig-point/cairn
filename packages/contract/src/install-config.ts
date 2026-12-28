@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
+import { cairnFolder } from "./cairn-folders.ts";
 import {
   ConfigResolutionError,
   resolveConfigFilePath,
@@ -237,7 +238,7 @@ export function resolveHostInstallPaths(environment: ConfigEnvironment, nodeId: 
     // The producer publishes the pointer where the installed sidecar reads it.
     corpusHome: join(directories.cairnState, "corpus"),
     historicalCorpusHome: join(directories.home, ".local", "share", "aidb-corpus"),
-    tunnelConfigPath: join(configHome, "cairn", "cloudflared.yml"),
+    tunnelConfigPath: join(cairnFolder(configHome), "cloudflared.yml"),
     logDirectory: join(directories.cairnState, "logs"),
   };
 }

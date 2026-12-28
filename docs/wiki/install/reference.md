@@ -275,7 +275,7 @@ reached, so spawn one agent of each kind to check.
 Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
-keeps the route it began on. A new setup includes Gemini unless you leave it out. A rerun or an upgrade never adds it.
+keeps the route it began on. Setup adds Gemini only when you name it.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a
@@ -664,7 +664,8 @@ tasks off, puts everything back and registers the tasks as they were at the save
 was off at the save stays off. Its last line names what is not started and prints the command that starts Cairn.
 
 If it stops halfway, also through a restart of Windows, Cairn stays off: run the same restore again. It goes on where it
-stopped.
+stopped. If it stopped after the tasks were registered, they can start Cairn when you sign in. All your data is back by
+then, but the `cairn` commands may still be the newer ones, so run the restore again here too.
 
 If somebody changed a file or installed a release after it stopped, the next run changes nothing, names what changed
 and prints the way on: the same command with `--replace-changed`. That puts the saved files back and keeps each
