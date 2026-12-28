@@ -40,6 +40,7 @@ const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
 /** A started host takes about 25 s until it serves, longer on a slow disk; a task counts as running long before. */
 const SERVED_RETRY_MS = 1_000;
+const TASK_STATES_MS = 15_000;
 const CANARY_KIND = "claude";
 // Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
 const CANARY_NAME = "cairn-lane-canary";
@@ -701,9 +702,11 @@ $tasks=@{}; foreach($name in @($all.Keys)){ if($name -like 'cairn.*'){ $tasks[$n
 const START_TASKS_SCRIPT = String.raw`$names=$env:CAIRN_RUNNER_TASKS -split ','; $start=$env:CAIRN_RUNNER_START -split ','
 foreach($name in $names){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($start -contains $name -and $task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
-do { Start-Sleep -Seconds 2; $tasks=@{}; foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() } } while(@($tasks.Values | Where-Object { $_ -ne 'Running' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
-Start-Sleep -Seconds 10
-foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }
+for(;;){ $tasks=@{}; foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }
+  if(-not @($tasks.Values | Where-Object { $_ -ne 'Running' }).Count -or $clock.ElapsedMilliseconds -ge 60000){ break }; Start-Sleep -Milliseconds 250 }
+[pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+
+const TASK_STATES_SCRIPT = String.raw`$tasks=@{}; foreach($name in ($env:CAIRN_RUNNER_TASKS -split ',')){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
 // Stopped, never disabled: install treats a disabled task as changed and refuses it. The copy is guarded by the sidecar
@@ -1166,14 +1169,23 @@ async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number, 
 /** Starts `start`, then requires every expected task Running and, before the time is up, `sha` served healthy. */
 async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number) {
   const deadline = io.now() + timeoutMs;
-  const tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(","), CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
-  const notRunning = go.expectedTasks.filter((name) => tasks[name] !== "Running");
+  const names = go.expectedTasks.join(",");
+  let tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: names, CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
+  const notRunning = () => go.expectedTasks.filter((name) => tasks[name] !== "Running");
   let served = await io.loopbackRead(checked.configPath);
-  while (notRunning.length === 0 && (served.served !== sha || served.health !== "ok") && io.now() < deadline) {
+  const wrong = () => served.served !== sha || served.health !== "ok";
+  let waited = false;
+  while (notRunning().length === 0 && wrong() && io.now() < deadline) {
+    waited = true;
     await io.pause(SERVED_RETRY_MS);
     served = await io.loopbackRead(checked.configPath);
   }
-  const problem = notRunning.length > 0 ? `tasks not Running: ${notRunning.join(",")}` : served.served !== sha || served.health !== "ok" ? "served stamp or health is wrong" : undefined;
+  // A task can end while the build is awaited, so its state is read again after the wait.
+  if (waited && !wrong()) {
+    tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: names }, TASK_STATES_MS)).tasks as Record<string, string>;
+  }
+  const ended = notRunning();
+  const problem = ended.length > 0 ? `tasks not Running: ${ended.join(",")}` : wrong() ? "served stamp or health is wrong" : undefined;
   return { tasks, served, problem };
 }
 

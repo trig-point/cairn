@@ -822,7 +822,7 @@ void test("only the herdr track passes restart consent and gates on the agents",
 
 /** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
 type FakeOptions = {
-  releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; startFails?: Error;
+  releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; endsWhileAwaited?: string; startFails?: Error;
   child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
   updateState?: string; tasks?: Record<string, string>;
 };
@@ -848,6 +848,10 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
         for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
         if (options.startFails !== undefined) return Promise.reject(options.startFails);
         return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS!.split(",").map((name) => [name, name === options.notStarted ? "Ready" : "Running"])) });
+      }
+      if (env.CAIRN_RUNNER_TASKS !== undefined) {
+        events.push("read tasks");
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, name === options.endsWhileAwaited ? "Ready" : "Running"])) });
       }
       return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
     },
@@ -1192,6 +1196,25 @@ void test("a release that answers late after its start counts as served, one tha
     assert.equal(await runGo(paths, steps), 1);
     assert.equal(receiptOf(paths).outcome, outcome);
     assert.ok(reads < 130, "it gives up at its two minutes");
+  }
+});
+
+void test("a task that ends while the new build is awaited fails the update", async (context) => {
+  for (const [lateReads, endsWhileAwaited, outcome, reason] of [
+    [3, "cairn.connector", "ROLLED-BACK", "tasks not Running: cairn.connector"], [3, undefined, "DONE", undefined], [0, undefined, "DONE", undefined],
+  ] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, endsWhileAwaited === undefined ? {} : { endsWhileAwaited });
+    const read = fake.io.loopbackRead;
+    let reads = 0;
+    fake.io.loopbackRead = async (configPath) => {
+      reads += 1;
+      return reads > lateReads ? read(configPath) : { served: undefined, health: undefined };
+    };
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).reason], [outcome, reason]);
+    assert.equal(fake.events.includes("read tasks"), lateReads > 0, "a build that is served at once needs no second reading");
   }
 });
 

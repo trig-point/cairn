@@ -3,7 +3,7 @@ import { writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
@@ -101,9 +101,11 @@ async function main(): Promise<void> {
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
     const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
+    // The server listens only after this, and opening one file after the other is slow on Windows.
+    const readRuntimeDigest = process.platform === "win32" ? readSidecarRuntimeDigestParallel : readSidecarRuntimeDigest;
     let runtimeDigest: string | undefined;
     try {
-      runtimeDigest = readSidecarRuntimeDigest(releaseRoot);
+      runtimeDigest = await readRuntimeDigest(releaseRoot);
     } catch {
       process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
     }
