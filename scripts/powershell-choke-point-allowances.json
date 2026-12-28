@@ -3230,8 +3230,8 @@
       "reason": "installClaudeCorpus in runMcpCommand; runRestartCorpus in runMcpCommand"
     },
     "packages/cli/src/mcp-install.ts": {
-      "count": 3,
-      "reason": "readInstalledCorpus in installClaudeCorpus; readInstalledCorpus in readClaudeCorpusDefinition; readRegistrationRecord in readInstalledCorpus"
+      "count": 4,
+      "reason": "readInstalledCorpus in installClaudeCorpus; readInstalledCorpus in readClaudeCorpusDefinition; readRegistrationRecord in installClaudeCorpus; readRegistrationRecord in readInstalledCorpus"
     },
     "packages/cli/src/mcp-registration-record.ts": {
       "count": 1,

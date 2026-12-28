@@ -297,6 +297,17 @@ export class SenderIdentityStore {
     return designated !== null && designated !== undefined && refKeyOf(designated.ref) === key ? "director" : undefined;
   }
 
+  /** Every role on a machine that is stored under a Cairn ID, the board's director included. */
+  public cairnRoles(nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> {
+    const designated = this.#readDesignatedDirector?.();
+    const stored = [...(designated === null || designated === undefined ? [] : [{ ref: designated.ref, role: "director" as const }]), ...this.listRoles()];
+    const conversation = refKeyOf({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) });
+    // The operator's choice for this conversation outranks a director's role under a Cairn ID.
+    const operatorChose = stored.some(row => !("setByDirector" in row) && refKeyOf(row.ref) === conversation);
+    return Object.fromEntries(stored.filter(row => row.ref.kind === "cairn" && row.ref.node === nodeId
+      && !(operatorChose && "setByDirector" in row)).map(({ ref, role }) => [ref.value, role]));
+  }
+
   public effectiveRoleForAgent(agent: FleetResolvableAgent): AgentRole {
     const ref = stableAgentRef(agent);
     return ref === undefined ? "lane" : this.roleForRef(ref) ?? "lane";
@@ -776,6 +787,19 @@ export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (messa
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
       return "unreadable";
+    }
+  };
+}
+
+/** A resume knows only its conversation; the machine's connector finds the Cairn ID and picks from these. */
+export function resumeRolesLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
+  return (nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> | undefined => {
+    try {
+      return store.cairnRoles(nodeId, kind, sessionId);
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : "store error";
+      diagnostics(`Sender identity store failed to read the roles for a resume on ${nodeId}: ${detail}`);
+      return undefined;
     }
   };
 }
