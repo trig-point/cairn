@@ -184,7 +184,7 @@ No install, uninstall or feature test of the product SHALL run on `mac-cairn` or
 - **THEN** it runs package suites and no install
 
 ### Requirement: Timing is published after each nightly run
-Each nightly that runs SHALL publish push-to-green p50 and p90 for the last 30 PR runs and 20 main runs, queue included, on the pinned "CI timing" issue. The headline numbers SHALL come from successful runs, with failed and cancelled runs reported beside them as counts and medians. The comment SHALL give each platform's streak of green nightlies; whether a skipped night posts a comment or changes a streak is open (see the design's open questions). A run that produces no rows SHALL fail the nightly. This existing report SHALL supply the timing trend for the built-in test timeouts. No weekly timing-data PR, committed file-duration inputs or bot exemption SHALL be required.
+Each nightly that runs SHALL publish push-to-green p50 and p90 for the last 30 PR runs and 20 main runs, queue included, in the run's summary. The headline numbers SHALL come from successful runs, with failed and cancelled runs reported beside them as counts and medians. The summary SHALL give each platform's streak of green nightlies; whether a skipped night publishes timing or changes a streak is open (see the design's open questions). A run that produces no rows SHALL fail the nightly. This existing report SHALL supply the timing trend for the built-in test timeouts. No weekly timing-data PR, committed file-duration inputs or bot exemption SHALL be required.
 
 #### Scenario: The timing source is empty
 - **WHEN** the Actions API returns no runs
