@@ -29,7 +29,7 @@ void test("CAI-3156: uninstall names the snapshot deploy key and the Cloudflare 
     `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`,
     `Delete this yourself: Cloudflare DNS record relay.${domain}, in the zone's DNS > Records.`,
     `Delete this yourself: Cloudflare DNS record webhooks.${domain}, in the zone's DNS > Records.`,
-    `Delete this yourself: Cloudflare Access application Cairn (browser.${domain}), in Zero Trust > Access > Applications.`,
+    `Delete this yourself: Cloudflare Access application Cairn (browser.${domain}) or Tidewaiter (browser.${domain}), in Zero Trust > Access > Applications.`,
   ];
   const manualCloudflareLines = (lines: string[]) => lines.filter(line => line.startsWith("Delete this yourself: Cloudflare "));
   const preview: string[] = [];
@@ -81,7 +81,7 @@ void test("a recordless uninstall with nothing to remove prints each Cloudflare 
   assert.deepEqual(fixture.output.filter(line => line.startsWith("Delete this yourself: Cloudflare ")), [
     `Delete this yourself: Cloudflare tunnel ${name} (${id}), in Zero Trust > Networks > Tunnels.`,
     "Delete this yourself: Cloudflare DNS records pointing to the tunnel, in the zone's DNS > Records.",
-    "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>), in Zero Trust > Access > Applications.",
+    "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>) or Tidewaiter (<browser hostname>), in Zero Trust > Access > Applications.",
   ]);
 }));
 
