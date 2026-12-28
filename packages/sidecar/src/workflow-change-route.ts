@@ -5,7 +5,7 @@ import {
   type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
-import { readSettingsJson, replySettings } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
 import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, type StoredWorkflowChange } from "@cairn/contract";
 import type { WorkflowPresses } from "./workflow-press.ts";
@@ -58,7 +58,7 @@ function replyPress(response: ServerResponse, answer: WorkflowChangePressRespons
   replySettings(response, 200, answer);
 }
 
-/** For the operator only: a verified Access sign-in, never the local token. An agent has its own list. */
+/** For the operator only: a verified sign-in, never the passphrase. An agent has its own list. */
 export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, diagnostics }: Options): WorkflowChangeRoute {
   /** GitHub's own navigation back, so no origin to check; its query holds the code and is never repeated. */
   function comeBack(response: ServerResponse, operator: Operator, query: URLSearchParams): void {
@@ -125,7 +125,9 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
         ...(unproven === undefined ? {} : { unproven }),
       } satisfies WorkflowChangeList);
     }
-    if (!POSTS.has(path) || request.method !== "POST" || origin === undefined || request.headers.origin !== origin) {
+    // GitHub's navigation back carries no local sign-in, so an approval that starts on the host's own page could never finish.
+    const needsGitHub = path === WORKFLOW_CHANGE_PRESS_API_PATH || path === WORKFLOW_CHANGE_HAND_BACK_API_PATH;
+    if (!POSTS.has(path) || request.method !== "POST" || !await savesFromPage(request, origin === undefined ? [] : [origin], needsGitHub ? undefined : verifier)) {
       return replySettings(response, 403, { error: "Workflow change request refused" });
     }
     await post(path, request, response, operator);

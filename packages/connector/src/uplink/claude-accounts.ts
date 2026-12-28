@@ -153,8 +153,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       const alone = unique && named.length === 1;
       const identity = typeof account.id === "string" ? account.id : `${index}\0${String(account.name)}`;
       const handle = createHmac("sha256", handleKey).update(identity).digest("base64url");
-      const state = alone ? teamClaudeAccountRow(named[0]!, observedAt)
-        : { accountState: "unknown", fiveHour: { status: "unavailable" }, weekly: { status: "unavailable" } } as const;
+      const state = { accountState: alone ? teamClaudeAccountRow(named[0]!, observedAt).accountState : "unknown" as const };
       // A change is sent by name, so the name and the stored id it is checked by must each belong to this entry alone.
       const sole = unique && account.name === String(account.name).trim() && typeof account.id === "string" && account.id !== ""
         && stored.filter((other) => other.id === account.id).length === 1;
@@ -173,7 +172,7 @@ export function createClaudeAccounts({ docker, onDiagnostic, now = Date.now, clo
       const handle = createHmac("sha256", handleKey).update(`live\0${name}`).digest("base64url");
       entries.push({ id: undefined, handle, name, paid: true, stored: false, sole: live.filter((other) => other.name === name).length === 1,
         needsSignIn: false, signedIn: false, eligible: false, identified: false, org: undefined, loadable: true });
-      listed.push({ handle, displayLabel: usageDisplayLabel(name, [], []), ...teamClaudeAccountRow(row, observedAt), paidKey: { switchedOn: row.disabled !== true } });
+      listed.push({ handle, displayLabel: usageDisplayLabel(name, [], []), accountState: teamClaudeAccountRow(row, observedAt).accountState, paidKey: { switchedOn: row.disabled !== true } });
     }
     sortByDisplayLabel(listed);
     const identities = stored.flatMap((account) => Array.isArray(account.identities) ? account.identities as unknown[] : []);

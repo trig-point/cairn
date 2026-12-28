@@ -33,3 +33,8 @@ export function restartItem(
     ...(blockedBy === undefined ? {} : { title: blockedBy }),
   };
 }
+
+/** Whether a click on the row can restart the agent for its role now. */
+export function canRestartForRole(row: AgentRow, restart: AgentRestartControl): boolean {
+  return rowCanRestart(row) && row.away !== true && !restart.busy && !isOpenSwitch(row.agentSwitch);
+}

@@ -7,6 +7,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { prependPromptSenderLine } from "@cairn/contract";
 import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
 import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
 import { privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
@@ -111,6 +112,14 @@ void test("the latest work prompt without an answer gets its own command", () =>
     [[user(commitPrompt), called("one"), user(`${interrupted}${pullPrompt}`), output("one", "The tool use was rejected")], pullOrder],
     [[user(commitPrompt), called("one"), output("one", "The tool use was rejected"), user(pullPrompt)], pullOrder],
   ] as const) assert.deepEqual(standInAnswer([...messages], bash), expected);
+});
+
+void test("a work prompt from the page, which starts with the host's line about its sender, gets its command; a second such line or one inside does not", () => {
+  const sent = (prompt: string) => prependPromptSenderLine(prompt, { kind: "operator" }, "0123456789ab");
+  for (const [prompt, expected] of [
+    [sent(commitPrompt), commitOrder], [`${reminder}${sent(commitPrompt)}`, commitOrder], [`${interrupted}${sent(pullPrompt)}`, pullOrder],
+    [sent(sent(commitPrompt)), { content: "READY" }], [`Hello\n${sent(commitPrompt)}`, { content: "READY" }], [sent("Hello"), { content: "READY" }],
+  ] as const) assert.deepEqual(standInAnswer([user(prompt)], bash), expected, prompt);
 });
 
 void test("a work step ends as done only when its own command printed its last line", () => {

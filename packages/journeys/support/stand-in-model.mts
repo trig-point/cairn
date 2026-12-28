@@ -32,6 +32,8 @@ function userTexts(messages: Message[]): string[] {
 
 /** What Claude itself puts around a prompt or a tool's result. The library joins a message's text parts, so these come off before the prompt is compared. */
 const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]|^Tool loaded\.$/gmsu;
+/** The one line the host puts before a prompt from the page; its form is owned by packages/contract/src/prompt-sender.ts. The host loads this file before that package is built. */
+const SENDER_LINE = /^\[cairn-sender:[^\r\n\]]*\bid=[0-9a-f]{12,32}\]\r?\n/u;
 type Asked = { step: Step | undefined; check: ToolCheck | undefined; call?: string; called?: string | undefined; result?: string };
 
 /** Setup's check with a tool, as checkPrompt in packages/cli/src/setup-plane-agent.ts words it. */
@@ -50,7 +52,7 @@ function stepFor(prompt: string): Step | undefined {
 function latestAsked(messages: Message[]): Asked | undefined {
   let asked: Asked | undefined;
   for (const message of messages) {
-    const [prompt] = userTexts([message]).map(text => text.replaceAll(CLAUDE_NOTES, "").trim()).filter(Boolean);
+    const [prompt] = userTexts([message]).map(text => text.replaceAll(CLAUDE_NOTES, "").trim().replace(SENDER_LINE, "")).filter(Boolean);
     if (prompt !== undefined) asked = { step: stepFor(prompt), check: toolCheck(prompt) };
     else if (message.role === "assistant") asked = asked && message.tool_calls?.[0] ? { step: asked.step, check: asked.check, call: message.tool_calls[0].id, called: message.tool_calls[0].function?.name } : undefined;
     else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = resultText(message.content);

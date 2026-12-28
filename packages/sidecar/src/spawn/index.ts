@@ -149,8 +149,12 @@ export type SpawnRequester = Readonly<{
   /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
   placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
-  /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
+  /** A new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
+  /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
+  onCairnAgentId?: (nodeId: string, cairnAgentId: string) => void;
+  /** Told once, by the start that ran; a repeated request never reaches it. */
+  onStarted?: (spawned: AgentSpawnedMessage) => void;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
@@ -1456,13 +1460,15 @@ export class SpawnHandler {
     if (pending !== undefined) {
       return pending;
     }
-    return this.handleStartOutcome(
+    const settled = await this.handleStartOutcome(
       message,
       createdPane,
       spawnRequester,
       parentResolution,
       startOutcome,
     );
+    if (settled.type === "agent.spawned") spawnRequester.onStarted?.(settled);
+    return settled;
   }
 
   // The usual failure handling still decides what happens to the pane. Only the code and the words change.
@@ -1933,6 +1939,8 @@ export class SpawnHandler {
     delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     let dispatch: string | undefined;
+    const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
+    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,
@@ -1944,7 +1952,7 @@ export class SpawnHandler {
       ...this.startPlacement(message, parentResolution, requester),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
-      ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
       ...(requester.fromLane === true ? { relayed: true as const } : {}),
       ...(message.paidKey === undefined ? {} : { paidKey: message.paidKey }),
@@ -2439,7 +2447,7 @@ export class SpawnHandler {
       nodeId: message.nodeId,
       agentId: identity.agentId,
       ...(identity.agentKind === undefined ? {} : { agentKind: identity.agentKind }),
-      ...(identity.role === undefined ? {} : { role: identity.role }),
+      ...(identity.role === undefined || message.orchestrator === true ? {} : { role: identity.role }),
       harness: identity.agentKind ?? message.kind,
       startedState: identity.startedState,
       sessionId: identity.sessionId,
@@ -2479,7 +2487,8 @@ export class SpawnHandler {
     const { agentName, harness, model, effort } = this.launchFor(message);
     return {
       name: agentName, harness, model: model ?? UNRECORDED_LAUNCH_VALUE,
-      effort: effort ?? UNRECORDED_LAUNCH_VALUE, role: roleForAgentName(agentName),
+      effort: effort ?? UNRECORDED_LAUNCH_VALUE,
+      role: message.orchestrator === true ? "orchestrator" : roleForAgentName(agentName),
       parentAgentId: parent.kind === "standalone" ? null : parent.parentAgentId,
       ...(parent.kind === "standalone" ? {} : {
         parentRef: fleetParentRefToWire({ kind: "name", node: parent.parentNode, name: parent.parentName }),
