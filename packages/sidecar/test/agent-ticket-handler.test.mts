@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import type { TrackedItem } from "@cairn/contract/tracked-work";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { AgentTicketHandler } from "../src/ticket/index.ts";
 import { claimsFromRoster, ticketIndex } from "../src/tracked-work-owners.ts";
@@ -9,7 +10,7 @@ import { identityHarness, IDENTITY_NODE_ID, latestState, until } from "./cairn-a
 const OWNER = { ownerId: "ticket-owner" };
 const LANE_ID = "a0000000-0000-4000-8000-000000000001";
 const issue = (identifier: string) => ({ issueRef: { connectionId: "linear", externalId: identifier }, presence: "present", identifier });
-const TRACKED = ticketIndex([{ evidence: { project: [], links: [], merges: [],
+const TRACKED = ticketIndex([{ item: { itemId: "board", abandonment: null } as unknown as TrackedItem, evidence: { project: [], links: [], merges: [],
   membership: [{ confirmed: { sequence: 1, outcome: "read", snapshot: { members: [issue("CAI-1"), issue("CAI-2")] } } }] } as unknown as ItemEvidence }]);
 
 /** A real connector and start store behind the uplink, with one lane it launched and bound to LANE_ID. */

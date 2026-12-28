@@ -1,4 +1,5 @@
 import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -152,6 +153,28 @@ export async function readGatewayMoveRefusal(environment: ConfigEnvironment = pr
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
+  }
+}
+
+/**
+ * For a start gate, which can't wait: true only when an open gateways move was read. A record that can't be read stops
+ * no start, the host's word still does.
+ */
+export function readGatewaysMovingSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): boolean {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  let text: string;
+  try {
+    text = readFileSync(recordPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    onUnreadable(new UnreadableHostFile(recordPath, error));
+    return false;
+  }
+  try {
+    return runningMove(recordSchema.parse(JSON.parse(text)).entries)?.role === "gateways";
+  } catch (error) {
+    onUnreadable(new UnreadableHostFile(recordPath, error));
+    return false;
   }
 }
 
