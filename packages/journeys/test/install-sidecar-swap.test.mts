@@ -11,7 +11,7 @@ import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
 import { serviceLogCommand } from "@cairn/host-service";
 import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
-import { ALLOWED_DRIFT, SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
+import { ALLOWED_DRIFT, SWAP_RECORD, afterRecord, configDrift, copyArguments, readSwapLane, forbiddenOutput, launchdDefinition, launchdJobGone, lineCollector, streamLines, matchingProcesses, recoverSwap, recoverSwapAtStageEntry, rejoinedReply, restoreProblems, stopLaneFromHost, sidecarProcessNeedles, swapConfig, windowsLauncherDefinition, withStageRecovery, writeSwapRecord, type SwapHost, type SwapRecord } from "../support/install-sidecar-swap.mts";
 
 type Machine = { running: boolean; enabled: boolean; fixture: number[]; markerVisible: boolean; lanes: string[]; rejoinFailures?: number; stopFails?: boolean; startFails?: boolean; processes?: number };
 
@@ -306,4 +306,23 @@ void test("recovery reads a recorded lane from its latest message: gone after st
   // Closed before a session, an older session then a closed restart, and a running lane that closed are all gone.
   assert.deepEqual([[], [state(null)], [state(null), state("s1")], [state(null), gone()], [state("s1"), state(null, "o2"), gone("o2")], [state("s1"), gone()]].map(status),
     ["absent", "starting", "running", "gone", "gone", "gone"]);
+});
+
+void test("a lane on the installed host is stopped with its own command, and every exit but 0 fails with the command's words", async context => {
+  const pane = process.env.HERDR_PANE_ID;
+  context.after(() => { if (pane === undefined) delete process.env.HERDR_PANE_ID; else process.env.HERDR_PANE_ID = pane; });
+  process.env.HERDR_PANE_ID = "w1:p1";
+  const calls: { program: string; line: string; pane: string | undefined; signal: AbortSignal | undefined }[] = [], { signal } = new AbortController();
+  const ending = (code: number, output: string): NonNullable<Parameters<typeof stopLaneFromHost>[3]> => (program, args, options) => {
+    calls.push({ program, line: args.join(" "), pane: options?.env?.HERDR_PANE_ID, signal: options?.signal });
+    return Promise.resolve({ code, output });
+  };
+  await stopLaneFromHost("nightly-1-claude", "node-a", signal, ending(0, "nightly-1-claude on node-a: pane closed"));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.program, process.platform === "win32" ? /^powershell\.exe$/u : /[/]\.local[/]bin[/]cairn$/u);
+  assert.match(calls[0]!.line.replaceAll("'", ""), /lane stop nightly-1-claude --machine node-a/u);
+  assert.deepEqual([calls[0]!.pane, calls[0]!.signal], [undefined, signal]);
+  for (const [code, words] of [[1, "cairn: stop refused (unauthorized): Operator sign-in required"], [3, "pid 7 claude survived"], [4, "the close is not confirmed"]] as const) {
+    await assert.rejects(stopLaneFromHost("nightly-1-claude", "node-a", signal, ending(code, `${words}\n`)), { message: `Lane nightly-1-claude not stopped (exit ${code}): ${words}` });
+  }
 });
