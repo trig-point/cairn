@@ -1225,11 +1225,11 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   const began = io.now();
   const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
   await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: start.join(",") }, timeoutMs);
-  let tasks: Record<string, string> = {};
+  let tasks: Record<string, string> | undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
     const healthy = served.served === sha && served.health === "ok";
-    const missing = () => go.expectedTasks.filter((name) => tasks[name] !== "Running");
+    const missing = () => go.expectedTasks.filter((name) => tasks?.[name] !== "Running");
     if (healthy || missing().length > 0) {
       tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(",") }, remaining())).tasks as Record<string, string>;
     }

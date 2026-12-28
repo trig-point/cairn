@@ -879,6 +879,16 @@ type FakeOptions = {
   child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
   updateState?: string; tasks?: Record<string, string>;
 };
+function stopAnswer(env: Record<string, string>, options: FakeOptions, clock: number) {
+  const names = env.CAIRN_RUNNER_STOP!.split(",");
+  if (env.CAIRN_RUNNER_STOP_RUNNING !== undefined && options.startedMeanwhile !== undefined) names.push(options.startedMeanwhile);
+  const state = (name: string): string => name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready";
+  return { stoppingAt: new Date(clock).toISOString(), tasks: Object.fromEntries(names.map((name) => [name, state(name)])) };
+}
+function statesAnswer(names: string, options: FakeOptions, reading: number) {
+  const stopped = [options.notStarted, reading > 1 ? options.endsWhileAwaited : undefined];
+  return { tasks: Object.fromEntries(names.split(",").map((name) => [name, stopped.includes(name) ? "Ready" : "Running"])) };
+}
 function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, options: FakeOptions = {}) {
   const scripts: { script: string; env: Record<string, string> }[] = [];
   const children: string[][] = [];
@@ -892,9 +902,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       if (env.CAIRN_RUNNER_STOP !== undefined) {
         events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
         if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
-        const names = env.CAIRN_RUNNER_STOP.split(",");
-        if (env.CAIRN_RUNNER_STOP_RUNNING !== undefined && options.startedMeanwhile !== undefined) names.push(options.startedMeanwhile);
-        return Promise.resolve({ stoppingAt: new Date(clock + 1_500).toISOString(), tasks: Object.fromEntries(names.map((name) => [name, name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready"])) });
+        return Promise.resolve(stopAnswer(env, options, clock));
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
       if (script.includes("update=")) return Promise.resolve({ update: options.updateState ?? "Ready", tasks: options.tasks ?? {} });
@@ -906,8 +914,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       }
       if (env.CAIRN_RUNNER_TASKS !== undefined) {
         taskReads += 1;
-        const stopped = [options.notStarted, taskReads > 1 ? options.endsWhileAwaited : undefined];
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, stopped.includes(name) ? "Ready" : "Running"])) });
+        return Promise.resolve(statesAnswer(env.CAIRN_RUNNER_TASKS, options, taskReads));
       }
       return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
     },
