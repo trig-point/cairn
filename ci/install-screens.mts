@@ -43,12 +43,12 @@ export const isStagedPane = (name: string) => /^panes-browser(?:[.-]|$)|\.enc$/i
 export const bundleStatus = (problems: readonly string[]) => problems.length ? `Incomplete bundle:\n${problems.join("\n")}\n` : "Complete bundle\n";
 export const readInstallScreenKey = () => readFile(join(harnessRoot, bundled ? "install-screens-public.pem" : "ci/install-screens-public.pem"));
 
-export async function publishBrowserScreens(upload: string, base?: string, read: (path: string) => Promise<Buffer | undefined> = readFile, remove: (path: string) => Promise<unknown> = rm): Promise<string[]> {
+export async function publishBrowserScreens(upload: string, base: string | undefined, agents: readonly BrowserAgent[], read: (path: string) => Promise<Buffer | undefined> = readFile, remove: (path: string) => Promise<unknown> = rm): Promise<string[]> {
   const problems: string[] = [];
   for (const kind of browserAgents) await rm(join(upload, paneName(kind).replace(/\.log$/u, ".enc")), { force: true });
   await rm(join(upload, "bundle-status.txt"), { force: true });
   if (base === undefined) return problems;
-  for (const kind of browserAgents) {
+  for (const kind of agents) {
     const name = paneName(kind), source = panePath(base, kind);
     const filename = name.replace(/\.log$/u, ".enc"), destination = join(upload, filename);
     const bytes = await read(source).catch(() => undefined);

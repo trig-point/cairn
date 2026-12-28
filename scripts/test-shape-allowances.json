@@ -457,17 +457,9 @@
         "count": 1,
         "reason": "child: spawn launches a child process in a unit test."
       },
-      "packages/movement/test/ledger-workload.test.mts": {
-        "count": 10,
-        "reason": "Boundary file: runs the real starter and runLedgerWorkload with a stand-in task-ledger, because the start mark, exit codes and a killed push cross processes."
-      },
       "packages/movement/test/movement.test.mts": {
         "count": 2,
         "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
-      },
-      "packages/movement/test/pre-push-windows.test.mts": {
-        "count": 2,
-        "reason": "runHook: spawnSync runs the real hook. The Turbo fixture spawns a descendant to hold the real stdout pipe open."
       },
       "packages/movement/test/support/exclusive-sqlite-holder.mts": {
         "count": 1,
@@ -568,18 +560,6 @@
       "scripts/package-task-report.test.mts": {
         "count": 3,
         "reason": "runScript: execFile launches a child process in a unit test.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed."
-      },
-      "scripts/pre-push-affected-base.test.mts": {
-        "count": 1,
-        "reason": "gitCommand: execFileSync(...) (child launch)."
-      },
-      "scripts/pre-push-forwarding.test.mts": {
-        "count": 2,
-        "reason": "test \"the regular pre-push hook forwards ref bytes, arguments and the gate exit code\": execFileSync(...) (child launch); run: spawnSync(...) (child launch)."
-      },
-      "scripts/pre-push-node-pin.test.mts": {
-        "count": 1,
-        "reason": "run: spawnSync launches a child process in a unit test."
       },
       "scripts/run-script-tests.test.mts": {
         "count": 1,

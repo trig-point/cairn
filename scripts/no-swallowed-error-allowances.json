@@ -601,7 +601,7 @@
   },
   "packages/cli/src/setup-mcp.ts": {
     "count": 1,
-    "reason": "withoutDefaultConfigHome: catch without a binding."
+    "reason": "withoutDefaultFolders: catch without a binding."
   },
   "packages/cli/src/setup-member-runtime.ts": {
     "count": 1,
@@ -740,8 +740,8 @@
     "reason": "reviewHookSources: catch without a binding; inspectInventory: catch without a binding."
   },
   "packages/connector/src/actions/executor.ts": {
-    "count": 14,
-    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; verifyCodexProfile: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; paneProgram: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
+    "count": 13,
+    "reason": "run: caught error not rethrown, returned or recorded; withinCloseReserve: silent rejection handler; read: catch without a binding; provenProcessState: caught error not rethrown, returned or recorded; captureSocketIdentity: catch without a binding; readMarkedLaunchProof: catch without a binding; admitProfile: catch without a binding; runGitHubLaneShellSetup: silent rejection handler; paneProgram: silent rejection handler; checkCodexVersion: silent rejection handler; logStartDiagnostic: catch without a binding; logPromptReply: catch without a binding; logVisibleReadReply: catch without a binding."
   },
   "packages/connector/src/actions/launch-flags.ts": {
     "count": 3,
@@ -1293,7 +1293,7 @@
   },
   "packages/contract/src/fleet/join-details.ts": {
     "count": 1,
-    "reason": "fetchJoinDestination: catch without a binding."
+    "reason": "fetchJoinDetails: catch without a binding."
   },
   "packages/contract/src/fleet/provider-account-usage.ts": {
     "count": 1,
@@ -2126,18 +2126,6 @@
   "scripts/package-task-report.mts": {
     "count": 1,
     "reason": "runLaunch: catch without a binding."
-  },
-  "scripts/pre-push-affected-base.mts": {
-    "count": 1,
-    "reason": "gitOutput: catch without a binding."
-  },
-  "scripts/pre-push-node-pin.mts": {
-    "count": 2,
-    "reason": "readNodePin: catch without a binding; isExecutableFile: catch without a binding."
-  },
-  "scripts/push-ref-updates.mts": {
-    "count": 1,
-    "reason": "readPushRefUpdates: catch without a binding."
   },
   "scripts/rehearse-mac-install.mts": {
     "count": 4,

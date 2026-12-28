@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
-import { readRecordEntries, readRunningMove, recordMoveOutcome, type HostRecordEntry } from "@cairn/contract/host-record";
-import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, type HostRecordEntry } from "@cairn/contract/host-record";
+import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -47,49 +47,99 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
     return 1;
   }
   for (const line of reading.kind === "none" ? ["No move is running."] : describe(reading.run)) print(line);
-  if (reading.kind === "run" && isStuck(reading.run) && await findHalfway(reading.run, environment) !== undefined) print(howToGiveUp(reading.run));
+  if (reading.kind === "run" && isStuck(reading.run)) for (const line of await wayOut(reading.run, environment)) print(line);
   return 0;
 }
 
-type Halfway = Readonly<{ entry: HostRecordEntry; does: "goes back" | "finishes" | "waits" }>;
-
-const howToGiveUp = ({ id }: ProgramRun) => `To give it up: cairn role-move end --give-up ${id}`;
+type Entries = readonly HostRecordEntry[];
+const ownEntry = ({ id }: ProgramRun, entries: Entries) => entries.find(({ role, number }) => `${role}-${String(number)}` === id);
+/** A newer entry of the role is a person's word or a later move, so nothing of this one counts any more. */
+const isReplaced = ({ id }: ProgramRun, entries: Entries) => entries.some(({ role, number }) => id.startsWith(`${role}-`) && number > Number(id.slice(role.length + 1)));
 
 /** Whether the step the run is at has failed. A run that turned back has a reason too, but that one doesn't stop it. */
-const isStuck = (run: ProgramRun) => run.steps.some(({ name, reason }) => reason !== null && name === programRunProgress(run).step);
+const isStuck = (run: ProgramRun) => run.end === null && run.steps.some(({ name, reason }) => reason !== null && name === programRunProgress(run).step);
+
+/** A machine's record is further than this host's: whoever ends or gives up the move here could start a second side. */
+function whoIsAhead(run: ProgramRun, entries: Entries): string[] | undefined {
+  const ahead = run.steps.find((step) => step.ahead !== undefined)?.ahead;
+  if (ahead === undefined || run.end !== null) return undefined;
+  const { machine, role, number, runsOn } = ahead;
+  // The guide's entry: with it a person has said who runs the role, whichever role this run moves.
+  if (entries.some((entry) => entry.role === role && entry.outcome === "done" && entry.number > number)) return undefined;
+  return [...runsOn === null ? [] : [`${machine} says ${runsOn} ${role === "host" ? "is host" : "runs the gateways"}.`], `To correct the record: ${recordGuide(role)}`];
+}
+
+/** What a move that is stuck needs from a person. Nothing after "started": then only the machine it waits for helps. */
+async function wayOut(run: ProgramRun, environment: ConfigEnvironment): Promise<string[]> {
+  const entries = await readRecordEntries(environment);
+  const ahead = whoIsAhead(run, entries);
+  if (ahead !== undefined) return ahead;
+  if (findHalfway(run, entries) !== undefined) return [`To give it up: cairn role-move end --give-up ${run.id}`];
+  return await readRunningMove(environment) === undefined ? ["To end it: cairn role-move end"] : [];
+}
+
+type Halfway = "goes back" | "finishes" | "waits";
 
 /** A move whose old side may be stopped, or that a machine wasn't told of yet, although the record doesn't show it. */
-async function findHalfway(run: ProgramRun, environment: ConfigEnvironment): Promise<Halfway | undefined> {
-  const entry = (await readRecordEntries(environment)).find(({ role, number }) => `${role}-${String(number)}` === run.id);
-  if (entry === undefined || run.end !== null) return undefined;
-  const stateOf = (step: string) => run.steps.find(({ name }) => name === step)?.state;
-  if (run.direction === "back") return (entry.outcome === "open" || entry.outcome === "went-back") && stateOf("start-old-again") !== "undone" ? { entry, does: "goes back" } : undefined;
-  if (entry.outcome === "open" && isStuck(run)) return { entry, does: "waits" };
-  return entry.outcome === "done" && stateOf("done") !== undefined && stateOf("done") !== "waiting" ? { entry, does: "finishes" } : undefined;
+function findHalfway(run: ProgramRun, entries: Entries): Halfway | undefined {
+  const outcome = ownEntry(run, entries)?.outcome;
+  if (outcome === undefined || run.end !== null || isReplaced(run, entries)) return undefined;
+  if (run.direction === "back") return (outcome === "open" || outcome === "went-back") && canStillStartASide(run) ? "goes back" : undefined;
+  if (outcome === "open") return "waits";
+  return outcome === "done" && !canStillStartASide(run) ? "finishes" : undefined;
+}
+
+/** What the end of a move that wasn't over leaves behind: which machine, what its record says and what to do. */
+function leftBehind(run: ProgramRun, entries: Entries): string[] {
+  const opened = run.steps.findIndex(({ name }) => name === "open");
+  if (run.end !== null || isReplaced(run, entries) || opened < 0 || run.steps[opened]!.state === "waiting") return [];
+  const own = ownEntry(run, entries);
+  // Without an entry nothing was opened, so only a later step can have stopped the old side.
+  if (own === undefined && run.steps.slice(opened + 1).every(({ state }) => state === "waiting")) return [];
+  const old = own?.previousMachine ?? "the old machine", next = own?.machine ?? "the new machine";
+  // This machine's own record is right already. A move of the host is run by the old host.
+  const here = own?.role === "host" ? old : entries.findLast(({ role, outcome }) => role === "host" && outcome === "done")?.machine;
+  const mayStillSay = (machine: string, effect: string, word: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
+  const cannotStart = "It can't start then.";
+  if (own?.outcome === "done") return run.steps.some(({ name, state }) => name === "done" && state === "finished") ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
+  const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back. `;
+  return [
+    ...run.direction === "back" && !canStillStartASide(run) ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
+    ...mayStillSay(next, cannotStart, "open"),
+  ];
+}
+
+/** Why `end` leaves everything as it is, line by line, or undefined. */
+async function whyNotEnd(run: ProgramRun | undefined, entries: Entries, giveUp: string | undefined, environment: ConfigEnvironment, now: number): Promise<string[] | undefined> {
+  const halfway = run === undefined ? undefined : findHalfway(run, entries);
+  const isAhead = run !== undefined && whoIsAhead(run, entries) !== undefined;
+  if (run !== undefined && (isAhead || (halfway !== undefined && giveUp !== run.id))) {
+    const why = isAhead ? "a machine is ahead" : `${run.id} still ${halfway ?? "waits"}`;
+    return [`Can't end it: ${why}.`, ...describe(run).slice(1), ...await wayOut(run, environment)];
+  }
+  const refusal = halfway === undefined ? await whyItMustStay(environment, now) : await whoIsAtWork(environment, now);
+  return refusal === undefined ? undefined : [refusal];
 }
 
 /** Throws away what nobody goes on with. Who may run is decided by the record alone, so a move that stands there stays. */
 async function endMove({ environment, print, warn, now = Date.now }: Context, giveUp?: string): Promise<number> {
   const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
-  const halfway = reading.kind === "run" ? await findHalfway(reading.run, environment) : undefined;
-  if (reading.kind === "run" && halfway !== undefined && giveUp !== reading.run.id) {
-    for (const line of [`Can't end it: ${reading.run.id} still ${halfway.does}.`, ...describe(reading.run).slice(1), howToGiveUp(reading.run)]) warn(line);
-    return 1;
-  }
-  const refusal = halfway === undefined ? await whyItMustStay(environment, now()) : await whoIsAtWork(environment, now());
+  const run = reading.kind === "run" ? reading.run : undefined;
+  const entries = await readRecordEntries(environment);
+  const refusal = await whyNotEnd(run, entries, giveUp, environment, now());
   if (refusal !== undefined) {
-    warn(refusal);
+    for (const line of refusal) warn(line);
     return 1;
   }
-  if (halfway?.entry.outcome === "open") await recordMoveOutcome(halfway.entry, "went-back", environment);
-  if (reading.kind === "run") for (const line of describe(reading.run)) print(line);
+  const own = run === undefined ? undefined : ownEntry(run, entries);
+  if (own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
+  if (run !== undefined) for (const line of describe(run)) print(line);
   const yes = await removeMoveYes(environment);
   const plan = await removeHostMove(environment);
   // Last, so that an end that broke off still shows the move.
   const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
   print(yes || plan || journal ? "Ended." : "No move is running.");
-  if (halfway !== undefined && halfway.does !== "finishes") print(`The old side was not started again. Check that ${halfway.entry.machine} doesn't run, then start it yourself.`);
-  if (halfway !== undefined) print("A machine that wasn't told still says open and can't start. The next move corrects that.");
+  if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
   return 0;
 }
 

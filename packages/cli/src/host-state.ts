@@ -15,6 +15,7 @@ import { sessionTable } from "./member-herdr-restore.ts";
 import { checkUnchanged, ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
+type Unread = Readonly<{ agent: string; reason: string }>;
 /** The parts of a host's state that are not files. */
 export type HostSystem = Readonly<{
   readTasks: (names: readonly string[]) => Promise<Readonly<Record<string, string>>>;
@@ -26,7 +27,7 @@ export type HostSystem = Readonly<{
   /** The release folder `current` names; undefined when there is no link. A link that cannot be read throws. */
   readRelease: () => string | undefined;
   /** The agents whose own config names Cairn's MCP server, and those whose config cannot be read. */
-  registeredAgents: () => Promise<Readonly<{ found: string[]; unread: string[] }>>;
+  registeredAgents: () => Promise<Readonly<{ found: string[]; unread: Unread[] }>>;
   /** Why the link cannot be switched to this release, or undefined. */
   releaseProblem: (release: string) => string | undefined;
   switchRelease: (release: string) => Promise<void>;
@@ -194,7 +195,7 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
         else copyFileSync(file.live, target);
       }
       const registered = await system?.registeredAgents() ?? { found: [], unread: [] };
-      registered.unread.forEach((agent) => { output.warn(`${agent}'s MCP servers cannot be read.`); });
+      unreadLines(registered.unread).forEach(output.warn);
       const set: SavedSet = {
         version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
         tasks: system === undefined ? {} : await readRecordedTasks(system, paths), variables: system === undefined ? {} : await readVariables(system),
@@ -398,13 +399,15 @@ function unlistedLine(set: SavedSet): string[] {
   return said.length === 0 ? [] : [`Not on Cairn's list, not put back: ${said.join(", ")}`];
 }
 
+const unreadLines = (unread: readonly Unread[]): string[] => unread.map(({ agent, reason }) => `${agent}'s MCP servers cannot be read (${reason}).`);
+
 /** What the saved set cannot repair or prove. */
 async function unfinishedLines(set: SavedSet, folder: string, system: HostSystem | undefined): Promise<string[]> {
   const lines = set.files.some((file) => file.sha256 === null) ? ["Sent images were not checked. They have no checksum."] : [];
   if (system === undefined) return lines;
   const now = await system.registeredAgents();
-  lines.push(...now.unread.map((agent) => `${agent}'s MCP servers cannot be read.`));
-  lines.push(...set.registered.filter((name) => ![...now.found, ...now.unread].includes(name)).map((agent) => `Cairn's MCP server is gone from ${agent}. Run cairn setup to add it.`));
+  lines.push(...unreadLines(now.unread));
+  lines.push(...set.registered.filter((name) => !now.found.includes(name) && !now.unread.some(({ agent }) => agent === name)).map((agent) => `Cairn's MCP server is gone from ${agent}. Run cairn setup to add it.`));
   const record = set.files.find(({ saved }) => entryOf(saved)?.name === "install-record");
   const intended = record === undefined ? undefined : (JSON.parse(readFileSync(join(folder, record.saved), "utf8")) as { releaseLink?: { intended?: string | null } }).releaseLink?.intended;
   if (typeof intended === "string" && intended !== set.release) lines.push(`An install of ${basename(intended)} had not finished before the save.`);

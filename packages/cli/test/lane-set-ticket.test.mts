@@ -55,6 +55,9 @@ void test("a ticket change is refused before connecting for bad usage, a lane as
   }
   const help = await run(["--help"], { CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([help.code, help.connects, help.printed, help.warned], [0, 0, [LANE_SET_TICKET_USAGE], []]);
+  const unchecked = await run(["build-1", "CAI-2"]);
+  assert.deepEqual([unchecked.code, unchecked.check, unchecked.warned], [0, "not asked", []]);
+  await mkdir(tooling, { recursive: true });
   const missing = await run(["build-1", "CAI-2"]);
   assert.deepEqual([missing.code, missing.connects, missing.warned], [1, 0, ["cairn: lane check: Update agent-config to install lane-ticket-check.mts"]]);
   await installChecker();

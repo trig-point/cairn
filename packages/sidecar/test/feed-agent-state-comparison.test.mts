@@ -44,6 +44,7 @@ const baseMessage: AgentStateMessage = {
   permissionMode: "default",
   livePermissionMode: "default",
   agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" },
+  away: true,
   geminiRoute: "gateway",
   paidKey: "work",
   paidRecord: "unreadable",
@@ -119,6 +120,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   livePermissionMode: { compared: true, changed: "bypass" },
   // Test contract corrected because: CAI-7066 adds the saved switch, and its state changing alone must reach the rail.
   agentSwitch: { compared: true, changed: { id: "switch-1", permissionMode: "bypass", state: "closed", reason: "not-stopped" } },
+  // Test contract corrected because: CAI-7410 adds that the agent is away for its switch, and a return alone must reach the rail.
+  away: { compared: true, changed: undefined },
   geminiRoute: { compared: true, changed: undefined },
   paidKey: { compared: true, changed: undefined },
   paidRecord: { compared: true, changed: undefined },

@@ -42,7 +42,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  --parent names an orchestrator, director or their lane. Searches this machine, then --machine.\n"
   + "  --parent-machine limits --parent to one machine during --resume.\n"
   + "  --standalone starts a top-level lane with no parent.\n"
-  + "  --ticket requires --parent <name> or --standalone. --managed also requires --ticket CAI-NNN.\n"
+  + "  --ticket requires --parent <name> or --standalone. --managed also requires --ticket, a key such as ABC-123, of a team in a connected Linear workspace.\n"
   + "  For automatic placement, omit --machine and use a relative workspace in --cwd.\n"
   + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse cannot use --bypass.\n"
   + "  Resume and Claude or Codex starts without --managed require --machine.\n"
@@ -359,13 +359,9 @@ function ownLoginProfile(kind: string | undefined): { profile?: null } {
   return kind === "muse" || kind === "gemini" ? { profile: null } : {};
 }
 
-// A malformed key is a usage error, but a key from another team under --managed gets its own one-line refusal.
-function checkLaneTicket(ticket: string | undefined, managed: boolean, parent: string | undefined, standalone: boolean): void {
+function checkLaneTicket(ticket: string | undefined, parent: string | undefined, standalone: boolean): void {
   if (ticket === undefined) return;
   if (!isLaneTicketKey(ticket)) throw new Error("lane-start-usage");
-  if (managed && !ticket.startsWith("CAI-")) {
-    throw new LaneStartRefusal("--managed takes CAI tickets only; use --parent without --managed for other teams");
-  }
   if (parent === undefined && !standalone) throw new Error("lane-start-usage");
 }
 
@@ -418,7 +414,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   if ((machine === undefined && ((values.managed !== true && normalizedKind !== "muse" && normalizedKind !== "gemini") || values.resume !== undefined))
     || (values.managed === true && values.ticket === undefined)
     || (values.standalone === true && values.parent !== undefined)) throw new Error("lane-start-usage");
-  checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
+  checkLaneTicket(values.ticket, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
   checkOrchestrator(normalizedKind, values);

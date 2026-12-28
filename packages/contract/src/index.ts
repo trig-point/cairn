@@ -179,7 +179,7 @@ export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
-export { machineUpdateOutcome, UPDATE_RUNNING_CLOSE, type MachineUpdateRun } from "./machine-update.ts";
+export { isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
@@ -199,8 +199,8 @@ export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREA
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
-export { isLinearKey, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow, type LinearWebhookRows, type LinearWebhookState } from "./linear-connections.ts";
-export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
+export { isLinearKey, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow, type LinearWebhookRows, type LinearWebhookState } from "./linear-connections.ts";
+export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
@@ -225,6 +225,7 @@ export { normalizeRepositoryKey } from "./repository-key.ts";
 export { architectureModelSchema } from "./architecture/model-check.ts";
 export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, releaseRepositoryOnboarding, saveRepositoryLayout, startRepositoryOnboarding, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
+export * from "./workflow-change.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,

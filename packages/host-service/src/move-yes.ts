@@ -1,8 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import { readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
-import { isSameMove, type MoveEntry } from "./move-record.ts";
+import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
+import type { MoveEntry } from "./move-record.ts";
 import type { ProgramStep } from "./program-run.ts";
 import { readReportedMachines } from "./reported-machines.ts";
 

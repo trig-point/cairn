@@ -9,6 +9,7 @@ import { stripVTControlCharacters } from "node:util";
 import { outside } from "../ci/outside-read.mts";
 import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
 import { pinnedSecretMatches } from "../packages/corpus-core/src/redact.ts";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiJson, ghApiText, readPages } from "./ci-timing-report.mts";
 import { recentRuns, type ActionRun } from "./ci-timing.mts";
@@ -540,7 +541,7 @@ if (isEntryPoint(process.argv[1], import.meta.url)) {
       process.stdout.write(`\n${marker}${JSON.stringify({ ...reruns, failures: reruns.failures.map((failure) => ({ ...failure, step })) })}\n`);
       process.exitCode = original.code;
     } else if (process.argv[2] === "--capture") {
-      const input = await collect(process.env.GITHUB_REPOSITORY ?? "trig-point/cairn", process.argv[3]!);
+      const input = await collect(process.env.GITHUB_REPOSITORY ?? CAIRN_SOURCE_REPOSITORY, process.argv[3]!);
       writeFileSync(process.argv[4]!, JSON.stringify(input) + "\n"); process.exitCode = 0;
     } else if (process.argv[2] === "--input") {
       const input = JSON.parse(readFileSync(process.argv[3]!, "utf8")) as TriageInput;
