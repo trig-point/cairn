@@ -473,7 +473,7 @@
         },
         {
           "path": "packages/sidecar/src/credential-vault.ts",
-          "symbol": "const LINEAR_WEBHOOKS_VAULT"
+          "symbol": "const VAULTS = {"
         },
         {
           "path": "packages/contract/src/host-state-list.ts",
