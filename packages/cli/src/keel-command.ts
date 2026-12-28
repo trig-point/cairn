@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { readKeel } from "@cairn/contract/keel";
+import { readKeel, refusedSectionNames, sectionNameRefusal } from "@cairn/contract/keel";
 import { checkKeelLog, KEEL_LOG_FILE, keelLogRefusal, type KeelLogInput, type KeelLogResult } from "@cairn/contract/keel-log";
 import { emitCommandRun } from "./command-telemetry.ts";
 
@@ -48,6 +48,11 @@ async function keelCheck(args: readonly string[], context: KeelCommandContext): 
     return EXIT_UNREADABLE;
   }
   const result = readKeel(document, null);
+  const refusedNames = refusedSectionNames(document);
+  if (refusedNames.length > 0) {
+    for (const name of refusedNames) context.warn(`cairn: ${sectionNameRefusal(name)}`);
+    return EXIT_REJECTED;
+  }
   // Without a base, a removed block answers as before; with one, its removed tasks need log lines.
   if (source !== "-" && (result.status === "read" || (result.status === "unavailable" && base !== undefined))) {
     const refused = await logCheck(source, document, base, context);

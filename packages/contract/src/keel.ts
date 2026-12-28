@@ -98,6 +98,39 @@ export function readKeel(document: string, members: readonly KeelMember[] | null
   }
 }
 
+export type KeelSectionName = Readonly<{ line: number; title: string }>;
+
+const BRACKETED = /\([^()]*\)|\[[^[\]]*\]/gu;
+const DATE = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? +\d{1,2}(?:st|nd|rd|th)?\b|\b\d{4}-\d{2}-\d{2}\b/iu;
+const WAITING = /\bthat (?:waits?|are waiting)\W*$/iu;
+const FILLER_WORDS = new Set(["the", "a", "all", "of", "and", "some", "more", "open", "new", "remaining", "this", "that", "keel", "plan", "work", "tickets", "ticket", "tasks", "items", "things", "rows"]);
+const CATCH_ALL_WORDS = new Set(["later", "other", "others", "rest", "misc", "miscellaneous", "additions", "added", "kept", "leftovers", "waiting"]);
+
+/** The sections holding an open task whose name is a date or a catch-all. An unreadable keel gives none; `readKeel` refuses it. */
+export function refusedSectionNames(document: string): readonly KeelSectionName[] {
+  const result = readKeel(document, null);
+  if (result.status !== "read") return [];
+  const open = new Set(result.tasks.filter((task) => !task.checked).map((task) => task.section));
+  return [...sectionHeadings(fromMarkdown(document) as MarkdownNode)]
+    .filter(([section, { title }]) => open.has(section) && saysNothing(title))
+    .map(([, heading]) => heading);
+}
+
+export function sectionNameRefusal({ line, title }: KeelSectionName): string {
+  return `line ${line}: section "${title}" is named by a date or a catch-all word. Put each open ticket into the section of the work it is part of.`;
+}
+
+function saysNothing(title: string): boolean {
+  let name = title;
+  for (let before = ""; before !== name;) {
+    before = name;
+    name = name.replace(BRACKETED, " ");
+  }
+  name = name.trim().replace(/\s+/gu, " ");
+  const words = (name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => !FILLER_WORDS.has(word));
+  return DATE.test(name) || WAITING.test(name) || (words.length > 0 && words.every((word) => CATCH_ALL_WORDS.has(word)));
+}
+
 const reclassifiedSchema = zod.strictObject({
   version: zod.literal(1),
   from: ticketClassSchema,
@@ -274,13 +307,21 @@ function clip(text: string, limit: number): string {
 
 /** Each section that has tasks, titled by its `## N.` heading, or "Section N" when it has none. Unnumbered headings are ignored. */
 function sectionsOf(tasks: readonly KeelTask[], root: MarkdownNode): KeelSection[] {
-  const titles = new Map<number, string>();
+  const headings = sectionHeadings(root);
+  return [...new Set(tasks.map((task) => task.section))].sort((a, b) => a - b).map((section) => {
+    const title = headings.get(section)?.title;
+    return { section, title: title === undefined ? `Section ${section}` : clip(title, KEEL_SECTION_TITLE_MAX) };
+  });
+}
+
+/** The first `## N.` heading of each number, with its whole title. */
+function sectionHeadings(root: MarkdownNode): Map<number, KeelSectionName> {
+  const headings = new Map<number, KeelSectionName>();
   for (const node of root.children ?? []) {
     const heading = node.type === "heading" && node.depth === 2 ? SECTION_HEADING.exec(headingText(node).trim().replace(/\s+/gu, " ")) : null;
-    if (heading !== null && !titles.has(Number(heading[1]))) titles.set(Number(heading[1]), clip(heading[2]!, KEEL_SECTION_TITLE_MAX));
+    if (heading !== null && !headings.has(Number(heading[1]))) headings.set(Number(heading[1]), { ...at(node), title: heading[2]! });
   }
-  return [...new Set(tasks.map((task) => task.section))].sort((a, b) => a - b)
-    .map((section) => ({ section, title: titles.get(section) ?? `Section ${section}` }));
+  return headings;
 }
 
 function ticketStatusOf(entry: KeelBlockTask, checked: boolean): KeelTicketStatus {

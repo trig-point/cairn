@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { planKeelTasks, readKeel, readReclassifiedComment } from "../src/keel.ts";
+import { planKeelTasks, readKeel, readReclassifiedComment, refusedSectionNames } from "../src/keel.ts";
 import { KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_WAITS_FOR_MAX } from "../src/tracked-work.ts";
 
 const entry = (task: string, fields: Record<string, unknown> = {}): Record<string, unknown> =>
@@ -286,4 +286,19 @@ void test("CAI-5462: a reclassification comment is exactly one closed `json recl
   for (const body of ["reclassified: standard to judgment", fence(JSON.stringify({ kind: "reclassified" }), "json"), "Looks good."]) {
     assert.deepEqual(readReclassifiedComment(body), { kind: "none" }, body);
   }
+});
+
+await test("a section with an open task is refused when a date or a catch-all word is its whole name", () => {
+  const named = (title: string, box = " "): string => fileOf([`## 1. ${title}`, "", `- [${box}] 1.1 A`], [entry("1.1")]);
+  const refused = [
+    "Open tickets added to the keel on Dec 19", "Kept from the sorting of Dec 22", "Install tests that wait", "Later", "Other work", "The rest",
+    "Fixes of November 3", "Found 2026-12-19", "Other work (install)",
+  ];
+  for (const title of refused) assert.deepEqual(refusedSectionNames(named(title)), [{ line: 3, title }], title);
+  const accepted = [
+    "Other OpenAI-compatible endpoints", "Report other workloads", "Other test failures", "Later coverage",
+    "What leaves the shared agent configuration", "Fleet model gateway (operator rulings 2026-10-04 and 2026-10-05, design decisions 17 and 18)",
+  ];
+  for (const title of accepted) assert.deepEqual(refusedSectionNames(named(title)), [], title);
+  assert.deepEqual(refusedSectionNames(named("Kept from the sorting of Dec 22", "x")), []);
 });
