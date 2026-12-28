@@ -412,7 +412,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "host-record.json names host and gateways' machine; host-fault.json stops a replaced host. program-runs/ journals a move; while open, host doesn't ask who hosts. Relay reads locked registry. SQLite holds tracked work, lanes, asks, transport drops, machine updates, output, director inbox, director and agent starts, workflow changes, sender identity, turn checkpoints, session tickets, pinned sizes, terminals, agent messages. JSON holds repositories, layouts, builds, role reports, a move's yes, newest build. Chat images 2 GB, answers 1 GiB. Vaults hold webhook secrets, app keys, client secrets.",
+      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, the director inbox, agent messages and sender identity, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for webhook secrets, app keys and client secrets. They are JSON files, SQLite databases and folders. The lists in host-state-list.ts name their files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -474,6 +474,10 @@
         {
           "path": "packages/sidecar/src/credential-vault.ts",
           "symbol": "const LINEAR_WEBHOOKS_VAULT"
+        },
+        {
+          "path": "packages/contract/src/host-state-list.ts",
+          "symbol": "export const HOST_STATE: readonly HostStateEntry[] = ["
         }
       ]
     },
