@@ -1408,6 +1408,7 @@ void main(){
       if (stage.dataset.at !== "ask") return;
       begin();
       settle(card);
+      again.style.visibility = "";
       if (calm.matches) show("merge");
       else run([["resume", 1700], ["review", 2000], ["proven", 3000], ["merge", 0]]);
     });
@@ -1415,8 +1416,14 @@ void main(){
   // Somebody who comes by keyboard is at the question already: it stays open under their fingers.
   stage.querySelector(".answers").addEventListener("focusin", () => { if (!begun) { begin(); run([["ask", 0]]); } });
   again.hidden = false;
+  // Without motion there is nothing to play again before an answer. The button keeps its room.
+  if (calm.matches) again.style.visibility = "hidden";
   again.addEventListener("click", () => {
-    if (calm.matches) { card.classList.remove("answered"); show("ask"); } else play();
+    if (!calm.matches) return play();
+    card.classList.remove("answered");
+    show("ask");
+    again.style.visibility = "hidden";
+    answers[0].focus({ preventScroll: true });
   });
   if (calm.matches) show("ask");
   else {
