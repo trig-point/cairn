@@ -41,7 +41,7 @@ void test("another machine's entries are the ones it answers after the question,
 
 void test("an answer to an earlier question leaves a machine that is now silent not reached", async (context) => {
   let first: MoveAnswer | undefined;
-  const { copy } = await program(context, (question) => first === undefined ? (first = answer(question, [ENTRY])) : first);
+  const { copy } = await program(context, (question) => first ??= answer(question, [ENTRY]));
   await copy.read();
   await assert.rejects(copy.read(), MachineNotReached);
 });
