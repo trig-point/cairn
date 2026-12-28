@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Single-owner lease with epoch fencing
-The sidecar SHALL grant at most one input lease per session at a time. Acquiring the lease MUST advance the session's epoch, and every input carrying a stale epoch MUST be rejected with an explicit stale-owner error. Input marked as a takeover MAY move a lease another client holds to its sender before it is delivered; a browser marks only the operator's own keystrokes, sends and answers, never a terminal's reply, a mouse report, a renewal, a reconnect or a page load. A lease claim is never a takeover. A browser that holds a lease sends held input under its original epoch, including input waiting for the connector.
+The sidecar SHALL grant at most one input lease per session at a time. Acquiring the lease MUST advance the session's epoch, and every input carrying a stale epoch MUST be rejected with an explicit stale-owner error. Input marked as a takeover MAY move a lease another client holds to its sender before it is delivered, and an operator connection's rename, parent choice or permission switch MUST move it the same way before it is judged, unmarked; a browser marks only the operator's own keystrokes, sends and answers, never a terminal's reply, a mouse report, a renewal, a reconnect or a page load. A lease claim is never a takeover. A browser that holds a lease sends held input under its original epoch, including input waiting for the connector.
 
 #### Scenario: Concurrent claim
 - **WHEN** two clients attempt to claim the same session's lease concurrently
@@ -14,6 +14,10 @@ The sidecar SHALL grant at most one input lease per session at a time. Acquiring
 #### Scenario: Input with takeover
 - **WHEN** a client holds a session's lease and an authorized browser sends input marked as a takeover for that session
 - **THEN** the sidecar, in that input's turn on the session's input queue, moves the lease to the second client at the next epoch, tells every connection, logs the previous and new holder, and delivers the input; it rejects the first client's later input stamped with its old epoch with a stale-owner error, while input or a claim not marked as a takeover from a client that does not hold the lease is still rejected
+
+#### Scenario: Rename, parent choice or permission switch from a second browser
+- **WHEN** one browser holds a session's lease and the operator renames the agent, chooses its parent or switches its permissions in another
+- **THEN** the sidecar moves the lease to the second browser at the next epoch and runs the action once, while such a request from an agent program moves nothing, and a permission switch that meets one already running moves nothing and is answered as in progress
 
 #### Scenario: Takeover without authority
 - **WHEN** a lane tries to displace a holder, or a browser with Access enabled requests a takeover without the live configured operator identity

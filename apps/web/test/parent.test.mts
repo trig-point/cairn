@@ -140,3 +140,31 @@ void test("a synchronous lease grant advances the picker from claiming to sendin
   assert.equal(sent[0]?.epoch, 7);
   stop();
 });
+
+void test("a parent choice on an agent another browser holds is sent once without a claim", () => {
+  const store = new ParentStateStore();
+  const leaseStore = new LeaseStateStore();
+  leaseStore.setConnectionIdentity("second-browser");
+  const key = { nodeId: "jet", sessionId: "session-child" };
+  const grant = { type: "lease.granted", ...key, expiresAt: "2099-01-01T00:00:00.000Z", expiresInMilliseconds: 60_000 } as const;
+  leaseStore.receive({ ...grant, requestId: "first", ownerId: "first-browser", epoch: 3 });
+  const { bridge, sent } = bridgeWith(store);
+  store.begin(target, parent, reference);
+  let claims = 0;
+  const stop = watchParentLease(store, store.get("launch")!, {
+    store: leaseStore, releaseLease: () => false, claimLease: () => { claims += 1; return true; }, takeoverAvailable: () => true,
+  }, key, bridge.sendParent);
+  leaseStore.receive({ ...grant, requestId: String(sent[0]?.requestId), ownerId: "second-browser", epoch: 4 });
+  assert.deepEqual([claims, sent.length, sent[0]?.epoch], [0, 1, 3]);
+  stop();
+});
+
+void test("a refused parent choice names an offline machine or a gone agent", () => {
+  for (const [code, notice] of [["machine-not-connected", "Machine offline"], ["target-not-found", "Agent not found"], ["no-lease", "Assignment failed"]] as const) {
+    const store = new ParentStateStore();
+    store.begin(target, parent, reference);
+    store.markSending("launch", "request");
+    store.receive({ type: "error", requestId: "request", code, message: "refused" });
+    assert.equal(store.get("launch")?.notice, notice, code);
+  }
+});

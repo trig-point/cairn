@@ -21,7 +21,7 @@ import type {
   RosterCompleteListener,
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
-import type { LeaseRegistry } from "../lease/index.ts";
+import { afterTakeover, type LeaseRegistry, type LeaseTakeover } from "../lease/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
@@ -154,17 +154,19 @@ export class AgentRestartHandler {
   }
 
   public async handle(message: AgentRestartMessage, ownerId: string, origin: InputOrigin, operatorCurrent: () => boolean,
-    liveOperator: () => boolean = () => false): Promise<ServerMessage> {
+    liveOperator: () => boolean = () => false, takeover?: LeaseTakeover): Promise<ServerMessage> {
     if (origin !== "operator") return this.#operatorRequired(message);
     // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
     const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
-    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent);
-    if (prepared.kind === "reply") {
-      return prepared.reply;
-    }
+    // Before the take-over: a click that meets a running switch must leave it the control it writes under.
     const flightKey = `${message.nodeId}\u0000${message.agentId}`;
     if (this.#inFlight.has(flightKey)) {
       return this.#result(message, "in-progress");
+    }
+    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent,
+      takeover);
+    if (prepared.kind === "reply") {
+      return prepared.reply;
     }
     const { target } = prepared;
     const admitted = this.#admit(target);
@@ -214,7 +216,9 @@ export class AgentRestartHandler {
     return paid || snapshot.gemini_route === "gateway" ? undefined : this.#options.accountRefusalFor(nodeId, kind);
   }
 
-  #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+  #prepare(request: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean,
+    takeover: LeaseTakeover | undefined): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+    let message = request;
     const reply = (response: ServerMessage): Extract<PhaseEnd, { kind: "reply" }> => ({ kind: "reply", reply: response });
     const record = this.#options.feed.lookupKillTarget(message.nodeId, message.agentId);
     const snapshot = this.#snapshotOf(message.nodeId, message.agentId);
@@ -227,6 +231,9 @@ export class AgentRestartHandler {
       return reply(this.#result(message, "no-conversation"));
     }
     const leaseKey = { nodeId: message.nodeId, sessionId };
+    const taken = afterTakeover(message, leaseKey, takeover);
+    if ("code" in taken) return reply(taken);
+    message = taken;
     const authorization = this.#options.leases.authorizeSessionMutation(leaseKey, ownerId, message.epoch);
     if (!authorization.ok) {
       return reply(errorMessage(message.requestId, authorization.reason,
