@@ -45,7 +45,7 @@ function source(first: Commit): ReadinessSource {
       if (commit.refuse === (jobs ? "jobs" : "runs")) return Promise.resolve({ failure: "http-403" });
       const pages: readonly unknown[][] = jobs ? (commit.jobs ?? [[]]).map((ids) => ids.map((id) => ({ id }))) : commit.runs ?? [[]];
       const total_count = commit.total ?? pages.flat().length;
-      const items = pages[Number(new URL(path, "https://api.invalid").searchParams.get("page")) - 1] ?? [];
+      const items = pages[Number(new URLSearchParams(path.split("?")[1]).get("page")) - 1] ?? [];
       return Promise.resolve({ body: { total_count, [jobs ? "jobs" : "workflow_runs"]: items } });
     },
   };
