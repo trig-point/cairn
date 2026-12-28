@@ -41,13 +41,14 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { receiptCheckDisposition } from "./receipt-check.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
-import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
+import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -1253,8 +1254,10 @@ async function composeStartedSidecar(
         },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          // Recorded first, so that the judging below waits for this report's write too.
+          const changed = machineReports.recordRoles(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
-          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+          if (changed) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
@@ -1989,7 +1992,7 @@ async function composeStartedSidecar(
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
-  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
     const fleet = fleetModelGateway.modelGatewayFor();
     return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
   } });
@@ -2089,6 +2092,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
+      "receipt-check.request": receiptCheckDisposition({ database: asks.openDatabase, identities: senderIdentity, onError: error => diagnostics(error) }),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,

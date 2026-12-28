@@ -501,6 +501,35 @@ export type DesignDecisionRequestMessage = {
   different?: boolean | undefined;
 };
 
+export type ReceiptCheckRequestMessage = {
+  type: "receipt-check.request";
+  requestId: string;
+  words: string;
+  message?: string | undefined;
+  ask?: string | undefined;
+};
+
+export type ReceiptCheckResultMessage = {
+  type: "receipt-check.result";
+  requestId: string;
+  result: ({
+    kind: "checked";
+    check: {
+      result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+      how?: "said" | "chosen" | "not-known" | undefined;
+      reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+      text?: string | undefined;
+      textLength?: number | undefined;
+      question?: string | undefined;
+      questionLength?: number | undefined;
+    };
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "refused" | "unavailable";
+    detail: string;
+  });
+};
+
 export type DesignDecisionResultMessage = {
   type: "design-decision.result";
   requestId: string;
@@ -530,6 +559,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -563,6 +598,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -596,6 +637,12 @@ export type DesignDecisionResultMessage = {
       }>;
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -3875,6 +3922,7 @@ export type ClientMessage =
   | DirectorInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
+  | ReceiptCheckRequestMessage
   | PullRequestAgentRequestMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
@@ -3965,6 +4013,7 @@ export type ServerMessage =
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
   | WorkflowChangeResultMessage
+  | ReceiptCheckResultMessage
   | DesignDecisionResultMessage
   | PullRequestAgentResultMessage
   | OperatorRulingResultMessage
