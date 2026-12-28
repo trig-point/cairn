@@ -26,11 +26,12 @@ type Line = {
   readonly init?: { readonly model?: unknown };
   readonly step_update?: { readonly step_type?: unknown; readonly state?: unknown; readonly tool_name?: unknown;
     readonly tool_info?: { readonly parameters?: Record<string, unknown> } };
-  readonly result?: { readonly status?: unknown; readonly response?: unknown; readonly error?: unknown;
+  readonly result?: { readonly status?: unknown; readonly response?: unknown; readonly error?: unknown; readonly finished_reason?: unknown;
     readonly usage?: Record<string, unknown>; readonly denied_actions?: unknown };
 };
 
 const unavailable = (reason: string): SeatOutcome => ({ status: "unavailable", reason });
+const limitPassed = (timeoutMs: number) => unavailable(`The Neon seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`);
 const empty = (reason: string): SeatOutcome => ({ status: "no_output", reason, usage: null });
 
 function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
@@ -58,7 +59,8 @@ const samePath = (value: unknown, path: string, platform: NodeJS.Platform): bool
   && typeof value === "string" && win32.normalize(value).toLowerCase() === win32.normalize(path).toLowerCase());
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(patchPath: string, logPath?: string, platform = process.platform): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
+export function captureNeonOutput(patchPath: string, logPath?: string, platform = process.platform,
+  timeoutMs = DEFAULT_TIMEOUT_MS): CliSeatCapture & { gateway(): SeatOutcome | undefined; printTimedOut(): boolean } {
   let patchRead = false;
   // A later finished step means a retry got past the last failed request.
   let stillFailing = false;
@@ -67,8 +69,10 @@ export function captureNeonOutput(patchPath: string, logPath?: string, platform 
   const toolCalls = new Map<string, number>();
   const unreadable: unknown[] = [];
   const gateway = () => gatewayFailure(logPath, typeof result?.error === "string" ? result.error : "", stillFailing);
+  const printTimedOut = () => result?.finished_reason === "print_timeout";
   return {
     gateway,
+    printTimedOut,
     record(text) {
       let line: Line;
       // Kept and counted, never printed: a parse error quotes the line, which can hold a sign-in address.
@@ -83,6 +87,8 @@ export function captureNeonOutput(patchPath: string, logPath?: string, platform 
       }
     },
     finish({ code }) {
+      // agy calls such a turn a success, whatever part of an answer it holds.
+      if (printTimedOut()) return gateway() ?? limitPassed(timeoutMs);
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
         if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
@@ -150,7 +156,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   const ownLimit = () => timeout.aborted && !input.signal?.aborted
-    ? unavailable(`The Neon seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`) : undefined;
+    ? limitPassed(timeoutMs) : undefined;
   let scratch: string | undefined;
   let preserveScratch = false;
   const unverified = (words: string) => {
@@ -190,7 +196,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     writeFileSync(settings, JSON.stringify(neonSettings(view.root)), { mode: 0o600 });
     const prompt = neonPrompt(input, view.root, snapshot.omitted, snapshot.excluded);
     signal.throwIfAborted();
-    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log);
+    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log, process.platform, timeoutMs);
     const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
       windowsDeadline: deadline, unverifiedDrain: unverified, input: promptLine(prompt),
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
@@ -203,7 +209,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     // A named refusal explains a stopped run better than the limit does. The capture never finishes such a run, and the
     // round's time starts first, so the gateway's status is read whoever stopped it.
     const late = signal.aborted && launched.outcome.status !== "unavailable" ? capture.gateway() ?? ownLimit() : undefined;
-    return done(late ?? launched.outcome, launched.timedOut);
+    return done(late ?? launched.outcome, launched.timedOut || capture.printTimedOut());
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
     const outcome = ownLimit() ?? (signal.aborted || timedOut ? empty("CLI seat stopped")

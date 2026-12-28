@@ -77,7 +77,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
 const neonGithub = `https://${["github", "com"].join(".")}`;
 const neonSkip = { skip: process.platform === "win32" };
 type Turn = { input: string; exit: number; output: string[] };
-const turns = JSON.parse(readFileSync(new URL("./fixtures/agy-1.6.4-stdin-turns.json", import.meta.url), "utf8")) as { answered: Turn; failed: Turn };
+const turns = JSON.parse(readFileSync(new URL("./fixtures/agy-1.6.4-stdin-turns.json", import.meta.url), "utf8")) as { answered: Turn; failed: Turn; timedOut: Turn };
 type Message = { event: string; message: { role: string; content: string } };
 const sentPrompt = (input: string) => (JSON.parse(input) as Message).message.content;
 
@@ -140,6 +140,18 @@ void test("a captured stdin turn is read, and a turn that ended in an error is n
   assert.deepEqual([turns.failed.exit, read(turns.failed).status], [0, "no_output"]);
   const partial = { ...turns.answered, output: turns.answered.output.map(line => line.replace('"status":"SUCCESS"', '"status":"ERROR"')) };
   assert.equal(read(partial, review).status, "no_output");
+});
+
+void test("a turn agy ended at its print timeout names the seat's time limit, even with part of an answer", () => {
+  const outcome = (response: string) => {
+    const capture = captureNeonOutput("/work/review-patch.diff", undefined, "linux", 45_000);
+    capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: "/work/review-patch.diff" } } } }));
+    for (const row of turns.timedOut.output) capture.record(row.replace('"response":""', `"response":${JSON.stringify(response)}`));
+    return [capture.finish({ code: turns.timedOut.exit, diagnostic: "", droppedRow: false }), capture.printTimedOut()];
+  };
+  const limit = [{ status: "unavailable", reason: "The Neon seat passed its time limit of 45 s" }, true];
+  assert.deepEqual(outcome(""), limit);
+  assert.deepEqual(outcome("No findings so far: the change adds one function and its one caller still holds.\nVERDICT: SHIP"), limit);
 });
 
 void test("agy's Windows environment holds the route and system names only, all folders inside the seat's own", () => {
