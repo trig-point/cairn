@@ -123,7 +123,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 | `waits-for-task` | The first open earlier task in plan order: `task`, `title`, and `ticket`, which is null when the task has none. |
 | `waits-for-event` | The ticket waits for an outside `event`. `heldBy` is `plan` for the task's own wait, and `ticket` for a description that starts with `Waits for:` or `Trigger:`. |
 | `waits-for-blocker` | Open Linear tickets block this one; `blockers` lists their keys. |
-| `not-in-plan` | The ticket is in triage, and no plan on the board names it. A plan whose file is missing names none. `repository`, `ref` and `file` say where to add it; a null `ref` is the default branch. It is no reason not to start, and it does not say whether the ticket is blocked. |
+| `not-in-plan` | The ticket is in triage, and no plan on the board names it. A plan whose file is missing names none. `repository`, `ref` and `file` say where to add it; a null `ref` is the default branch. It does not prevent a start or say whether the ticket is blocked. |
 | `no-project`, `project-not-on-board` | No plan on the board names the ticket, and it has no project or its project is not on the board. Its blockers and description are not judged. |
 | `project-has-no-plan` | The ticket is in triage, and its project has no plan. |
 | `not-read` | The host could not tell, and `reason` says why. It says nothing about the ticket. |
@@ -133,7 +133,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 - **A broken plan.** While one plan or one project's Keel link cannot be read, a ticket that no other plan names reads `not-read`, never `ready`; its own blocker or description wait still answers. The reason names that project, and the file when there is one; repair it there.
 - **Exit code.** 75 for `not-read`, which includes an older host, a host that cannot be reached and an answer this version does not know. 0 for every other kind.
 - **Time.** The host gives up after 10 seconds, and the command after 15.
-- **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-blocker` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan` the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
+- **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-blocker` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan`, the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
 
 ## Where Needs you comes from
 
