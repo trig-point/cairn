@@ -56,11 +56,10 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     });
   });
   const section = tab.locator("#github-apps");
-  const create = async () => {
-    await section.getByLabel("Owner").fill("Trig-Point");
-    await section.getByRole("button", { name: "Create GitHub app" }).click();
-  };
-  return { tab, section, create, posts, forms, violations };
+  const fill = () => section.getByLabel("Owner").fill("Trig-Point");
+  const submit = section.getByRole("button", { name: "Create GitHub app" });
+  const create = async () => { await fill(); await submit.click(); };
+  return { tab, section, create, fill, submit, posts, forms, violations };
 }
 
 void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -75,7 +74,7 @@ void test("a fresh install without a token offers a new GitHub app", { timeout: 
 
 void test("the page sends GitHub's form to GitHub only, also after coming to Settings from Home", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [] };
-  const { tab, section, create, forms, violations } = await open(context, host);
+  const { tab, section, create, fill, submit, forms, violations } = await open(context, host);
   const settingsFromHome = async () => {
     await tab.goto(ORIGIN);
     await tab.getByRole("button", { name: "Menu" }).click();
@@ -91,11 +90,12 @@ void test("the page sends GitHub's form to GitHub only, also after coming to Set
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   assert.deepEqual(forms, sent);
   assert.deepEqual(violations, []);
-  // Last, since a blocked form leaves Playwright waiting for a navigation.
+  // A click would wait for a navigation that a blocked form never makes.
   host.action = "https://elsewhere.test/new";
   await settingsFromHome();
   const refused = tab.waitForEvent("console", (message) => message.text().includes("form-action"));
-  await create();
+  await fill();
+  await submit.dispatchEvent("click");
   await refused;
   assert.deepEqual(forms, sent);
 });
