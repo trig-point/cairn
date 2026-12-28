@@ -44,6 +44,8 @@ type AnswerFields = Readonly<Record<string, unknown>>;
 type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
   | Readonly<{ kind: "step"; step: string; target: AnswerFields }>
   | Readonly<{ kind: "stop"; type: string; group: string; action: string; facts: AnswerFields; cause: string }>);
+export const laterCommitsOf = ({ notJudged }: StoredAnswer): Readonly<{ laterCommits?: true }> =>
+  notJudged.includes("commits-since-review") ? { laterCommits: true } : {};
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
@@ -52,7 +54,7 @@ const END_REASONS = ["another-answer", "no-answer", "ticket-ended", "ticket-left
 type EndReason = (typeof END_REASONS)[number];
 export type BoardEnd = Readonly<{ subject: BoardSubject; reason: Exclude<EndReason, "another-answer"> }>;
 /** A project's ready tickets, the first to start first. `issue` is null for a ticket that could not be judged. */
-export type ReadyOrder = readonly Readonly<{ task: string; ticket: string; issue: ExternalRef | null }>[] | "not-judged" | "no-plan";
+export type ReadyOrder = readonly Readonly<{ task: string | null; ticket: string; issue: ExternalRef | null }>[] | "not-judged" | "no-plan";
 /** The last commit of an open pull request, with the time of the read that showed it. */
 type ShownCommit = Readonly<{ pullRequest: string; head: string; readMs: number }>;
 /**
@@ -131,7 +133,7 @@ function checkedOrder(value: unknown): ReadyOrder {
   if (value === "not-judged" || value === "no-plan") return value;
   return list(value, "order").map((ready) => {
     const { task, ticket, issue } = fields(ready, "order");
-    return { task: text(task, "task"), ticket: text(ticket, "ticket of a task"), issue: issue === null ? null : checkedRef(issue, "issue of a task") };
+    return { task: task === null ? null : text(task, "task"), ticket: text(ticket, "ticket of a task"), issue: issue === null ? null : checkedRef(issue, "issue of a task") };
   });
 }
 
@@ -405,6 +407,7 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
         entries: project.entries.slice(0, take).map(({ ticketKey, answer, firstSeenMs }) => ({
           ticket: ticketKey, kind: answer.kind, since: new Date(firstSeenMs).toISOString(),
           ...answer.kind === "stop" ? { name: answer.type, action: answer.action } : { name: answer.step, action: null },
+          ...laterCommitsOf(answer),
         })),
       }),
     }),

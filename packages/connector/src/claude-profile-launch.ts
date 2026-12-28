@@ -11,6 +11,7 @@ import { systemClock } from "@cairn/model-relay";
 import { profileDigest } from "./agent-profile.ts";
 import { parseStoredProfileIdentity, readApprovedProfile, withVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
 import { FleetGatewayFollower, gatewayRouteRequired } from "./fleet-gateway-follower.ts";
+import { askGatewaysMoving } from "./gateway-move.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { fingerprintNativeExecutable, verifyHistoricalClaudeProfile, verifyHistoricalSelection, verifyPreparedClaudeProfile, verifyStagedClaudeProfile } from "./claude-profile-install.ts";
@@ -55,6 +56,7 @@ type LaunchTarget = Readonly<{
   ownedGateway?: boolean;
   invoke?: (invocation: ClaudeInvocation) => Promise<number>;
   additionalFlags?: readonly string[];
+  skillOverrides?: Readonly<Record<string, "off">> | undefined;
   paneId?: string;
   route: Route;
 }>;
@@ -160,6 +162,7 @@ export async function prepareMemberClaudeProfile(
     return await prepareClaudeProfileLaunch({ ...target, stateRoot, nodeId: credential.nodeId, route: target.route });
   }
   const follower = memberGatewayFollower(connector, credential.nodeId);
+  follower.hostMove(await askGatewaysMoving(connector) === "moving");
   if (config === undefined && !follower.usesOwnSignIn()) throw new Error(gatewayRouteRequired("claude"));
   const claude = config?.claude;
   if (config !== undefined && claude === undefined) throw new Error("Gateway lacks Claude.");
@@ -189,7 +192,16 @@ function memberGatewayFollower(connector: NonNullable<CairnConfig["connector"]>,
   });
 }
 
-export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<StartClaude> {
+export function claudeProfileLaunchSettings(
+  denyTools: readonly string[],
+  hooks: readonly { tool: string; command: string }[],
+  skillOverrides?: Readonly<Record<string, "off">>,
+): Readonly<Record<string, unknown>> {
+  const blocking = claudeBlockingSettings(denyTools, hooks);
+  return skillOverrides === undefined ? blocking : { ...blocking, skillOverrides };
+}
+
+export async function prepareClaudeProfileLaunch(target: LaunchTarget, readPolicy = claudeLaunchPolicy): Promise<StartClaude> {
   if (target.permissionMode !== "default" && target.permissionMode !== "bypass") {
     throw new Error("Claude permission mode is unqualified.");
   }
@@ -212,7 +224,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
     ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, approved);
   // Seed after checking the historical pin, before launch policy reads the trust file.
   await resume?.seedTrust?.(cwd, env);
-  const policy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+  const policy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
   const node = await fingerprintNativeExecutable(process.execPath, signal);
   if (pin.dispatcherPath === undefined || pin.policies.length !== 1 || pin.policies[0]?.handler !== CLAUDE_PROFILE_BLOCKING_HANDLER) {
     throw new Error("Claude blocking hook policy is unqualified.");
@@ -220,7 +232,8 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
   const descriptor = pin.policies[0];
   const command = hookCommand(node.path, pin.dispatcherPath, descriptor.path, descriptor.digest, descriptor.handler, "WebFetch");
   const sessionId = resume?.sessionId ?? randomUUID();
-  const settings = claudeBlockingSettings(["WebFetch"], [{ tool: "WebFetch", command }]);
+  const blocking = claudeBlockingSettings(["WebFetch"], [{ tool: "WebFetch", command }]);
+  const settings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command }], target.skillOverrides);
   const route = await target.route(target.paneId ?? sessionId, settings);
   if (!route.accepted) throw new Error(route.reason);
   try {
@@ -235,7 +248,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
       ...(target.permissionMode === "bypass" ? ["--dangerously-skip-permissions"] : ["--permission-mode", "default"]),
       ...(target.additionalFlags ?? []),
     ]);
-    await probeClaudeBlockingRegistration(pin, pin.executable, pin.version, signal, command, settings.permissions.deny, target.permissionMode);
+    await probeClaudeBlockingRegistration(pin, pin.executable, pin.version, signal, command, blocking.permissions.deny, target.permissionMode);
     const version = await run(pin.executable, ["--version"], { cwd, env: launchEnv, signal, windowsHide: true });
     if (version.stdout.trim() !== `${pin.version} (Claude Code)`) throw new Error("Claude executable version changed.");
     verifySettings();
@@ -247,7 +260,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
         const rechecked = latestApproval === undefined
           ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, latestApproval);
         const runtime = await fingerprintNativeExecutable(node.path, signal);
-        const latestPolicy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+        const latestPolicy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
         if (rechecked.rulesDirectory !== pin.rulesDirectory || rechecked.executable !== pin.executable ||
           rechecked.executableDigest !== pin.executableDigest ||
           runtime.sha256 !== node.sha256 || JSON.stringify(latestPolicy) !== JSON.stringify(policy)) {

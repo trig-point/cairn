@@ -52,7 +52,7 @@ export async function prepareConnectorLocalListeners(options: Readonly<{
   credentialPath: string;
   secret: string;
   reviewRuntimeRepository?: string | undefined;
-  connector: Pick<FleetConnector, "relayCorpusWrite" | "relayCorpusRead" | "revokeSelf" | "relaySpawn" | "resumeInPane" | "resumeReady" | "requestGitHubToken" | "readLaneAttempts">
+  connector: Pick<FleetConnector, "relayCorpusWrite" | "relayCorpusRead" | "revokeSelf" | "relaySpawn" | "resumeInPane" | "resumeReady" | "gatewaysMoving" | "requestGitHubToken" | "readLaneAttempts">
     & Partial<Pick<FleetConnector, "startOnlyReady" | "agentRestarts">>;
   checkSpawnReadiness?: FleetConnector["checkSpawnReadiness"];
   onDiagnostic(message: string, error?: unknown): void;
@@ -88,6 +88,7 @@ export async function prepareConnectorLocalListeners(options: Readonly<{
       socketPath, key: spawnKey, relay: request => connector.relaySpawn(request),
       resumeInPane: target => connector.resumeInPane(target),
       resumeReady: () => connector.resumeReady(),
+      gatewaysMoving: () => connector.gatewaysMoving(),
       agentRestarts: async () => await connector.agentRestarts?.() ?? { state: "off" },
       startOnlyReady: () => connector.startOnlyReady?.() ?? "start-only-unsupported",
       ...(options.checkSpawnReadiness === undefined ? {} : { checkSpawnReadiness: options.checkSpawnReadiness }),

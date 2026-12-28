@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
+import { accountStateFolder } from "@cairn/contract/config";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, OPERATOR_RULES_PATH, setViewDirectories } from "./approach-view.ts";
 import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
@@ -183,7 +184,7 @@ function failedReview(error: unknown, stopped: boolean, step: string, scratch: s
 
 /** Where review seats keep their scratch folders. */
 export function reviewSeatScratchRoot(home = homedir()): string {
-  return process.platform === "win32" ? join(home, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
+  return process.platform === "win32" ? join(accountStateFolder(home), "review-scratch") : realpathSync.native("/tmp");
 }
 
 /** The scratch root, ready for a seat's own folder. It reads no checkout, so there is nothing to overlap. */
@@ -220,7 +221,8 @@ export function removeEndedSeatScratch(root: string): void {
   } catch (error) { warn("root", error); }
 }
 
-function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: (words: string) => void): SeatProcessGate | undefined {
+/** The seat's own deadline on Windows preparations, and word of one whose end is unknown. */
+export function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: (words: string) => void): SeatProcessGate | undefined {
   const preparation = gate?.windowsPreparation;
   if (!gate || !preparation) return gate;
   const start: SeatProcessGate = action => gate(action, "preparation");

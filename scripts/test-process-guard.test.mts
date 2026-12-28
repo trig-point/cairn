@@ -129,9 +129,9 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
 });
 
 void test("CAI-6384, CAI-7616: a test run's home is a folder under the guard folder and no other variable leads to the person's, whether or not they were set", () => {
-  const person = "/tmp/cairn-test-runner", kept = { LOCALAPPDATA: `${person}/AppData/Local`, APPDATA: `${person}/AppData/Roaming` };
+  const person = "/tmp/cairn-test-runner", kept = { LOCALAPPDATA: `${person}/AppData/Local`, APPDATA: `${person}/AppData/Roaming`, GH_CONFIG_DIR: `${person}/gh` };
   const inheritedSet = { HOME: person, USERPROFILE: person, XDG_STATE_HOME: `${person}/state`, XDG_CONFIG_HOME: `${person}/config`, XDG_DATA_HOME: `${person}/data`,
-    XDG_CACHE_HOME: `${person}/cache`, GH_CONFIG_DIR: `${person}/gh`, CLAUDE_CONFIG_DIR: `${person}/claude`, CODEX_HOME: `${person}/codex` };
+    XDG_CACHE_HOME: `${person}/cache`, CLAUDE_CONFIG_DIR: `${person}/claude`, CODEX_HOME: `${person}/codex` };
   const guardDirectory = "/tmp/cairn-test-guard-x", home = join(guardDirectory, "home");
   for (const [platform, folders, expected] of [
     ["win32", [home, join(home, "AppData", "Roaming")], { HOME: home, USERPROFILE: home, ...kept }],

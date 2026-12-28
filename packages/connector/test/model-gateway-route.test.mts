@@ -7,7 +7,8 @@ import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -163,7 +164,6 @@ void test("a local Gemini review route needs a config, a safe key file and an ac
   status = "401 Unauthorized";
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The Gemini gateway refused this machine's key" });
   const before = heads.length;
-  assert.deepEqual(await openReviewGeminiRoute(connector, { platform: "win32" }), { refusal: "The Neon seat is unavailable on Windows" });
   assert.deepEqual(await openReviewGeminiRoute({ paths: connector.paths }), { refusal: "This machine's config has no Gemini gateway route" });
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The pool route is unusable: gateway-key-unsafe" });
@@ -241,6 +241,37 @@ void test("on Windows a Codex review route sends the key only after judging its 
   const before = heads.length;
   assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
   assert.equal(heads.length, before);
+});
+
+void test("on Windows a Gemini review route reads the key only after judging its file private", async context => {
+  const paths = scratch(context);
+  const heads: string[] = [];
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    heads.push(head.toString("latin1"));
+    socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const connector = { paths: { stateRoot: join(paths.root, "state") }, modelGateway: { mode: "gateway" as const, relayUrl: "wss://127.0.0.1",
+    clientKeyPath: paths.keyPath, gemini: { port: (gateway.address() as AddressInfo).port } } };
+  const calls: PrivacyCalls = { files: [], directories: [] };
+  const open = (file: boolean) => openReviewGeminiRoute(connector,
+    { platform: "win32", windowsPrivacy: fakePrivacy({ file, directory: true }, calls) });
+  const reads = context.mock.method(fs, "readSync");
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
+    assert.equal(reads.mock.callCount(), 0);
+  } finally {
+    reads.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([heads.length, calls.files], [0, [paths.keyPath]]);
+  const opened = await open(true);
+  assert.ok("env" in opened, JSON.stringify(opened));
+  opened.release();
+  assert.match(heads[0]!, /authorization: Bearer clk-gateway-key/iu);
 });
 
 void test("on Windows a Claude review route judges the key file once, then opens only when the pool answers", async context => {
@@ -2150,4 +2181,70 @@ void test("on Windows the Gemini settings sit in the protected launch folder and
   assert.equal(await launch.verify(), undefined);
   settingsArePrivate = false;
   assert.equal(await launch.verify(), GEMINI_GATEWAY_REFUSALS["route-target-invalid"]);
+});
+
+void test("launchArgsWith passes lane skillOverrides on gateway, paid, own-login, and managed static routes without pinning, and skips static --settings with one log line", async (context) => {
+  const paths = scratch(context);
+  const extraSettings = { skillOverrides: { "alpha-skill": "off", "beta-skill": "off" } };
+  const privacy = fakePrivacy({ file: true, directory: true }, { files: [], directories: [] });
+  const files = new ClaudeSettingsFiles({
+    routeDirectory: join(paths.root, "state", "claude-settings-fake"),
+    windowsPrivacy: privacy,
+  });
+  const route = new GatewayLaunchRoute({
+    ports: { claude: 18456, codex: 18455 },
+    claudeHome: paths.root,
+    clientKeyPath: paths.keyPath,
+    claudeCaCertPath: paths.caPath,
+    routeDirectory: paths.routeDirectory,
+    paidConversationsPath: paidConversationsPath(join(paths.root, "state")),
+    windowsPrivacy: privacy,
+  });
+  context.after(() => route.stop());
+  const gateway = { route, probe: () => Promise.resolve({ reachable: true } as const) };
+
+  const gatewayOutcome = await launchArgsBilling(null, new LaunchRouteTable(undefined), gateway, "claude", "w1:p1", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(gatewayOutcome.accepted && gatewayOutcome.verifySettings === undefined);
+  const gatewayJson = JSON.parse(readFileSync(gatewayOutcome.flags[1]!, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(gatewayJson.skillOverrides, extraSettings.skillOverrides);
+  assert.equal(gatewayJson.tui, "default");
+
+  const paidOutcome = await launchArgsBilling("work", new LaunchRouteTable(undefined), gateway, "claude", "w1:p2", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(paidOutcome.accepted && paidOutcome.verifySettings === undefined);
+  const paidJson = JSON.parse(readFileSync(paidOutcome.flags[1]!, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(paidJson.skillOverrides, extraSettings.skillOverrides);
+
+  const ownOutcome = await launchArgsBilling(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p3", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, extraSettings);
+  assert.ok(ownOutcome.accepted && ownOutcome.verifySettings === undefined);
+  assert.deepEqual(JSON.parse(readFileSync(ownOutcome.flags[1]!, "utf8")), { ...extraSettings, tui: "default" });
+
+  writeFileSync(paths.settingsPath, JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "default", "other-skill": "off" },
+  }));
+  const staticTable = new LaunchRouteTable({ claude: { label: "Static route", settingsFile: paths.settingsPath } });
+  const managedStatic = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p4", 1000, files, paths.root,
+    undefined, undefined, undefined, true, undefined, extraSettings);
+  assert.ok(managedStatic.accepted && managedStatic.managedRoute?.label === "Static route");
+  assert.deepEqual(JSON.parse(readFileSync(managedStatic.flags[1]!, "utf8")), {
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "off", "beta-skill": "off", "other-skill": "off" },
+  });
+
+  const diagnostics: string[] = [];
+  const staticDirect = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p5", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, extraSettings, (message) => diagnostics.push(message));
+  assert.deepEqual(staticDirect, { accepted: true, flags: ["--settings", paths.settingsPath] });
+  assert.equal(diagnostics.length, 1);
+
+  const emptyOwn = await launchArgsBilling(null, new LaunchRouteTable(undefined), undefined, "claude", "w1:p6", 1000, files, paths.root);
+  assert.ok(emptyOwn.accepted);
+  assert.deepEqual(JSON.parse(readFileSync(emptyOwn.flags[1]!, "utf8")), { tui: "default" });
+  const emptyStatic = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p7", 1000, files, paths.root,
+    undefined, undefined, undefined, false, undefined, undefined, (message) => diagnostics.push(message));
+  assert.deepEqual(emptyStatic, { accepted: true, flags: ["--settings", paths.settingsPath] });
+  assert.equal(diagnostics.length, 1);
 });

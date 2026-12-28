@@ -108,3 +108,39 @@
 - 2026-12-27 | 4.79 | added | operator | Usage should show a computer's own Claude plan limits.
 - 2026-12-27 | 4.67 | dependency | other | It waits for nothing any more: all it named is on main.
 - 2026-12-27 | 4.69 | dependency | other | It now waits only for the two that are still open.
+- 2026-12-27 | 4.80 | added | operator | He wants agents to keep working when one Claude account is full.
+- 2026-12-27 | 4.81 | added | missed | An update took the Claude gateway down because Docker had no network for a new container.
+- 2026-12-27 | 4.82 | added | operator | Uninstalling must not have to delete the gateways.
+- 2026-12-27 | 4.83 | added | split | Taking the gateways over again is a pull request of its own.
+- 2026-12-27 | 4.84 | added | split | The alerts are a pull request of their own.
+- 2026-12-27 | 4.85 | added | split | A gateway machine that is only a member comes after the host.
+- 2026-12-27 | 4.86 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.87 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.88 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.89 | added | missed | The ticket had no row.
+- 2026-12-27 | 5.9 | added | operator | He wants Muse as a full member of the fleet.
+- 2026-12-27 | 5.11 | added | operator | He wants Muse as a full member of the fleet.
+- 2026-12-27 | 4.60 | removed | other | The ticket was canceled.
+- 2026-12-27 | 5.7 | removed | other | Meta bills Muse by use through a gateway.
+- 2026-12-27 | 5.8 | removed | other | Meta bills Muse by use through a gateway.
+- 2026-12-27 | 2.8, 2.9 | renumbered | operator | Sections are named by the work they finish: Settings shows each provider as it is, and switches it on or off.
+- 2026-12-27 | 4.90, 4.91 | renumbered | operator | Sections are named by the work they finish: Claude, Codex and Gemini reach their models through the gateway on every machine.
+- 2026-12-27 | 6.13 | renumbered | operator | Sections are named by the work they finish: Gemini agents start and resume on every machine, as Claude and Codex do.
+- 2026-12-27 | 7.61, 7.62 | renumbered | operator | Sections are named by the work they finish: The operator manages every gateway account in Settings.
+- 2026-12-27 | 9.7 | renumbered | operator | Sections are named by the work they finish: Other OpenAI-compatible endpoints answer by their own name.
+- 2026-12-27 | 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 10.10, 10.11, 10.13, 10.14, 10.15, 10.16, 10.17 | renumbered | operator | Sections are named by the work they finish: The gateways move to another machine with one command.
+- 2026-12-27 | 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7, 11.8, 11.9, 11.10, 11.11, 11.12 | renumbered | operator | Sections are named by the work they finish: The gateways stay up through updates, restarts and failures.
+- 2026-12-27 | 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 12.10, 12.11, 12.12, 12.13, 12.14, 12.15 | renumbered | operator | Sections are named by the work they finish: Usage and limits are visible, and agents go on at a limit.
+- 2026-12-27 | 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8 | renumbered | operator | Sections are named by the work they finish: Uninstall and fresh install keep the gateways and their sign-ins.
+- 2026-12-27 | 14.1, 14.2, 14.3, 14.4 | renumbered | operator | Sections are named by the work they finish: Keys and tokens are out of reach of programs that don't need them.
+- 2026-12-27 | 15.1, 15.2, 15.3, 15.4, 15.5, 15.6, 15.7, 15.8, 15.9, 15.10, 15.11, 15.12 | renumbered | operator | Sections are named by the work they finish: An agent uses a paid key only when asked.
+- 2026-12-27 | 16.1, 16.2, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8 | renumbered | operator | Sections are named by the work they finish: Cairn signs a machine's Claude or Codex in again.
+- 2026-12-27 | 5.5, 5.9, 5.11 | removed | operator | Muse goes through the gateway, like Gemini.
+- 2026-12-27 | 6.3 | removed | operator | The ticket was canceled.
+- 2026-12-27 | 5.12, 5.13 | added | operator | Muse goes through the gateway, like Gemini.
+- 2026-12-27 | 6.14 | added | operator | It came from the plan of agent status.
+- 2026-12-27 | 10.12 | added | operator | Split from 10.10.
+- 2026-12-27 | 10.13, 10.16 | dependency | operator | They wait for the alert, and the move for the commands' refusal too.
+- 2026-12-27 | 11.9 | dependency | operator | The operator chose the machine.
+- 2026-12-28 | 4.53, 7.62, 11.7, 11.8, 12.10, 12.11, 12.12, 16.1, 16.2, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8 | removed | operator | Each waits for 1.0.0, so it stands only in the project Known issues.
+- 2026-12-28 | 2.2, 2.5, 3.1, 3.2, 4.90, 6.8, 6.13, 7.5, 9.3, 9.7, 10.17, 11.10, 11.11, 11.12, 12.13, 13.6, 13.8, 14.1, 14.2, 14.3, 14.4, 15.12 | removed | operator | Each waits for a trigger, so it stands only in the project Known issues.

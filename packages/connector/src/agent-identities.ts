@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isSafeLaneSkillName, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -30,6 +30,8 @@ export type SavedLaunchSettings = Readonly<{
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
+  /** The CAIRN_AGENT_KIND the session was started with; absent is unknown. */
+  startedRole?: AgentRole;
   /** The paid key that this launch was started on. Absent is a launch on no key, or one that nobody saved. */
   paidKey?: string;
 }>;
@@ -66,6 +68,8 @@ export type AgentIdentityRecord = Readonly<{
   githubRepo?: string;
   /** The current launch checked githubRepo; if absent, only the resume check reads it. */
   githubRepoVerified?: true;
+  /** Skills hidden at this lane's start, kept across resumes even if machine settings change. */
+  hiddenSkills?: readonly string[];
   /** The agent was running in this folder, and complete lists have not shown it gone since. */
   attached?: AttachedMark;
   /** The one open permission switch, or a closed one until it is dismissed. */
@@ -276,26 +280,7 @@ export async function registerAgentIdentity(
     const owner = owners[0];
     if (owner !== undefined) {
       const [cairnAgentId, record] = owner;
-      if (record.herdrSession !== candidate.herdrSession || record.agentKind !== candidate.agentKind) {
-        throw new Error("Session belongs to another Herdr session or agent kind.");
-      }
-      if (candidate.launchSettings === undefined) throw new Error("Launch settings unavailable for this pane.");
-      const { launchProcess } = record;
-      const sameLaunch = observedLaunchId !== undefined && observedLaunchId === record.launchId
-        && candidate.launchTerminalId === record.launchTerminalId
-        && launchProcess !== undefined && launchProcess.pid === observedPid;
-      const launch = { ...launchFieldsOf(candidate) };
-      delete launch.launchProcess;
-      delete launch.githubRepoVerified;
-      // A paid key is the launch's own: another launch of this conversation does not take it over.
-      const { paidKey, ...earlier } = record.launchSettings ?? {};
-      const refreshed = replaceLaunchFields(record, {
-        ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
-          ...candidate.launchSettings },
-        ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
-          ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
-        ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
-      });
+      const refreshed = refreshRegisteredRecord(record, candidate, observedLaunchId, observedPid);
       registered = { ...refreshed, cairnAgentId };
       records.set(cairnAgentId, refreshed);
       return true;
@@ -305,6 +290,33 @@ export async function registerAgentIdentity(
     return true;
   }, reason => { throw new Error(`Identity store is unreadable (${reason}).`); });
   return registered;
+}
+
+function refreshRegisteredRecord(
+  record: StoredRecord,
+  candidate: AgentIdentityRecord,
+  observedLaunchId: string | undefined,
+  observedPid: number | undefined,
+): StoredRecord {
+  if (record.herdrSession !== candidate.herdrSession || record.agentKind !== candidate.agentKind) {
+    throw new Error("Session belongs to another Herdr session or agent kind.");
+  }
+  if (candidate.launchSettings === undefined) throw new Error("Launch settings unavailable for this pane.");
+  const { launchProcess } = record;
+  const sameLaunch = observedLaunchId !== undefined && observedLaunchId === record.launchId
+    && candidate.launchTerminalId === record.launchTerminalId
+    && launchProcess !== undefined && launchProcess.pid === observedPid;
+  const launch = { ...launchFieldsOf(candidate) };
+  delete launch.launchProcess;
+  delete launch.githubRepoVerified;
+  return replaceLaunchFields(record, {
+    ...launch, launchSettings: { ...carriedSettings(record.launchSettings, sameLaunch),
+      ...candidate.launchSettings },
+    ...(candidate.hiddenSkills === undefined && record.hiddenSkills !== undefined ? { hiddenSkills: record.hiddenSkills } : {}),
+    ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
+      ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
+    ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
+  });
 }
 
 /** The fields that describe a record's latest launch; a resume rewrites them and nothing else. */
@@ -318,6 +330,7 @@ type LaunchFields = Readonly<{
   launchProcess?: ProcessIdentity;
   permissionMode?: "bypass";
   githubRepoVerified?: true;
+  hiddenSkills?: readonly string[];
 }>;
 
 export type RelaunchIdentityRequest = Readonly<{
@@ -334,7 +347,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified", "hiddenSkills"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -352,6 +365,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
+    ...(record.hiddenSkills?.length ? { hiddenSkills: record.hiddenSkills } : {}),
   };
 }
 
@@ -480,6 +494,7 @@ export type SaveSwitchOutcome =
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
 export type CancelSwitchOutcome =
+  | Readonly<{ kind: "kept"; switch: SavedSwitch }>
   | Readonly<{ kind: "cancelled"; switch: SavedSwitch }>
   | Readonly<{ kind: "in-effect" }>
   | Readonly<{ kind: "not-found" }>
@@ -539,20 +554,32 @@ export function switchOpen(saved: SavedSwitch): boolean {
   return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
-/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
+/** From a sent end until the switch has stopped, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
-  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
+  if (saved.state !== "waiting") return saved.state === "starting";
+  // With its process gone the switch is all that starts the agent again.
+  return saved.goneAtMs !== undefined || (saved.endSentAtMs !== undefined && saved.endSettled !== true);
 }
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
 export async function cancelAgentSwitch(path: string, switchId: string,
-  assertWanted: () => void = () => undefined, unmark = false): Promise<CancelSwitchOutcome> {
+  assertWanted: () => void = () => undefined, unmark = false, keepClosed = false,
+  processGone: (target: ProcessIdentity) => Promise<boolean> = () => Promise.resolve(false)): Promise<CancelSwitchOutcome> {
   let outcome: CancelSwitchOutcome = { kind: "not-found" };
+  const stored = await readAgentIdentities(path);
+  const standing = stored.kind === "ok" ? stored.records.find((record) => record.switch?.id === switchId)?.switch : undefined;
+  // Looked at last before the write: a switch whose process is gone is all that starts the agent again.
+  if (standing?.state === "waiting" && standing.goneAtMs === undefined && await processGone(standing.process)) return { kind: "in-effect" };
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
+    // The host takes away only a waiting one: a closed row says why, and a stopped one's Start is the person's.
+    if (keepClosed && (saved.state === "closed" || saved.state === "stopped")) {
+      outcome = { kind: "kept", switch: saved };
+      return false;
+    }
     if (switchInEffect(saved)) {
       outcome = { kind: "in-effect" };
       return false;
@@ -584,7 +611,9 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail }: SavedSwitch): AgentSwitch {
+  // A row offers Cancel while it says "waiting", which ends with the process.
+  const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
   return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
 }
 
@@ -606,17 +635,22 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
   return copy;
 }
 
+/** Where the switched agent was found running. */
+export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
+
 /** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
-export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+export async function completeAgentSwitch(path: string, switchId: string, launched: SwitchedLaunch): Promise<void> {
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     const chosen = permissionMode === "bypass" ? { permissionMode } : { defaultModeSession: found[1].switch.sessionId };
+    // The Bypass mark follows the launch's process, which a start the sweep only found has not written.
+    const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen });
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }
@@ -783,8 +817,15 @@ function sameFileIdentity(left: FileIdentity | "missing", right: FileIdentity | 
 
 function storedOf(record: AgentIdentityRecord): StoredRecord {
   return Object.fromEntries(
-    Object.entries(record).filter(([key]) => key !== "cairnAgentId"),
+    Object.entries(record).filter(([key, value]) =>
+      key !== "cairnAgentId" && !(key === "hiddenSkills" && Array.isArray(value) && value.length === 0)),
   ) as StoredRecord;
+}
+
+// A paid key and a started role are the launch's own: another launch of this conversation does not take them over.
+function carriedSettings(saved: SavedLaunchSettings | undefined, sameLaunch: boolean): Partial<SavedLaunchSettings> {
+  const { paidKey, startedRole, ...earlier } = saved ?? {};
+  return sameLaunch ? { ...earlier, ...(paidKey === undefined ? {} : { paidKey }), ...(startedRole === undefined ? {} : { startedRole }) } : earlier;
 }
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
@@ -801,6 +842,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
     ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
+    ...(isAgentRole(value.startedRole) ? { startedRole: value.startedRole } : {}),
     ...role,
   };
 }
@@ -840,15 +882,15 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     || !isText(value.herdrSession) || !isText(value.agentKind)) {
     return undefined;
   }
-  const hints = ["launchPaneId", "lastBoundTerminalId", "lastBoundPaneId", "lastName", "launchTerminalId", "launchId"] as const;
-  if (hints.some((hint) => value[hint] !== undefined && !isText(value[hint]))) {
-    return undefined;
-  }
+  const hintFields = storedHintFields(value);
+  if (hintFields === undefined) return undefined;
   if (value.permissionMode !== undefined && value.permissionMode !== "bypass") {
     return undefined;
   }
   const sessionFields = savedSessionFields(value, tuple.agent);
   if (sessionFields === undefined) return undefined;
+  const hiddenSkillsField = storedHiddenSkillsField(value.hiddenSkills);
+  if (hiddenSkillsField === undefined) return undefined;
   const launchProcess = value.launchProcess === undefined ? undefined : parseProcessIdentity(value.launchProcess);
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
@@ -860,21 +902,39 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     herdrSession: value.herdrSession,
     agentKind: value.agentKind,
     tuple: { agent: tuple.agent, source: tuple.source, kind: tuple.kind, value: tuple.value },
-    ...(value.launchPaneId === undefined ? {} : { launchPaneId: value.launchPaneId as string }),
-    ...(value.lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId: value.lastBoundTerminalId as string }),
-    ...(value.lastBoundPaneId === undefined ? {} : { lastBoundPaneId: value.lastBoundPaneId as string }),
-    ...(value.lastName === undefined ? {} : { lastName: value.lastName as string }),
-    ...(value.launchTerminalId === undefined ? {} : { launchTerminalId: value.launchTerminalId as string }),
-    ...(value.launchId === undefined ? {} : { launchId: value.launchId as string }),
+    ...hintFields,
     ...storedLaunchSettings(value, value.agentKind),
     ...(launchProcess === undefined ? {} : { launchProcess }),
     ...storedLaunchedAt(value),
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
+    ...hiddenSkillsField,
     ...storedAttached(value),
     ...saved,
   };
+}
+
+const HINT_FIELDS = ["launchPaneId", "lastBoundTerminalId", "lastBoundPaneId", "lastName", "launchTerminalId", "launchId"] as const;
+
+function storedHintFields(value: Record<string, unknown>): Pick<
+  AgentIdentityRecord,
+  "launchPaneId" | "lastBoundTerminalId" | "lastBoundPaneId" | "lastName" | "launchTerminalId" | "launchId"
+> | undefined {
+  const result: Partial<Record<(typeof HINT_FIELDS)[number], string>> = {};
+  for (const hint of HINT_FIELDS) {
+    const field = value[hint];
+    if (field === undefined) continue;
+    if (!isText(field)) return undefined;
+    result[hint] = field;
+  }
+  return result;
+}
+
+function storedHiddenSkillsField(value: unknown): Readonly<{ hiddenSkills?: readonly string[] }> | undefined {
+  if (value === undefined) return {};
+  if (!Array.isArray(value) || !value.every(isSafeLaneSkillName)) return undefined;
+  return value.length === 0 ? {} : { hiddenSkills: value };
 }
 
 /** Never dropped alone: a lost switch would leave its agent away with nothing said. */

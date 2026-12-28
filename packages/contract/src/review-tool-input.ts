@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
 
@@ -100,6 +101,17 @@ export const storedFindingMarks = z.array(roundInput.shape.findings.element
   .pick({ severity: true, assessment: true, critical: true, touches: true }).strip());
 export type FindingMarks = z.output<typeof storedFindingMarks>;
 
+/** How much review does this commit need? Only the recorded answer is given. */
+export const riskReadInput = z.strictObject({
+  repo: z.string().regex(/^[\w-]+\/(?!\.\.?$)[\w.-]+$/u),
+  pr: z.number().int().positive().optional(),
+  commit: text,
+  // A "." or ".." part would walk the address GitHub is asked at.
+  base: text.refine((base) => !base.split("/").some((part) => part === "." || part === ".."), "base is a branch name").optional(),
+  baseCommit: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
+});
+export type RiskReadInput = z.output<typeof riskReadInput>;
+
 export const queryInput = z.strictObject({
   repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
   roundKey: text.optional(), seat: text.optional(), verdict: verdict.optional(),
@@ -194,6 +206,13 @@ export const reviewsInput = z.strictObject({
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
+
+/** A rename the host has checked with GitHub, or a former name to take out again. */
+export const repositoryLinkInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("link"), githubId: z.int().positive(), from: githubRepositoryNameSchema, to: githubRepositoryNameSchema }),
+  z.strictObject({ action: z.literal("forget"), name: githubRepositoryNameSchema }),
+]);
+export type RepositoryLinkInput = z.infer<typeof repositoryLinkInput>;
 
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;

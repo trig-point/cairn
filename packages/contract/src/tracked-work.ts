@@ -225,6 +225,8 @@ const presentMemberShape = {
   issueRef: externalRefSchema,
   presence: zod.literal("present"),
   identifier: label(200),
+  /** Keys the issue had before, which plans, lanes and sessions may still use; absent on rows stored before it, which are read again. */
+  previousIdentifiers: zod.array(label(200)).optional(),
   title: label(1000),
   url: sourceUrl,
   teamId: label(200),
@@ -271,6 +273,8 @@ const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod
 /** The merge agreement: state, repository and delivered revision. The page's `merge` object is exactly this. */
 export const mergeSnapshotSchema = zod.discriminatedUnion("state", [unmergedSnapshot, mergedSnapshot]);
 
+/** The plan's ref does not exist, which says nothing about the file. */
+export const KEEL_REF_NOT_FOUND = "keel-ref-not-found";
 /** The keel read failure for a change whose tasks.md is not on the default branch yet; it is waiting, not broken. */
 export const KEEL_NOT_FOUND = "keel-not-found";
 
@@ -281,7 +285,8 @@ export const isClosedUnmerged = (state: string | null): boolean => state === "cl
 
 const commitId = zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
 /** Stored beside the agreement and never part of it: the PR title, when GitHub says the PR was opened, and the PR's own last commit, which is null when GitHub gave none. */
-const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
+/** `archived`: the pull request's repository was archived when an open one was read, so it can never merge. */
+const besideMerge = { archived: zod.literal(true).optional(), title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
 const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
@@ -328,6 +333,7 @@ export const prStatusFields = zod.object({
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  archived: zod.literal(true).optional(),
   firstFailureAt: timestamp.optional(),
   openedAt: timestamp.optional(),
   mergedAt: timestamp.optional(),

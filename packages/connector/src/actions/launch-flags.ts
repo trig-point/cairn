@@ -3,9 +3,14 @@ import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  isSafeLaneSkillName,
+  normalizeRepositoryKey,
   SUPPORTED_AGENT_KINDS,
   type AgentEffortLevel,
+  type AgentRole,
   type SupportedAgentKind,
+  isSetupCheckAgentName,
+  SETUP_CHECK_CORPUS_TOOL,
 } from "@cairn/contract";
 
 import { createHash } from "node:crypto";
@@ -123,6 +128,67 @@ export function geminiSettingsFlags(kind: string, stateRoot: string | undefined,
     if (!written.written) return { accepted: false, reason: `could not write ${settingsPath}: ${written.error}` };
   }
   return { accepted: true, flags: ["--settings", settingsPath] };
+}
+
+export type LaneHiddenSkillsConfig = Readonly<{
+  skills: readonly string[];
+  keepInRepositories: readonly string[];
+}>;
+
+/**
+ * Only "lane" sessions on Claude or Codex hide skills, and only when the lane's repository is
+ * unknown or not in `keepInRepositories`. Unknown or leader roles and Gemini keep the full list.
+ */
+export function resolveLaneHiddenSkills(
+  config: LaneHiddenSkillsConfig | undefined,
+  role: AgentRole | null | undefined,
+  kind: string,
+  repo: string | undefined,
+): readonly string[] {
+  if (role !== "lane" || (kind !== "claude" && kind !== "codex") || config === undefined || config.skills.length === 0) {
+    return [];
+  }
+  const normalized = repo === undefined ? undefined : normalizeRepositoryKey(repo);
+  if (normalized !== undefined && config.keepInRepositories.some((kept) => normalizeRepositoryKey(kept) === normalized)) {
+    return [];
+  }
+  return [...new Set(config.skills)];
+}
+
+export function claudeSkillOverrideSettings(skills: readonly string[]): Readonly<{ skillOverrides: Readonly<Record<string, "off">> }> | undefined {
+  if (skills.length === 0) return undefined;
+  return { skillOverrides: Object.fromEntries(skills.map((skill) => [skill, "off" as const])) };
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Applies lane `extraSettings` over route/profile base settings so hidden `skillOverrides` take
+ * precedence without replacing unrelated override entries on either object.
+ */
+export function mergeClaudeExtraSettings(
+  base: Readonly<Record<string, unknown>> | undefined,
+  extra: Readonly<Record<string, unknown>> | undefined,
+): Readonly<Record<string, unknown>> {
+  if (extra === undefined) return base ?? {};
+  if (base === undefined) return extra;
+  const merged = { ...base, ...extra };
+  if (isPlainRecord(base.skillOverrides) && isPlainRecord(extra.skillOverrides)) {
+    return { ...merged, skillOverrides: { ...base.skillOverrides, ...extra.skillOverrides } };
+  }
+  return merged;
+}
+
+/**
+ * Uses TOML single-quoted literal strings because Windows Codex launches pass through PowerShell 5.1,
+ * which strips embedded double quotes from native arguments.
+ */
+export function codexHiddenSkillFlags(skills: readonly string[]): readonly string[] {
+  const safe = skills.filter(isSafeLaneSkillName);
+  if (safe.length === 0) return [];
+  return ["-c", `skills.config=[${safe.map((skill) => `{name='${skill}',enabled=false}`).join(",")}]`];
 }
 
 /**
@@ -292,6 +358,14 @@ export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string
     process: definesServer || profileStart ? ["--no-daemon"] : [],
     pane: definesServer && !paneId.includes("'") ? ["-c", `${server}.env.HERDR_PANE_ID='${paneId}'`] : [],
   };
+}
+
+/** A check's agent may call the one tool the check asks for, so no permission prompt stops it. */
+export function setupCheckToolFlags(kind: string, name: string): readonly string[] {
+  if (!isSetupCheckAgentName(name)) return [];
+  // One token with "=", because Claude's flag would otherwise take the arguments after it.
+  if (kind === "claude") return [`--allowedTools=mcp__${CORPUS_MCP_SERVER_NAME}__${SETUP_CHECK_CORPUS_TOOL}`];
+  return kind === "codex" ? ["-c", `mcp_servers.${CORPUS_MCP_SERVER_NAME}.tools.${SETUP_CHECK_CORPUS_TOOL}.approval_mode='approve'`] : [];
 }
 
 /** One server as `codex mcp list --json` names it. The list carries no disabled_tools key. */

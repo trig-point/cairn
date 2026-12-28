@@ -596,7 +596,7 @@ void test("each image is named on the message it was sent with, in split, merged
   ] as const) assert.deepEqual(imageIds(store, item), expected, name);
 });
 
-void test("a record outlives 30 days while its image is kept or gone for room, and not when it was never kept", { timeout: ceiling }, async (context) => {
+void test("an operator record outlives 30 days with its image state: kept, gone for room or never kept", { timeout: ceiling }, async (context) => {
   let nowMs = 1_000;
   const store = await deliveryStore(context, {}, () => nowMs);
   sendImages(store, SEND_ONE, 1);
@@ -607,18 +607,18 @@ void test("a record outlives 30 days while its image is kept or gone for room, a
   sendImages(store, SEND_FOUR, 0);
   const states = [SEND_ONE, SEND_TWO, SEND_THREE].map(deliveryId => store.annotateTranscriptItems("worker-a", "session-neon", [turn(`${stamp(deliveryId)}\nx`)], "after", true)
     .map(row => row.kind === "you" ? [row.sender?.kind, row.images?.[0]?.state] : null));
-  assert.deepEqual(states, [[["operator", "kept"]], [["operator", "gone"]], [[undefined, undefined]]]);
+  assert.deepEqual(states, [[["operator", "kept"]], [["operator", "gone"]], [["operator", "not-kept"]]]);
 });
 
 void test("after 30 days a kept image is still named in a turn that began with a prompt without one", { timeout: ceiling }, async (context) => {
   let nowMs = 1_000;
   const store = await deliveryStore(context, {}, () => nowMs);
-  sendImages(store, SEND_ONE, 0);
+  sendImages(store, SEND_ONE, 0, AUTOMATION);
   sendImages(store, SEND_TWO, 1);
-  sendImages(store, SEND_THREE, 0);
+  sendImages(store, SEND_THREE, 0, AUTOMATION);
   nowMs += 31 * 24 * 60 * 60 * 1_000;
   store.recordDelivery({ deliveryId: SEND_FOUR, nodeId: "worker-a", sessionId: "another-session", sender: OPERATOR });
-  assert.deepEqual(imageIds(store, turn(`${stamp(SEND_ONE)}\nlook\n${stamp(SEND_TWO)}\nhere`)), [[`${SEND_TWO}-1`]]);
+  assert.deepEqual(imageIds(store, turn(`${stamp(SEND_ONE)}\nlook\n${stamp(SEND_TWO)}\nhere`)), [undefined, [`${SEND_TWO}-1`]]);
   assert.deepEqual(annotate(store, `${stamp(SEND_THREE)}\nlater`), [[`${stamp(SEND_THREE)}\nlater`, undefined]], "a record after the last image still expires");
 });
 
@@ -859,4 +859,86 @@ void test("a brief record goes when nothing was typed, stays when that is not pr
   nowMs = 31 * 24 * 60 * 60 * 1_000;
   claim(SEND_TWO);
   assert.equal(claim(SEND_ONE), "recorded");
+});
+
+void test("the operator's web page message is kept word for word, and no other message or key is", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "operator-words-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite"), nowMs: () => 7 });
+  const source = new ScriptedFeedSource("worker-a");
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: ceiling });
+  source.open(1);
+  source.emit(agentList([rawAgent("neon", { name: "neon", pane_id: "pane-neon", agent_status: "idle" })]));
+  context.after(async () => { feed.close(); store.close(); await rm(dir, { recursive: true, force: true }); });
+  const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
+  const working = new Set<(isWorking: boolean, waiting?: boolean) => void>();
+  const port: DaemonInputPort = {
+    sendText: () => Promise.resolve(), sendKeys: () => Promise.resolve(),
+    submitPrompt: async (_nodeId, _paneId, _prompt, admission) => {
+      admission.beforeDispatch?.(); admission.onWriteSent?.();
+      for (const listener of working) { listener(true); listener(false, true); }
+      await Promise.resolve();
+    },
+  };
+  const input = new SessionInputHandler({
+    leases, locator: feed, occurrenceLocator: feed, promptSender: store, port, observer: { readRecent: () => Promise.resolve("") },
+    deliveryTimeoutMs: ceiling, pollIntervalMs: ceiling, observationLines: 40,
+    activity: { watchSession: (_nodeId, _sessionId, listener) => { listener(false); working.add(listener); return () => working.delete(listener); }, watchAgent: () => () => undefined },
+  });
+  const claim = leases.claim({ nodeId: "worker-a", sessionId: "session-neon" }, "op", "c1");
+  assert.equal(claim.type, "lease.granted");
+  const send = (requestId: string, prompt: string, sender?: PromptSender) => input.handleClientMessage(
+    { type: "session.prompt", requestId, nodeId: "worker-a", sessionId: "session-neon", epoch: claim.epoch, prompt }, "op",
+    undefined, undefined, undefined, "operator", undefined, undefined, undefined, sender === undefined ? {} : { sender });
+  const words = "Merge it.\n\n  Then stop.\n";
+  await send(SEND_ONE, words, OPERATOR);
+  await send(SEND_TWO, `use ${["ghp", "a".repeat(36)].join("_")} for it`, OPERATOR);
+  await send(SEND_THREE, "no sender resolved");
+  assert.deepEqual([SEND_ONE, SEND_TWO, SEND_THREE].map(id => store.keptWords(id)), [
+    { sender: OPERATOR, recordedAt: 7, text: words, source: "sent" },
+    { sender: OPERATOR, recordedAt: 7, missing: "key" },
+    { sender: OPERATOR, recordedAt: 7, missing: "unconfirmed-sender" },
+  ]);
+  const others = [AUTOMATION, { kind: "lane", name: "neon", machine: "worker-a" } as const];
+  let minted = "";
+  const record = store.recordDelivery.bind(store);
+  store.recordDelivery = delivery => { minted = delivery.deliveryId; return record(delivery); };
+  for (const [index, sender] of others.entries()) {
+    await send(`other-${String(index)}`, "not the operator's page", sender);
+    assert.deepEqual(store.keptWords(minted), { sender, recordedAt: 7, missing: "not-operator-message" });
+  }
+  await send("answer", "Operator answer", ASK);
+  assert.deepEqual(store.keptWords(minted), { sender: ASK, recordedAt: 7, missing: "answer" });
+  assert.equal(store.keptWords(SEND_FOUR), undefined);
+  const db = new DatabaseSync(join(dir, "sender-identity.sqlite"));
+  assert.equal(db.prepare("SELECT count(*) AS total FROM prompt_deliveries WHERE operator_text IS NOT NULL").get()?.total, 1);
+  db.close();
+  store.close();
+  assert.throws(() => store.keptWords(SEND_ONE), /closed/u);
+});
+
+void test("after 30 days the operator's rows stay, with or without words, and other senders' rows go", { timeout: ceiling }, async (context) => {
+  let nowMs = 1_000;
+  const store = await deliveryStore(context, {}, () => nowMs);
+  const claim = (deliveryId: string, sender: PromptSender, operatorText?: string) =>
+    store.recordDelivery({ deliveryId, nodeId: "worker-a", sessionId: "session-neon", sender, operatorText });
+  claim(SEND_ONE, OPERATOR, "keep this");
+  claim(SEND_TWO, OPERATOR);
+  claim(SEND_THREE, AUTOMATION);
+  nowMs += 31 * 24 * 60 * 60 * 1_000;
+  claim(SEND_FOUR, AUTOMATION);
+  assert.deepEqual([SEND_ONE, SEND_TWO, SEND_THREE].map(id => store.keptWords(id)?.sender.kind), ["operator", "operator", undefined]);
+});
+
+void test("a row from before words were kept says so, and the store takes new words", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "operator-words-earlier-"));
+  const path = join(dir, "sender-identity.sqlite");
+  const earlier = new DatabaseSync(path);
+  earlier.exec("CREATE TABLE prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL, asker_ref TEXT, director_wait TEXT);"
+    + `INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at) VALUES ('${FIRST_ID}', 'mac', 'session-a', '{"kind":"operator","via":"web"}', 0);`);
+  earlier.close();
+  const store = new SenderIdentityStore({ path, nowMs: () => 0 });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  assert.deepEqual(store.keptWords(FIRST_ID), { sender: OPERATOR, recordedAt: 0, missing: "before-version" });
+  store.recordDelivery({ deliveryId: SECOND_ID, nodeId: "mac", sessionId: "session-a", sender: OPERATOR, operatorText: "new" });
+  assert.deepEqual(store.keptWords(SECOND_ID), { sender: OPERATOR, recordedAt: 0, text: "new", source: "sent" });
 });

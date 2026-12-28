@@ -159,6 +159,13 @@ function describeChatReadFailure(failure: ChatReadFailure, machine: string): str
   }
 }
 
+/** A Muse conversation that can't be read says only that, with the reason in the tooltip. */
+function ChatReadFailureText({ failure, machine, lead }: Readonly<{ failure: ChatReadFailure; machine: string; lead: string }>): React.JSX.Element {
+  return failure.museDown === true
+    ? <span title={`the Muse conversation file on ${machine} couldn't be read`}>Muse can&apos;t be read right now</span>
+    : <>{lead} {machine}: {describeChatReadFailure(failure, machine)}.</>;
+}
+
 function ChatNotice({ children }: { children: ReactNode }): React.JSX.Element {
   return (
     <div className="flex flex-col items-start gap-3 px-4 py-6 text-step-0 text-ink" data-chat-notice>
@@ -388,6 +395,9 @@ function EchoRow({ echo }: { echo: ChatSentPrompt }): React.JSX.Element {
         </div>
         <EchoContent pictures={pictures} text={echo.text} />
         {pictures.length === 0 ? <span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{status}</span> : null}
+        {echo.cancel === undefined ? null : (
+          <button className="self-end border border-border-strong px-3 py-1 text-step--1 text-ink" data-chat-echo-cancel onClick={echo.cancel.press} type="button">{echo.cancel.label}</button>
+        )}
       </div>
     </article>
   );
@@ -907,7 +917,7 @@ function ChatBody({
     return (
       <ChatNotice>
         <p className="m-0" role="alert">
-          Chat could not be read from {machine}: {describeChatReadFailure(failure, machine)}.
+          <ChatReadFailureText failure={failure} machine={machine} lead="Chat could not be read from" />
         </p>
         {failureActions}
       </ChatNotice>
@@ -932,7 +942,7 @@ function ChatBody({
       {failure === null ? null : (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1" data-chat-refresh-failure>
           <p className="m-0 text-step--1 text-ink" role="alert">
-            Not refreshed from {machine}: {describeChatReadFailure(failure, machine)}.
+            <ChatReadFailureText failure={failure} machine={machine} lead="Not refreshed from" />
           </p>
           {failureActions}
         </div>

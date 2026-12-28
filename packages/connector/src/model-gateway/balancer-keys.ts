@@ -60,6 +60,7 @@ const INSPECT_CAP_MILLISECONDS = 5_000;
 const SCRIPT_CAP_MILLISECONDS = 10_000;
 const ACCEPTANCE_CAP_MILLISECONDS = 20_000;
 const PROBE_CAP_MILLISECONDS = 5_000;
+const POOL_QUOTA_CAP_MILLISECONDS = 5_000;
 const GEMINI_ISSUE_CAP_MILLISECONDS = 10_000;
 const GEMINI_RECONCILE_CAP_MILLISECONDS = 4_000;
 const DEFAULT_ACCEPTANCE_POLL_MILLISECONDS = 500;
@@ -138,6 +139,9 @@ export class BalancerKeyAdmin {
   #geminiWrite: Promise<unknown> | undefined;
   #recordWrite: Promise<void> | undefined;
   #stopped = false;
+  /** The TeamClaude container whose last listing found no pool-quota marker. */
+  #poolQuotaUnmarked: string | undefined;
+  #poolQuotaFailing = false;
   readonly #waiting = new Set<() => void>();
 
   public constructor(options: BalancerKeyAdminOptions) {
@@ -156,7 +160,13 @@ export class BalancerKeyAdmin {
 
   /** Deletes non-admitted machines' managed keys; store absence and live rejection are separate observations. */
   public async reconcile(admitted: readonly string[], ownNodeId: string, generation?: number, deadline?: GatewayKeyActionDeadline): Promise<BalancerKeyOutcome<GatewayKeysReconcileActionResult>> {
-    return await this.#serially(async budget => await this.#reconcile(admitted, ownNodeId, budget, generation), deadline);
+    return await this.#serially(async budget => {
+      this.#poolQuotaUnmarked = undefined;
+      const outcome = await this.#reconcile(admitted, ownNodeId, budget, generation);
+      // After the listing and inside this action, so the listing never depends on it and a move still waits for it.
+      await this.#markPoolQuota(budget);
+      return outcome;
+    }, deadline);
   }
 
   public stop(): Promise<void> {
@@ -194,6 +204,24 @@ export class BalancerKeyAdmin {
       this.#trackGemini(settled);
     } else this.#queue = settled.then(() => this.#recordWrite).catch(() => undefined);
     return await Promise.race([run, cancelled]);
+  }
+
+  async #markPoolQuota(budget: Budget): Promise<void> {
+    const claude = this.#poolQuotaUnmarked;
+    if (claude === undefined) return;
+    let cause: string;
+    try {
+      const window = new Budget(this.#options.clock, budget.allow(POOL_QUOTA_CAP_MILLISECONDS));
+      const marked = await window.run(async () => await this.#run("claude", { claude }, { op: "pool-quota" }, window));
+      const reply = marked.kind === "ok" ? marked.value as Readonly<{ done?: unknown; failed?: unknown }> : undefined;
+      if (reply?.done === true) {
+        this.#poolQuotaFailing = false;
+        return;
+      }
+      cause = marked.kind === "refused" ? marked.code : String(reply?.failed);
+    } catch (error) { cause = error instanceof Error ? error.message : String(error); }
+    if (!this.#poolQuotaFailing) this.#options.onDiagnostic?.(`TeamClaude's pooled quota headers could not be switched on (${cause}). Each key pass tries again.`);
+    this.#poolQuotaFailing = true;
   }
 
   async #issue(nodeId: string, budget: Budget, inUseFingerprint?: string): Promise<BalancerKeyOutcome<string>> {
@@ -642,7 +670,9 @@ export class BalancerKeyAdmin {
   async #list(balancer: Balancer, ids: ContainerIds, budget: Budget): Promise<Listing | Readonly<{ refusal: GatewayKeyRefusal }>> {
     const listed = await this.#run(balancer, ids, { op: "list" }, budget);
     if (listed.kind === "refused") return { refusal: listed.code };
-    const reply = listed.value as Readonly<{ entries?: unknown; unavailable?: unknown }>;
+    const reply = listed.value as Readonly<{ entries?: unknown; unavailable?: unknown; poolQuotaUnmarked?: unknown }>;
+    if (reply.poolQuotaUnmarked === true) this.#poolQuotaUnmarked = ids.claude;
+    else if (balancer === "claude") this.#poolQuotaFailing &&= reply.unavailable === true;
     if (balancer === "claude" && reply.unavailable === true) return { available: false };
     if (!Array.isArray(reply.entries)) return { refusal: "gateway-container-mismatch" };
     const entries: ListedEntry[] = [];

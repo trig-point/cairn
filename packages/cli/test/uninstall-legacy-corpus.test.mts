@@ -1,17 +1,19 @@
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, link, lstat, mkdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import filesystem, { chmod, link, lstat, mkdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import ts from "typescript";
-import { builtinModules } from "node:module";
+import { builtinModules, syncBuiltinESMExports } from "node:module";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
-import { resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveMemberInstallPaths, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { inspectNativeFile, tryTakeRunLock } from "@cairn/host-service";
-import { LEGACY_CORPUS_SYNC_LAUNCHD_LABEL, releaseStoppedRunIndexLock } from "../src/uninstall-legacy-corpus.ts";
+import { LEGACY_CORPUS_SYNC_LAUNCHD_LABEL, planProducerKeyLinks, releaseStoppedRunIndexLock } from "../src/uninstall-legacy-corpus.ts";
 import { markSnapshotKey, snapshotKeyMarkerPath } from "../src/snapshot-key-marker.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { domain, request, type Fixture, sandbox, uninstallContext, uninstall, put, entryAt, fakeGithub, plantCreated, ed25519PublicKey } from "./support/uninstall-fixture.mts";
@@ -75,11 +77,45 @@ for (const clone of [true, false]) void test(`CAI-3198: with no corpus record, u
     else await assert.rejects(lstat(path), { code: "ENOENT" }, path);
   }
   if (clone) {
-    assert.deepEqual(github.keys, [listed[1]!]);
+    assert.deepEqual(github.keys, [listed[1]!], fixture.output.join("\n"));
     assert.ok(fixture.output.some((line) => line.includes(listed[1]!.title) && line.includes(snapshot)
       && line.includes("tester/corpus/settings/keys") && line.includes("kept checkout")), fixture.output.join("\n"));
-  } else assert.deepEqual(github.keys, []);
+  } else assert.deepEqual(github.keys, [], fixture.output.join("\n"));
 }));
+
+void test("CAI-7022: a corpus key is not kept as the snapshot key when their file numbers differ only beyond what a number holds", async () => sandbox(async (fixture) => {
+  const { listed } = await hostKeys(fixture);
+  await plantCreated(fixture.paths.cairnState, listed);
+  const github = fakeGithub([...listed]);
+  await put(join(fixture.paths.corpusHome, "repo", ".git", "HEAD"), "ref: refs/heads/main\n");
+  // Windows gives such numbers to files whose record was used often.
+  const numbers = new Map([[resolveSnapshotProducerPaths(fixture.paths, process.platform).key, 2n ** 53n], [fixture.paths.keyPath, 2n ** 53n + 1n]]);
+  const nativeLstat = filesystem.lstat;
+  filesystem.lstat = (async (path: string, options?: { bigint?: boolean }) => {
+    const entry = await nativeLstat(path, options), number = numbers.get(path);
+    return number === undefined ? entry : Object.assign(entry, { ino: options?.bigint === true ? number : Number(number) });
+  }) as typeof nativeLstat;
+  syncBuiltinESMExports();
+  try { assert.equal(await uninstall(fixture, { github: github.client }), 0, fixture.output.join("\n")); }
+  finally { filesystem.lstat = nativeLstat; syncBuiltinESMExports(); }
+  assert.deepEqual(github.keys, [listed[1]!], fixture.output.join("\n"));
+}));
+
+void test("a key folder that is a file counts as a folder without keys", async () => {
+  const root = await darwinPrivateTempDirectory(join(await realpath(tmpdir()), "cairn-key-folder-"));
+  try {
+    const environment = { HOME: root }, left: string[] = [], member = resolveMemberInstallPaths(environment, request.nodeId);
+    const producer = resolveSnapshotProducerPaths(resolveHostInstallPaths(environment, request.nodeId), process.platform);
+    await put(producer.key, "private half\n");
+    await put(dirname(member.keyPath), "a file\n");
+    assert.deepEqual(await planProducerKeyLinks(environment, request.nodeId, producer, [], [], left), []);
+    assert.deepEqual(left, [`Left ${producer.key}: member deploy key is gone.`]);
+    left.length = 0;
+    await rm(dirname(producer.key), { recursive: true });
+    await put(dirname(producer.key), "a file\n");
+    assert.deepEqual([await planProducerKeyLinks(environment, request.nodeId, producer, [], [], left), left], [[], []]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 async function hostKeys(fixture: Fixture) {
   const producer = resolveSnapshotProducerPaths(fixture.paths, process.platform);

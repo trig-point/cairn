@@ -302,14 +302,14 @@ void test("a machine without the transcript capability names itself and the reas
     }).kind,
     "unavailable",
   );
-  assert.equal(
+  assert.deepEqual(
     chatAvailability({ ...agent, agentKind: "muse" }, {
       machine: "orbit",
       feed: "live",
       since: null,
       actionCapabilities: ["transcript.read"],
-    }).kind,
-    "unavailable",
+    }),
+    { kind: "available", vendor: "muse", sessionId: "session-a" },
   );
 });
 
@@ -378,4 +378,23 @@ void test("newest, history, older and poll reads keep a split turn at both page 
   harness.clock.advance(1_000);
   harness.sent.at(-1)?.settle(page(forward(...split("t3"), ...split("t4")), "after-t4"));
   linked([...older, ...split("t4")]);
+});
+
+void test("a newest page without a list takes the waiting away", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle({ kind: "page", items: [], cursor: "c", reachedEnd: true, waiting: ["send-a"] });
+  harness.clock.advance(60_000);
+  harness.sent.at(-1)?.settle({ kind: "page", items: [], cursor: "c", reachedEnd: true });
+  assert.equal(harness.controller.getState().waiting, undefined);
+});
+
+void test("a chat read again from nothing forgets what was waiting", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle({ kind: "page", items: [], cursor: "c", reachedEnd: true, waiting: ["send-a"] });
+  assert.deepEqual(harness.controller.getState().waiting, ["send-a"]);
+  harness.clock.advance(60_000);
+  harness.sent.at(-1)?.settle({ kind: "refused", code: "transcript-refused", transcriptRefusal: "cursor-stale", message: "the session file changed" });
+  assert.equal(harness.controller.getState().waiting, undefined);
 });

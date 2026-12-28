@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
+import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 /** How often the page asks again: for a map while the host still reads it, and for the list while something in it is under way. */
@@ -9,24 +9,12 @@ export const REFRESH_RECHECK_MS = 5_000;
 /** How long Cairn's map, which ships with the page, waits for the host before it is drawn without it. */
 export const BUNDLED_MAP_WAIT_MS = 5_000;
 
-export type ListedRepository = Omit<RepositoryRow, "lastSeenAt"> & { readonly lastSeenAt: string | null };
-
 export type HostAccess = { readonly enabled: boolean; readonly accessToken: string | undefined };
-
-// The bundled map is always there to open, so Cairn is listed even when the host's record lacks it.
-const CAIRN_ROW: ListedRepository = {
-  repository: CAIRN_SOURCE_REPOSITORY, onboarding: { state: "onboarded" }, map: { state: "accepted" }, lastReadAt: null, lastSeenAt: null,
-};
 
 /** A layout chosen on this page, kept past its view; `saved` once the host has taken it and no save is waiting. */
 type KeptLayout = { readonly layout: RepositoryLayout; readonly saved: boolean; readonly confirmed?: RepositoryLayout | undefined } | null;
 
 const keptLayoutKey = (repository: string) => ["architecture", "layout", repository];
-
-export function withCairn(rows: readonly RepositoryRow[] | undefined): readonly ListedRepository[] {
-  if (rows === undefined) return [CAIRN_ROW];
-  return rows.some((row) => row.repository === CAIRN_SOURCE_REPOSITORY) ? rows : [CAIRN_ROW, ...rows];
-}
 
 export function useRepositoryList({ enabled, accessToken }: HostAccess) {
   const query = useQuery<RepositoryList>({

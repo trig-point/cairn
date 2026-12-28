@@ -147,8 +147,8 @@ export function sharedToolFolders(platform: NodeJS.Platform, home: string, envir
 export function isolateHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
   const home = join(guardDirectory, "home"), windows = platform === "win32";
   for (const name of HOME_VARIABLES) {
-    // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA holds tools' own settings and stays.
-    if (windows && (name === "LOCALAPPDATA" || name === "APPDATA")) continue;
+    // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA, gh's default too, holds tools' own settings and stays.
+    if (windows && (name === "LOCALAPPDATA" || name === "APPDATA" || name === "GH_CONFIG_DIR")) continue;
     if (name === "HOME" || (windows && name === "USERPROFILE")) environment[name] = home;
     else delete environment[name];
   }

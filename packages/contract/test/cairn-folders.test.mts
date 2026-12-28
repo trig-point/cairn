@@ -3,6 +3,7 @@ import { normalize } from "node:path";
 import test from "node:test";
 
 import { WINDOWS_PNPM_SHIM_FOLDER_NAME, resolveBackupRoleDirectory, resolveConfigFilePath, resolveFleetStatePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, resolveTaskLedgerPath } from "../src/config.ts";
+import { HOST_STATE_LEFT_ALONE } from "../src/host-state-list.ts";
 import { resolveHostInstallPaths } from "../src/install-config.ts";
 import { bootstrapRoot } from "../src/install-receipt.ts";
 
@@ -65,4 +66,11 @@ void test("the bootstrap folder on each system, with and without LOCALAPPDATA", 
   assert.equal(bootstrapRoot({ USERPROFILE: profile, LOCALAPPDATA: "/moved/local" }, "win32"), normalize("/moved/local/Cairn"));
   assert.equal(bootstrapRoot({ USERPROFILE: profile }, "win32"), normalize(`${profile}/AppData/Local/Cairn`));
   assert.equal(bootstrapRoot({ HOME: profile }, "win32"), normalize(`${profile}/AppData/Local/Cairn`));
+});
+
+void test("what a way back leaves alone keeps its Cairn folder paths", () => {
+  const paths = HOST_STATE_LEFT_ALONE.map(({ root, path }) => `${root}:${path}`);
+  for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check"]) {
+    assert.ok(paths.includes(expected), expected);
+  }
 });

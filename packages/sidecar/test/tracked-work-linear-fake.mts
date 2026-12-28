@@ -18,7 +18,7 @@ export const notFound = (alias: string, entity = "Issue"): Fields =>
 
 /** Without an explicit `updatedAt`, the fake derives one from the issue and its history, as any edit moves Linear's. */
 export const issue = (id: string, type = "backlog", extra: Fields = {}): Fields =>
-  ({ ...issueTemplate, updatedAt: undefined, id, identifier: `CAI-${id}`, state: { id: `state-${type}`, type, name: type }, labelIds: [], ...extra });
+  ({ ...issueTemplate, updatedAt: undefined, id, identifier: `CAI-${id}`, state: { id: `state-${type}`, type, name: type }, labelIds: [], previousIdentifiers: [], ...extra });
 
 /** The CAI-5462 probe's real class labels (CAI's three classes and clerical, PER's standard and judgment), CAI-5045's swap row and CAI-5500's comment. */
 export const classCaptured = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/linear-class-captured.json", import.meta.url), "utf8")) as Record<string, Fields> & { labels: Fields[] };

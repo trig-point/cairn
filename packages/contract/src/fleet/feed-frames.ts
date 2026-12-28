@@ -18,7 +18,8 @@ import {
   type RawPaneAgentStatusChanged,
   type RawPaneLifecycleEvent,
 } from "./feed-types.ts";
-import { isAgentEffortLevel } from "../agent-effort.ts";
+import { AGENT_EFFORT_LEVELS, isAgentEffortLevel } from "../agent-effort.ts";
+import { AGENT_REPORT_MODEL_PATTERN } from "../agent-report-values.ts";
 import { DROPPED_FLAG_MAX_LENGTH, DROPPED_FLAG_PATTERN, DROPPED_FLAGS_MAX } from "../agent-restart.ts";
 import { parseAgentSwitch, CAIRN_AGENT_ID_PATTERN, UplinkWireError, parseAgentParentLink } from "./uplink-wire.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
@@ -165,6 +166,8 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parsePermissionMode(record),
     ...(record.agent_switch === undefined ? {} : { agent_switch: parseAgentSwitch(record.agent_switch) }),
     ...parseLivePermissionMode(record),
+    ...parseStartedRole(record.started_role),
+    ...parseLiveLaunch(record.live_launch),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
@@ -217,6 +220,24 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
     throw new UplinkWireError("live_permission_mode is not a supported mode");
   }
   return { live_permission_mode: value as LivePermissionMode };
+}
+
+const liveModelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
+
+// A bad value only costs the reading, so it is dropped rather than refusing the whole list.
+function parseLiveLaunch(value: unknown): Pick<RawAgentSnapshot, "live_launch"> {
+  if (typeof value !== "object" || value === null) return {};
+  const { model, effort, unconfirmed } = value as Record<string, unknown>;
+  const level = AGENT_EFFORT_LEVELS.find((known) => known === effort);
+  return { live_launch: {
+    ...(typeof model === "string" && liveModelPattern.test(model) ? { model } : {}),
+    ...(level === undefined ? {} : { effort: level }),
+    ...(unconfirmed === true ? { unconfirmed: true as const } : {}),
+  } };
+}
+
+function parseStartedRole(value: unknown): Pick<RawAgentSnapshot, "started_role"> {
+  return isAgentRole(value) ? { started_role: value } : {};
 }
 
 function parsePaid(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key" | "paid_record"> {

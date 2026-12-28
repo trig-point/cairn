@@ -124,6 +124,8 @@ export interface AgentRow {
   identityRef?: FleetParentRef;
   parentLabel?: string;
   role?: AgentRole;
+  /** The role the running session was started with; absent is unknown. */
+  startedRole?: AgentRole;
   agentKind?: SupportedAgentKind;
   slashCommands?: readonly NonNullable<AgentStateMessage["slashCommands"]>[number][];
   /**
@@ -135,6 +137,9 @@ export interface AgentRow {
   effort?: string;
   /** Where model and effort came from; absent means a sidecar too old to say. */
   launchSource?: "requested" | "observed" | "unknown";
+  /** Whether model and effort are the last answer's; absent where the host does not say. */
+  modelSource?: NonNullable<AgentStateMessage["modelObservation"]>["source"];
+  effortSource?: NonNullable<AgentStateMessage["effortObservation"]>["source"];
   groupingStatus?: "grouped" | "ungrouped";
   groupingReason?: string;
   // Null while the occurrence is starting: the daemon has a terminal but no session
