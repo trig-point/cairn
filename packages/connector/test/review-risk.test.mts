@@ -29,7 +29,7 @@ function setup(context: TestContext) {
   database.exec(`BEGIN; ${ddl}; COMMIT`);
   database.close();
   provisionReviewReceipts({ databasePath, environment: {} });
-  const github = { away: false, held: false, workflows: false, loads: 0, unloadable: 0, asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
@@ -39,7 +39,7 @@ function setup(context: TestContext) {
         files: [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }] };
     }
     if (url.includes("/commits/")) return [{ number: 1, state: "closed", head: { sha: url.split("/commits/")[1]!.slice(0, 40) } }];
-    if (url.includes("/pulls/")) return { head: { sha: head }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 };
+    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 };
     const rows = url.includes(mergeBase) ? [] : [{ path: "src/a.ts", mode: "100644", type: "blob", sha: "head" }];
     return { truncated: false, tree: rows };
   };
@@ -67,6 +67,7 @@ function setup(context: TestContext) {
     fetch: (input, init) => {
       github.asked.push({ url: (input as string), signal: init!.signal! });
       if (github.held) return new Promise(() => {});
+      if (github.gone && (input as string).includes(`...${github.gone}`)) return Promise.resolve(new Response("", { status: 404 }));
       // Two workflow files are read at once: one request never answers, the other fails.
       if (github.workflows && (input as string).includes("/git/")) {
         if ((input as string).includes("/blobs/held")) return new Promise(() => {});
@@ -94,11 +95,11 @@ function setup(context: TestContext) {
     serve({ name: "review_risk_read", arguments: JSON.parse(JSON.stringify({ repo: "Owner/Repo", base: "main", ...arguments_ })) as Record<string, string> });
   let recorded = 0;
   const record = (target: string, extra: Record<string, unknown> = {}, census: Record<string, unknown> = {}) => serve({
-    name: "review_record", operationId: `record-${++recorded}`, arguments: {
+    name: "review_record", operationId: `record-${++recorded}`, arguments: JSON.parse(JSON.stringify({
       repo: "Owner/Repo", correlationId: `round-${recorded}`, targetRef: target, pr: 1, changedFiles: ["src/a.ts"], findings: [],
       census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null }, ...census }],
       ...extra,
-    } });
+    })) as Record<string, never> });
   const rows = () => {
     const reading = new DatabaseSync(databasePath, { readOnly: true });
     try {
@@ -182,10 +183,21 @@ void test("a tree under a fixed ID is asked for once across calculations", async
   assert.equal(host.github.asked.filter((request) => request.url.includes(`/git/trees/${mergeBase}`)).length, 1);
 });
 
+void test("a round without a commit, or with one GitHub no longer has, is read at the pull request's head and says so", async (context) => {
+  const host = setup(context);
+  await host.record("head");
+  await host.until(() => host.rows().length === 1);
+  host.github.gone = commit("b");
+  await host.record(commit("b"));
+  await host.until(() => host.rows().length === 2);
+  assert.deepEqual(host.rows().map((row) => [row.commit_sha, row.level, (JSON.parse(row.answer_json) as { fromHead?: true }).fromHead]),
+    [[commit("a"), "quick", true], [commit("b"), "quick", true]]);
+});
+
 void test("an input that is no commit is named, and nothing is calculated", async (context) => {
   const host = setup(context);
   assert.deepEqual(await host.ask({ commit: "main" }), { state: "could-not-decide", input: "no commit", note });
-  await host.record("head");
+  await host.record("head", { pr: undefined });
   await host.until(() => host.reports.includes("Risk answer: unread, no commit"));
   assert.deepEqual([host.github.asked.length, host.rows().length], [0, 0]);
 });

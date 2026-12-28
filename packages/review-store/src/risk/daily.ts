@@ -1,6 +1,4 @@
 import type { DatabaseSync } from "node:sqlite";
-import { activeReviewRoundClause } from "../query-review.ts";
-import { commitOf, prNumber } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
 import { readChangeNumbers, readRiskAnswers, readWrongCalls, type StoredRiskAnswer } from "./answers.ts";
@@ -17,7 +15,7 @@ const unreadableRepository = /No GitHub token|GitHub answered 40[134]/u;
 
 export type Finding = Readonly<{ text: string; by: readonly string[]; accepted: boolean }>;
 type Round = Readonly<{
-  at: number; commit: string; label: string; reviewed: readonly string[]; selected: number; serious: readonly Finding[];
+  at: number; commit: string | undefined; label: string; reviewed: readonly string[]; selected: number; found: number; serious: readonly Finding[];
 }>;
 export type Level = "none" | "quick" | "full" | "could-not-decide" | "missing";
 export type Change = Readonly<{
@@ -31,13 +29,16 @@ type Stored = {
   findings?: { summary?: unknown; severity?: unknown; critical?: unknown; assessment?: unknown; foundBy?: unknown; corroboratedBy?: string[] }[];
 };
 
+/** The commit a round's target names, as the replay reads it. */
+const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
+
 function round(row: { recorded_at: string; target_ref: string; correlation_id: string; payload_json: string }): Round {
   const payload = JSON.parse(row.payload_json) as Stored;
   const seats = (payload.census ?? []).map((entry) => ({ id: canonicalReviewSeatId(entry.seatId), status: entry.outcome.status }));
-  const serious = (payload.findings ?? []).filter((finding) => (finding.severity === "high" || finding.critical === true) &&
-    finding.assessment !== "false_positive" && finding.assessment !== "hallucination");
+  const held = (payload.findings ?? []).filter((finding) => finding.assessment !== "false_positive" && finding.assessment !== "hallucination");
+  const serious = held.filter((finding) => finding.severity === "high" || finding.critical === true);
   return {
-    at: Date.parse(row.recorded_at), commit: commitOf(row.target_ref).toLowerCase(), label: row.correlation_id,
+    at: Date.parse(row.recorded_at), commit: commitIn(row.target_ref), label: row.correlation_id, found: held.length,
     reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
     selected: (payload.selectedSeatIds ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
     serious: serious.map((finding) => ({
@@ -53,37 +54,48 @@ export const missedByQuick = (judged: Round, finding: Finding) =>
   ranFull(judged) && !finding.by.some((id) => quick.has(id)) && finding.by.some((id) => !bot.test(id));
 const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !judged.reviewed.includes(id));
 
-function quickLook(first: Round, later: readonly Finding[]): Readonly<{ look: string; shown?: Finding | undefined }> {
+type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
+
+function quickLook(first: Round, later: readonly Finding[]): Looked {
   const missed = first.serious.filter((finding) => missedByQuick(first, finding));
   const known = missed.length > 0 && !quickSeatMissing(first) ? missed[0] : undefined;
   if (known ?? later[0]) return { look: "too little", shown: known ?? later[0] };
-  if (missed.length > 0) return { look: "can't tell: a quick seat gave no review", shown: missed[0] };
-  return { look: first.serious.length > 0 || ranFull(first) ? "right" : "can't tell: only a quick panel ran" };
+  if (missed.length > 0) return { look: "can't tell, a quick reviewer gave no review", shown: missed[0] };
+  if (first.serious.length > 0) return { look: "right, a quick reader found it" };
+  return { look: ranFull(first) ? "right, the full panel found no more" : "can't tell, only a quick panel ran" };
 }
 
-function lookBack(level: Level, rounds: readonly Round[]): Readonly<{ look: string; shown?: Finding | undefined }> {
-  const [first, ...rest] = rounds;
-  if (level === "could-not-decide" || level === "missing") return { look: "not decided" };
-  if (first === undefined) return { look: "can't tell: no review is recorded" };
-  const later = rest.flatMap((entry) => entry.serious);
+function fullLook(first: Round, later: readonly Finding[]): Looked {
+  const missed = first.serious.find((finding) => missedByQuick(first, finding));
+  if (missed) return { look: "right, only the full panel found it", shown: missed };
+  if (!ranFull(first)) return { look: "can't tell, only a quick panel ran" };
   const serious = first.serious[0] ?? later[0];
-  if (level === "none") return serious ? { look: "too little", shown: serious } : { look: "right" };
+  return serious ? { look: "right", shown: serious } : { look: "careful: nothing serious found" };
+}
+
+function lookBack(level: Level, rounds: readonly Round[]): Looked {
+  const [first, ...rest] = rounds;
+  if (level === "could-not-decide") return { look: "not decided, so the full panel" };
+  if (level === "missing") return { look: "no answer" };
+  if (first === undefined) return { look: "can't tell, no review is recorded" };
+  const later = rest.flatMap((entry) => entry.serious);
   if (level === "quick") return quickLook(first, later);
-  if (serious) return { look: "right", shown: serious };
-  return { look: ranFull(first) ? "careful" : "can't tell: only a quick panel ran" };
+  if (level === "full") return fullLook(first, later);
+  const serious = first.serious[0] ?? later[0];
+  return serious ? { look: "too little", shown: serious } : { look: "right" };
 }
 
 const keyOf = (repository: string, pr: number) => `${repository.toLowerCase()}#${pr}`;
 
-/** Each change's panel rounds, oldest first. Review-bot sweeps and replaced rounds are no review. */
+/** Each change's panel rounds, oldest first, chosen as the replay chooses them: review-bot rows are no review. */
 function panelRounds(database: DatabaseSync) {
   const rows = database.prepare(`SELECT round_key, repo, correlation_id, target_ref, recorded_at, json_extract(payload_json, '$.pr') AS pr
-    FROM review_round round WHERE ${activeReviewRoundClause("round")} AND instr(correlation_id, 'backfill:') <> 1
-      AND instr(correlation_id, 'bots-') <> 1 AND instr(correlation_id, ':bot') = 0 ORDER BY recorded_at`)
+    FROM review_round WHERE instr(correlation_id, 'backfill:') <> 1 AND instr(correlation_id, 'bots-') <> 1
+      AND instr(correlation_id, ':bot') = 0 AND instr(correlation_id, '(bot)') = 0 ORDER BY recorded_at`)
     .all() as { round_key: string; repo: string; correlation_id: string; target_ref: string; recorded_at: string; pr: unknown }[];
   return Map.groupBy(rows.flatMap((row) => {
-    const pr = prNumber(row.pr, row.correlation_id);
-    return pr === null || !row.repo.includes("/") ? [] : [{ ...row, pr, key: keyOf(row.repo, pr) }];
+    const pr = Number(row.pr ?? /#(\d+)/u.exec(row.correlation_id)?.[1]);
+    return !Number.isInteger(pr) || !row.repo.includes("/") ? [] : [{ ...row, pr, key: keyOf(row.repo, pr) }];
   }), (row) => row.key);
 }
 
@@ -94,7 +106,7 @@ function readChanges(database: DatabaseSync): Change[] {
   const since = Math.min(...answers.map((answer) => Date.parse(answer.cutOff ?? answer.answeredAt)));
   const rounds = panelRounds(database);
   const commits = new Map([...rounds.values()].flat().map((row) =>
-    [`${row.repo.toLowerCase()}@${commitOf(row.target_ref).toLowerCase()}`, row.key]));
+    [`${row.repo.toLowerCase()}@${commitIn(row.target_ref)}`, row.key]));
   const answered = Map.groupBy(answers, (answer) => answer.pr === null
     ? commits.get(`${answer.repository}@${answer.commit}`) ?? "" : keyOf(answer.repository, answer.pr));
   answered.delete("");

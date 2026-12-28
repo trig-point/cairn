@@ -40,7 +40,7 @@ export type StoredRiskAnswer = RiskAnswerKey & Readonly<{
   answeredAt: string;
   /** Null when an input could not be read; only such an answer is ever replaced. */
   level: "none" | "quick" | "full" | null;
-  answer: Readonly<{ reasons: readonly string[]; score?: number; facts?: Assessment["facts"]; baseCommit?: string; input?: string; causes: readonly string[] }>;
+  answer: Readonly<{ reasons: readonly string[]; score?: number; facts?: Assessment["facts"]; baseCommit?: string; places?: Assessment["places"]; fromHead?: true; input?: string; causes: readonly string[] }>;
 }>;
 
 const keyValues = (key: RiskAnswerKey) => [key.repository, key.commit, key.scoreVersion, key.rulesVersion] as const;

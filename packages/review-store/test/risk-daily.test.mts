@@ -76,7 +76,7 @@ void test("a serious finding only a gateway seat named is missed, and one Sonnet
   answer(2, "quick");
   round({ pr: 1, found: [{ by: gateway }] });
   round({ pr: 2, found: [{ by: gateway, also: ["sonnet"] }] });
-  assert.deepEqual(risk().day.map((change) => [change.number, change.look]), [[1, "too little"], [2, "right"]]);
+  assert.deepEqual(risk().day.map((change) => [change.number, change.look]), [[1, "too little"], [2, "right, a quick reader found it"]]);
 });
 
 void test("the line under too little shows the finding no quick seat named, not the first serious one", (context) => {
@@ -97,19 +97,28 @@ void test("can't tell has its own word where a quick seat gave no review or only
   round({ pr: 2, seats: quickSeats });
   round({ pr: 3, seats: quickSeats });
   round({ pr: 4 });
-  assert.deepEqual(looks(), ["can't tell: a quick seat gave no review", "can't tell: only a quick panel ran",
-    "can't tell: only a quick panel ran", "careful"]);
+  assert.deepEqual(looks(), ["can't tell, a quick reviewer gave no review", "can't tell, only a quick panel ran",
+    "can't tell, only a quick panel ran", "careful: nothing serious found"]);
 });
 
 void test("two rounds of one pull request are one change, and a later serious finding turns right into too little", (context) => {
   const { round, answer, risk } = store(context);
   answer(1, "quick");
   round({ pr: 1 });
-  assert.deepEqual(risk().day.map((change) => change.look), ["right"]);
+  assert.deepEqual(risk().day.map((change) => change.look), ["right, the full panel found no more"]);
   round({ pr: 1, at: noon("2026-12-23"), commit: commitOf(99), found: [{ by: "sonnet" }] });
   round({ pr: 1, at: noon("2026-12-23"), label: "backfill:owner/repo#1:codex", commit: commitOf(98) });
   assert.deepEqual(risk().day.map((change) => [change.look, change.rounds.length]), [["too little", 2]]);
   assert.equal(risk("2026-12-23").day.length, 0);
+});
+
+void test("the round of a change is chosen as the replay chooses it", (context) => {
+  const { round, answer, report } = store(context);
+  answer(1, "quick", { answer: { reasons: ["dangerous-place"], score: 0.2, causes: [], places: [{ path: "src/store/schema.ts", kind: "data", reason: "stored data" }] } });
+  round({ pr: 1, at: "2026-12-22T15:00:00.000Z", label: "review (bot)", found: [{ by: "sonnet" }] });
+  round({ pr: 1, label: "owner/repo#1", commit: `main@${commitOf(1)}` });
+  const { markdown } = report();
+  assert.match(markdown, /\| 1 \| \[owner\/repo#1\]\([^)]*\/pull\/1\), 12:00 PM ET \| quick \| touches stored data \(schema\.ts\); score 0\.20 \| full panel: nothing \| right, the full panel found no more \|/u);
 });
 
 void test("a serious finding in a change at none sets the count of a hundred back to zero", (context) => {
@@ -158,7 +167,7 @@ void test("a decision called wrong is shown, replaced and taken back, and an unk
   const { markdown } = report();
   assert.match(markdown, /\*\*1\*\* .* should have been none: "only text moved"/u);
   assert.doesNotMatch(markdown, /it moved the data/u);
-  assert.match(markdown, /\| called wrong \|/u);
+  assert.match(markdown, /\| called WRONG \|/u);
   assert.equal(callWrong({ number: 7, level: "full", words: "no such line" }), true);
   assert.equal(callWrong({ number: 1, takeBack: true }), false);
   assert.match(report().markdown, /None\. To call one wrong/u);

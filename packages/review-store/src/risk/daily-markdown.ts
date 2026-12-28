@@ -1,4 +1,4 @@
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { missedByQuick, ranFull, RISK_REPLAY, type Change, type RiskDaily } from "./daily.ts";
 import { SCORE_VERSION } from "./score.ts";
 import { RISK_RULES, type ReviewReason } from "./decide.ts";
@@ -20,23 +20,45 @@ const WHY: Readonly<Record<ReviewReason, string>> = {
 
 const eastern = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 const cell = (text: string) => text.replaceAll(/\s+/gu, " ").replaceAll("|", "\\|");
-const link = (change: Change) => `[${change.repository}#${change.pr}](${GITHUB_WEB_ORIGIN}/${change.repository}/pull/${change.pr})`;
+const KIND = new Map([["auth", "sign-in or keys"], ["permission", "permissions"], ["ci", "build or CI"], ["data", "stored data"],
+  ["concurrency", "work that runs side by side"], ["money", "money"]]);
+const HOLDS = new Map([["auth-place", ["auth"]], ["permission-place", ["permission"]],
+  ["dangerous-place", ["data", "concurrency", "money"]], ["build-file", ["ci"]]]);
+const short = (repository: string) => repository.replace(/^(trig-point|mhaslinsky)\//u, "");
+const link = (change: Change) => `[${short(change.repository)}#${change.pr}](${GITHUB_WEB_ORIGIN}/${change.repository}/pull/${change.pr})`;
 const named = (change: Change) => `**${change.number ?? "no number"}** ${link(change)}`;
 const levelName = (change: Change) => change.level === "could-not-decide" ? "not decided" : change.level === "missing" ? "no answer" : change.level;
 
+function reason(code: string, places: NonNullable<Change["answer"]>["answer"]["places"]): string {
+  const place = places?.find((held) => HOLDS.get(code)?.includes(held.kind));
+  if (place === undefined) return WHY[code as ReviewReason] ?? code;
+  return `touches ${KIND.get(place.kind) ?? place.kind} (${place.path.split("/").at(-1)})`;
+}
+
 function why(change: Change): string {
   if (change.answer === undefined) return "no answer was recorded";
-  const { reasons, score } = change.answer.answer;
+  const { reasons, score, places, fromHead } = change.answer.answer;
   const shown = reasons.filter((code) => code !== "production-file" || reasons.length === 1).slice(0, 3);
-  const text = shown.map((code) => WHY[code as ReviewReason] ?? code).join("; ") || "no reason given";
-  return score === undefined ? text : `${text}; score ${score.toFixed(2)}`;
+  const text = shown.map((code) => reason(code, places)).join("; ") || "no reason given";
+  return (score === undefined ? text : `${text}; score ${score.toFixed(2)}`) + (fromHead ? "; read at the pull request's present head" : "");
 }
 
 function found(change: Change): string {
   const [first, ...rest] = change.rounds;
-  if (first === undefined) return "no review is recorded";
+  if (first === undefined) return "its review isn't recorded";
   const later = rest.reduce((total, round) => total + round.serious.length, 0);
-  return `${ranFull(first) ? "full" : "quick"} panel: ${first.serious.length} serious${later ? `; a later round: ${later} serious` : ""}`;
+  const counted = first.found === 0 ? "nothing" : `${first.found} finding${first.found === 1 ? "" : "s"}, ${first.serious.length} serious`;
+  return `${ranFull(first) ? "full" : "quick"} panel: ${counted}${later ? `; a later round: ${later} serious` : ""}`;
+}
+
+function outcomes(risk: RiskDaily): string[] {
+  const rows = (["none", "quick", "full", "could-not-decide", "missing"] as const).flatMap((level) => {
+    const own = risk.day.filter((change) => change.level === level);
+    if (own.length === 0) return [];
+    const looks = [...Map.groupBy(own, (change) => change.look)].map(([look, alike]) => `${alike.length} ${look}`);
+    return [`| ${levelName(own[0]!)} | ${own.length} | ${looks.join("; ")} |`];
+  });
+  return rows.length === 0 ? [] : ["", "| Chosen | Changes | Looking back |", "|---|---|---|", ...rows];
 }
 
 const list = (title: string, lines: readonly string[], empty: string) =>
@@ -90,9 +112,10 @@ export function riskMarkdown(risk: RiskDaily | "unreadable"): string[] {
   const head = ["", "## Risk decisions", ""];
   if (risk === "unreadable") return [...head, "The risk decisions could not be read from the review store."];
   if (risk.recorded === 0) return [...head, "No risk decisions are recorded."];
-  return [...head, "It only records; every panel runs as before.",
-    `Quick seats, rules version ${RISK_RULES.version}: ${RISK_RULES.quickSeats.join(", ")}.`, ...countLines(risk),
-    ...list("Too little, all days", risk.tooLittle.map((change) =>
+  return [...head, "The risk service looks at a change before review and chooses: no review, a quick one (three reviewers), or the full panel. " +
+    "So far it only logs its choice. Every review ran as before, and nothing was skipped.", "",
+    `Quick seats, rules version ${RISK_RULES.version}: ${RISK_RULES.quickSeats.join(", ")}.`, ...countLines(risk), ...outcomes(risk),
+    ...list("Look at these first: too little, all days", risk.tooLittle.map((change) =>
       `${named(change)}, ${levelName(change)}: ${change.shown!.text} (found by ${change.shown!.by.join(", ")})`), "None."),
     ...list("Could not decide, all days", [
       ...risk.undecided.map((change) => `${named(change)}: ${why(change)}`),
@@ -108,7 +131,7 @@ export function riskMarkdown(risk: RiskDaily | "unreadable"): string[] {
     ...risk.day.length === 0 ? ["No change got its first review on this day."]
       : ["| No. | Change | Chosen | Why | What the review found | Looking back |", "|---|---|---|---|---|---|",
         ...risk.day.map((change) => `| ${change.number ?? ""} | ${link(change)}, ${eastern.format(change.at)} ET | ${levelName(change)} | ` +
-          `${cell(why(change))} | ${found(change)} | ${risk.wrong.some((call) => call.number === change.number) ? "called wrong" : change.look} |`)],
+          `${cell(why(change))} | ${found(change)} | ${risk.wrong.some((call) => call.number === change.number) ? "called WRONG" : change.look} |`)],
     ...unreviewed(risk),
   ];
 }

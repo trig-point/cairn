@@ -36,6 +36,8 @@ type Question = Readonly<{
   baseCommit?: string | undefined;
   pr: number | undefined;
   askedBy: StoredRiskAnswer["askedBy"];
+  /** The round named no commit, so the pull request's head stands for it. */
+  fromHead?: boolean;
 }>;
 
 function timer(milliseconds: number) {
@@ -54,7 +56,19 @@ function untilAborted<Value>(work: Promise<Value>, signal: AbortSignal): Promise
   });
 }
 
+const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 const fullCommit = (target: string) => /(?:^|@)([0-9a-f]{40})$/iu.exec(target)?.[1]?.toLowerCase();
+
+async function presentHead(request: (endpoint: string) => Promise<unknown>, repository: string, pr: number,
+  report: ReviewRiskOptions["report"]): Promise<string | undefined> {
+  try {
+    const { head } = await request(`repos/${repository}/pulls/${pr}`) as { head?: { sha?: unknown } };
+    return typeof head?.sha === "string" ? fullCommit(head.sha) : undefined;
+  } catch (cause) {
+    report("The pull request's head was not read", cause);
+    return undefined;
+  }
+}
 
 export async function createReviewRisk(options: ReviewRiskOptions) {
   const { assessReview, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
@@ -105,9 +119,14 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       const askedBy = stored?.askedBy ?? question.askedBy;
       const baseCommit = stored?.answer.baseCommit ?? question.baseCommit;
       const history: RoundHistory = { readTransaction: (run) => options.read((reader) => reader.readTransaction(run)) };
-      const answer = await assessReview(
-        { repository: key.repository, pr, base: base || undefined, baseCommit, headSha: key.commit, at },
-        github(key.repository, signal), history);
+      const request = github(key.repository, signal);
+      const read = (headSha: string) => assessReview({ repository: key.repository, pr, base: base || undefined, baseCommit, headSha, at }, request, history);
+      let answer = await read(key.commit);
+      // A commit GitHub no longer has is judged at the pull request's present head, and the answer says so.
+      const gone = answer.missing !== undefined && pr !== undefined && answer.causes.some((cause) => /GitHub answered (404|422)/u.test(String(cause)));
+      const head = gone ? await presentHead(request, key.repository, pr, options.report) : undefined;
+      const fromHead = question.fromHead === true || head !== undefined;
+      if (head !== undefined) answer = await read(head);
       if (closing.signal.aborted) return;
       const level = answer.level === "could-not-decide" ? null : answer.level;
       const input = answer.reasons.find((reason) => reason.startsWith("unread-") || (reason.startsWith("map-") && reason !== "map-changed"));
@@ -117,7 +136,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         answeredAt: now().toISOString(), level,
         answer: {
           reasons: answer.reasons, ...(answer.score === undefined ? {} : { score: answer.score, facts: answer.facts }),
-          ...(baseCommit && { baseCommit }),
+          places: answer.places.map(({ path, kind, reason }) => ({ path, kind, reason })),
+          ...(baseCommit && { baseCommit }), ...(fromHead && { fromHead: true as const }),
           ...(level === null && input !== undefined ? { input } : {}), causes: answer.causes.map(String),
         },
       });
@@ -169,9 +189,16 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     /** A round was recorded; the review-bot sweep's rounds are no panel and start nothing. */
     recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">): void {
       if (round.correlationId.startsWith("backfill:")) return;
-      const commit = fullCommit(round.targetRef);
-      if (commit === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
-      start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording" });
+      const named = commitIn(round.targetRef);
+      const ask = (commit: string, fromHead?: boolean) =>
+        start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording", ...(fromHead && { fromHead }) });
+      if (named !== undefined) return ask(named);
+      const { repo, pr } = round;
+      if (pr === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
+      const limit = (options.deadline ?? timer)(BUDGET_MS);
+      void presentHead(github(repo.toLowerCase(), AbortSignal.any([limit.signal, closing.signal])), repo.toLowerCase(), pr, options.report)
+        .then((head) => head === undefined ? options.report("Risk answer: unread, no commit", round.targetRef) : ask(head, true))
+        .finally(() => limit.clear());
     },
     /** Asks again for answers that an input failed, unless this computer can't read the repository. */
     retryUnread(): void {
