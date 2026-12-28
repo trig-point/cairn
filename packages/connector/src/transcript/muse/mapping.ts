@@ -131,59 +131,100 @@ function parseMuseLine(line: JsonlRawRecord, clipBytes: number, mask: TextMask):
   };
 }
 
+type Reading = Readonly<{
+  payload: Record<string, unknown>;
+  clipped: (value: string) => ClippedText;
+  drop: (kind: string) => Event[];
+  problems: string[];
+  mask: TextMask;
+}>;
+
 function eventsOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): Event[] {
-  const payload = isRecord(record.payload) ? record.payload : {};
-  const clipped = (value: string): ClippedText => clipText(mask(value), clipBytes);
+  const reading: Reading = {
+    payload: isRecord(record.payload) ? record.payload : {},
+    clipped: (value) => clipText(mask(value), clipBytes),
+    drop: (kind) => { drops.push(kind); return []; },
+    problems, mask,
+  };
   const type = typeof record.payload_type === "string" ? record.payload_type.replaceAll(".", "_") : record.payload_type;
-  const drop = (kind: string): Event[] => { drops.push(kind); return []; };
-  if (type === "runtime_user_intent_accepted") {
-    const text = textOf(payload.model_messages);
-    const reason = payload.surface !== "main" ? "intent-surface" : text.trim() === "" ? "empty-prompt"
-      : text.trim() === CAIRN_CODEX_SESSION_LINE ? "cairn-session-line" : undefined;
-    const found = findSentIds(mask(text));
-    problems.push(...sentIdProblems(found, reason === undefined, "muse", undefined));
-    return reason === undefined ? [{ kind: "you", key: String(payload.intent_id), text: clipped(text), sentIds: found.ids }] : drop(reason);
-  }
-  const shell = isRecord(payload.record) ? payload.record : {};
-  const commandId = stringField(shell, "command_id");
-  if (type === "user_shell_command" && commandId !== undefined) {
-    return [{ kind: "call", callId: commandId, toolName: mask("shell"), inputSummary: inputSummaryOf({ command: shell.command_text }, INPUT_SUMMARY_FIELDS, mask) }];
-  }
-  if (type === "user_shell_result" && commandId !== undefined) {
-    return [{ kind: "result", callId: commandId, text: clipped(withFailure(shell.exit_code, shell.terminal_state, typeof shell.visible_output === "string" ? shell.visible_output : "")) }];
-  }
+  if (type === "runtime_user_intent_accepted") return intentEvents(reading);
+  if (type === "user_shell_command") return shellCall(reading) ?? reading.drop(kindName("record:", type));
+  if (type === "user_shell_result") return shellResult(reading) ?? reading.drop(kindName("record:", type));
+  const { payload } = reading;
   const event = type === "runtime_session" && payload.kind === "run" && isRecord(payload.event) ? payload.event : undefined;
-  if (event === undefined) return drop(kindName("record:", type));
-  // A slash command or skill records no intent: its run's start holds what was typed, and the expansion goes to the model.
-  if (event.kind === "started") {
-    const typed = stringField(event, "prompt");
-    return typed?.startsWith("/") ? [{ kind: "you", key: String(payload.run_id), text: clipped(typed), sentIds: [] }] : drop("event:started");
-  }
-  if (event.kind === "assistant_message_committed") {
-    const text = stringField(event, "text");
-    return text === undefined ? drop("empty-reply") : [{ kind: "agent", key: String(event.message_id), text: clipped(text) }];
-  }
-  if (event.kind === "assistant_tool_calls_committed") {
-    return listOf(event.tool_calls).flatMap((call): Event[] => {
-      const callId = stringField(call, "call_id");
-      if (callId === undefined) return drop("tool-call:malformed");
-      return [{ kind: "call", callId, toolName: boundedLine(mask(stringField(call, "name") ?? "unknown")),
-        inputSummary: inputSummaryOf(argumentsOf(call.args), INPUT_SUMMARY_FIELDS, mask) }];
-    });
-  }
-  if (event.kind === "tool_result_batch_committed") {
-    return listOf(event.results).flatMap((result): Event[] => {
-      const callId = stringField(result, "tool_call_id");
-      if (callId === undefined) return drop("tool-result:malformed");
-      return [{ kind: "result", callId, text: clipped(outputOf(typeof result.text === "string" ? result.text : "")) }];
-    });
-  }
-  if (event.kind === "context_compaction_installed") return [{ kind: "compaction", key: String(record.id) }];
-  if (event.kind === "terminal" && event.terminal === "failed") {
-    const reason = stringField(event, "reason");
-    return reason === undefined ? drop("turn:failed-without-reason") : [{ kind: "agent", key: `turn:${String(payload.run_id)}`, text: clipped(reason) }];
-  }
-  return drop(kindName("event:", event.kind));
+  return event === undefined ? reading.drop(kindName("record:", type)) : runEvents(record, event, reading);
+}
+
+function intentEvents({ payload, clipped, drop, problems, mask }: Reading): Event[] {
+  const text = textOf(payload.model_messages);
+  const reason = payload.surface !== "main" ? "intent-surface" : text.trim() === "" ? "empty-prompt"
+    : text.trim() === CAIRN_CODEX_SESSION_LINE ? "cairn-session-line" : undefined;
+  const found = findSentIds(mask(text));
+  problems.push(...sentIdProblems(found, reason === undefined, "muse", undefined));
+  return reason === undefined ? [{ kind: "you", key: String(payload.intent_id), text: clipped(text), sentIds: found.ids }] : drop(reason);
+}
+
+/** A `!` command's record, or nothing without the ID that pairs it with its result. */
+function shellCall({ payload, mask }: Reading): Event[] | undefined {
+  const shell = isRecord(payload.record) ? payload.record : {};
+  const callId = stringField(shell, "command_id");
+  if (callId === undefined) return undefined;
+  return [{ kind: "call", callId, toolName: mask("shell"), inputSummary: inputSummaryOf({ command: shell.command_text }, INPUT_SUMMARY_FIELDS, mask) }];
+}
+
+function shellResult({ payload, clipped }: Reading): Event[] | undefined {
+  const shell = isRecord(payload.record) ? payload.record : {};
+  const callId = stringField(shell, "command_id");
+  if (callId === undefined) return undefined;
+  const output = typeof shell.visible_output === "string" ? shell.visible_output : "";
+  return [{ kind: "result", callId, text: clipped(withFailure(shell.exit_code, shell.terminal_state, output)) }];
+}
+
+const RUN_EVENTS: ReadonlyMap<unknown, (event: Record<string, unknown>, record: Record<string, unknown>, reading: Reading) => Event[]> = new Map([
+  ["started", startedEvents],
+  ["assistant_message_committed", replyEvents],
+  ["assistant_tool_calls_committed", callEvents],
+  ["tool_result_batch_committed", resultEvents],
+  ["context_compaction_installed", (_event, record) => [{ kind: "compaction", key: String(record.id) }]],
+  ["terminal", terminalEvents],
+]);
+
+function runEvents(record: Record<string, unknown>, event: Record<string, unknown>, reading: Reading): Event[] {
+  return RUN_EVENTS.get(event.kind)?.(event, record, reading) ?? reading.drop(kindName("event:", event.kind));
+}
+
+// A slash command or skill records no intent: its run's start holds what was typed, and the expansion goes to the model.
+function startedEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
+  const typed = stringField(event, "prompt");
+  return typed?.startsWith("/") ? [{ kind: "you", key: String(payload.run_id), text: clipped(typed), sentIds: [] }] : drop("event:started");
+}
+
+function replyEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { clipped, drop }: Reading): Event[] {
+  const text = stringField(event, "text");
+  return text === undefined ? drop("empty-reply") : [{ kind: "agent", key: String(event.message_id), text: clipped(text) }];
+}
+
+function callEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { drop, mask }: Reading): Event[] {
+  return listOf(event.tool_calls).flatMap((call): Event[] => {
+    const callId = stringField(call, "call_id");
+    if (callId === undefined) return drop("tool-call:malformed");
+    return [{ kind: "call", callId, toolName: boundedLine(mask(stringField(call, "name") ?? "unknown")),
+      inputSummary: inputSummaryOf(argumentsOf(call.args), INPUT_SUMMARY_FIELDS, mask) }];
+  });
+}
+
+function resultEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { clipped, drop }: Reading): Event[] {
+  return listOf(event.results).flatMap((result): Event[] => {
+    const callId = stringField(result, "tool_call_id");
+    if (callId === undefined) return drop("tool-result:malformed");
+    return [{ kind: "result", callId, text: clipped(outputOf(typeof result.text === "string" ? result.text : "")) }];
+  });
+}
+
+function terminalEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
+  if (event.terminal !== "failed") return drop("event:terminal");
+  const reason = stringField(event, "reason");
+  return reason === undefined ? drop("turn:failed-without-reason") : [{ kind: "agent", key: `turn:${String(payload.run_id)}`, text: clipped(reason) }];
 }
 
 function parsedJson(text: unknown): unknown {
