@@ -8,6 +8,11 @@ The steps below use three reviewers: one from Codex and two from Claude. One of 
 reviewers checks your project's own rules. Install Claude Code and Codex on the computer and sign
 in to both.
 
+Sign in to Codex with a ChatGPT account and to Claude Code with a claude.ai account. An API key
+doesn't count. Claude Code must be 2.1.330 or newer, and Codex 0.169.1 or newer. On Windows, your
+user also needs permission to make file links, for example by turning on Developer Mode. A computer
+whose reviews go through the shared gateway uses the accounts there instead.
+
 ## Set it up once
 
 On each computer where you run reviews:
@@ -27,9 +32,9 @@ It prints `Review admission active for node <name>`.
    git fetch origin
    ```
 
-2. Write what you want reviewed in a text file, for example `review.txt`. Keep it outside the
-   project folder. End it by asking each reviewer to finish with one line, `VERDICT: SHIP` or
-   `VERDICT: HOLD`. An answer without that line doesn't count.
+2. Write what you want reviewed in a text file, for example `review.txt`. Put it next to the
+   project folder, not inside it. End it by asking each reviewer to finish with one line,
+   `VERDICT: SHIP` or `VERDICT: HOLD`. An answer without that line doesn't count.
 
 3. From the top folder of the project, run:
 
@@ -38,9 +43,12 @@ It prints `Review admission active for node <name>`.
    ```
 
 The request ID is a name you pick for this run: at least 8 lowercase letters or numbers, and `.`,
-`_` or `-` after the first. Use a new one for each new review. Reusing an ID returns the earlier result.
+`_` or `-` after the first. Reusing an ID returns the earlier result only if nothing changed. If
+anything changed, such as a new commit, your text or the main branch, use a new ID.
 
 If the pull request goes into a branch other than `main`, add `--target-branch <name>`.
+For a pull request from a fork, fetch the remote that owns that branch (`git fetch <remote>`) and
+add `--base-remote <remote>`.
 
 To use only one company's reviewers, shorten the list, for example `--include "codex-gpt-6.2-sol"`.
 
