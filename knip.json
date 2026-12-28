@@ -95,6 +95,7 @@
         "src/host-record.ts",
         "src/host-move.ts",
         "src/host-move-view.ts", // The web app imports it by this subpath.
+        "src/lifted-stops.ts", // The web app and the host import it by this subpath.
         "src/workflow-change-view.ts", // The sidecar and, later, the web app import it by this subpath.
         "src/program-run.ts",
         "src/notification-event.ts",
