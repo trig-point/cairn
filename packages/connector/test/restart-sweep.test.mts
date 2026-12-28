@@ -1801,6 +1801,17 @@ void test("a Gemini start whose reader is unavailable once is tried again, and o
   assert.deepEqual([made.state.started.length, (await made.standing())[0]], [2, "starting"]);
 });
 
+void test("a Gemini switch starts from its own home where the record carries no attached mark", async (context) => {
+  const session = sessionOf(1);
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: session } });
+  delete (gemini as { attached?: unknown }).attached;
+  const made = await switchRig(context, goneSwitch(), {}, [gemini]);
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [1, "starting"]);
+});
+
 void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
   const made = await switchRig(context, goneSwitch({ state: "starting", written: true }));
   await made.list([shellPane()]);

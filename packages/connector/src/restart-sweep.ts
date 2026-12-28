@@ -645,7 +645,8 @@ export class RestartSweep {
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
     const { agentKind } = record;
-    const gemini = agentKind === "gemini" ? await this.geminiReason(record, pane) : undefined;
+    // A switch names its own folder, which the checks below compare; it has no attached mark to read.
+    const gemini = agentKind === "gemini" && saved === undefined ? await this.geminiReason(record, pane) : undefined;
     if (gemini !== undefined) return reason(gemini);
     // A switch has its own terminal and mark; older records of that terminal do not stand against it.
     const held = heldElsewhere(record, records, pane, lists, this.options.run, saved !== undefined);
