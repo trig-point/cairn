@@ -51,11 +51,11 @@ export function switchReading({ state, permissionMode, reason, detail, forRole }
   { running = false, paneGone = false }: Readonly<{ running?: boolean; paneGone?: boolean }> = {}):
   Readonly<{ line: string; start: boolean }> | undefined {
   const still = (line: string) => ({ line, start: false });
+  const [going, done] = forRole === true ? ["Restarting", "restarted"] : [`Switching to ${permissionMode}`, "switched"];
   if (state === "switched") return undefined;
   if (state === "waiting" && detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK) return still("Claude is asking in the terminal");
   if ((state === "waiting" || state === "starting") && detail === AGENT_SWITCH_REFUSALS.geminiElsewhere) return still(AGENT_SWITCH_REFUSALS.geminiElsewhere);
-  if (state === "waiting" || state === "starting") return still(forRole === true ? "Restarting" : `Switching to ${permissionMode}`);
-  const done = forRole === true ? "restarted" : "switched";
+  if (state === "waiting" || state === "starting") return still(going);
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
   if (state === "closed") {
     if (why === undefined) return undefined;

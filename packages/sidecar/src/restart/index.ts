@@ -76,7 +76,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined | Promise<RestartAdmission | undefined>;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   port: RestartPort;
@@ -135,6 +135,12 @@ function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefine
   return kind === "claude" || kind === "gemini" ? kind : undefined;
 }
 
+function claudeLaunchRefusal({ observed_launch: launch }: RawAgentSnapshot): AgentRestartOutcome | undefined {
+  if (launch === undefined) return "not-read-yet";
+  if (launch.profilePinned === true) return "profile-pinned";
+  return launch.homeFolder === true ? "home-folder" : undefined;
+}
+
 /**
  * Switches an agent between default and bypass permissions (CAI-2354). A switch is saved on
  * the agent's own machine, which ends the process and starts it again (CAI-7062, CAI-7068).
@@ -177,11 +183,12 @@ export class AgentRestartHandler {
       return prepared.reply;
     }
     const { target } = prepared;
-    const admitted = this.#admit(target);
-    if (admitted === "refused") return this.#unavailable(message);
-    const { admission } = admitted;
     this.#inFlight.add(flightKey);
+    let admission: RestartAdmission | undefined;
     try {
+      const admitted = await this.#admit(target);
+      if (admitted === "refused") return this.#unavailable(message);
+      admission = admitted.admission;
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
@@ -197,10 +204,10 @@ export class AgentRestartHandler {
   }
 
   /** A move of the machine refuses a switch before anything is saved or typed. */
-  #admit({ message, record, sessionId, caller }: Switch): Readonly<{ admission: RestartAdmission | undefined }> | "refused" {
+  async #admit({ message, record, sessionId, caller }: Switch): Promise<Readonly<{ admission: RestartAdmission | undefined }> | "refused"> {
     if (this.#options.admitRestart === undefined) return { admission: undefined };
     try {
-      const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
+      const admission = await this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
       return admission === undefined ? "refused" : { admission };
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
@@ -271,15 +278,8 @@ export class AgentRestartHandler {
     } else if (kind === "claude" && currentMode(snapshot) === message.permissionMode) {
       return reply(this.#result(message, "same-mode"));
     }
-    if (kind === "claude" && snapshot.observed_launch === undefined) {
-      return reply(this.#result(message, "not-read-yet"));
-    }
-    if (kind === "claude" && snapshot.observed_launch?.profilePinned === true) {
-      return reply(this.#result(message, "profile-pinned"));
-    }
-    if (kind === "claude" && snapshot.observed_launch?.homeFolder === true) {
-      return reply(this.#result(message, "home-folder"));
-    }
+    const unready = kind === "claude" ? claudeLaunchRefusal(snapshot) : undefined;
+    if (unready !== undefined) return reply(this.#result(message, unready));
     if (this.#bypassRefused(message)) return reply(this.#result(message, "bypass-not-allowed"));
     const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
     const routeRefusal = this.#options.gatewayStartRefusal?.(message.nodeId, kind, paid) ?? this.#routeRefusal(message.nodeId, snapshot, kind);
