@@ -386,6 +386,37 @@ Muse and Gemini lanes start on the current machine when you leave out `--machine
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
+## Handing in a workflow change
+
+An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
+sent to GitHub by this command.
+
+1. Commit and push the branch without the workflow files. Push any script or action they need too.
+2. Leave the workflow changes in the checkout, and run there:
+
+```sh
+cairn workflow-change send --branch <name> --title "<what it does>" [--ticket <KEY>] [--reason "<why>"]
+cairn workflow-change list
+cairn workflow-change withdraw <id>
+```
+
+`send` compares what git would commit from the working tree with the pushed head of the branch, and
+prints what it read. Sending again for the same branch replaces your change. Sending the same content
+again leaves it as it is.
+
+Each agent has its own open change for a branch. An agent can list, replace and withdraw its own
+changes only. Cairn knows the agent by its pane, as with other agent commands: the machine is proven,
+the pane is not. The change stays after the agent has ended. If you no longer see your change after a
+restart or `/clear`, hand it in again. The older one stays open.
+
+Agents can do the same with the `workflow_change` tool. It isn't available on a Mac host, where the
+agent uses the command.
+
+The checkout has to contain the pushed head, with no open merge conflict in a workflow file.
+
+A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
+that isn't UTF-8 are refused.
+
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
