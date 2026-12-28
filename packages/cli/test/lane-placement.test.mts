@@ -75,7 +75,7 @@ void test("an offer or reusable refusal on replay leaves the start read-only", (
 }));
 
 void test("a start refused for a missing sign-in or first start keeps no journal entry", () => {
-  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out", "codex-sign-in-expired"]) {
+  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out", "codex-sign-in-expired", "lane-team-not-connected"]) {
     assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code }), true, code);
   }
 });
