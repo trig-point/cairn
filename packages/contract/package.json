@@ -36,6 +36,10 @@
       "types": "./dist/review-report.d.ts",
       "import": "./dist/review-report.js"
     },
+    "./guides": {
+      "types": "./dist/guides.d.ts",
+      "import": "./dist/guides.js"
+    },
     "./review-panel": {
       "types": "./dist/review-panel.d.ts",
       "import": "./dist/review-panel.js"

@@ -22,6 +22,7 @@ import { LaunchRouteTable } from "./launch-routes.ts";
 import { launchArgsWith } from "./model-gateway/index.ts";
 import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/claude-settings-files.ts";
+import { readGatewayRefusal } from "./model-gateway/record-gate.ts";
 import { gatewayRouteDirectories, GatewayLaunchRoute, PROFILE_LAUNCH_FOLDER } from "./model-gateway/launch-route.ts";
 import { probeBalancerPort, probeRelayStream } from "./model-gateway/probe.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "./durable-write.ts";
@@ -166,10 +167,13 @@ export async function prepareMemberClaudeProfile(
   if (config === undefined && !follower.usesOwnSignIn()) throw new Error(gatewayRouteRequired("claude"));
   const claude = config?.claude;
   if (config !== undefined && claude === undefined) throw new Error("Gateway lacks Claude.");
+  const held = config?.mode === "gateway" ? await readGatewayRefusal(target.environment) : undefined;
+  if (held !== undefined) throw new Error(held);
   const gateway = config === undefined || claude === undefined ? undefined : {
     route: new GatewayLaunchRoute({
       ports: { claude: claude.port }, clientKeyPath: config.clientKeyPath, claudeCaCertPath: claude.caCertPath,
       claudeHome, routeDirectory: gatewayRouteDirectories(stateRoot).profile,
+      ...(config.mode !== "gateway" ? {} : { held: () => readGatewayRefusal(target.environment) }),
     }),
     probe: () => config.mode === "gateway" ? probeBalancerPort("claude", claude.port, systemClock, ROUTE_CHECK_MS)
       : probeRelayStream({ relayUrl: config.relayUrl, secret: credential.secret, balancer: "claude", clock: systemClock, waitMs: ROUTE_CHECK_MS }),
@@ -201,7 +205,7 @@ export function claudeProfileLaunchSettings(
   return skillOverrides === undefined ? blocking : { ...blocking, skillOverrides };
 }
 
-export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<StartClaude> {
+export async function prepareClaudeProfileLaunch(target: LaunchTarget, readPolicy = claudeLaunchPolicy): Promise<StartClaude> {
   if (target.permissionMode !== "default" && target.permissionMode !== "bypass") {
     throw new Error("Claude permission mode is unqualified.");
   }
@@ -224,7 +228,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
     ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, approved);
   // Seed after checking the historical pin, before launch policy reads the trust file.
   await resume?.seedTrust?.(cwd, env);
-  const policy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+  const policy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
   const node = await fingerprintNativeExecutable(process.execPath, signal);
   if (pin.dispatcherPath === undefined || pin.policies.length !== 1 || pin.policies[0]?.handler !== CLAUDE_PROFILE_BLOCKING_HANDLER) {
     throw new Error("Claude blocking hook policy is unqualified.");
@@ -260,7 +264,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
         const rechecked = latestApproval === undefined
           ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, latestApproval);
         const runtime = await fingerprintNativeExecutable(node.path, signal);
-        const latestPolicy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+        const latestPolicy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
         if (rechecked.rulesDirectory !== pin.rulesDirectory || rechecked.executable !== pin.executable ||
           rechecked.executableDigest !== pin.executableDigest ||
           runtime.sha256 !== node.sha256 || JSON.stringify(latestPolicy) !== JSON.stringify(policy)) {

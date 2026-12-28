@@ -346,11 +346,11 @@ function actionWorld(
     windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
-    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed">;
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "commandShell" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
     reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
@@ -419,6 +419,7 @@ function actionWorld(
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.attachments,
     geminiHome: options.geminiHome,
+    commandShell: ["/bin/zsh", "-l"],
     ...options.terminals,
   });
   return {
@@ -5451,7 +5452,7 @@ void test("a disposable launch preserves the reserved roster entry and identity 
 });
 
 const terminalPane = { pane_id: "pane-t", terminal_id: "term-a", workspace_id: "ws-t" };
-const createdTerminal = { result: { type: "workspace_created", workspace: { workspace_id: "ws-t" }, root_pane: terminalPane } };
+const createdTerminal = { result: { type: "workspace_created", workspace: { workspace_id: "ws-t" }, tab: { tab_id: "tab-own" }, root_pane: terminalPane } };
 
 void test("terminal.open succeeds with the relay down and starts held, while an agent workspace is still refused", async context => {
   const root = mkdtempSync(join(tmpdir(), "cairn-terminal-hold-"));
@@ -5754,6 +5755,42 @@ void test("GH_CONFIG_DIR is set only when the pane would miss the Windows login"
   }
 });
 
+void test("a terminal for a command answers with the shell that replaced the person's own, in the same folder and environment", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-command-shell-"));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const login = join(root, "GitHub CLI");
+  mkdirSync(login);
+  for (const [platform, commandShell, env] of [["darwin", ["/bin/zsh", "-l"], undefined], ["win32", ["powershell.exe"], { GH_CONFIG_DIR: login }]] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("workspace.create", createdTerminal);
+    client.enqueue("layout.apply", { result: { type: "layout_apply", layout: { workspace_id: "ws-t", tab_id: "tab-new", root: { type: "pane", pane_id: "pane-new" } } } });
+    client.enqueue("pane.get", { result: { pane: { ...terminalPane, pane_id: "pane-new", terminal_id: "term-new" } } });
+    const world = actionWorld(client, { platform, terminals: { commandShell, environment: { XDG_CONFIG_HOME: join(root, "xdg"), APPDATA: root } } });
+    world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work", forCommand: true }, platform), world.link);
+    await flushActionWork();
+    assert.deepEqual(successfulResult(world.link), { workspaceId: "ws-t", paneId: "pane-new", terminalId: "term-new" }, platform);
+    const replaced = client.calls.find(call => call.method === "layout.apply")?.params;
+    assert.deepEqual(replaced, { tab_id: "tab-own", focus: false,
+      root: { type: "pane", cwd: "/work", command: commandShell, ...(env === undefined ? {} : { env }) } }, platform);
+    assert.deepEqual(client.calls[0]?.params.env, env, platform);
+  }
+});
+
+void test("a command's shell that does not start refuses the open, and an ordinary terminal keeps the person's shell", async () => {
+  for (const forCommand of [true, undefined]) {
+    const client = new FakeDaemonClient();
+    client.enqueue("workspace.create", createdTerminal);
+    const failure = new HerdrDaemonResponseError("layout_apply_failed", "no such file");
+    client.enqueue("layout.apply", { error: failure });
+    const diagnosticCalls: [message: string, error?: unknown][] = [];
+    const world = actionWorld(client, { platform: "darwin", diagnosticCalls });
+    world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work", ...(forCommand === undefined ? {} : { forCommand }) }, "open"), world.link);
+    await flushActionWork();
+    if (forCommand === true) assert.deepEqual([refusalReason(world.link), diagnosticCalls], [{ code: "daemon-refused" }, [["The command's shell did not start: layout_apply_failed", failure]]]);
+    else assert.deepEqual([successfulResult(world.link), client.calls.length], [{ workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" }, 1]);
+  }
+});
+
 void test("a matching terminal_id lets read, close and resize through", async () => {
   for (const [action, payload, write] of changedPaneWrites.slice(2)) {
     const client = new FakeDaemonClient();
@@ -5956,6 +5993,11 @@ void test("the terminalRun hello flag stands for both actions and no capability 
   const { terminals, capabilities } = actionWorld(new FakeDaemonClient()).executor.advertisedHelloActions(true);
   assert.equal(terminals.terminalRun, true);
   assert.deepEqual(capabilities.filter(name => name.startsWith("terminal.")), []);
+});
+
+void test("a machine without a shell for commands opens terminals and offers no command", () => {
+  const world = actionWorld(new FakeDaemonClient(), { terminals: { commandShell: undefined } });
+  assert.deepEqual(world.executor.advertisedHelloActions(true).terminals, { terminals: true, terminalClose: true });
 });
 
 void test("a pinned Codex resume with no model is left to its pin, not refused for the missing model", async context => {
@@ -7502,6 +7544,39 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   assert.doesNotMatch(checks.join(), /draft/u);
 });
 
+function asking(world: ActionWorld, signal: AbortSignal) {
+  return async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
+    await until(() => replies(world.link).length > before, signal);
+    return replies(world.link)[before];
+  };
+}
+
+void test("a machine that doesn't carry the gateways reads and changes no store of them, and still stores its own key", async (context) => {
+  const reached: string[] = [];
+  const port = (name: string, result: unknown) => () => { reached.push(name); return Promise.resolve(result as never); };
+  const world = actionWorld(new FakeDaemonClient(), { accounts: {
+    gatewaysClosed: () => true,
+    providerAccounts: { codex: { list: port("list", {}), write: port("write", {}), signIn: port("sign-in", {}) },
+      gemini: { list: port("google-list", {}), usage: port("usage", {}), write: port("google-write", {}), signIn: port("google-sign-in", {}) } },
+    providerEndpoints: { list: port("endpoints-list", {}), write: port("endpoints-write", {}) },
+    providerKeys: { codex: { list: port("keys-list", {}), add: port("keys-add", {}), remove: port("keys-remove", {}) } },
+    gatewayKeys: { stop: () => Promise.resolve(), serves: () => true, keyReport: () => ({ state: "missing" }), issue: port("issue", { kind: "ok", value: "made-up" }),
+      store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
+  } });
+  const ask = asking(world, context.signal);
+  // The host reads each reply with this parser, and closes the connection on one it can't read.
+  const read = (reply: unknown) => parseConnectorFrame(JSON.stringify(reply));
+  for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "list" }], ["balancer.accounts", { balancer: "gemini", op: "usage" }],
+    ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "list" }], ["balancer.providerKeys", { balancer: "codex", op: "list" }]] as const) {
+    assert.partialDeepStrictEqual(read(await ask(action, payload)), { outcome: "ok", result: { status: "unavailable", reason: "container-stopped" } });
+  }
+  assert.partialDeepStrictEqual(read(await ask("gateway.key.issue", { nodeId: "alpha" })), { outcome: "refused" });
+  assert.partialDeepStrictEqual(await ask("gateway.key.store", { key: "made-up-key" }), { outcome: "ok" });
+  assert.deepEqual(reached, ["store"]);
+});
+
 void test("agent.prompt delivery sends bracketed paste, measured keys, and checks pre-type, pre-key, and post-key screens across all six ways", async () => {
   const RULE = "─".repeat(60);
   const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
@@ -8323,12 +8398,7 @@ void test("the old gateway machine refuses every change by its own record, howev
       store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
   } });
   const handle = "a".repeat(43);
-  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
-    const before = replies(world.link).length;
-    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
-    await until(() => replies(world.link).length > before, context.signal);
-    return replies(world.link)[before];
-  };
+  const ask = asking(world, context.signal);
   for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "add" }], ["balancer.accounts", { balancer: "codex", op: "remove", handle }],
     ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "off", name: "local", revision: handle }],
     ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }]] as const) {

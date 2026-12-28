@@ -34,7 +34,8 @@ import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
-import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import {
+  ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
@@ -94,6 +95,7 @@ import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } fro
 import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows-pane-harness.ts";
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
+import { museTranscriptReaderFromConfig } from "./transcript/muse/mapping.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
@@ -111,6 +113,7 @@ import { claudeSettingsDirectory, ClaudeSettingsFiles } from "./model-gateway/cl
 import { powershellPrivacy } from "./model-gateway/windows-privacy.ts";
 import { launchArgsWith, launchRoutesWith, ModelGateway, dropClaudePortWithoutClaude, dropCodexDefaultWithoutGateway, type ModelGatewayOptions } from "./model-gateway/index.ts";
 import { createReviewGateway } from "./model-gateway/review-gateway.ts";
+import { GatewayRecordGate, heldUsageReaders } from "./model-gateway/record-gate.ts";
 import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
@@ -224,6 +227,7 @@ export function gatewayOptions(modelGateway: ModelGateway | undefined, { provide
   return {
     // This machine's own record refuses a change that arrives after the host stopped sending them.
     gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
+    ...(modelGateway === undefined ? {} : { gatewaysClosed: () => modelGateway.held() !== undefined }),
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
@@ -487,6 +491,7 @@ export async function buildConnector(
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
     async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
+  const museReader = museTranscriptReaderFromConfig(connectorConfig.transcript, onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -640,6 +645,10 @@ export async function buildConnector(
   const reviewHistoryHost = await configureReviewHistoryHost({
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
+    riskAccess: {
+      requestToken: (owner, signal) => connector.requestGitHubToken(owner, signal),
+      report: (message, cause) => onDiagnostic(message, cause),
+    },
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
   const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
@@ -670,8 +679,8 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
-      async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
+    ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, { ...options, held: () => modelGateway?.held() })),
+      async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, { ...options, held: () => modelGateway?.held() })), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
@@ -829,7 +838,8 @@ export async function buildConnector(
     onRevoked,
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
-    providerUsage: { sources: getLocalProviderUsage(config), readers: { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader() } },
+    providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
+      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader() }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
@@ -879,7 +889,10 @@ export async function buildConnector(
       },
       undefined, managed, requireGateway, extraSettings, onDiagnostic,
     )),
-    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    onFleetModelGateway: (fleet) => {
+      modelGateway?.heard(fleet?.mode === "gateway" ? fleet : undefined);
+      fleetGateway.acknowledged(fleet);
+    },
     gatewayMove: fleetGateway,
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
@@ -903,6 +916,7 @@ export async function buildConnector(
         }),
         claude: claudeReader,
         gemini: geminiReader,
+        muse: museReader,
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
@@ -1026,16 +1040,22 @@ function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSoc
 
 /** The gateway runs in this process only; its route reaches spawned agents through their launch lines. */
 export function createModelGateway(config: CairnConfig, secret: string, nodeId: string,
-  overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy" | "agyProblem"> = {}): ModelGateway | undefined {
+  overrides: Pick<ModelGatewayOptions, "keyAdmin" | "clock" | "windowsPrivacy" | "agyProblem">
+    & Readonly<{ environment?: NodeJS.ProcessEnv }> = {}): ModelGateway | undefined {
   const connectorConfig = requireConnectorConfig(config);
   if (connectorConfig.modelGateway === undefined) return undefined;
   const restart = connectorConfig.restartResume;
+  const { environment = process.env, ...gatewayOverrides } = overrides;
   return new ModelGateway({
     // Windows registers no agy path: the launch resolves it and refuses by name when it can't.
     agyProblem: () => agyProblem(process.env[AGY_PATH_KEY] ?? (process.platform === "win32" ? "agy" : undefined), homedir(), writeDiagnostic),
-    ...overrides,
+    ...gatewayOverrides,
     ...(restart === undefined ? {} : { geminiRestoreGate: geminiRestoreGate(config, nodeId, restart) }),
     config: connectorConfig.modelGateway,
+    ...(connectorConfig.modelGateway.mode !== "gateway" ? {} : { recordGate: new GatewayRecordGate({
+      environment, nodeId, onDiagnostic: (message) => writeDiagnostic(message),
+      ...(overrides.clock === undefined ? {} : { clock: overrides.clock }),
+    }) }),
     ...(connectorConfig.codexGatewayImage === undefined ? {} : { codexImage: connectorConfig.codexGatewayImage }),
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     secret,
@@ -1246,7 +1266,7 @@ async function runConnector(
         dropClaudePortWithoutClaude(listenerConfig.modelGateway, listenerConfig.paths.stateRoot, writeDiagnostic);
         await dropCodexDefaultWithoutGateway({ codex: listenerConfig.modelGateway?.codex, stateRoot: listenerConfig.paths.stateRoot,
           nodeId: credential.nodeId, onDiagnostic: writeDiagnostic });
-        await modelGateway?.start(localStarting.signal);
+        await modelGateway?.startRecorded(localStarting.signal);
       } catch (error) {
         if (!localStarting.signal.aborted || error !== localStarting.signal.reason) throw error;
       }
