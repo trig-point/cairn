@@ -13,6 +13,8 @@ export interface ChatReadFailure {
   readonly code: ErrorMessage["code"] | "wrong-session";
   readonly message: string;
   readonly transcriptRefusal?: ErrorMessage["transcriptRefusal"];
+  /** Set when a Muse conversation could not be read. */
+  readonly museDown?: true;
 }
 
 export interface ChatSessionState {
