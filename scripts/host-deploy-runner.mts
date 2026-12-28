@@ -1786,7 +1786,8 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
     finish("ROLLED-BACK", "The restore went on after a restart of Windows");
     return 0;
   } catch (error) {
-    step("resume-stopped", { reason: message(error) });
+    receipt.reason = message(error);
+    step("resume-stopped", { reason: receipt.reason });
     return 1;
   }
 }
