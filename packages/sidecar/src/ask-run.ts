@@ -48,7 +48,7 @@ type RunKind<Run extends CommandRun> = Readonly<{
 }>;
 
 const WATCH_MS = 1_000;
-const SLOW_MS = 5_000;
+export const SLOW_MS = 5_000;
 const SLOW_AFTER_MS = 60_000;
 /** A run goes on without its page, so it acts under no page's owner ID. */
 const RUNNER = "ask-run";
@@ -58,7 +58,7 @@ const SIGNED_OUT = "Page closed or signed out";
 /** The refusals that a closed page or an ended sign-in causes. */
 const OPERATOR_REFUSALS: ReadonlySet<unknown> = new Set(["not-authorized", "operator-session-required"]);
 
-const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
+export const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
   const timeout = setTimeout(callback, delayMs);
   timeout.unref();
   return () => { clearTimeout(timeout); };
