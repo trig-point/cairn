@@ -910,6 +910,10 @@ async function writeCaptureStage(stage: string, outcome: string | undefined): Pr
   await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), `capture-${stage}.json`), result);
 }
 
+/** A normal run has no row for the one-computer stage. */
+const macStepRows = (outcomes: Record<string, string>): string => ["inventory", "save", "install", "signins", "machine-check", "journey", "access", "browser", "one-computer", "reinstall", "machine-check-reinstall", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"]
+  .filter(name => name !== "one-computer" || outcomes[name]).map(name => `| ${name} | ${outcomes[name] ?? "not run"} |`).join("\n");
+
 async function main(): Promise<void> {
   if (process.platform !== "darwin" || userInfo().uid === 0) throw new Error("The install journey requires the macOS test user");
   const stage = process.argv[2], started = Date.now();
@@ -925,7 +929,7 @@ async function main(): Promise<void> {
   const state = await loadState();
   if (stage !== "inventory") Object.assign(process.env, { XDG_STATE_HOME: join(runDirectory(state), "state"), XDG_CONFIG_HOME: join(runDirectory(state), "config"), GH_CONFIG_DIR: process.env.GH_CONFIG_DIR ?? join(home, ".config", "gh") });
   if (stage === "summary") {
-    await appendFile(required("GITHUB_STEP_SUMMARY"), `\n| macOS install step | Result |\n| --- | --- |\n${["inventory", "save", "install", "signins", "machine-check", "journey", "access", "browser", ...(state.outcomes["one-computer"] ? ["one-computer"] : []), "reinstall", "machine-check-reinstall", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"].map(name => `| ${name} | ${state.outcomes[name] ?? "not run"} |`).join("\n")}\n`);
+    await appendFile(required("GITHUB_STEP_SUMMARY"), `\n| macOS install step | Result |\n| --- | --- |\n${macStepRows(state.outcomes)}\n`);
     if (state.bootstrapLog) await appendFile(required("GITHUB_STEP_SUMMARY"), "Private bootstrap output retained on the runner.\n");
     if (["uninstall", "verify", "restore"].every(name => state.outcomes[name] === "success")) await clearReplicaState(stateDirectory, state.archives);
     return;
@@ -949,7 +953,7 @@ async function main(): Promise<void> {
   }
   if (errors.length > 0) throw errors[0];
   if (process.env.CAIRN_MAC_CAPTURE === "1") await writeCaptureStage(stage, state.outcomes[stage]);
-  console.log(`macOS install step ${stage}: ${stage === "one-computer" ? state.outcomes[stage] : "success"}`);
+  console.log(`macOS install step ${stage}: ${state.outcomes[stage]}`);
 }
 
 export function redactStageError(message: string, token?: string): string {
