@@ -269,7 +269,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Split from 6.9 on Dec 25, 2026. Tests reach the path with an injected route. It must never delete agy's own program folder, and it releases a terminal only when starter and agy are gone.
 
-- [ ] 6.14 The start form lists a folder's past Gemini conversations too, as it does for Claude and Codex (CAI-7191)
+- [x] 6.14 The start form lists a folder's past Gemini conversations too, as it does for Claude and Codex (CAI-7191)
 
 ## 7. The operator manages every gateway account in Settings
 

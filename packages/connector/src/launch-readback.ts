@@ -540,6 +540,8 @@ export class LaunchReadback {
   readonly #effortKeys = new Map<string, number>();
   /** When a model was picked that no answer has followed, and for which session, kept the same way. */
   readonly #modelSwitches = new Map<string, Readonly<{ sessionId: string; at: number }>>();
+  /** Switches a read has seen answered; each mark drops once a read's values are stored. */
+  readonly #answeredSwitches = new WeakSet<object>();
   // A moved pane gets a new ID and keeps its terminal.
   #terminals: ReadonlyMap<string, string> = new Map();
 
@@ -622,6 +624,9 @@ export class LaunchReadback {
       (entry) => {
         if (this.#cache.get(key) === pending) {
           this.#cache.set(key, entry);
+          // Not sooner: a list made while the read goes on still shows the old values.
+          const switched = this.#modelSwitches.get(target.terminalId);
+          if (switched !== undefined && this.#answeredSwitches.has(switched)) this.#modelSwitches.delete(target.terminalId);
         }
       },
       (error: unknown) => {
@@ -680,10 +685,13 @@ export class LaunchReadback {
       // A key sent during this read keeps its own mark.
       if (recorded.answeredSince === true && this.#effortKeys.get(target.terminalId) === since) this.#effortKeys.delete(target.terminalId);
       const switched = this.#modelSwitches.get(target.terminalId);
+      if (switched === undefined) return recorded;
       // The first answer after the switch settles it, whatever model it names.
-      if (switched !== undefined && (await this.#options.readSessionLaunch?.(session, switched.at))?.answeredSince === true
-        && this.#modelSwitches.get(target.terminalId) === switched) this.#modelSwitches.delete(target.terminalId);
-      return recorded;
+      const after = await this.#options.readSessionLaunch?.(session, switched.at);
+      if (after?.answeredSince !== true) return recorded;
+      this.#answeredSwitches.add(switched);
+      // The file may have gained that answer since the read above, so these are the values to keep.
+      return after;
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
       return undefined;
