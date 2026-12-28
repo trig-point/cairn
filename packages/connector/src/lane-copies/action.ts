@@ -9,6 +9,9 @@ type Machine = Readonly<{
   onRefusal: (line: string, cause: unknown) => void;
 }>;
 
+// A reason ending in a colon is a whole line that only needs the folder.
+const keptLine = (kept: string, root: string): string => ` ${kept.endsWith(":") ? "" : "Own copy kept: "}${kept} ${root}`;
+
 export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyActionPayload, machine: Machine): Promise<LaneCopyActionResult> {
   // Once the last look has passed a folder may be gone, so no later answer may read as "nothing happened".
   let cleared = false;
@@ -32,8 +35,7 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
       let stayed = ` Own copy may remain: ${root}`;
       try {
         const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
-        // A reason ending in a colon is a whole line that only needs the folder.
-        stayed = removed.removed ? "" : ` ${removed.kept.endsWith(":") ? "" : "Own copy kept: "}${removed.kept} ${root}`;
+        stayed = removed.removed ? "" : keptLine(removed.kept, root);
       } catch (error) { machine.onRefusal("Could not take the copy away.", error); }
       return { kind: "refused", line: `Codex trust for the copy could not be written.${stayed}` };
     }
