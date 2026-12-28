@@ -70,12 +70,10 @@ void test("CI layout accepts a Windows shard matrix only when it lists every sha
 void test("guardrails workflow uses the base runner without event filters", () => {
   const source = readFileSync(".github/workflows/guardrails.yml", "utf8");
   checkGuardrailsLayout(source);
-  const cancelling = (value: string) => source.replace(/cancel-in-progress: .*/u, () => `cancel-in-progress: ${value}`);
-  for (const value of ["false", "${{ github.event_name == 'pull_request' }}"]) assert.doesNotThrow(() => checkGuardrailsLayout(cancelling(value)), value);
   const rejected = [
     source.replace(", labeled, unlabeled", ""), source + "\n  extra-job: { steps: [] }\n", source.replace("  guardrails:\n", "  guardrails:\n    needs: route\n"),
     source.replace("node .guardrails-base/scripts/run-guardrails.mts", "node scripts/run-guardrails.mts"),
-    source.replace("issues: read", "issues: write"), cancelling("true"), cancelling("${{ github.event_name == 'push' }}"),
+    source.replace("issues: read", "issues: write"), source.replace("cancel-in-progress: false", "cancel-in-progress: true"),
     source.replace("    runs-on:", "    permissions:\n      packages: write\n    runs-on:"),
   ];
   for (const fixture of rejected) assert.throws(() => checkGuardrailsLayout(fixture));
