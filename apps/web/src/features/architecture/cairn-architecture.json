@@ -669,12 +669,16 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here. What they seal is safe on the way and from leftovers on the host, not from a host that lies. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
+        },
+        {
+          "path": "packages/sidecar/src/move-pipe.ts",
+          "symbol": "export function createMovePipe("
         },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",

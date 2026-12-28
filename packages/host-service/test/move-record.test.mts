@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath } from "@cairn/contract/program-run";
-import { continueRoleMove, localRecordCopy, MachineNotReached, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
+import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import type { ProgramStep } from "../src/program-run.ts";
 
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button" } as const;
@@ -394,4 +394,36 @@ void test("a move ended while a retry waits for a machine stays ended, and was s
   assert.equal(await continueRoleMove({ ...made.parts, copies: { ...made.parts.copies, new: silent } }, { environment: made.environment, clock: quietClock }), "again");
   assert.ok(seen !== undefined && seen > 0);
   assert.equal((await readProgramRun("role-move", made.environment)).kind, "none");
+});
+
+void test("a receiver's key goes into the open entry on the host and the old machine, and a newer attempt replaces it", async (context) => {
+  const home = await machines(context);
+  for (const machine of ["host", "old", "new"]) await put(home(machine), [said("open")]);
+  const copies = { host: localRecordCopy("host", home("host")), old: localRecordCopy("old", home("old")), new: localRecordCopy("new", home("new")) };
+  const parts = { copies, reference: ENTRY, entry: () => Promise.resolve(ENTRY) };
+  const keysOf = async () => Promise.all([copies.host, copies.old, copies.new].map(async (copy) => (await copy.read())[0]?.receiverKey));
+  await recordReceiverKey(parts, "c".repeat(64));
+  assert.deepEqual(await keysOf(), ["c".repeat(64), "c".repeat(64), undefined]);
+  await recordReceiverKey(parts, "d".repeat(64));
+  assert.deepEqual(await keysOf(), ["d".repeat(64), "d".repeat(64), undefined]);
+});
+
+void test("no key goes into an entry that isn't open, nor into another move's entry with the same number", async (context) => {
+  const cases = [["started", said("started"), /gateways 7 is started, so it takes no key/u], ["done", said("done"), /is done, so/u], ["went back", said("went-back"), /is went-back, so/u],
+    ["another number", said("open", { number: 8 }), /no entry for gateways 7/u], ["another move", said("open", { machine: "other" }), /no entry for gateways 7/u]] as const;
+  for (const [name, recorded, reason] of cases) {
+    const home = await machines(context);
+    await put(home(name), [recorded]);
+    const host = localRecordCopy("host", home(name));
+    await assert.rejects(recordReceiverKey({ copies: { host, old: host, new: host }, reference: ENTRY, entry: () => Promise.resolve(ENTRY) }, "c".repeat(64)), reason, name);
+    assert.deepEqual(await host.read(), [recorded], name);
+  }
+});
+
+void test("the key stays in the entry through the later steps of the move", async (context) => {
+  const home = await machines(context);
+  const one = await move(home, THREE);
+  one.state.during.copy = () => recordReceiverKey(one.parts, "c".repeat(64));
+  assert.equal(await one.start(), "completed");
+  for (const machine of ["host", "old", "new"]) assert.deepEqual((await localRecordCopy(machine, home(machine)).read()).map(({ outcome, receiverKey }) => ({ outcome, receiverKey })), [{ outcome: "done", receiverKey: "c".repeat(64) }], machine);
 });
