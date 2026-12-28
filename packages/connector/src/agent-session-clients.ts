@@ -100,6 +100,9 @@ export async function createGeminiAcpClient(
     const refusal = platform === "win32" ? undefined : await route.verify();
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = gatewayAgy;
+  } else if (seams.listing === true && platform === "win32") {
+    // The installed agy a gateway call runs, which a connector's PATH can lack.
+    executablePath = await gatewayAgyExecutable(platform, configured, seams.resolveAgy);
   }
   const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
   // A list has no route. Cairn's folder lets agy read the saved conversations with no sign-in.

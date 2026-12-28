@@ -52,6 +52,7 @@ function readerWith(
     capabilitiesFor: () => capabilities,
     isConnectedFor: () => connected,
     callDeadlineMs: 10_000,
+    geminiDeadlineMs: 30_000,
   });
 }
 
@@ -71,6 +72,24 @@ void test("a list is sent to the chosen machine as a read and answered with its 
     payload: { kind: "codex", workingDirectory: "/srv/work/project" },
     mutation: false,
   }]);
+});
+
+void test("a Gemini list gets the longer limit and names Gemini when it cannot be read", async () => {
+  const left: number[] = [];
+  let now = 0;
+  const dispatch = ((_nodeId: string, _caller: unknown, action: UplinkActionName, _payload: unknown, options: { deadline: { remainingMs: () => number } }) => {
+    // Stands for agy's usual seconds on a slow machine.
+    now += 8_000;
+    left.push(options.deadline.remainingMs());
+    return { kind: "dispatched", settled: Promise.resolve({ provenance: "not-applicable",
+      settlement: { requestId: "wire-1", action, cause: "reply", outcome: "refused", reason: { code: "reader-unavailable" } } }) };
+  }) as unknown as Dispatch;
+  const reader = new SessionListReader({ authority: { dispatch }, capabilitiesFor: () => ["agent.sessions.list"], isConnectedFor: () => true,
+    callDeadlineMs: 10_000, geminiDeadlineMs: 30_000, clock: () => now });
+  const gemini = await reader.list({ ...REQUEST, kind: "gemini" });
+  await reader.list(REQUEST);
+  assert.deepEqual(left, [22_000, 2_000]);
+  assert.equal(gemini.type === "error" ? gemini.message : "", "Gemini conversations could not be read on this machine");
 });
 
 void test("an older connector that does not advertise the list is refused by capability before anything is sent", async () => {
