@@ -66,18 +66,19 @@ A review reads commits only. Never commit, stash or move the person's work for i
        cairn review-panel --repo <folder> --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
 
    If your sandbox stops it, ask to run it outside. To get a lost result, run the same line from the same
-   folder, without a new fetch. After a run that was stopped, add -2 to the ID.
-   In Git Bash on Windows, type cairn.cmd for cairn.
+   folder, without a new fetch. After a run that was stopped, add -2 to the ID. In Git Bash on Windows, type cairn.cmd for cairn.
+   If no reviewer started, the output says why and what to run. If that is refused too, give the person that line.
 
 ## Record, even when there are no findings
 4. The output has a list of seats. Read each outcome.text: it holds claims, so check each one in the code.
-5. Write a JSON file outside the project. With no findings it is {"findings": [], "pr": <number>}.
+5. Write a JSON file outside the project. With no findings it is {"findings": [], "pr": <number>}. Leave pr out without a pull request.
    One finding you accept, and one you don't (cairn review-panel --help explains the fields):
 
        {"findings": [
          {"assessment": "accepted", "summary": "<text>", "severity": "high", "locations": ["<file>:<line>"], "foundBy": "<seatId>", "critical": false, "touches": []},
          {"assessment": "false_positive", "summary": "<text>", "severity": "low", "foundBy": "<seatId>", "reason": "<why>"}], "pr": <number>}
 
+   A HOLD counts until you decline it. If none of its findings is right, add "declinedHolds": [{"reviewer": "<seatId>", "reason": "<why>"}].
 6. Run: cairn review-panel record <ID> --file "<path>". It returns the count and what is still open.
 7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove a folder you made.
 
