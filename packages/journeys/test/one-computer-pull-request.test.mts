@@ -104,12 +104,24 @@ const start = (github: GitHub, worker: ReturnType<typeof agent>, settings: { id:
   runOneComputerPullRequest({ folder: github.folder, ...(settings && { settings }), run: github.run, startAgent: worker.startAgent, number: NUMBER });
 
 void test("the expected commit is pushed on the second prompt, and its pull request and branch are removed", async context => {
-  const github = await standInGitHub(context), worker = agent(github);
-  await start(github, worker);
+  const github = await standInGitHub(context), worker = agent(github), seen: string[][] = [];
+  await runOneComputerPullRequest({ folder: github.folder, settings: { id: REPOSITORY.id, key: KEY }, run: github.run, startAgent: worker.startAgent, number: NUMBER,
+    opened: () => seen.push(github.pulls.map(({ state }) => state)) });
+  // Told once, while the pull request is still open.
+  assert.deepEqual(seen, [["open"]]);
   assert.deepEqual(worker.asked, [COMMIT_STEP.prompt(NUMBER), PULL_REQUEST_STEP.prompt(NUMBER)]);
   assert.deepEqual(github.pulls.map(({ state }) => state), ["closed"]);
   assert.deepEqual(await github.branches(), ["main"]);
   assert.ok(github.environments.every(env => env.GH_TOKEN === KEY && env.GH_CONFIG_DIR?.startsWith(github.folder)));
+});
+
+void test("once the day's commands have ended, the pull request and branch are still removed by the cleanup's", async context => {
+  const github = await standInGitHub(context), worker = agent(github);
+  let ended = false;
+  const run: typeof github.run = (program, args, env) => ended ? Promise.reject(new Error("the day is over")) : github.run(program, args, env);
+  await assert.rejects(runOneComputerPullRequest({ folder: github.folder, settings: { id: REPOSITORY.id, key: KEY }, run, cleanup: github.run,
+    startAgent: worker.startAgent, number: NUMBER, opened: () => { ended = true; throw new Error("the day is over"); } }), { message: "the day is over" });
+  assert.deepEqual([github.pulls.map(({ state }) => state), await github.branches()], [["closed"], ["main"]]);
 });
 
 /** Nothing was written: no agent was asked and GitHub is as it was. */

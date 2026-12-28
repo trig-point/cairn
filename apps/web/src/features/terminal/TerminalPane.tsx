@@ -35,12 +35,15 @@ import {
   formatSocketFailure,
   holderResizePending,
   paneLeaseChangedEvent,
+  paneSizeEvent,
   paneNotConnected,
   resizeRefusalShown,
   resizeReplyMatches,
   visiblePaneSendFailure,
   watchdogDetachNotFound,
 } from "./state-machine.ts";
+import { keptGrid } from "./fixedSize.ts";
+import { keepsSize, type PaneSizeState } from "../../shared/paneSize.ts";
 import type { PaneFrameEpochReason } from "./reducer.ts";
 import {
   browserTerminalFontSizeStore,
@@ -103,6 +106,8 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   readonly credentialless?: boolean;
   readonly enabled?: boolean;
   readonly inputPaused?: boolean;
+  /** Whether the host keeps this pane at one size. */
+  readonly paneSize?: PaneSizeState | undefined;
   /**
    * False while the machine has no connector to stream from. The pane then holds its dial and says
    * it is waiting, and attaches once this turns true. Omitted reads as ready.
@@ -426,6 +431,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     credentialless,
     enabled,
     inputPaused = false,
+    paneSize,
     machineReady,
     reconnect,
     reconnectDelayMs,
@@ -631,6 +637,9 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
 
   const terminalControllerRef = useRef<ReturnType<typeof createPaneTerminalController> | null>(null);
   terminalControllerRef.current ??= createPaneTerminalController({
+    fixedSize: keepsSize(options.paneSize),
+    enabled: options.enabled,
+    fixedGrid: keptGrid(options.paneSize, options.nativeColumns, options.nativeRows),
     nodeId,
     sessionId,
     paneId,
@@ -724,10 +733,18 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     settledViewGeometry.current = undefined;
   }
   const lastWatcherGeometry = useRef<WatchedPaneGeometry | undefined>(undefined);
-  const { geometry: watcherGeometry, awaitingWidth: awaitingWatcherWidth } = resolveWatcherGeometry(
+  const fixedSize = keepsSize(paneSize);
+  const kept = keptGrid(paneSize, nativeColumns, nativeRows);
+  const keptColumns = kept?.width;
+  const keptRows = kept?.height;
+  const resolved = resolveWatcherGeometry(
     leaseKind, recoveredGeometry, settledViewGeometry.current ?? nativeGeometryRef.current,
     nativeRows, watcherTarget, lastWatcherGeometry.current,
   );
+  // Every view of a kept pane fits the text to that grid, the one that holds the input too.
+  const { geometry: watcherGeometry, awaitingWidth: awaitingWatcherWidth } = kept === undefined
+    ? resolved : { geometry: kept, awaitingWidth: false };
+  const ownGrid = leaseKind === "yours" && !fixedSize;
   const watcherPaneColumns = watcherGeometry?.width;
   const watcherPaneRows = watcherGeometry?.height;
   const watcherPane = paneGrid(watcherPaneColumns, watcherPaneRows);
@@ -736,11 +753,48 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const awaitingWatcherWidthRef = useRef(awaitingWatcherWidth);
   awaitingWatcherWidthRef.current = awaitingWatcherWidth;
 
+  /**
+   * One effect for both, because the lease re-supply has to follow the config change rather than
+   * merely be declared after it, and because the pane identity belongs in this dependency list:
+   * a switch between two sessions the viewer holds reads "yours" at epoch 1 on both sides, since a
+   * first claim is always epoch 1, so a lease-only list would never re-run and the config change
+   * has already cleared the authority.
+   *
+   * A layout effect ahead of the watcher's, so the adapter hears of a new grid only once the pane it
+   * belongs to is the current one.
+   */
+  useLayoutEffect(() => {
+    const currentState = terminalControllerRef.current?.getState();
+    if (currentState === undefined) {
+      return;
+    }
+    const sizeEvent = paneSizeEvent(currentState, {
+      nodeId,
+      sessionId,
+      paneId,
+      fixedSize,
+      fixedGrid: paneGeometry(keptColumns, keptRows),
+      enabled,
+      ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
+      ...(reconnect === undefined ? {} : { reconnect }),
+      ...(occurrenceId === undefined ? {} : { occurrenceId }),
+    });
+    handleMachineEvent(sizeEvent);
+    if (sizeEvent.type === "config-changed") {
+      terminalAdapterRef.current?.setSettledGeometry(nativeRowsRef.current);
+    }
+    handleMachineEvent(paneLeaseChangedEvent(
+      leaseKind === undefined || leaseEpoch === undefined
+        ? undefined
+        : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
+    ));
+  }, [enabled, fixedSize, keptColumns, keptRows, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
+
   // The fit must see the dropped lease before it can report new dimensions.
   useLayoutEffect(() => {
     const geometry = paneGeometry(watcherPaneColumns, watcherPaneRows);
     // An incomplete listing cannot restore a grid whose rows already changed.
-    lastWatcherGeometry.current = leaseKind === "yours" || (geometry === undefined && !awaitingWatcherWidth)
+    lastWatcherGeometry.current = ownGrid || (geometry === undefined && !awaitingWatcherWidth)
       ? undefined
       : { target: watcherTarget, geometry };
     if (leaseKind !== "yours" && (geometry !== undefined || awaitingWatcherWidth)) {
@@ -751,7 +805,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       ));
     }
     terminalAdapterRef.current?.setWatcherPane(paneGrid(watcherPaneColumns, watcherPaneRows), awaitingWatcherWidth);
-  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, watcherPaneColumns, watcherPaneRows, watcherTarget]);
+  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, ownGrid, watcherPaneColumns, watcherPaneRows, watcherTarget]);
 
   // After the watcher effect, so new rows and columns land as one attach.
   useLayoutEffect(() => {
@@ -1209,43 +1263,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [checkOpenSocket, handleMachineEvent, connectionState, activeAttachRequestId,
     recoverOnWake, sidecarSocket.status, resetWakeProbe, nodeId, sessionId, occurrenceId, paneId,
     url, enabled, machineReady, token, credentialless, reconnect, reconnectDelayMs, maxReconnectAttempts]);
-
-  /**
-   * One effect for both, because the lease re-supply has to follow the config change rather than
-   * merely be declared after it, and because the pane identity belongs in this dependency list:
-   * a switch between two sessions the viewer holds reads "yours" at epoch 1 on both sides, since a
-   * first claim is always epoch 1, so a lease-only list would never re-run and the config change
-   * has already cleared the authority.
-   */
-  useEffect(() => {
-    const currentState = terminalControllerRef.current?.getState();
-    if (currentState === undefined) {
-      return;
-    }
-    const paneChanged = currentState.nodeId !== nodeId
-      || currentState.sessionId !== sessionId
-      || currentState.paneId !== paneId
-      || currentState.occurrenceId !== occurrenceId;
-    if (paneChanged) {
-      terminalAdapterRef.current?.setSettledGeometry(nativeRowsRef.current);
-      handleMachineEvent({
-        type: "config-changed",
-        config: {
-          nodeId,
-          sessionId,
-          paneId,
-          ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
-          ...(reconnect === undefined ? {} : { reconnect }),
-          ...(occurrenceId === undefined ? {} : { occurrenceId }),
-        },
-      });
-    }
-    handleMachineEvent(paneLeaseChangedEvent(
-      leaseKind === undefined || leaseEpoch === undefined
-        ? undefined
-        : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
-    ));
-  }, [handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // Opening a pane in a visible page views it. This runs after the config change above, so it names this pane.
   useEffect(() => {

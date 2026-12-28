@@ -141,10 +141,7 @@ export const RestartBypassNotAllowed: Story = {
 };
 
 /** A row showing one finished switch's label, seeded through the store as the transport would. */
-function RestartOutcome({ outcome, extra }: Readonly<{
-  outcome: "restarted" | "start-failed" | "unsent-text";
-  extra?: Readonly<{ sessionId?: string; startCode?: string; droppedFlags?: string[] }>;
-}>): React.JSX.Element {
+function RestartOutcome({ outcome }: Readonly<{ outcome: "unsent-text" }>): React.JSX.Element {
   const [lease] = useState(grantingLease);
   const [store] = useState(() => {
     const seeded = new RestartStateStore();
@@ -157,7 +154,6 @@ function RestartOutcome({ outcome, extra }: Readonly<{
       ...target,
       permissionMode: "bypass",
       outcome,
-      ...extra,
     });
     return seeded;
   });
@@ -174,16 +170,8 @@ function RestartOutcome({ outcome, extra }: Readonly<{
   );
 }
 
-export const RestartStoppedNotRelaunched: Story = {
-  render: () => <RestartOutcome outcome="start-failed" extra={{ sessionId: agent.sessionId ?? "", startCode: "bypass-unrecorded" }} />,
-};
-
 export const RestartUnsentText: Story = {
   render: () => <RestartOutcome outcome="unsent-text" />,
-};
-
-export const RestartDroppedFlags: Story = {
-  render: () => <RestartOutcome outcome="restarted" extra={{ sessionId: agent.sessionId ?? "", droppedFlags: ["--add-dir", "other arguments"] }} />,
 };
 
 /** A rail whose row leaves before the switch answers, as an agent does between its stop and its relaunch. */

@@ -1,4 +1,5 @@
 import type { RunLock } from "@cairn/host-service";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { admissionClock } from "./admission-probe.ts";
 import { runMcpCommand } from "./mcp-command.ts";
 import { claudeRegistrationDrift } from "./corpus-registration-release.ts";
@@ -95,6 +96,9 @@ async function prepareInstallGateway<Request extends ParsedInstallRequest>(reque
   // The gateway machine runs the balancers, so naming this host as it needs Docker here too.
   if (request.role === "host" && request.modelGatewayMachine !== undefined && request.modelGatewayMachine === request.nodeId) request = { ...request, modelGateway: true };
   if (request.modelGateway === true) {
+    // The record is asked first: with Docker down the person would otherwise not learn which machine runs the gateways.
+    const closed = await readGatewayMoveRefusal(context.environment, request.nodeId);
+    if (closed !== undefined) return { refused: `${closed} Nothing was written.` };
     const adapter = context.docker;
     const probeStarted = process.hrtime.bigint();
     const available = await installWait(context, "checking docker", context.host?.clock ?? context.member?.clock ?? admissionClock, () => dockerAvailable(adapter), result => result === true);

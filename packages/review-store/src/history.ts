@@ -272,9 +272,9 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
-      queryPanelRuns: (asked) => readWithin(opened, () => queryPanelRuns(opened, asked)),
+      queryPanelRuns: (asked) => readWithin(opened, () => queryPanelRuns(opened, asked, options.requiredCompanies)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
+        pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),

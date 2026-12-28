@@ -133,6 +133,8 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 
 The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
 
+A start with a ticket is judged beside it, and the answer says whether the ledger would have refused it. It would when the ticket waits for an earlier task of its plan, for something named in the plan or at the start of its description, or for an open blocker in Linear. A ticket already In Progress that an agent has worked on is not refused. "not read (not-judged-yet)" is normal for the first seconds of a start. It stays only when the host stopped before it judged the start, which it does not do later.
+
 Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
 
 - `--start <id>` shows one start, also by the ID of one still pending.
@@ -164,6 +166,15 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
+
+## Which checks a branch requires
+
+GitHub shows a required check on a commit only once the check exists there. So the host reads, about once an hour, what the target branch of each open pull request on the board requires.
+
+- **The list.** Each check's name, the app it must come from (the app's number) or any app, and whether a branch rule, the older branch protection or both named it.
+- **Three answers.** A list, nothing required, or not read with the reason. A failed read keeps the last list and the time it was read.
+- **Earlier lists.** When a branch's list changes, the one before it stays stored with its times.
+- **Where to see it.** The host's sidecar log gets a line starting `Tracked work: required checks of` for each branch when its list is first read or changes, and when a read starts failing or fails for a new reason.
 
 ## Tasks whose ticket is in another project
 

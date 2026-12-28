@@ -41,6 +41,8 @@ class SizedTerminal implements TerminalAdapterTerminal {
     },
   }))(this);
 
+  public readonly textarea = { style: { left: "1075px", top: "702px" } };
+
   public open(): void {}
   public loadAddon(): void {}
   public onData(): { dispose(): void } {
@@ -119,3 +121,9 @@ for (const pane of WATCHED_PANES) {
     assert.equal(terminal.options.fontSize, expectedSize);
   });
 }
+
+void test("a refit takes the hidden input off the place it had at the larger text size", () => {
+  const { terminal, adapter } = createRefitHarness();
+  adapter.setWatcherPane({ columns: 220, rows: 60 });
+  assert.deepEqual(terminal.textarea.style, { left: "", top: "" });
+});

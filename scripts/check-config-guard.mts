@@ -8,6 +8,7 @@ import * as ts from "typescript";
 import { isPair, isScalar, parseDocument, visit } from "yaml";
 import { completeGuardScan, recordGuardCatch } from "./guard-catches.mts";
 import { isMainModule } from "./main-module.mts";
+import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 export type ConfigGuardClass = "home path" | "hostname" | "key material" | "owner identity" | "personal home join";
 type AllowlistedGuardClass = "home path" | "hostname";
 export type ConfigGuardHit = Readonly<{ className: ConfigGuardClass; line: number; column: number; excerpt: string; }>;
@@ -971,7 +972,10 @@ export function countFindings(hits: readonly ConfigGuardFinding[]): ConfigGuardB
   return [...counts.values()].sort((first, second) => findingKey(first).localeCompare(findingKey(second)));
 }
 export function parseBaseline(rawContent: string): ConfigGuardBaselineEntry[] {
-  const parsed: unknown = JSON.parse(rawContent);
+  let parsed: unknown;
+  // The parser's own message quotes the file, which holds matched text.
+  try { parsed = JSON.parse(rawContent); }
+  catch (error) { throw new Error("config guard baseline is not JSON", { cause: error }); }
   if (typeof parsed !== "object" || parsed === null || !("entries" in parsed) || !Array.isArray(parsed.entries)) {
     throw new Error("config guard baseline must contain an entries array");
   }
@@ -989,7 +993,7 @@ export function parseBaseline(rawContent: string): ConfigGuardBaselineEntry[] {
     }
     const key = findingKey(entry as ConfigGuardBaselineEntry);
     if (keys.has(key))
-      throw new Error(`duplicate config guard baseline entry: ${key}`);
+      throw new Error(`duplicate config guard baseline entry: ${entry.path}: ${entry.className}`);
     keys.add(key);
     entries.push({ path: entry.path, className: entry.className as ConfigGuardClass,
       detectedValue: entry.detectedValue, lineHash: entry.lineHash, count: entry.count });
@@ -1070,6 +1074,35 @@ function runRepositoryScan(regenerate = false): void {
   }
   process.stdout.write(`config guard passed: files=${scanResult.filesScanned} allowlist-entries=${scanResult.allowlistEntriesApplied} baseline-offenders=${scanResult.hits.length}\n`);
 }
+/** Only a path this push changes or deletes may stop it for having left the scan. */
+export function unscannedAllowlist(allowlisted: Iterable<string>, listed: ReadonlySet<string>, pushed: ReadonlySet<string>): string[] {
+  return [...allowlisted].filter((path) => pushed.has(path) && !listed.has(path))
+    .map((path) => `${path}: config guard: allowlist path is not scanned`);
+}
+/** The pre-push form: one "file:line: rule" per problem in the listed files, never the matched text. */
+export function fileScanFindings(scanResult: ConfigGuardScanResult, baseline: readonly ConfigGuardBaselineEntry[], base?: readonly ConfigGuardBaselineEntry[]): string[] {
+  const problems = configBaselineProblems(countFindings(scanResult.hits), baseline, base);
+  const hits = scanResult.hits.filter((hit) => problems.some((problem) => problem.startsWith(`new offender: ${hit.path}: ${hit.className}:`)));
+  return [
+    ...scanResult.parseRefusals.map((refusal) => `${refusal.path}:${refusal.line}: config guard: parse error`),
+    ...hits.map((hit) => `${hit.path}:${hit.line}: config guard: ${hit.className}`),
+    ...problems.filter((problem) => problem.startsWith("baseline increase")).map((problem) => `${baselinePath}: config guard: ${problem}`),
+  ];
+}
+function runFileScan(changedPaths: readonly string[]): void {
+  const listed = listSourcePaths();
+  if (listed.length === 0) throw new Error("config guard listed zero files");
+  const listedSet = new Set(listed);
+  const pushed = new Set(changedPaths);
+  const unlisted = unscannedAllowlist(configPathAllowlist.keys(), listedSet, pushed);
+  const scanResult = scanSourcePaths(changedPaths.filter((path) => listedSet.has(path)), true);
+  const baseline = parseBaseline(readFileSync(resolve(repositoryRoot, baselinePath), "utf8"));
+  const base = pushed.has(baselinePath) ? readBaseBaseline() : undefined;
+  const findings = [...unlisted, ...fileScanFindings(scanResult, baseline, base)];
+  for (const finding of findings) process.stdout.write(`${finding}\n`);
+  process.stdout.write(`${READ_PREFIX}${scanResult.filesScanned}\n`);
+  if (findings.length > 0) process.exitCode = FINDINGS_EXIT;
+}
 function listFixtureSourcePaths(fixtureArgument: string): string[] {
   const fixtureRoot = resolve(repositoryRoot, fixtureArgument);
   if (!existsSync(fixtureRoot)) throw new Error(`config guard red proof directory is missing: ${fixtureArgument}`);
@@ -1139,16 +1172,21 @@ function parseArguments(argumentsList: readonly string[]): string | undefined {
   if (argumentsList.length === 0) return undefined;
   if (argumentsList.length === 1 && argumentsList[0] === "--write-baseline")
     return "--write-baseline";
+  if (argumentsList.length === 1 && argumentsList[0] === "--files")
+    return "--files";
   if (argumentsList.length === 2 && argumentsList[0] === "--prove-red") {
     const fixtureArgument = argumentsList[1];
     if (fixtureArgument !== undefined && fixtureArgument.length > 0) return fixtureArgument;
   }
-  throw new Error("usage: node scripts/check-config-guard.mts [--write-baseline | --prove-red <fixture-dir>]");
+  throw new Error("usage: node scripts/check-config-guard.mts [--write-baseline | --files (NUL-separated paths on stdin) | --prove-red <fixture-dir>]");
 }
 function main(): void {
   const proveRedFixtureDirectory = parseArguments(process.argv.slice(2));
   if (proveRedFixtureDirectory === undefined || proveRedFixtureDirectory === "--write-baseline") {
     runRepositoryScan(proveRedFixtureDirectory === "--write-baseline");
+  }
+  else if (proveRedFixtureDirectory === "--files") {
+    runFileScan(readFileSync(0, "utf8").split("\0").filter((path) => path.length > 0));
   }
   else {
     runRedProof(proveRedFixtureDirectory);

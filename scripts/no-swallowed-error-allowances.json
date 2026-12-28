@@ -1092,8 +1092,8 @@
     "reason": "listPage: catch without a binding; findCodexSession: caught error not rethrown, returned or recorded; findCodexSession: silent rejection handler."
   },
   "packages/connector/src/sessions/muse.ts": {
-    "count": 2,
-    "reason": "findMuseSession: caught error not rethrown, returned or recorded; findGeminiSession: catch without a binding."
+    "count": 1,
+    "reason": "findMuseSession: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/settings-reset.ts": {
     "count": 2,
@@ -1118,10 +1118,6 @@
   "packages/connector/src/transcript/claude/mapping.ts": {
     "count": 2,
     "reason": "parseClaudeRecord: catch without a binding; toolResultTextFor: catch without a binding."
-  },
-  "packages/connector/src/transcript/claude/tool-results.ts": {
-    "count": 3,
-    "reason": "confinedRealPath: catch without a binding; readConfined: catch without a binding (x2)."
   },
   "packages/connector/src/transcript/codex/app-server.ts": {
     "count": 7,
@@ -1150,6 +1146,10 @@
   "packages/connector/src/transcript/muse/serve-client.ts": {
     "count": 3,
     "reason": "stopAndWaitForExit: catch without a binding; module scope: catch without a binding (x2)."
+  },
+  "packages/connector/src/transcript/stored-output.ts": {
+    "count": 3,
+    "reason": "readStoredOutput: catch without a binding; readConfined: catch without a binding (x2)."
   },
   "packages/connector/src/trust/claude-trust.ts": {
     "count": 4,

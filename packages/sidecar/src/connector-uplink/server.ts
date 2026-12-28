@@ -17,7 +17,7 @@ import { FleetAgentProfiles, type AgentProfileAuthorizationStore, type ApprovedA
 import { spawnRelayReplyForLegacyPeer, type ConnectorAgentSpawnFrame, type SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SelfRevokePowerShellReport, SelfRevokeRequest, SelfRevokeStep } from "./self-revoke.ts";
 import type { ConnectorRevokeSelfRequestFrame } from "@cairn/contract/fleet";
-import type { CorpusHelperReading, MachineSlashCommands } from "@cairn/contract";
+import type { CorpusHelperReading, CorpusToolsReport, MachineSlashCommands } from "@cairn/contract";
 import { createServer, type IncomingMessage } from "node:http";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -256,6 +256,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   onGatewayCa?: (nodeId: string, bundle: string) => void;
   /** Hears what a machine knows about who holds each role, from its hello and its heartbeats. */
   onRoleReports?: (nodeId: string, reports: readonly RoleReport[]) => void;
+  /** Hears which kinds have Cairn's tool server, from each heartbeat of the current control leg. */
+  onCorpusTools?: (nodeId: string, report: CorpusToolsReport) => void;
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
   /** Hears the system and build of each new control leg, and of a refused connector while no control leg is live. Must not throw. */
   saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
@@ -877,6 +879,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayKeyReport: ConnectorUplinkServerOptions["onGatewayKeyReport"];
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly onRoleReports: ConnectorUplinkServerOptions["onRoleReports"];
+  private readonly onCorpusTools: ConnectorUplinkServerOptions["onCorpusTools"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
@@ -953,6 +956,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayKeyReport = options.onGatewayKeyReport;
     this.onGatewayCa = options.onGatewayCa;
     this.onRoleReports = options.onRoleReports;
+    this.onCorpusTools = options.onCorpusTools;
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
@@ -2565,6 +2569,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     // Every leg of a machine reads the same key file, so any of them may report it, as with launch routes.
     if (frame.gatewayKey !== undefined) this.onGatewayKeyReport?.(nodeId, frame.gatewayKey);
     if (frame.roles !== undefined) this.onRoleReports?.(nodeId, frame.roles);
+    if (currentControl && frame.corpusTools !== undefined) this.onCorpusTools?.(nodeId, frame.corpusTools);
     this.acknowledgeHeartbeat(leg, frame, currentControl);
     if (currentControl && (modelsChanged || !isDeepStrictEqual(presenceBefore, leg.agentCliPresence)
       || slashRevisionBefore !== leg.slashCommands?.revision || launchStatusChanged(launchStatusBefore, leg)

@@ -238,8 +238,8 @@ void test("the Windows driver's one-computer stage reads as not tested in the su
   }
 });
 
-void test("the day is one list of eight steps, and review, board and ledger answer are not built yet", () => {
-  assert.deepEqual(dayParts().map(({ part, outcome }) => [part, outcome]), [["page opened", "not tested"], ["GitHub key saved", "not tested"],
+void test("the day is one list of nine steps, and typing the key, review, board and ledger answer are not built yet", () => {
+  assert.deepEqual(dayParts().map(({ part, outcome }) => [part, outcome]), [["page opened", "not tested"], ["GitHub key entered in Settings", "not built yet"], ["GitHub key saved", "not tested"],
     ["agent started on the page", "not tested"], ["file changed and committed", "not tested"], ["pull request opened", "not tested"],
     ["review", "not built yet"], ["board", "not built yet"], ["ledger answer", "not built yet"]]);
 });
@@ -251,7 +251,7 @@ void test("the headline names every step that isn't passed, a failed one and an 
     build: job.CAIRN_INSTALL_BUILD, parts: [...stages, ...day] } satisfies SystemResult);
   const { passed, summary } = oneComputerResults({ ...job, CAIRN_ONE_COMPUTER_ACCOUNT: "claude", MACOS_JOB: "failure", WINDOWS_JOB: "failure", MACOS_SYSTEM: system("macos"), WINDOWS_SYSTEM: system("windows") });
   assert.equal(passed, false);
-  const open = ["macos", "windows"].flatMap(platform => ["pull request opened", "review", "board", "ledger answer"].map(part => `${platform} ${part}`));
+  const open = ["macos", "windows"].flatMap(platform => ["GitHub key entered in Settings", "pull request opened", "review", "board", "ledger answer"].map(part => `${platform} ${part}`));
   assert.equal(summary.split("\n")[0], `One computer, account claude: failed. Not passed: ${open.join(", ")}`);
 });
 
@@ -285,7 +285,7 @@ void test("the one-computer result passes only when every part of both systems p
     assert.ok(summary.includes(`${line}\n`), summary);
   }
   const silent = oneComputerResults({ ...both, WINDOWS_SYSTEM: "" }).summary;
-  for (const { part, outcome } of dayParts()) assert.ok(silent.includes(`\nclaude, windows, ${part}: ${outcome}${outcome === "not tested" ? " (no result)" : ""}\n`), silent);
+  for (const { part, outcome, detail } of dayParts("no result")) assert.ok(silent.includes(`\nclaude, windows, ${part}: ${outcome} (${detail})\n`) || detail === undefined && silent.includes(`\nclaude, windows, ${part}: ${outcome}\n`), silent);
   assert.throws(() => oneComputerResults({ ...both, CAIRN_ONE_COMPUTER_ACCOUNT: "" }), /missing CAIRN_ONE_COMPUTER_ACCOUNT/u);
   const directory = await mkdtemp(join(tmpdir(), "one-computer-exit-"));
   context.after(() => rm(directory, { recursive: true, force: true }));

@@ -16,7 +16,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
-  refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+  refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -2822,6 +2822,9 @@ void test("a pull request panel stores each answer for the exact commit without 
   // The Gemini reviewer is not set up here, so it is stored without a vote.
   assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.status, seat.text.endsWith("VERDICT: SHIP"), seat.cannotRunHere, seat.votes]).sort(),
     [["codex-gpt-6.2-sol", "reviewed", true, false, true], ["neon-agy", "unavailable", false, true, false]]);
+  // Every reviewer it knows is named, chosen or not.
+  assert.deepEqual(write.setUp!.map(entry => entry.seatId), reviewPanelRoster.map(seat => seat.id));
+  assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
   rmSync(join(process.env.HOME!, ".claude"), { recursive: true });

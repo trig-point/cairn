@@ -53,7 +53,7 @@ export type {
   RawPaneLifecycleEvent,
 } from "./fleet/feed-types.ts";
 export type { LaunchEnvironment, LaunchRoutes } from "./fleet/launch-route.ts";
-export { GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
+export { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
 export {
   ACTIVE_RUN_LABEL_MAX,
   CLAUDE_SESSION_STATUSES,
@@ -124,6 +124,8 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  isMayBeOpenCause,
+  mayBeOpenCause,
   GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   MUSE_GATEWAY_REFUSALS,
@@ -307,6 +309,8 @@ export {
   type ManagedStartSettlement,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
+  type LaneCopyListed,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,
