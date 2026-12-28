@@ -597,8 +597,6 @@ void test("CAI-6752: a Gemini volume that stays is not said to take its endpoint
   assert.ok(printed.length === 2 && printed.every((line) => line.startsWith("Left Docker volume cliproxyapi-data:")), printed.join("\n"));
 });
 
-await finishTests();
-
 /** The fake Docker, answering the inspect that keeping asks for. */
 function keepingDocker(gateway: Awaited<ReturnType<typeof gatewayHost>>, restart = "always", stopped: readonly string[] = []): ModelGatewayDockerAdapter {
   const inner = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
@@ -722,7 +720,7 @@ void test("a Docker that is gone for good stops the uninstall until its record e
     await recordReceipt(fixture.context.environment, "darwin", "model-gateway", { kind: "docker", ...item }, "created");
   }
   assert.equal(await uninstall(fixture, { docker: ABSENT_DOCKER }), 1);
-  const receipt = receiptPath(fixture.context.environment, "darwin");
+  const receipt = receiptPath(fixture.context.environment, "darwin")!;
   assert.ok(fixture.output.includes(`If Docker is gone for good, remove "modelGateway" and "movedGateways" from ${fixture.paths.recordPath} and the "docker" lines from ${receipt}, and run the uninstall again.`), fixture.output.join("\n"));
   await changeRecord(fixture, (record) => { delete record.modelGateway; });
   await writeFile(receipt, (await readFile(receipt, "utf8")).split("\n").filter((line) => !line.includes('"docker"')).join("\n"));
@@ -736,3 +734,5 @@ void test("an install and a second machine setup refuse while gateways are kept"
   await mkdir(join(home, ".kept-model-gateways"));
   assert.match((await keptGatewaysRefusal(environment))!, /^Nothing changed\. .* holds kept model gateways\./u);
 }));
+
+await finishTests();
