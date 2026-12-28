@@ -8,7 +8,7 @@ import { RenameField } from "../../features/rename/components/RenameField.tsx";
 import { ParentPicker } from "../../features/parent/index.tsx";
 import { parentAssignmentItem } from "../../features/parent/index.ts";
 import { useRoleMenu } from "./roleMenu.ts";
-import { roleAwaitsRestart } from "../../shared/fleet/agent-roles.ts";
+import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
 
 function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): boolean {
@@ -150,7 +150,7 @@ function RailRowShell({
       </RailRowMenu>
       <RestartNote restart={restart} />
       <SwitchNote row={row} />
-      {roleAwaitsRestart(row) ? <span className="fleet-rail__restart-note">Restart to apply</span> : null}
+      {roleAwaitsRestart(row) ? <span className="fleet-rail__restart-note" title={roleRestartHint(row)}>Restart to apply</span> : null}
       {role.setByDirector === undefined ? null : <span className="fleet-rail__role-by">{role.setByDirector}</span>}
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>

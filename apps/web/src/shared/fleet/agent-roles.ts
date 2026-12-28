@@ -41,3 +41,8 @@ export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly
 export function roleAwaitsRestart({ role, startedRole, feed }: Pick<AgentRow, "role" | "startedRole" | "feed">): boolean {
   return feed === "live" && role !== undefined && startedRole !== undefined && role !== startedRole;
 }
+
+// A resume takes the set role for these kinds.
+export function roleRestartHint({ agentKind }: Pick<AgentRow, "agentKind">): string | undefined {
+  return agentKind === "claude" || agentKind === "codex" || agentKind === "gemini" ? "End the agent and resume its conversation" : undefined;
+}

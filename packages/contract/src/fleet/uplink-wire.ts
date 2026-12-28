@@ -749,6 +749,8 @@ export type AgentStartActionPayload = Readonly<{
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
   agentRole?: AgentRole | null;
+  /** A resume only: every role stored for this machine by Cairn agent ID, sent when the role store was read. */
+  resumeRoles?: Readonly<Record<string, AgentRole>>;
   /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
 }>;
@@ -3127,7 +3129,15 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
+    ...(payload.resumeRoles === undefined ? {} : { resumeRoles: requiredResumeRoles(payload.resumeRoles) }),
   };
+}
+
+function requiredResumeRoles(value: unknown): Readonly<Record<string, AgentRole>> {
+  return Object.fromEntries(Object.entries(asRecord(value, "Uplink agent.start payload field resumeRoles")).map(([cairnAgentId, role]) => {
+    if (!isAgentRole(role)) throw new UplinkWireError("Uplink agent.start payload field resumeRoles holds an unknown role");
+    return [cairnAgentId, role];
+  }));
 }
 
 function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {

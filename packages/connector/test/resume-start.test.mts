@@ -2154,6 +2154,28 @@ for (const [title, row] of roleRows) {
   });
 }
 
+async function resumedKind(context: test.TestContext, kind: "claude" | "codex", saved: "lane" | "orchestrator",
+  wire: Readonly<Record<string, unknown>>) {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true });
+  assert.equal((await recordAgentIdentity(harness.path, keptIdentity(kind, { launchPaneId: "w1:p1", launchId: KEPT_ID,
+    launchTerminalId: "term-before", launchSettings: { permissionMode: "default", agentRole: saved } }), [])).kind, "recorded");
+  harness.receive(startPayload(kind, { workingDirectory: harness.directory, resumeSessionId: kind === "codex" ? THREAD : SESSION, ...ROLE_MODEL, ...wire }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  return (await harness.records())[0]?.launchSettings?.startedRole;
+}
+
+void test("a resume takes the role set for the agent its conversation is recorded to", async (context) => {
+  const set = { resumeRoles: { [KEPT_ID]: "orchestrator" } };
+  assert.equal(await resumedKind(context, "claude", "lane", set), "orchestrator");
+  assert.equal(await resumedKind(context, "codex", "lane", set), "orchestrator");
+  assert.equal(await resumedKind(context, "claude", "lane", { ...set, agentRole: "director" }), "orchestrator");
+});
+
+void test("a role taken back is gone for a resume", async (context) => {
+  assert.equal(await resumedKind(context, "claude", "orchestrator", { resumeRoles: { [MINTED_ID]: "orchestrator" } }), "lane");
+});
+
 const savedLaunch = { model: "gpt-saved", effort: "low", permissionMode: "default" } as const;
 
 async function resumeSaved(context: test.TestContext, saved: AgentIdentityRecord["launchSettings"],

@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION_MIN, type AgentRolesRequestMessage, type ServerMessage
 import { chromium, type Browser, type Page } from "playwright";
 
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
-import { roleAwaitsRestart, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
+import { roleAwaitsRestart, roleRestartHint, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -225,4 +225,9 @@ void test("a restart is awaited only where the role differs from a known start r
     ["role unknown", { startedRole: "lane" }, false],
   ] as const;
   for (const [label, row, awaited] of rows) assert.equal(roleAwaitsRestart({ feed: "live", ...row }), awaited, label);
+});
+
+void test("the restart note says to resume only for kinds a resume gives the set role", () => {
+  for (const agentKind of ["claude", "codex", "gemini"] as const) assert.equal(roleRestartHint({ agentKind }), "End the agent and resume its conversation");
+  assert.equal(roleRestartHint({ agentKind: "muse" }), undefined);
 });

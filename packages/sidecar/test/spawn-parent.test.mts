@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
+import { resumeRolesLookup, SenderIdentityStore, storedRoleLookup } from "../src/sender-identity.ts";
 
 import {
   resolveSpawnParent,
@@ -58,8 +58,8 @@ const ORCHESTRATOR_CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const RESUMED_SESSION = "11111111-1111-4111-8111-111111111111";
 
 async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ parentAgentId: string | null; resumeSessionId?: string }>,
-  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"], orchestrator?: true) {
-  const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null }>> = [];
+  storedRoleFor?: SpawnHandlerOptions["storedRoleFor"], orchestrator?: true, resumeRolesFor?: SpawnHandlerOptions["resumeRolesFor"]) {
+  const started: Array<Readonly<{ agentRole?: string | null; parentAgentId?: string | null; resumeRoles?: Readonly<Record<string, string>> }>> = [];
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
     machines: { isConnected: () => true },
     port: {
@@ -68,6 +68,7 @@ async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ par
       getPaneOccupancy: () => Promise.resolve({ status: "occupied" }),
       startAgent: (_nodeId, _pane, options) => {
         started.push({
+          ...(options.resumeRoles === undefined ? {} : { resumeRoles: options.resumeRoles }),
           ...(options.agentRole === undefined ? {} : { agentRole: options.agentRole }),
           ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
         });
@@ -83,6 +84,7 @@ async function startedPlacement(parent: SpawnParentRecord, spawn: Readonly<{ par
     parentRoster: () => [parent],
     resumeFor: () => true,
     ...(storedRoleFor === undefined ? {} : { storedRoleFor }),
+    ...(resumeRolesFor === undefined ? {} : { resumeRolesFor }),
   });
   const response = await handler.handleClientMessage({
     type: "agent.spawn", requestId: "placement", nodeId: "machine-a", name: "boss", kind: "claude", workingDirectory: "/repo", ...spawn,
@@ -110,6 +112,26 @@ void test("a spawn's role and parent on the wire follow the evidence: found, nul
     assert.deepEqual(await startedPlacement(parent, spawn, storedRoleLookup(store, () => undefined)), [expected], label);
     store.close();
   }
+});
+
+void test("a resume sends the machine's stored roles, the operator's over the director's", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-resume-roles-"));
+  const store = new SenderIdentityStore({ path: join(directory, "roles.sqlite") });
+  context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const ref = (value: string, node = "machine-a") => ({ kind: "cairn" as const, node, value });
+  const director = { ref: ref("boss"), name: "boss" };
+  store.setRole(ref("chosen"), "lane");
+  assert.equal(store.setDirectorRole([ref("chosen")], director), false);
+  store.setDirectorRole([ref("directed")], director);
+  store.setRole(ref("elsewhere", "machine-b"), "director");
+  const placed = async (resumeSessionId?: string) => (await startedPlacement(orchestrator,
+    { parentAgentId: null, ...(resumeSessionId === undefined ? {} : { resumeSessionId }) },
+    storedRoleLookup(store, () => undefined), undefined, resumeRolesLookup(store, () => undefined)))[0]?.resumeRoles;
+
+  assert.deepEqual(await placed(RESUMED_SESSION), { chosen: "lane", directed: "orchestrator" });
+  assert.equal(await placed(), undefined);
+  store.clearRole(ref("chosen"));
+  assert.deepEqual(await placed(RESUMED_SESSION), { directed: "orchestrator" });
 });
 
 void test("the director's new orchestrator starts with that role, whatever its name", async () => {

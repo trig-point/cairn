@@ -142,7 +142,9 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
   old role until it restarts.
 
 When a running agent's role differs from the one it was started with, its row says **Restart to apply**.
-Nothing restarts by itself. To restart a Claude or agy agent with the new role, switch its permissions.
+Nothing restarts by itself. To apply the role, end the agent and resume its conversation from the page
+or with `cairn lane start --resume`. A resume takes the role set for the agent. Switching a Claude or
+agy agent's permissions applies it too.
 An agent whose starting role Cairn does not know shows no note.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
