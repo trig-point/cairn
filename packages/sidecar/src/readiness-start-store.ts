@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
@@ -35,6 +36,10 @@ type Ref = { id: string; dropped?: true };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
   | Readonly<{ kind: "settle"; attemptId: string; outcome: "started" | "failed"; atMs: number }>;
+
+export type StartFilter = Readonly<{ startId?: string | undefined; ticket?: string | undefined; wouldRefuse?: true | undefined }>;
+export type StartsRead = Omit<ReadinessStarts, "readAt" | "leftOut"> & Readonly<{ matching: number }>;
+const WHERE = `WHERE (?1 IS NULL OR start_id = ?1 OR request_id = ?1) AND (?2 IS NULL OR ticket = ?2) AND (?3 = 0 OR would_refuse = 1)`;
 
 const SCHEMA_VERSION = 1;
 // The next step of the readiness ledger writes its answers here: a changed table would send the file back on an undo.
@@ -163,6 +168,30 @@ export class ReadinessStartStore {
     this.#schedule();
   }
 
+  /** Newest first, filtered before anything is cut. What still waits is written first. */
+  public read({ startId, ticket, wouldRefuse }: StartFilter): StartsRead {
+    this.drain();
+    const unread: StartsRead = { state: "not-read", rows: [], matching: 0, lost: this.#lost, waiting: this.#jobs.length, recordingSince: [] };
+    const database = this.#closed ? undefined : this.#openDatabase();
+    if (database === undefined) return unread;
+    try {
+      const filter = [startId ?? null, ticket ?? null, wouldRefuse === true ? 1 : 0] as const;
+      const runs = database.prepare("SELECT * FROM host_runs ORDER BY started_ms DESC").all();
+      return {
+        state: "read",
+        rows: database.prepare(`SELECT * FROM readiness_starts ${WHERE} ORDER BY started_ms DESC, rowid DESC LIMIT ${READINESS_STARTS_MAX_ROWS}`)
+          .all(...filter).map(startOf),
+        matching: Number(database.prepare(`SELECT COUNT(*) AS n FROM readiness_starts ${WHERE}`).get(...filter)!.n),
+        lost: runs.reduce((sum, run) => sum + Number(run.lost), this.#lost),
+        waiting: this.#jobs.length,
+        recordingSince: runs.slice(0, 10).map(run => isoOf(Number(run.started_ms))),
+      };
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return unread;
+    }
+  }
+
   public close(): void {
     if (this.#closed) return;
     for (const job of this.#jobs) if (job.kind === "begin") job.judged ??= unread("host-stopped");
@@ -283,4 +312,22 @@ export class ReadinessStartStore {
     this.#reported.add(failure);
     this.#options.onDiagnostic?.(`Agent starts at ${this.#options.path} could not be ${failure}`, error);
   }
+}
+
+const isoOf = (ms: number) => new Date(ms).toISOString();
+
+function startOf(row: Record<string, SQLOutputValue>): ReadinessStart {
+  const text = (column: string) => row[column] as string | null;
+  const time = (column: string) => row[column] === null ? null : isoOf(Number(row[column]));
+  return {
+    startId: text("start_id")!, requestId: text("request_id"), startedAt: isoOf(Number(row.started_ms)), endedAt: time("ended_ms"),
+    via: text("via") as ReadinessStart["via"], requesterNode: text("requester_node"), requesterName: text("requester_name"),
+    nodeId: text("node_id")!, agentName: text("agent_name")!, agentKind: text("agent_kind")!, resumed: row.resumed === 1,
+    ticket: text("ticket"), ticketFrom: text("ticket_from") as ReadinessStart["ticketFrom"],
+    outcome: text("outcome") as ReadinessStart["outcome"], answer: text("answer") as ReadinessStart["answer"],
+    wouldRefuse: row.would_refuse === null ? null : row.would_refuse === 1,
+    reasons: JSON.parse(text("reasons")!) as ReadinessStart["reasons"],
+    unreadCauses: JSON.parse(text("unread_causes")!) as ReadinessStart["unreadCauses"],
+    factsAt: time("facts_at_ms"),
+  };
 }

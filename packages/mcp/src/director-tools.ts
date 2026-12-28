@@ -12,7 +12,7 @@ import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} fr
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, readinessStartsRequestSchema, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -746,6 +746,25 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"and ticket notices about its projects. You can take off only a crew that the director added.",
 		inputSchema: directorCrewToolInputSchema,
 	}, input => changeCrew(options, input));
+	registrar.registerTool("tracked_work_starts_read", {
+		roles: LANE_STARTERS,
+		title: "Read the recorded agent starts",
+		description: "Returns as JSON the agent starts the host recorded, newest first, the same answer as cairn tracked-work starts --json: " +
+			"the ticket, who started it, how it ended and what the readiness answer was. Filter by startId, which also takes the request ID of a pending start, " +
+			"by ticket, or by wouldRefuse. state not-read means the record can't be read, and then an empty list says nothing; leftOut counts rows that did not fit. Times are in UTC.",
+		inputSchema: readinessStartsRequestSchema.omit({list: true}),
+		annotations: {readOnlyHint: true},
+	}, filter => {
+		const request = encodeTrackedWorkSliceRequest({list: "starts", ...filter});
+		if (!request.ok) throw new Error("the list request does not fit the contract");
+		const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+		return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
+			if (reply.type === "error") return failure(boardError(reply));
+			if (reply.type !== "tracked-work.slice.snapshot") return failure("invalid-reply");
+			const read = decodeReadinessStartsTolerant(reply.slice);
+			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
+		});
+	});
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
