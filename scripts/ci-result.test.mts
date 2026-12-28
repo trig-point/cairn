@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
+import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
 const quickChecks = (outcomes: Record<string, string> = {}) => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
@@ -122,6 +122,14 @@ void test("pilot picks up Fast CI success after polling starts", async () => {
   const fixture = fastChecksFixture([{ status: "in_progress", merge: mergeSha }, { status: "completed", merge: mergeSha, conclusion: "success" }]);
   assert.deepEqual(checkCiResult(pilotNeeds(), await findFastChecks(fastContext, fixture)), []);
   assert.ok(fixture.now() > 0);
+});
+
+void test("pilot names a red quick check at once, without asking Fast CI", async () => {
+  const pilot = { ...fastContext, CI_PILOT_PR: "true" };
+  const red = { ...behindRoute, route: { result: "failure", outputs: quickChecks({ "Config guard": "failure" }) } };
+  const unasked = { request: () => Promise.reject(new Error("Fast CI was asked")) };
+  assert.deepEqual(checkCiResult(red, await pilotFastChecks(red, pilot, unasked)), ["route: failure (Config guard: failure), so no test job started"]);
+  await assert.rejects(pilotFastChecks(pilotNeeds(), pilot, unasked), /Fast CI was asked/u);
 });
 
 void test("pilot fails with a named timeout while Fast CI is pending", async () => {

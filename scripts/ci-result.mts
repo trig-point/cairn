@@ -180,6 +180,11 @@ export async function findTouchedNightlySteps(
   throw new Error(`windows: timed out waiting for ${waitingOn}, which touched nightly-only tests need`);
 }
 
+/** Fast CI's checks for a pilot pull request. Behind a red route it isn't asked, so the red quick check shows at once. */
+export async function pilotFastChecks(needs: Record<string, NeededJob | undefined>, env = process.env, options: FastLookupOptions = {}): Promise<FastChecks | undefined> {
+  return env.CI_PILOT_PR === "true" && needs.route?.result === "success" ? findFastChecks(env, options) : undefined;
+}
+
 async function main(): Promise<void> {
   const requiredPlatforms = parseRequiredPlatforms(readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"));
   const needs = JSON.parse(process.env.CI_NEEDS ?? "null") as Record<string, NeededJob | undefined>;
@@ -190,9 +195,9 @@ async function main(): Promise<void> {
     : undefined;
   const failures = process.argv.includes("--platforms")
     ? checkPlatformResult(needs, event, requiredPlatforms)
-    : checkCiResult(needs, process.env.CI_PILOT_PR === "true" ? await findFastChecks(process.env, {
+    : checkCiResult(needs, await pilotFastChecks(needs, process.env, {
       progress: elapsedSeconds => process.stdout.write(`Waiting for Fast CI (${elapsedSeconds}s elapsed)\n`),
-    }) : undefined, windowsSteps);
+    }), windowsSteps);
   if (failures.length) { process.stderr.write(failures.join("\n") + "\n"); process.exitCode = 1; }
   else process.stdout.write(`CI passed: ${successReason(needs)}\n`);
 }

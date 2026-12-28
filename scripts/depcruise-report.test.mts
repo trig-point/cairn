@@ -74,7 +74,7 @@ void test("rejects a zero-status report that analyzed no modules", () => {
 
 const withoutExtension = (path: string) => path.replace(/\.[cm]?[jt]sx?$/u, "");
 // CI runs the dependency checks before anything is built, where a missing name resolves to nothing.
-void test("the dependency checks' name list leads every exported package name to its source", () => {
+void test("the dependency checks' name list leads every exported package name to its source, and holds no other", () => {
   const { paths } = (JSON.parse(readFileSync("tsconfig.depcruise.json", "utf8")) as { compilerOptions: { paths: Record<string, string[]> } }).compilerOptions;
   const exported = globSync("{apps,packages}/*/package.json").flatMap((manifest) => {
     const { name, exports = {} } = JSON.parse(readFileSync(manifest, "utf8")) as { name: string; exports?: Record<string, string | { import: string }> };
@@ -86,4 +86,7 @@ void test("the dependency checks' name list leads every exported package name to
     return withoutExtension(target) !== source || !existsSync(target);
   });
   assert.deepEqual(wrong, []);
+  // "@/*" is the web app's own folder.
+  const names = new Set(["@/*", ...exported.map(({ name }) => name)]);
+  assert.deepEqual(Object.keys(paths).filter((name) => !names.has(name)), []);
 });
