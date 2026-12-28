@@ -92,19 +92,21 @@ export type ChangeDetailsProps = Readonly<{
 
 export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, onRemoved, children }: ChangeDetailsProps): React.JSX.Element {
   const blocked = sendBlock(view, sending, stale);
-  return <div className="grid min-w-0 gap-5">
+  return <div className="grid min-w-0 grid-cols-1 gap-5">
     <h2 className="m-0 break-words text-step-2"><ExactText text={view.title} /></h2>
-    <dl className="m-0 grid gap-1 break-words">
+    <dl className="m-0 grid grid-cols-1 gap-1 break-words">
       <div><dt className="text-ink-2">Repository</dt><dd className="m-0"><ExactText text={view.repository} /></dd></div>
       <div><dt className="text-ink-2">Branch</dt><dd className="m-0"><ExactText text={view.branch} /></dd></div>
       <div><dt className="text-ink-2">Ticket</dt><dd className="m-0"><ExactText text={view.ticket ?? "None"} /></dd></div>
       <div><dt className="text-ink-2">Handed in</dt><dd className="m-0"><HandedIn change={view} /></dd></div>
       <div>
         <dt className="text-ink-2">Commit message</dt>
-        <dd className="m-0 whitespace-pre-wrap rounded border border-border p-2 font-mono text-step--1" data-commit-message=""><ExactText text={view.commitMessage} /></dd>
+        <dd className="m-0 rounded border border-border py-2" data-commit-message="">
+          <UpdateDiff rows={view.commitMessage.split("\n").map((text) => ({ type: "ctx", text }))} render={exactLine} />
+        </dd>
       </div>
     </dl>
-    {view.missing.length > 0 && <ul className="m-0 list-none p-0 text-needs-human" role="alert">
+    {view.missing.length > 0 && <ul className="m-0 list-none p-0 text-needs-human [overflow-wrap:anywhere]" role="alert">
       {view.missing.map((sentence, index) => <li key={index}><ExactText text={sentence} /></li>)}
     </ul>}
     {view.files.map((file) => <HandedInFile key={file.path} file={file} />)}

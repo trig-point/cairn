@@ -40,13 +40,28 @@ void test("a Discard confirmed offline fails there and then, and reconnecting se
 });
 
 void test("a load and a reload send nothing, Send posts the shown digest once, and Discard asks first", async (context) => {
-  const change = await openWorkflowChanges(answers, `/${listed.id}`);
+  const title = "t".repeat(200);
+  const newText = `# token is read-only${" ".repeat(500)}permissions: {}\n`;
+  const wide = { ...view, title, commitMessage: title, files: [{ ...view.files[0]!, newText }] };
+  const change = await openWorkflowChanges({ ...answers, view: { ...answers.view, view: wide } }, `/${listed.id}`, { viewport: { width: 390, height: 844 } });
   context.after(change.close);
   const { page, posts } = change;
   const send = page.getByRole("button", { name: "Send to GitHub" });
   await send.waitFor();
   await change.load();
   await send.waitFor();
+  assert.equal(await page.locator("main").evaluate((main) => main.scrollWidth - main.clientWidth), 0);
+  const long = page.locator("[data-row]").filter({ hasText: "permissions: {}" }).first();
+  assert.equal(await long.locator("[data-line-number]").count(), 1);
+  // Back again, the page still has the last answer, which Send must not trust.
+  await page.getByRole("link", { name: "Back to changes" }).click();
+  const release = change.holdViews();
+  await page.getByRole("link", { name: listed.title }).click();
+  await send.waitFor();
+  assert.equal(await send.isDisabled(), true);
+  release();
+  await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
+  assert.equal(await send.isEnabled(), true);
   assert.deepEqual(posts, []);
   await send.click();
   await page.getByText("The branch has moved.").waitFor();

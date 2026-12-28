@@ -41,6 +41,13 @@ void test("the change page compares each file with both branches, shows other di
   assert.deepEqual(lines.filter((line) => !shown.includes(line)), []);
 });
 
+void test("a removed line shows its old number and every other line its new one, the message's too", () => {
+  const file = { ...view.files[0]!, head: text("a\nb\nold\nc\n"), default: { kind: "absent" } as const, newText: "a\nc\n" };
+  const markup = render({ view: { ...view, commitMessage: "Say goodbye\n", files: [file], otherFiles: [] } });
+  // The message's two lines, the branch comparison (context, two removed, context), then two added lines.
+  assert.deepEqual([...markup.matchAll(/data-line-number="" [^>]*>(\d+)</gu)].map((match) => Number(match[1])), [1, 2, 1, 2, 3, 2, 1, 2]);
+});
+
 void test("a changed line end and a missing last newline make a changed line", () => {
   assert.deepEqual(exact.textRows("same\nend\r\nlast\n", "same\nend\nlast").rows, [
     { type: "ctx", text: "same" },
@@ -58,6 +65,9 @@ void test("two texts too different to compare are shown whole, one removed and o
 
 void test("hidden and direction-changing characters are drawn as their names", () => {
   const markup = renderToStaticMarkup(createElement(exact.ExactText, { text: "a\u202Eb\u200Bc\td\u00A0e\uFEFF\u3164\u2800\u{16FE4}\u{1D159}  \r" }));
+  const marks = renderToStaticMarkup(createElement(exact.ExactText, { text: "e\u0301 \uFFFC\u{13441}\u{13442} p\u0430y" }));
+  assert.deepEqual([...marks.matchAll(/data-hidden-character="" [^>]*>([^<]*)</gu)].map((match) => match[1]), ["U+0301", "U+FFFC", "U+13441", "U+13442"]);
+  assert.match(marks, /<span data-non-ascii="" class="text-caution">\u0430<\/span>/u);
   assert.deepEqual([...markup.matchAll(/data-hidden-character="" [^>]*>([^<]*)</gu)].map((match) => match[1]),
     ["U+202E", "U+200B", "tab", "U+00A0", "U+FEFF", "U+3164", "U+2800", "U+16FE4", "U+1D159", "··", "CR"]);
   assert.doesNotMatch(markup, /[\u202E\u200B\u00A0\uFEFF\u3164\u2800\r\t]/u);

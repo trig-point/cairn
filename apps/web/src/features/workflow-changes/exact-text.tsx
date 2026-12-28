@@ -4,19 +4,23 @@ import type { ReactNode } from "react";
 
 import type { DiffRow } from "../../shared/ui/update-diff.tsx";
 
-// Controls, format characters, unassigned code points, other spaces, default-ignorables, the blank symbols
-// U+2800, U+16FE4 and U+1D159, and spaces before a line end. The lookbehind keeps the search linear.
-const HIDDEN = /((?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u{2800}\u{1D159}]|\u{16FE4}|(?<! ) +(?=\r?$))/u;
+// Controls, format characters, unassigned code points, other spaces, default-ignorables, combining marks, the
+// blank symbols, and spaces before a line end. The lookbehind keeps the search linear.
+const HIDDEN = /((?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\p{M}\u{2800}\u{FFFC}\u{13441}\u{13442}\u{1D159}]|(?<! ) +(?=\r?$))/u;
 const NAMES: ReadonlyMap<string, string> = new Map([["\t", "tab"], ["\r", "CR"], ["\n", "LF"]]);
 
 const codeName = (character: string): string =>
   NAMES.get(character) ?? `U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
 
+// What is left outside printable ASCII keeps its letter, marked so a look-alike stands out.
+const marked = (text: string): ReactNode => text.split(/([^ -~]+)/u).map((piece, index) =>
+  index % 2 === 0 ? piece : <span key={index} data-non-ascii="" className="text-caution">{piece}</span>);
+
 /** One line. Its letters keep their stored order, whatever direction their script has. */
 export function exactLine(text: string): ReactNode {
   // Every odd piece is a match of the captured pattern.
   const pieces = text.split(HIDDEN).map((piece, index) => {
-    if (index % 2 === 0) return piece;
+    if (index % 2 === 0) return <span key={index}>{marked(piece)}</span>;
     return (
       <span key={index} data-hidden-character="" className="rounded border border-caution px-0.5 text-caution">
         {piece.startsWith(" ") ? "·".repeat(piece.length) : codeName(piece)}

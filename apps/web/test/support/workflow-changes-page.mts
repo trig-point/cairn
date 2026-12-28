@@ -21,7 +21,14 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
   const setOffline = async (value: boolean): Promise<void> => { offline = value; await session.setOffline(value); };
   await page.clock.install();
   await page.route(`**${WORKFLOW_CHANGES_API_PATH}`, (route) => offline ? route.abort("internetdisconnected") : route.fulfill({ json: answers.list }));
-  await page.route(`**${WORKFLOW_CHANGE_VIEW_API_PATH}`, (route) => route.fulfill({ json: answers.view }));
+  let viewsHeld = Promise.resolve();
+  /** Keeps view reads unanswered until the returned function runs. */
+  const holdViews = (): (() => void) => {
+    const gate = Promise.withResolvers<void>();
+    viewsHeld = gate.promise;
+    return () => gate.resolve();
+  };
+  await page.route(`**${WORKFLOW_CHANGE_VIEW_API_PATH}`, async (route) => { await viewsHeld; await route.fulfill({ json: answers.view }); });
   for (const [posted, reply] of [
     [WORKFLOW_CHANGE_PRESS_API_PATH, { outcome: "refused", reason: "The branch has moved." }],
     [WORKFLOW_CHANGE_DISCARD_API_PATH, { outcome: "discarded" }],
@@ -45,5 +52,5 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
     }, { origin, path: `${WORKFLOW_CHANGES_PAGE_PATH}${path}` });
   };
   await load();
-  return { page, posts, load, setOffline, close: () => session.close() };
+  return { page, posts, load, holdViews, setOffline, close: () => session.close() };
 }

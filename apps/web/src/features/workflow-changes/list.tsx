@@ -21,7 +21,7 @@ export function WorkflowChangeRows({ changes, open }: Readonly<{
   open: (id: string, title: ReactNode) => ReactNode;
 }>): React.JSX.Element {
   if (changes.length === 0) return <p>No waiting changes</p>;
-  return <ul className="m-0 grid list-none gap-3 p-0">
+  return <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0">
     {changes.map((change) => <li className="min-w-0 rounded border border-border p-4 break-words" key={change.id}>
       {open(change.id, <ExactText text={change.title} />)}
       <p className="m-0 font-mono text-step--1"><ExactText text={change.repository} /> · <ExactText text={change.branch} /></p>

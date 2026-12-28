@@ -58,7 +58,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
   // A load only reads: a press starts only from its button.
   const read = useQuery({
     queryKey: workflowChangeKeys.view(id, version), queryFn: ({ signal }) => readWorkflowChange(id, version, signal),
-    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    retry: false, refetchOnMount: "always", refetchOnWindowFocus: false, refetchOnReconnect: false,
     refetchInterval: (query) => query.state.data?.outcome === "view" && query.state.data.sending.state === "running" ? RUNNING_POLL_MILLISECONDS : false,
   });
   // Without "always", a click made offline is held and sent on reconnect.
@@ -89,7 +89,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     {read.isError && <p role="alert">{problemLine(read.error)}</p>}
     {read.data === undefined ? !read.isError && <p role="status">Reading from GitHub</p>
       : read.data.outcome === "view" && <ChangeDetails view={read.data.view} sending={read.data.sending} lastPress={read.data.lastPress}
-        stale={gone || unchecked || read.isError} busy={busy} onSend={press.mutate} onRemoved={() => removed.mutate()}>{discardButton}</ChangeDetails>}
+        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={() => removed.mutate()}>{discardButton}</ChangeDetails>}
     {read.data?.outcome === "refused" && <p role="alert"><ExactText text={read.data.reason} /></p>}
     {read.data?.outcome !== "view" && <div>{discardButton}</div>}
     {press.data?.outcome === "refused" && <p role="alert"><ExactText text={press.data.reason} /></p>}
