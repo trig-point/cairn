@@ -33,6 +33,7 @@ export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
   AGENT_RESTART_OUTCOMES,
   AGENT_RESTARTS_REQUEST_MILLISECONDS,
+  LANE_COPIES_REQUEST_MILLISECONDS,
   DROPPED_FLAG_MAX_LENGTH,
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
@@ -211,6 +212,7 @@ export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRo
 export { isLinearKey, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow, type LinearWebhookRows, type LinearWebhookState } from "./linear-connections.ts";
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { GITHUB_APPS_PATH, GITHUB_APP_STATUS_PATH, GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, GITHUB_APPS_MAX, githubAppChangeSchema, githubAppVaultSchema, githubWorkflowAppVaultSchema, githubAppListSchema, githubAppBeginSchema, githubAppSavedSchema, githubAppStatusListSchema, githubAccountSchema, githubAppConversionSchema, githubAppDetailSchema, githubAppPageSchema, githubWorkflowAppConversionSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema, type GitHubAppChange, type GitHubApp, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow, type GitHubAppStatus } from "./github-app.ts";
+export { VAULT_DIRECTORIES } from "./vault-directories.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
@@ -238,6 +240,7 @@ export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, t
 export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
 export * from "./workflow-change-send.ts";
+export * from "./design-decision.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
@@ -258,7 +261,7 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
 
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {

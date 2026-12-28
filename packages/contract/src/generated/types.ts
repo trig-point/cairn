@@ -481,6 +481,137 @@ export type WorkflowChangeResultMessage = {
   });
 };
 
+export type DesignDecisionRequestMessage = {
+  type: "design-decision.request";
+  requestId: string;
+  action: "list" | "add" | "build";
+  paneId?: string | undefined;
+  offset?: number | undefined;
+  id?: string | undefined;
+  words?: string | undefined;
+  saidAt?: string | undefined;
+  covers?: string | undefined;
+  proof?: string | undefined;
+  message?: string | undefined;
+  machine?: string | undefined;
+  ask?: string | undefined;
+  noMessageReason?: string | undefined;
+  conversation?: string | undefined;
+  tickets?: Array<string> | undefined;
+  different?: boolean | undefined;
+};
+
+export type DesignDecisionResultMessage = {
+  type: "design-decision.result";
+  requestId: string;
+  result: ({
+    kind: "saved";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "same";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "list";
+    decisions: Array<{
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    }>;
+    total: number;
+    nextOffset?: number | undefined;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "not-found" | "unavailable" | "unreadable";
+    detail: string;
+  });
+};
+
 export type PullRequestAgentRequestMessage = {
   type: "pull-request-agent.request";
   requestId: string;
@@ -1725,6 +1856,12 @@ export type AgentMessageRequestMessage = {
   };
 };
 
+export type LaneCopiesRequestMessage = {
+  type: "lane.copies.request";
+  requestId: string;
+  nodeId?: string | undefined;
+};
+
 export type AgentRestartsRequestMessage = {
   type: "agent.restarts.request";
   requestId: string;
@@ -1738,7 +1875,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex";
+  kind: "claude" | "codex" | "gemini";
   workingDirectory: string;
 };
 
@@ -2732,6 +2869,7 @@ export type AgentStateMessage = {
   lastTurn?: {
     id: string;
     at: string;
+    workedAt?: string | undefined;
     error?: {
       curable: boolean;
       code: string;
@@ -2956,6 +3094,25 @@ export type AgentMessageResultMessage = {
   unsearched?: Array<string> | undefined;
 };
 
+export type LaneCopiesResultMessage = {
+  type: "lane.copies.result";
+  requestId: string;
+  fleetNotRead?: boolean | undefined;
+  machines: Array<{
+    nodeId: string;
+    state: "listed" | "no-answer";
+    reason?: string | undefined;
+    copies?: Array<{
+      folder: string;
+      agent: string;
+      ticket: string;
+      branch: string;
+      why: string;
+      push?: string | undefined;
+    }> | undefined;
+  }>;
+};
+
 export type AgentRestartsResultMessage = {
   type: "agent.restarts.result";
   requestId: string;
@@ -2989,7 +3146,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex";
+  kind: "claude" | "codex" | "gemini";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;
@@ -3663,11 +3820,9 @@ export type AgentRestartResultMessage = {
   agentId: string;
   occurrenceId: string;
   permissionMode: "default" | "bypass";
-  outcome: "restarted" | "switching" | "unsent-text" | "same-mode" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "exit-not-entered" | "in-progress" | "wrap-up-timeout" | "stop-timeout" | "start-failed" | "start-unconfirmed";
+  outcome: "switching" | "unsent-text" | "same-mode" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "in-progress" | "wrap-up-timeout";
   sessionId?: string | undefined;
   switchId?: string | undefined;
-  startCode?: string | undefined;
-  droppedFlags?: Array<string> | undefined;
 };
 
 export type ClientMessage =
@@ -3685,6 +3840,7 @@ export type ClientMessage =
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
   | WorkflowChangeRequestMessage
+  | DesignDecisionRequestMessage
   | PullRequestAgentRequestMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
@@ -3720,6 +3876,7 @@ export type ClientMessage =
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
   | AgentMessageRequestMessage
+  | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
   | TranscriptReadMessage
@@ -3773,6 +3930,7 @@ export type ServerMessage =
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
   | WorkflowChangeResultMessage
+  | DesignDecisionResultMessage
   | PullRequestAgentResultMessage
   | OperatorRulingResultMessage
   | MachineUpdateResultMessage
@@ -3813,6 +3971,7 @@ export type ServerMessage =
   | PaneRecentMessage
   | AgentCommandResultMessage
   | AgentMessageResultMessage
+  | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
   | TranscriptPageMessage

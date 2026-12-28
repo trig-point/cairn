@@ -71,7 +71,7 @@ function ListedPastConversations({
   return <PastConversationsList state={state} now={new Date()} {...choice} />;
 }
 
-/** Shown once a machine that lists sessions, a Claude Code or Codex type, and a folder are chosen. */
+/** Shown once a machine that lists sessions, a Claude Code, Codex or Gemini type, and a folder are chosen. */
 export function PastConversationsSelect({
   machine,
   kind,

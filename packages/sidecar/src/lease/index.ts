@@ -337,7 +337,7 @@ export class OccurrenceLeaseLifecycle {
 
   // The owner is told directly because the registry's broadcast skips the owner of a release.
   #releaseHolder(key: LeaseKey, ownerId: string, epoch: number, requestId: string): void {
-    const result = this.#leases.release(key, ownerId, epoch, requestId, "departure");
+    const result = this.#leases.release(key, ownerId, epoch, requestId);
     if (result.type !== "lease.released") {
       return;
     }
@@ -395,7 +395,6 @@ export class LeaseListenerReentrancyError extends Error {
 
 interface LeaseRecord {
   epoch: number;
-  departureEpoch?: number;
   ownerId: string | undefined;
   generation: number;
   expiresAt: string | undefined;
@@ -550,7 +549,6 @@ export class LeaseRegistry {
     ownerId: string,
     epoch: number,
     requestId: string,
-    source?: "departure",
   ): LeaseReleaseResult {
     this.#assertNotEmitting();
     this.#validateKeyAndOwner(key, ownerId);
@@ -565,7 +563,6 @@ export class LeaseRegistry {
       requestId,
     );
     this.#commitRelease(preparedRelease.leaseRecord);
-    if (source === "departure") preparedRelease.leaseRecord.departureEpoch = epoch;
     this.#emit([preparedRelease.event]);
     return preparedRelease.wireMessage;
   }
@@ -649,11 +646,6 @@ export class LeaseRegistry {
     epoch: number,
   ): LeaseAuthorization {
     return this.#authorizeAndRefresh(key, ownerId, epoch);
-  }
-
-  public releasedOnDeparture(key: LeaseKey, epoch: number): boolean {
-    const record = this.#findRecord(key);
-    return record?.ownerId === undefined && record?.epoch === epoch && record.departureEpoch === epoch;
   }
 
   public authorizeInput(key: LeaseKey, ownerId: string, epoch: number): LeaseAuthorization {

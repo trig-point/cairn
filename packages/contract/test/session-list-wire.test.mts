@@ -60,6 +60,13 @@ void test("the browser pair carries the same list fields and refuses an unknown 
   assert.throws(() => agentSessionsListedSchema.parse({ ...listed, olderCount: -1 }));
 });
 
+void test("the browser pair carries a Gemini list", () => {
+  const request = { type: "agent.sessions.list", requestId: "r1", nodeId: "node-a", kind: "gemini", workingDirectory: "/p" };
+  assert.deepEqual(agentSessionsListSchema.parse(request), request);
+  const listed = { ...request, type: "agent.sessions.listed", ...listResult };
+  assert.deepEqual(agentSessionsListedSchema.parse(listed), listed);
+});
+
 void test("Claude profile status crosses both wires and omission stays unknown", () => {
   const result = { ...listResult, entries: [
     { ...listResult.entries[0]!, profileStatus: "pinned" },

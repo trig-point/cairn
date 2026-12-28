@@ -101,11 +101,12 @@ A clean run prints `Cairn uninstall completed.` It removes Cairn's config, state
 saved rollback copies, so [back up](backup.md) what you want to keep first.
 It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
-It also keeps your review history, asks, rulings, tracked work and other agent records, and the
-GitHub and Linear keys you saved in Settings. The preview lists them under `Kept:`, with the commands
-that delete them. Data behind a link is named without a command, and the link stays.
-Under `Deleted for good:` it lists your chat and answer images, the keys of Cairn's GitHub apps and
-the model gateways' sign-ins. Lines that start with `Could not check` name what is on neither list,
+It also keeps your review history, asks, rulings, tracked work and other agent records. The preview
+lists them under `Kept:`, with the commands that delete them. Data behind a link is named without a
+command, and the link stays.
+Under `Deleted for good:` it lists your chat and answer images, the GitHub and Linear keys you saved
+in Settings, the keys of Cairn's GitHub apps and the model gateways' sign-ins. On macOS, the keys
+are also removed from the Keychain. Lines that start with `Could not check` name what is on neither list,
 such as those sign-ins while Docker is stopped.
 
 If you put your review history or fleet state file at a custom path inside one of Cairn's own folders,

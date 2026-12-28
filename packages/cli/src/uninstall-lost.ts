@@ -2,6 +2,7 @@ import { readdir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { VAULT_DIRECTORIES } from "@cairn/contract";
 import { HOST_STATE, LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { dockerAvailable } from "./model-gateway-install.ts";
@@ -13,7 +14,7 @@ import { BALANCER_SIGN_OUT, previewGateway } from "./uninstall-gateway.ts";
 import { cacheFolder, KEPT_PICTURES, SENT_IMAGES_SUFFIX, withJournals } from "./uninstall-layout.ts";
 import { removalCommand, type KeptPath, type PersonalPaths, type StateEntry, type StatePlan } from "./uninstall-state.ts";
 import type { ReplayPlan } from "./uninstall-receipt.ts";
-import { appKeysGo, savedKeys, type SavedKey } from "./uninstall-vaults.ts";
+import { holdsKeys, lostKeys } from "./uninstall-vaults.ts";
 
 /**
  * One of the person's places, looked at once: the path as named, where each link on the way lies, and where the way ends.
@@ -30,7 +31,7 @@ type Fleet = Readonly<{ path: string; stores: readonly Store[]; /** The folder i
  * and no removal touches a `guarded` path.
  */
 export type PersonalData = PersonalPaths & Readonly<{
-  histories: readonly Store[]; fleets: readonly Fleet[]; keys: readonly SavedKey[];
+  histories: readonly Store[]; fleets: readonly Fleet[];
   /** Tells a later run, which may find no config, where the places are that only the config or a variable names; `custom` holds their links and files. */
   note: Readonly<{ place: Place; custom: readonly string[]; places: Places }>;
 }>;
@@ -113,7 +114,7 @@ function fullPath(name: string, value: unknown): string[] {
   return [value];
 }
 
-export async function personalData(environment: ConfigEnvironment & NodeJS.ProcessEnv, home: string, cairnState: string,
+export async function personalData(environment: ConfigEnvironment & NodeJS.ProcessEnv, home: string,
   configured: ReturnType<typeof configuredPlaces>): Promise<PersonalData> {
   const notePath = join(cacheFolder(home), "kept-by-uninstall.json");
   const usual = [resolveReviewStorePath({}, home), resolveFleetStatePath(undefined, environment)] as const;
@@ -127,15 +128,14 @@ export async function personalData(environment: ConfigEnvironment & NodeJS.Proce
   const histories = await Promise.all(places.histories.map((path) => storeAt("review history", path)));
   const fleets = await Promise.all(places.fleetStates.map(async (path) => ({ path, images: [await placeAt(`${path}${SENT_IMAGES_SUFFIX}`, aboveHome), ...await beside(path, KEPT_PICTURES, aboveHome)],
     stores: await Promise.all(FLEET_STORES.map((entry) => storeAt(FLEET_NAMES.get(entry.name) ?? OTHER_RECORDS, `${path}${entry.path}`))) })));
-  const keys = await savedKeys(cairnState);
   const linked = ({ images }: Fleet) => images.filter(({ links, state }) => links.length > 0 && state !== "absent");
   const kept = (stores: readonly Store[]) => stores.flatMap((store) => store.places).filter(holds);
   const files = [...histories, ...fleets.flatMap(({ stores }) => stores)].flatMap((store) => store.places);
   const custom = [...kept(histories.filter(({ places: [main] }) => main!.path !== usual[0])),
     ...fleets.filter(({ path }) => path !== usual[1]).flatMap((fleet) => [...kept(fleet.stores), ...linked(fleet).filter(({ behind }) => behind)])];
-  return { histories: distinct(histories, ({ places: [main] }) => main!.real), fleets: distinct(fleets, ({ images: [main] }) => main!.real), keys,
+  return { histories: distinct(histories, ({ places: [main] }) => main!.real), fleets: distinct(fleets, ({ images: [main] }) => main!.real),
     // Side files that appear after this are the person's too. What can't be read is kept by the links that lead there.
-    guarded: [...files.filter(({ state }) => state !== "folder" && state !== "unread").flatMap(({ path, real }) => [path, real]), ...keys.map(({ path }) => path)],
+    guarded: files.filter(({ state }) => state !== "folder" && state !== "unread").flatMap(({ path, real }) => [path, real]),
     links: [...new Set([...files.filter(holds), ...fleets.flatMap(linked)].flatMap(({ links }) => links))],
     note: { place: await placeAt(notePath, aboveHome), places, custom: custom.flatMap(({ links, real }) => [...links, real]) } };
 }
@@ -224,12 +224,9 @@ export async function keptAndLostLines(personal: PersonalData, state: StatePlan,
   for (const place of personal.fleets.flatMap(({ images }) => images)) await listImages(place, [...state.remove, ...replay.state.remove], lists);
   if (files.length > 0 && noteArrives(state.kept) && !personal.note.place.behind) files.push(personal.note.place.path);
   if (files.length > 0) kept.push(`  To delete them for good: ${removalCommand([...new Set(files)], platform)}`);
-  for (const key of personal.keys) kept.push(`  ${key.name}: ${key.path}`);
-  if (personal.keys.length > 0) {
-    const entries = platform === "darwin" ? personal.keys.map(({ keychain: { host, account } }) => `security delete-internet-password -s ${host} -a ${account}; `) : [];
-    kept.push(`  To delete the saved keys: ${entries.join("")}${removalCommand(personal.keys.map(({ path }) => path), platform)}`);
-  }
-  if (await appKeysGo(state, cairnState)) lost.push("  GitHub app keys");
+  for (const keys of await lostKeys(state, cairnState)) lost.push(`  ${keys}`);
+  const unplanned = VAULT_DIRECTORIES.map((directory) => join(cairnState, directory)).filter((folder) => !state.remove.includes(folder));
+  for (const folder of unplanned) if (await holdsKeys(folder)) unchecked.push(`Could not check for saved keys at ${folder}.`);
   await listGateways(gateways, replay.docker, lists);
   return [...kept.length === 0 ? [] : ["Kept:", ...kept], ...unchecked, ...lost.length === 0 ? [] : ["Deleted for good:", ...lost]];
 }

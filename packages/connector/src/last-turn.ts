@@ -49,6 +49,14 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+const CODEX_WORK_ITEMS: ReadonlySet<string> = new Set([
+  "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "local_shell_call", "web_search_call",
+]);
+
+function timeOf(value: unknown): string | undefined {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined;
+}
+
 function ended(id: unknown, at: unknown, error?: LastTurn["error"]): LastTurn | undefined {
   if (typeof id !== "string" || id === "" || typeof at !== "string" || Number.isNaN(Date.parse(at))) return undefined;
   return { id, at, ...(error === undefined ? {} : { error }) };
@@ -56,6 +64,28 @@ function ended(id: unknown, at: unknown, error?: LastTurn["error"]): LastTurn | 
 
 function turnError(code: string, curable: boolean, message: string): NonNullable<LastTurn["error"]> {
   return { curable, code: code.slice(0, MAX_CODE_CHARACTERS), message };
+}
+
+/** When a record shows the model or its tools at work: the time, else undefined. */
+export function workFromClaudeRecord(value: unknown): string | undefined {
+  const record = object(value);
+  if (record === undefined || record.isSidechain === true || record.isApiErrorMessage === true) return undefined;
+  const message = object(record.message);
+  const worked = record.type === "assistant" ? message?.model !== "<synthetic>"
+    : record.type === "user" && Array.isArray(message?.content) && message.content.some((block) => object(block)?.type === "tool_result");
+  return worked ? timeOf(record.timestamp) : undefined;
+}
+
+export function workFromCodexRecord(value: unknown): string | undefined {
+  const record = object(value);
+  const payload = object(record?.payload);
+  if (record?.type !== "response_item" || payload === undefined) return undefined;
+  const worked = payload.type === "message" ? payload.role === "assistant" : CODEX_WORK_ITEMS.has(String(payload.type));
+  return worked ? timeOf(record.timestamp) : undefined;
+}
+
+export function withWork(turn: LastTurn, workedAt: string | undefined): LastTurn {
+  return turn.error === undefined || workedAt === undefined ? turn : { ...turn, workedAt };
 }
 
 /** The turn as it leaves this reader: its error's text masked before the cut, which could otherwise leave half a key. */

@@ -5,11 +5,11 @@
  */
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField,
+  boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField,
   type ClippedText,
 } from "../indexed-paging.ts";
 import {
@@ -20,15 +20,21 @@ import {
   JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";
 import type { MaskedText, TextMask } from "../mask.ts";
+import { TranscriptReadRefusal } from "../registry.ts";
+import { PERSISTED_OUTPUT_PATTERN, readStoredOutput } from "../stored-output.ts";
 import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
 
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "query", "url", "description"] as const;
+
+/** A result Muse cut in the record: the file its header names, and the line that stands above the output. */
+type StoredResult = Readonly<{ path: string | undefined; failure: string | undefined; originalBytes: unknown }>;
+type ResultText = Readonly<{ text: string; stored?: StoredResult }>;
 
 type Event =
   | Readonly<{ kind: "you"; key: string; text: ClippedText; sentIds: readonly SentId[] }>
   | Readonly<{ kind: "agent"; key: string; text: ClippedText }>
   | Readonly<{ kind: "call"; callId: string; toolName: MaskedText; inputSummary: MaskedText }>
-  | Readonly<{ kind: "result"; callId: string; text: ClippedText }>
+  | Readonly<{ kind: "result"; callId: string; text: ClippedText; stored?: StoredResult | undefined }>
   | Readonly<{ kind: "compaction"; key: string }>;
 type ParsedRecord = ParsedJsonlRecord & Readonly<{ events: readonly Readonly<{ event: Event; recordedAt: string | null }>[] }>;
 
@@ -72,6 +78,35 @@ export class MuseTranscriptReader extends JsonlTranscriptReader<ParsedRecord, Mu
     return parseMuseLine(record, this.options.inlineClipBytes, mask);
   }
 
+  // One line can hold several results, so the item's id picks its own.
+  protected async fullResultOf(raw: string, itemId: string, mask: TextMask, sessionId: string): Promise<MaskedText> {
+    for (const { event } of parseMuseLine({ startOffset: 0, raw }, Number.MAX_SAFE_INTEGER, mask).events) {
+      if (event.kind !== "result" || itemIdFor(`tool:${event.callId}`) !== itemId) continue;
+      return event.stored === undefined ? event.text.text : mask(await this.storedResult(sessionId, event.stored));
+    }
+    throw new TranscriptReadRefusal("output-unavailable", "the Muse record holds no result for that item");
+  }
+
+  // Never the preview in its place: that would pass a cut text off as the whole.
+  private async storedResult(sessionId: string, { path, failure }: StoredResult): Promise<string> {
+    const stored = path === undefined ? undefined : await readStoredOutput(path, this.toolOutputsOf(sessionId));
+    if (stored?.kind !== "read") {
+      this.options.onDiagnostic(`muse transcript ${sessionId}: refused a stored tool output's full read (${stored?.kind ?? "no path"})`);
+      throw new TranscriptReadRefusal("output-unavailable", "the stored output cannot be read");
+    }
+    return belowFailure(failure, stored.text);
+  }
+
+  // `<session folder>/tool-outputs/<one folder>/<file>`; `.spool` holds outputs still being written.
+  private toolOutputsOf(sessionId: string): Parameters<typeof readStoredOutput>[1] {
+    return async (resolve) => {
+      const folder = this.folders.get(sessionId);
+      if (folder === undefined) return () => false;
+      const outputs = join(await resolve(folder), "tool-outputs");
+      return (realFilePath) => dirname(dirname(realFilePath)) === outputs && basename(dirname(realFilePath)) !== ".spool";
+    };
+  }
+
   protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {
     return await readJsonlBackwards({ ...this.fileOptions(sessionId), limit, ...(cursor === undefined ? {} : { cursor }) });
   }
@@ -109,7 +144,7 @@ export function museTranscriptReaderFromConfig(
   });
 }
 
-function parseMuseLine(line: JsonlRawRecord, clipBytes: number, mask: TextMask): ParsedRecord {
+function parseMuseLine(line: Pick<JsonlRawRecord, "raw" | "startOffset">, clipBytes: number, mask: TextMask): ParsedRecord {
   const events: Array<ParsedRecord["events"][number]> = [];
   const drops: string[] = [];
   const problems: string[] = [];
@@ -177,7 +212,7 @@ function shellResult({ payload, clipped }: Reading): Event[] | undefined {
   const callId = stringField(shell, "command_id");
   if (callId === undefined) return undefined;
   const output = typeof shell.visible_output === "string" ? shell.visible_output : "";
-  return [{ kind: "result", callId, text: clipped(withFailure(shell.exit_code, shell.terminal_state, output)) }];
+  return [{ kind: "result", callId, text: clipped(belowFailure(failureOf(shell.exit_code, shell.terminal_state), output)) }];
 }
 
 const RUN_EVENTS: ReadonlyMap<unknown, (event: Record<string, unknown>, record: Record<string, unknown>, reading: Reading) => Event[]> = new Map([
@@ -217,8 +252,15 @@ function resultEvents(event: Record<string, unknown>, _record: Record<string, un
   return listOf(event.results).flatMap((result): Event[] => {
     const callId = stringField(result, "tool_call_id");
     if (callId === undefined) return drop("tool-result:malformed");
-    return [{ kind: "result", callId, text: clipped(outputOf(typeof result.text === "string" ? result.text : "")) }];
+    const { text, stored } = outputOf(typeof result.text === "string" ? result.text : "");
+    return [{ kind: "result", callId, text: stored === undefined ? clipped(text) : cutInRecord(clipped(text), stored), stored }];
   });
+}
+
+// Muse's preview can fit the inline limit, and only a clipped row offers the full output.
+function cutInRecord({ text }: ClippedText, { originalBytes }: StoredResult): ClippedText {
+  const shown = Buffer.byteLength(text, "utf8");
+  return { text, totalBytes: typeof originalBytes === "number" && Number.isSafeInteger(originalBytes) && originalBytes > shown ? originalBytes : shown + 1 };
 }
 
 function terminalEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
@@ -251,16 +293,21 @@ function argumentsOf(args: unknown): unknown {
 }
 
 /** A command tool's result is an envelope around its output; any other text is the output itself. */
-function outputOf(text: string): string {
+function outputOf(text: string): ResultText {
   const parsed = parsedJson(text);
-  return isRecord(parsed) && typeof parsed.chunk_id === "string" && typeof parsed.output === "string"
-    ? withFailure(parsed.exit_code, parsed.terminal_status, parsed.output)
-    : text;
+  if (!isRecord(parsed) || typeof parsed.chunk_id !== "string" || typeof parsed.output !== "string") return { text };
+  const failure = failureOf(parsed.exit_code, parsed.terminal_status);
+  const shown = belowFailure(failure, parsed.output);
+  if (parsed.truncated !== true) return { text: shown };
+  return { text: shown, stored: { path: PERSISTED_OUTPUT_PATTERN.exec(parsed.output)?.[1], failure, originalBytes: parsed.original_output_bytes } };
 }
 
 /** A command that did not succeed says so above its output, which may be empty. */
-function withFailure(exitCode: unknown, status: unknown, output: string): string {
-  const failure = typeof exitCode === "number" && exitCode !== 0 ? `Exit code ${String(exitCode)}`
+function failureOf(exitCode: unknown, status: unknown): string | undefined {
+  return typeof exitCode === "number" && exitCode !== 0 ? `Exit code ${String(exitCode)}`
     : typeof status === "string" && status !== "completed" ? `Status: ${status}` : undefined;
+}
+
+function belowFailure(failure: string | undefined, output: string): string {
   return failure === undefined ? output : output === "" ? failure : `${failure}\n${output}`;
 }

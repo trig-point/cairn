@@ -645,7 +645,9 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
-    const chosen = permissionMode === "bypass" ? { permissionMode } : { defaultModeSession: found[1].switch.sessionId };
+    // Only Claude takes its default mode by name, so only its record says that it was chosen.
+    const named = record.agentKind === "claude" ? { defaultModeSession: found[1].switch.sessionId } : {};
+    const chosen = permissionMode === "bypass" ? { permissionMode } : named;
     // The Bypass mark follows the launch's process, which a start the sweep only found has not written.
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
