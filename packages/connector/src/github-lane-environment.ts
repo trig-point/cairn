@@ -477,8 +477,8 @@ export type AgentStartEnvironment = Readonly<{
   CAIRN_AGENT_KIND: AgentRole | undefined;
   /** Never set: each session compacts at the number in the user's settings. */
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined;
-  /** Unset in a Muse pane only: the person's own keys, which its shell may hold. */
-  META_API_KEY?: undefined;
+  /** In a Muse pane only: the person's own keys, which its shell may hold, are unset or replaced by the gateway's placeholder. */
+  META_API_KEY?: string | undefined;
   META_AI_KEY?: undefined;
 }>;
 
