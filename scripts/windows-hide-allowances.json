@@ -186,10 +186,5 @@
     "count": 1,
     "category": "forwards-options",
     "reason": "countStarts wraps the launchers to count powershell.exe starts and passes each caller's options through unchanged, windowsHide included"
-  },
-  "scripts/pre-push-affected-base.mts": {
-    "count": 1,
-    "category": "forwards-options",
-    "reason": "the launcher is injectable for tests (runtime.spawnSync ?? spawnSync); the options literal sets windowsHide: true"
   }
 }
