@@ -72,7 +72,8 @@ void test("opens a private WAL store with stable identity and durable host prove
     assert.equal(added.revision, 1);
     const reopened = resultKind(open().list(true, later), "list");
     assert.equal(reopened.storeId, empty.storeId);
-    assert.deepEqual(reopened.entries, [{ entry, origin: added.origin }]);
+    assert.deepEqual(reopened.entries, [{ entry, origin: added.origin,
+      receipts: { raw: { result: "not-checked" }, confirmed: { result: "not-checked" }, earlier: [] } }]);
     assert.equal(db.prepare("SELECT owner FROM rulings").get()?.owner, "alice");
   } finally {
     db.close();
@@ -515,7 +516,7 @@ void test("a row from an earlier version reads not checked, and a scope change k
 
 void test("texts too long for one reply are left out of the last rulings, which say so", async context => {
   const { store, says } = await sourced(context);
-  says(`keep it ${"é".repeat(19_000)}`);
+  says(`yes, keep it ${"é".repeat(19_000)}`);
   for (let index = 0; index < 45; index++) store.mutate({ action: "add", entry: ruling(`long-${index}`), ...both }, creator);
   const listed = resultKind(store.list(false, later, undefined, true), "list");
   assert.equal(listed.entries[0]?.textsLeftOut, undefined);
