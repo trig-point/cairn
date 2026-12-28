@@ -2,7 +2,7 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import { mergedPullRequestSchema, type MergedPullRequest, type MergedPullRequestsResult } from "@cairn/contract/fleet";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 
-export type ReadMergedPullRequests = (repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>;
+type ReadMergedPullRequests = (repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>;
 
 /** Inside the time the machine waits for its answer. */
 const READ_LIMIT_MS = 8_000;
