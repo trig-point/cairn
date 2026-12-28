@@ -29,11 +29,11 @@ export type WorkflowCheckout = Readonly<{
 
 const gitOptions = (environment: NodeJS.ProcessEnv, index?: string) => ({
   env: { ...environment, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: index, GIT_TERMINAL_PROMPT: "0" },
-  timeout: GIT_MILLISECONDS, windowsHide: true,
+  timeout: GIT_MILLISECONDS,
 });
 
 async function gitBytes(root: string, environment: NodeJS.ProcessEnv, args: readonly string[], index?: string): Promise<Buffer> {
-  const { stdout } = await run("git", ["-C", root, ...args], { ...gitOptions(environment, index), maxBuffer: MAX_GIT_BYTES, encoding: "buffer" });
+  const { stdout } = await run("git", ["-C", root, ...args], { ...gitOptions(environment, index), maxBuffer: MAX_GIT_BYTES, encoding: "buffer", windowsHide: true });
   return stdout;
 }
 
@@ -47,7 +47,7 @@ const records = (output: string): string[] => output.split("\0").filter(record =
 /** Takes the paths' state on disk into the index at `index`, the way git would for a commit. */
 async function takeIn(root: string, environment: NodeJS.ProcessEnv, index: string, paths: readonly string[]): Promise<void> {
   const child = spawn("git", ["-C", root, "update-index", "-z", "--add", "--remove", "--replace", "--stdin"],
-    { ...gitOptions(environment, index), stdio: ["pipe", "ignore", "pipe"] });
+    { ...gitOptions(environment, index), stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
   let said = "";
   child.stderr.on("data", (chunk: Buffer) => { said += chunk.toString("utf8"); });
   const ended = new Promise<number | null>((settle, fail) => { child.once("error", fail).once("close", settle); });

@@ -75,6 +75,12 @@ async function run(environment: NodeJS.ProcessEnv, directory: string, ...args: s
 
 const send = ["send", "--branch", "agent/work", "--title", "Run on tags", "--ticket", "CAI-1"];
 
+async function sendIsRefused({ environment, root }: Readonly<{ environment: NodeJS.ProcessEnv; root: string }>, message: RegExp) {
+  const outcome = await run(environment, root, ...send);
+  assert.equal(outcome.code, 1);
+  assert.match(outcome.warned, message);
+}
+
 void test("send hands in added, changed and deleted files with their exact bytes and says what it read", { timeout }, async context => {
   const { root, environment, put, head } = await checkout(context);
   const changed = "\uFEFFon: push\r\nname: \u200Bci";
@@ -150,12 +156,9 @@ void test("send hands in only what a commit would change, and leaves the checkou
 });
 
 void test("send refuses a checkout that lacks the pushed head, a merge conflict and a linked folder", { timeout }, async context => {
-  const { home, root, environment, put, git, head } = await checkout(context);
-  const refused = async (message: RegExp) => {
-    const outcome = await run(environment, root, ...send);
-    assert.equal(outcome.code, 1);
-    assert.match(outcome.warned, message);
-  };
+  const work = await checkout(context);
+  const { home, root, put, git, head } = work;
+  const refused = (message: RegExp) => sendIsRefused(work, message);
   const other = join(home, "other");
   const elsewhere = (...args: string[]) => git("-C", other, ...args);
   git("clone", "--quiet", "--branch", "agent/work", join(home, "bare-origin"), other);
@@ -181,13 +184,13 @@ void test("send refuses a checkout that lacks the pushed head, a merge conflict 
 });
 
 void test("send prints the saved change, and says a lost answer can be sent again", { timeout }, async context => {
-  const { root, environment, put, head } = await checkout(context);
+  const { root, environment, put } = await checkout(context);
   await put(`${workflows}/ci.yml`, "on: release\n");
   const id = "11111111-1111-4111-8111-111111111111";
   let lost = false;
   await member(context, environment, (reply, { requestId }) => lost ? { type: "error", requestId, code: "internal", message: "broke" }
-    : reply({ kind: "saved", change: { id, version: 2, state: "open", repository: "acme/widgets", branch: "agent/work", head, title: "Run on tags",
-      files: [{ path: `${workflows}/ci.yml`, change: "changed" }], createdAt: "2026-12-27T00:00:00.000Z", updatedAt: "2026-12-27T00:00:00.000Z" } }));
+    : reply({ kind: "saved", change: { id, version: 2, state: "open", repository: "acme/widgets", branch: "agent/work", title: "Run on tags",
+      files: [{ path: `${workflows}/ci.yml`, change: "changed" }], updatedAt: "2026-12-27T00:00:00.000Z" } }));
   const saved = await run(environment, root, ...send);
   assert.equal(saved.code, 0, saved.warned);
   assert.ok(saved.printed.join("\n").includes(`${id} v2 open acme/widgets agent/work`));
@@ -198,14 +201,11 @@ void test("send prints the saved change, and says a lost answer can be sent agai
 });
 
 void test("send refuses what it cannot hand in, each with its own message", { timeout }, async context => {
-  const { root, environment, put } = await checkout(context);
+  const work = await checkout(context);
+  const { root, environment, put } = work;
+  const refused = (message: RegExp) => sendIsRefused(work, message);
   const path = `${workflows}/ci.yml`;
   const restore = async () => { await rm(join(root, path)); await put(path, "on: push\n"); };
-  const refused = async (message: RegExp) => {
-    const outcome = await run(environment, root, ...send);
-    assert.equal(outcome.code, 1);
-    assert.match(outcome.warned, message);
-  };
   await refused(/No file under \.github\/workflows\/ differs/u);
   await put(path, Uint8Array.of(0x6f, 0xff, 0x0a));
   await refused(/ci\.yml: the text is not UTF-8/u);
