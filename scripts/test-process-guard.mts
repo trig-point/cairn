@@ -5,8 +5,8 @@
  * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. It gives the
  * run a home folder of its own and unsets every other variable that leads to the person's. On Windows it also gives the
  * run its own LOCALAPPDATA, keeps an inherited PowerShell module cache path (else uses the one under the original
- * LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md),
- * excluding any synchronous start that timed out.
+ * LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures. There it also counts each test file's
+ * powershell.exe starts against its allowance (docs/TESTING.md), excluding any synchronous start that timed out.
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -140,9 +140,9 @@ export function sharedToolFolders(platform: NodeJS.Platform, home: string, envir
 
 /**
  * Points HOME (and USERPROFILE on Windows) at one folder inside the guard folder and unsets the other variables, so they
- * default under it and a test that sets only HOME gets its own. A test never writes into the person's folders, and code
- * that needs HOME works where it is unset (CAI-6384, CAI-7616). Code that asks userInfo() for the home still gets the
- * real one. Returns the folders to create.
+ * default under it and a test that sets only HOME gets its own. A default built from the home never leads to the person's,
+ * and code that needs HOME works where it is unset (CAI-6384, CAI-7616). Code that asks userInfo() for the home still gets
+ * the real one. Returns the folders to create.
  */
 export function isolateHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
   const home = join(guardDirectory, "home"), windows = platform === "win32";

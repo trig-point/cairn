@@ -141,6 +141,7 @@ void test("CAI-6384, CAI-7616: a test run's home is a folder under the guard fol
     assert.deepEqual(isolateHome(platform, guardDirectory, environment), folders, platform);
     assert.deepEqual(environment, expected, `${platform}, inherited ${JSON.stringify(inherited)}`);
   }
+  assert.equal(process.env["HOME"], join(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"]!, "home"), "this test run's own home");
 });
 
 void test("CAI-7616: a test that deletes under XDG_CONFIG_HOME can't reach the folder the run inherited, and the tools' shared folders stay named", () => {
@@ -154,7 +155,7 @@ void test("CAI-7616: a test that deletes under XDG_CONFIG_HOME can't reach the f
     const run = runProbe(`import { rmSync } from "node:fs"; import { homedir } from "node:os"; import { join } from "node:path";
       rmSync(join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "gh"), { recursive: true, force: true });
       console.log(JSON.stringify({ guarded: homedir().startsWith(process.env.CAIRN_TEST_PROCESS_GUARD_DIR), shared: ${JSON.stringify(shared)}.map(name => process.env[name]) }));`,
-      { ...inherited, ...Object.fromEntries(shared.map(name => [name, undefined])) });
+      { ...inherited, ...Object.fromEntries([...shared, "PNPM_HOME"].map(name => [name, undefined])) });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(signIns.map(file => existsSync(file)), [true, true], "both inherited sign-in files are still there");
     const seen = JSON.parse(run.stdout) as { guarded: boolean; shared: string[] };

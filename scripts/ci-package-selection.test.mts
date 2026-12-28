@@ -53,7 +53,8 @@ void test("Windows CI selects changes to its workflow or router and skips unrela
   });
   assert.deepEqual(selected, ["true", "true", "true", "false"]);
   // The Windows job picks packages with turbo --affected, which sees a root script only through this list.
-  assert.ok((JSON.parse(readFileSync("turbo.json", "utf8")) as { globalDependencies: string[] }).globalDependencies.includes("scripts/run-package-tests.mts"));
+  const { globalDependencies } = JSON.parse(readFileSync("turbo.json", "utf8")) as { globalDependencies: string[] };
+  for (const path of ["scripts/run-package-tests.mts", "scripts/test-process-guard.mts"]) assert.ok(globalDependencies.includes(path), path);
 });
 
 for (const path of [
