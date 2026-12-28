@@ -10,7 +10,7 @@ import { ASK_RECEIPT_EXIT, ASK_RECEIPT_WRITE_FAILED, askReceiptDirectory, paneFo
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
+import { callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PaneCheck, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",
@@ -75,7 +75,20 @@ async function commandField(flags: CommandFlags, review: boolean): Promise<Pick<
   return { command: { nodeId: machine, folder, text } };
 }
 
-async function readOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
+/** The session's own pane, only once Herdr confirms it: a shared agent server hands out another session's pane. */
+async function inheritedPane(checkPane: PaneCheck): Promise<string | undefined> {
+  const caller = callerPane(process.env);
+  if ("refusal" in caller) {
+    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used: ${caller.refusal}`);
+    return undefined;
+  }
+  const refused = await checkPane(caller.paneId);
+  if (refused === undefined) return caller.paneId;
+  console.error(`cairn ask: pane not used: ${refused.refusal}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+  return undefined;
+}
+
+async function readOperation(args: readonly string[], checkPane: PaneCheck): Promise<LaneOperation | undefined> {
   const [action, ...rest] = args;
   if (action === "get" || action === "withdraw") {
     const [id] = rest;
@@ -101,9 +114,10 @@ async function readOperation(args: readonly string[]): Promise<LaneOperation | u
   const review = reviewPostFields(scope, reviewAnswers);
   const ticket = ticketField(values.ticket);
   if (positionals.length !== 0 || !crew || !title) return undefined;
-  const pane = (values.pane ?? process.env.HERDR_PANE_ID)?.trim();
-  return { action, id: normalizeAskId(id ?? randomUUID()), crew, title, options: option ?? [], body: await readBody(bodyFile),
-    pane: values.pane === undefined && pane === "" ? undefined : pane, ...ticket, ...review, ...await commandField(values, scope !== undefined) };
+  const body = await readBody(bodyFile);
+  const command = await commandField(values, scope !== undefined);
+  const pane = values.pane === undefined ? await inheritedPane(checkPane) : values.pane.trim();
+  return { action, id: normalizeAskId(id ?? randomUUID()), crew, title, options: option ?? [], body, pane, ...ticket, ...review, ...command };
 }
 
 async function readAnswerOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
@@ -219,7 +233,7 @@ function printInvalidAsk(command: "ask" | "answer", usage: string, operation: As
 }
 
 export async function runAskCommand(args: readonly string[], progress: ProgressContext["progress"], command: "ask" | "answer" = "ask",
-  plane: Pick<PlaneRetryOptions, "clock" | "open"> = {}): Promise<number> {
+  plane: Pick<PlaneRetryOptions, "clock" | "open"> & Readonly<{ checkPane?: PaneCheck }> = {}): Promise<number> {
   if (command === "ask" && args[0] === "receipt") return runReceiptRead(args.slice(1));
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -230,7 +244,8 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
       console.log(usage);
       return exitCode = 0;
     }
-    const operation = await (command === "ask" ? readOperation : readAnswerOperation)(args);
+    const { checkPane = createPaneCheck(process.env), ...connect } = plane;
+    const operation = command === "ask" ? await readOperation(args, checkPane) : await readAnswerOperation(args);
     const request = operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: randomUUID(), operation });
     if (!request.success) {
       printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.at(-1) === field));
@@ -245,7 +260,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
       const endpoint = await loadLanePlaneEndpoint(process.env, signal, 256 * 1024).catch(() => {
         throw new Error("Could not load the Cairn connection");
       });
-      const connection = await openPlaneConnectionWithRetry(endpoint, signal, { clock: admissionClock, ...plane, report: line => {
+      const connection = await openPlaneConnectionWithRetry(endpoint, signal, { clock: admissionClock, ...connect, report: line => {
         endLine();
         try { progress?.write(`${line}\n`); } catch { /* Progress is advisory. */ }
       } });
@@ -286,6 +301,11 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     retryId = undefined;
     checkStoredCommand(request.data.operation, reply);
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
+    if (request.data.operation.action === "post" && reply.kind === "detail" && reply.ask.status === "open") {
+      console.error(reply.ask.deliveryPane === undefined
+        ? `cairn ask: the answer will not be typed in. Read it with: cairn ask get ${reply.ask.id}`
+        : `cairn ask: the answer will be typed into pane ${reply.ask.deliveryPane}`);
+    }
     const posted = request.data.operation.action === "post" ? request.data.operation.command : undefined;
     if (posted !== undefined && reply.kind === "detail" && reply.folderUnchecked === true) console.error(`cairn ask: folder not checked on ${posted.nodeId}`);
     exitCode = 0;

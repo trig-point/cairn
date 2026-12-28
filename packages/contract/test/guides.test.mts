@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { agentInstructions, GUIDES, INSTRUCTIONS_HEAD_LIMIT, INSTRUCTIONS_LIMIT } from "../src/guides.ts";
+
+/** Shapes a public text must not hold; no list of real names. */
+function privateShapes(text: string): string[] {
+  const paths = text.match(/(?:\/Users\/|\/home\/|[A-Z]:\\Users\\|~\/)\S*|\b[A-Z]{2,}-\d+\b|agent-config/gu) ?? [];
+  const names = (text.match(/[\w-]+/gu) ?? []).filter(word => (/orch/iu.test(word) && !/^orchestrat(?:e|es|or|ors|ion|ing)$/iu.test(word)) || /-director$/iu.test(word));
+  return [...paths, ...names];
+}
+
+void test("the start text fits its limits and says the essentials first", () => {
+  const text = agentInstructions();
+  assert.ok(text.length <= INSTRUCTIONS_LIMIT, `${text.length} characters`);
+  const head = text.slice(0, INSTRUCTIONS_HEAD_LIMIT);
+  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "own rules and skills come first"]
+    .map(phrase => head.indexOf(phrase));
+  assert.ok(places.every(place => place >= 0), `missing from the first ${INSTRUCTIONS_HEAD_LIMIT} characters: ${places.join()}`);
+  assert.deepEqual(places, [...places].sort((left, right) => left - right));
+  const long = agentInstructions([...GUIDES, { name: "later", when: "x".repeat(2_000), text: "" }]);
+  assert.ok(long.startsWith(text), "a later guide only adds after the text there is");
+});
+
+void test("each guide is under 40 lines", () => {
+  for (const guide of GUIDES) assert.ok(guide.text.trimEnd().split("\n").length < 40, guide.name);
+});
+
+void test("no guide or start text holds a private name", () => {
+  assert.deepEqual(privateShapes(["/Users/someone/x", "C:\\Users\\someone", "~/notes", "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"].join(" ")),
+    ["/Users/someone/x", "C:\\Users\\someone", "~/notes", "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"]);
+  assert.deepEqual(privateShapes("the orchestrator and the director"), []);
+  for (const text of [agentInstructions(), ...GUIDES.map(guide => `${guide.name} ${guide.when} ${guide.text}`)]) {
+    assert.deepEqual(privateShapes(text), []);
+  }
+});

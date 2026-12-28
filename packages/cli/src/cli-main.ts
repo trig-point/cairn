@@ -42,6 +42,7 @@ import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
 import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
+import { GUIDE_USAGE, runGuideCommand } from "./guide-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
@@ -79,6 +80,7 @@ const USAGE = [
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
+  GUIDE_USAGE,
   DIRECTOR_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
@@ -366,6 +368,7 @@ async function runCli(): Promise<number> {
   switch (argumentList[0]) {
     case "ask": return runAskCommand(argumentList.slice(1), bindInstallProgress());
     case "answer": return runAskCommand(argumentList.slice(1), bindInstallProgress(), "answer");
+    case "guide": return runGuideCommand(argumentList.slice(1), line => { process.stdout.write(`${line}\n`); }, line => { process.stderr.write(`${line}\n`); });
     case "usage": return runUsageCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env,

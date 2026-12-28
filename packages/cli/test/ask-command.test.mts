@@ -9,10 +9,12 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runAskCommand } from "../src/ask-command.ts";
-import { openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
+import { openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PaneCheck } from "@cairn/host-service/plane-client";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 import { REMOTE_NODE, startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
+/** Every successful post says whether the answer is typed in; a test of its own checks that line. */
+const exceptDelivery = (lines: readonly unknown[]): unknown[] => lines.filter(line => !String(line).startsWith("cairn ask: the answer will "));
 const firstEnvironments = new WeakMap<TestContext, NodeJS.ProcessEnv>();
 async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "askReplies">) {
   const root = await mkdtemp(join(tmpdir(), "cairn-ask-"));
@@ -96,8 +98,9 @@ void test("ask and answer posts return links and get finds the posted records", 
   assert.deepEqual(ask?.reviewAnswers, ["No new contract", "Separate issues", "Current head exercised"]);
   await context.test("ask post defaults to the caller's Herdr pane", async () => {
     process.env.HERDR_PANE_ID = "  pane-caller  ";
+    delete process.env.CLAUDE_JOB_DIR;
     try {
-      assert.equal(await runAskCommand(post, undefined), 0);
+      assert.equal(await runAskCommand(post, undefined, "ask", { checkPane: () => Promise.resolve(undefined) }), 0);
       assert.equal(Reflect.get(ask!, "pane"), "pane-caller");
     } finally { delete process.env.HERDR_PANE_ID; }
   });
@@ -141,7 +144,7 @@ void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when b
   const post = ["post", "--crew", "build", "--title", "Plan?", "--body-file", body, "--pane", "pane-asking"];
   const run = async (args: readonly string[]) => {
     errors.mock.resetCalls();
-    return [await runAskCommand(args, undefined), errors.mock.calls.map(call => String(call.arguments[0])).join(" ")];
+    return [await runAskCommand(args, undefined), exceptDelivery(errors.mock.calls.map(call => String(call.arguments[0]))).join(" ")];
   };
   const cases: readonly [string, readonly string[], readonly [number, string]][] = [
     ["trimmed and uppercased", [...post, "--ticket", "  cai-5714 "], [0, ""]],
@@ -189,7 +192,7 @@ void test("an ask waits out a restarting plane, keeps its id, and never resends 
       waitFor: () => Promise.reject(new PlaneConnectionError("plane connection closed (1012)", { close: 1012 })) };
   };
   assert.equal(await runAskCommand(post, undefined, "ask", { clock, open: droppedAfterSend }), 1);
-  assert.deepEqual([opens, sent, errors], [1, ["operator.ask.request"],
+  assert.deepEqual([opens, sent, exceptDelivery(errors)], [1, ["operator.ask.request"],
     ["cairn ask: plane connection closed (1012)", `Post unconfirmed. Retry with the same input and --id ${id}.`]]);
 });
 void test("answer post sends the Herdr pane and posts again once without it after any refusal", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
@@ -284,7 +287,7 @@ void test("CAI-6083: a host-confirmed open post or update writes one receipt for
   const run = async (args: readonly string[]) => {
     errors.mock.resetCalls();
     const code = await runAskCommand(args, undefined);
-    return { code, errors: errors.mock.calls.map(call => String(call.arguments[0])), files: await receiptFiles(receipts) };
+    return { code, errors: exceptDelivery(errors.mock.calls.map(call => String(call.arguments[0]))), files: await receiptFiles(receipts) };
   };
   const folder = "pane-774a303a7031";
   const posted = await run(post("build", "--pane", "wJ0:p1", "--id", openId));
@@ -320,7 +323,7 @@ void test("CAI-6083: a receipt write that fails after the host confirmed the pos
   const output = context.mock.method(console, "log", () => undefined);
   const errors = context.mock.method(console, "error", () => undefined);
   const code = await runAskCommand(["post", "--crew", "build", "--title", "Plan?", "--body-file", body, "--pane", "wJ0:p1", "--id", id], undefined);
-  const lines = errors.mock.calls.map(call => String(call.arguments[0]));
+  const lines = exceptDelivery(errors.mock.calls.map(call => String(call.arguments[0]))).map(String);
   assert.deepEqual([code, output.mock.calls.map(call => call.arguments[0] as unknown), lines.length, lines[0]?.startsWith("cairn ask: receipt folder not writable: "),
     lines[1]?.startsWith(`ASK_RECEIPT_WRITE_FAILED --id ${id}: `)], [0, [`https://host/operator-asks/${id}`], 2, true, true], lines.join("\n"));
 });
@@ -377,7 +380,7 @@ void test("CAI-6822: ask post says when the host did not check the command's fol
   const errors = context.mock.method(console, "error", () => undefined);
   assert.equal(await runAskCommand(["post", "--crew", "build", "--title", "Push?", "--body-file", file, "--pane", "pane-asking",
     "--command-file", file, "--machine", "member-a", "--folder", "/work/repo"], undefined), 0);
-  assert.deepEqual([errors.mock.calls.map(call => call.arguments[0] as unknown), output.mock.calls.length],
+  assert.deepEqual([exceptDelivery(errors.mock.calls.map(call => call.arguments[0] as unknown)), output.mock.calls.length],
     [["cairn ask: folder not checked on member-a"], 1]);
 });
 void test("CAI-6597: ask post sends the command file's one line, refuses a host that dropped it, and ask get shows its run", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
@@ -409,7 +412,7 @@ void test("CAI-6597: ask post sends the command file's one line, refuses a host 
     errors.mock.resetCalls();
     output.mock.resetCalls();
     const code = await runAskCommand([...post, "--command-file", file, ...extra], undefined);
-    return [code, errors.mock.calls.map(call => call.arguments[0] as unknown), output.mock.calls.length];
+    return [code, exceptDelivery(errors.mock.calls.map(call => call.arguments[0] as unknown)), output.mock.calls.length];
   };
 
   assert.deepEqual(await attempt("git push origin main\n"), [0, [], 1]);
@@ -457,4 +460,37 @@ void test("CAI-6597: ask post sends the command file's one line, refuses a host 
   for (const stated of [/--command-file <path> --machine <node> --folder <path>/u, /primary checkout/u, /can change after the post/u, /On Windows, exit loses the exit code/u, /end with the terminal/u, /MSYS_NO_PATHCONV=1/u]) {
     assert.match(help, stated);
   }
+});
+void test("ask post sends an inherited pane only when it is confirmed, and says whether the answer is typed in", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const asks = new Map<string, OperatorAsk["status"]>();
+  const { plane, root } = await lanePlane(context, { askReplies: receiptHost(asks) });
+  const body = join(root, "body.md");
+  await writeFile(body, "Which plan?");
+  context.mock.method(console, "log", () => undefined);
+  const errors = context.mock.method(console, "error", () => undefined);
+  process.env.CAIRN_ASK_RECEIPT_DIR = join(root, "receipts");
+  process.env.HERDR_PANE_ID = "w1:p1";
+  delete process.env.CLAUDE_JOB_DIR;
+  async function post(checkPane: PaneCheck | undefined, ...flags: string[]) {
+    errors.mock.resetCalls();
+    const code = await runAskCommand(["post", "--crew", "build", "--title", "Plan?", "--body-file", body, ...flags], undefined, "ask", checkPane === undefined ? {} : { checkPane });
+    const last = plane.received.filter(message => message.type === "operator.ask.request").at(-1)!.operation;
+    return { code, pane: last.action === "post" ? last.pane : "not a post", said: errors.mock.calls.map(call => String(call.arguments[0])).join("\n") };
+  }
+  const confirmed = await post(() => Promise.resolve(undefined));
+  assert.deepEqual([confirmed.code, confirmed.pane], [0, "w1:p1"]);
+  assert.match(confirmed.said, /the answer will be typed into pane w1:p1/u);
+  const refused = await post(() => Promise.resolve({ refusal: "not-in-pane" }));
+  assert.deepEqual([refused.code, refused.pane], [0, undefined]);
+  assert.match(refused.said, /pane not used: not-in-pane/u);
+  assert.match(refused.said, /the answer will not be typed in\. Read it with: cairn ask get /u);
+  // The real check: this machine's scratch config has no Herdr to ask.
+  const unchecked = await post(undefined);
+  assert.deepEqual([unchecked.code, unchecked.pane], [0, undefined]);
+  assert.match(unchecked.said, /pane not used: pane-unchecked \(/u);
+  const named = await post(() => Promise.resolve({ refusal: "not-in-pane" }), "--pane", "w9:p9");
+  assert.deepEqual([named.code, named.pane], [0, "w9:p9"]);
+  process.env.CLAUDE_JOB_DIR = join(root, "job");
+  const background = await post(() => Promise.resolve(undefined));
+  assert.deepEqual([background.code, background.pane], [0, undefined]);
 });

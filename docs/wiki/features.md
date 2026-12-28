@@ -193,8 +193,12 @@ Before you select **Run**:
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
 
-When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
-you omit `--pane`.
+When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses that pane as the
+reply target if Herdr confirms that the command runs in it. The command says whether the answer
+will be typed in.
+
+At the start of a session, Cairn's MCP server tells an agent when to ask you something.
+`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
