@@ -585,6 +585,9 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
+/** Why a start or a write through the gateways is refused while they move: one wording for the host and every machine. */
+export const GATEWAYS_MOVING = "Gateways are moving";
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 /** What a Muse check says when it could not tell, instead of claiming that Muse runs. */
 export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
@@ -607,6 +610,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   ...Object.values(MUSE_UNCHECKED_REFUSALS),
   "Managed launch terminal changed",
+  GATEWAYS_MOVING,
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
   ...UPLINK_REFUSAL_CODES,
@@ -2101,6 +2105,8 @@ export type ConnectorHelloAckFrame = Readonly<{
   laneAttemptsRead?: true;
   startOnlyRelay?: true;
   type: "connector.hello.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2154,6 +2160,8 @@ const GATEWAY_CA_MAX_BYTES = 16_384;
  */
 type ConnectorHeartbeatFrame = Readonly<{
   type: "connector.heartbeat";
+  /** The machine has the host's flag and runs no gateway start of its own. */
+  gatewaysMovingHeard?: true;
   nonce: string;
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
@@ -2196,6 +2204,8 @@ export type HeartbeatCorpusPublication =
 
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -4208,6 +4218,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
+    ...gatewaysMoveField(record, "gatewaysMoving"),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -6021,6 +6032,11 @@ function launchModelFields(record: Record<string, unknown>, onDropped: LaunchMod
   return launchModels === undefined ? {} : { launchModels };
 }
 
+function gatewaysMoveField<Name extends "gatewaysMoving" | "gatewaysMovingHeard">(record: Readonly<Record<string, unknown>>,
+  name: Name): Partial<Record<Name, true>> {
+  return record[name] === true ? { [name]: true } as Partial<Record<Name, true>> : {};
+}
+
 function parseHeartbeatFrame(
   record: Record<string, unknown>,
   options: ParseConnectorFrameOptions,
@@ -6069,6 +6085,7 @@ function parseHeartbeatFrame(
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
+    ...gatewaysMoveField(record, "gatewaysMovingHeard"),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;
@@ -6229,6 +6246,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   return {
     type: "connector.heartbeat.ack",
     nonce,
+    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),
