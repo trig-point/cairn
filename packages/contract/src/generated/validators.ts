@@ -1554,7 +1554,7 @@ export const transcriptReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "cursor": zod.string().min(1).optional(),
   "direction": zod.enum(["before", "after"]),
   "limit": zod.number().int().min(1).max(200),
@@ -1564,7 +1564,7 @@ export const transcriptItemReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "itemId": zod.string().min(1),
   "offset": zod.number().int().min(0),
 }).strip();
@@ -2244,7 +2244,7 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.switch", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys", "terminal.run"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.switch", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys", "terminal.run", "terminal.run.read"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
@@ -3172,6 +3172,7 @@ export const transcriptPageSchema = zod.object({
   }
 }),
     "abandoned": zod.boolean(),
+    "noFullOutput": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("divider"),
     "itemId": zod.string().min(1),

@@ -18,6 +18,8 @@ export interface RiskModel {
   readonly weights: readonly number[];
 }
 
+export const SCORE_VERSION = model.version;
+
 export function parseRiskModel(value: unknown): RiskModel {
   const candidate = value as Partial<RiskModel> | null;
   const numbers = (list: unknown, length: number): boolean =>

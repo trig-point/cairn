@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Deadline, MonotonicClock } from "@cairn/herdr-client";
 import { monotonicNowMs } from "@cairn/herdr-client";
+import { CANNOT_RUN_COMMANDS } from "@cairn/contract";
 import type { AgentProfileAuthorizationStore } from "./agent-profile.ts";
 import {
   PROCESS_OBSERVATION_ACTIONS,
@@ -46,7 +47,8 @@ function lacksTerminalSupport(leg: UplinkActionLeg, action: UplinkActionName, pa
 function withUpdateNotice<Settlement extends object>(settled: Promise<Settlement>, leg: UplinkActionLeg,
   action: UplinkActionName, payload: UplinkActionPayload<UplinkActionName>): Promise<Settlement> {
   if (!lacksTerminalSupport(leg, action, payload)) return settled;
-  return settled.then((settlement) => ({ ...settlement, message: `Update Cairn on ${leg.nodeId}` }));
+  const message = action === "terminal.run" ? CANNOT_RUN_COMMANDS : `Update Cairn on ${leg.nodeId}`;
+  return settled.then((settlement) => ({ ...settlement, message }));
 }
 
 type ActionBudgetRefusal = "deadline" | "budget-exhausted";
