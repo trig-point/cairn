@@ -282,11 +282,11 @@ export function* bridgeScan(corpus: Corpus, index: ChunkedIndex): Generator<void
 	const raw: {a: number; b: number; sim: number; ia: number; ib: number}[] = [];
 	for (let x = 0; x < elig.length; x++) {
 		for (let y = x + 1; y < elig.length; y++) {
-			// One pair of long documents costs milliseconds, so the clock is asked after each.
-			yield;
 			const a = elig[x];
 			const b = elig[y];
+			// An excluded pair costs next to nothing; a compared pair of long documents costs milliseconds.
 			if (isObviousEdge(corpus, ex, a, b)) continue;
+			yield;
 			const r = bestChunkPair(index, a, b);
 			if (r.sim >= SIM_FLOOR) raw.push({a, b, ...r});
 		}
@@ -331,9 +331,9 @@ export function* docBridgeScan(corpus: Corpus, index: ChunkedIndex, relativePath
 	const ex = yield* buildExclusions(corpus);
 	const hits: BridgeHit[] = [];
 	for (let b = 0; b < corpus.docs.length; b++) {
-		yield;
 		if (b === a || !index.vecs[b]?.length || isLowInfo(corpus.docs[b])) continue;
 		if (isObviousEdge(corpus, ex, a, b)) continue;
+		yield;
 		const r = bestChunkPair(index, a, b);
 		if (r.sim < SIM_FLOOR) continue;
 		hits.push({
