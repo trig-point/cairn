@@ -495,7 +495,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Only the pin; the old one moves to the list of earlier versions from 11.2. Starts after 11.4, which can replace the container, and 11.3. The quota probe is 12.7. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 11.4 makes no copy.
 
-- [ ] 11.6 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
+- [x] 11.6 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
 
 - [ ] 11.7 Cairn itself alerts the operator when a model gateway stops answering, through the channel set in Settings, for any install (CAI-7197)
 
@@ -551,7 +551,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   codex-lb counts a connection for as long as it is open and keeps one per account free, so three accounts stopped the fleet at 21 Codex connections and the account preference had no effect. The live gateway has 16 since Dec 25, 2026, 10:16 PM ET, as the dashboard value `proxyAccountStreamLimit`. A value that a person set there wins, and a container from before this change stays as it is. Tests: a new gateway, a person's value, an older container.
 
-- [ ] 12.9 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
+- [x] 12.9 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
 
 - [ ] 12.10 The Usage page and the director's tool show how much of the Gemini and Muse accounts' five hours and week is used (CAI-7430)
 
