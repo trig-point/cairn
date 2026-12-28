@@ -578,6 +578,14 @@ function printStartedLane(reply: Extract<SpawnRelayReply, { agentId: string }>, 
   print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
   if (reply.route !== undefined) print(`route: ${reply.route === "gateway" ? "gateway" : "own sign-in"}`);
   printLaunched(reply, print);
+  printOwnCopy(reply, print);
+}
+
+function printOwnCopy({ ownCopy, ownCopyLine }: Extract<SpawnRelayReply, { agentId: string }>, print: (line: string) => void): void {
+  if (ownCopyLine !== undefined) print(ownCopyLine);
+  if (ownCopy === undefined) return;
+  print(`own copy: ${ownCopy.folder} on ${ownCopy.branch}`);
+  for (const folder of ownCopy.others) print(`another copy for this ticket: --cwd ${folder}`);
 }
 
 function warnUndelivered(reply: Exclude<SpawnRelayReply, { outcome: "placement" | "refused" | "started" }>, guarded: boolean,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { REVIEWS_SUBJECT, type ApproachCheck, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
@@ -529,4 +529,15 @@ void test("a failed read of the project's own plan puts only the tickets it name
   const run = host(context, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
   run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
   assert.deepEqual(run.load().inputs.map(({ key, plan }) => [key, "doubt" in plan]).sort(), [["CAI-1", false], ["CAI-2", true]]);
+});
+
+void test("the board finds the last round of a pull request stored under a renamed repository's present name", (context) => {
+  const run = host(context, { "CAI-1": "started" });
+  const present: ExternalRef = { connectionId: "github", externalId: "new/engine#7" };
+  run.commit(issue("CAI-1"), { role: "open-links" }, { snapshot: { links: [{ prRef: present }] } });
+  run.commit(present, { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state: "open", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  run.commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [], links: [{ githubId: 7, present: "new/engine", first: "o/r", names: ["o/r", "new/engine"] }],
+    pullRequests: [{ repository: "o/r", number: 7, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: at(run.now), worst: "none", touches: [] } }] } });
+  const [open] = run.facts().pullRequests.open;
+  assert.equal(open === undefined || "doubt" in open.review ? open?.review.doubt : open.review.value?.result, "SHIP");
 });

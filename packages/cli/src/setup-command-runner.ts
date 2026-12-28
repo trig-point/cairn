@@ -1,3 +1,4 @@
+import type { SetupAgent } from "./setup-agent-types.ts";
 import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
@@ -59,13 +60,14 @@ function loggedLoginShell(context: SetupToolContext): LoginShellStep {
   };
 }
 
-export function createSetupCliResolver(context: SetupToolContext, agents?: readonly ("claude" | "codex")[], transport: "service" | "direct" = "service") {
+export function createSetupCliResolver(context: SetupToolContext, agents?: readonly SetupAgent[], transport: "service" | "direct" = "service") {
   const runPowerShell: ServiceCommandPolicy["capture"] = async (_program, argumentsList, environment) => {
     try { return await captureLoggedToolProcess(context, windowsAgentPowerShell(context.environment), argumentsList,
       environment ?? context.environment, { stderr: "bytes" }); }
     catch (error) { if (!hasCode(error, "ENOENT")) throw error; return { exitCode: 127, stdout: "", stderr: "Tool not found" }; }
   };
   return (command: string, loginEnvironment = context.environment): Promise<AgentCliResolution> => {
+    // An unchosen Gemini is not required, but an installed one stays usable.
     if (agents !== undefined && (command === "claude" || command === "codex") && !agents.includes(command)) {
       return Promise.resolve({ found: false, command, detail: "Not selected", deselected: true });
     }

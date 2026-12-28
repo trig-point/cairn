@@ -224,17 +224,8 @@ export class PullRequestAgents {
     const caller = paneId === undefined ? undefined : roster.find((agent) => agent.nodeId === node && agent.message.paneId === paneId);
     // A pane that matches no agent is never taken for the operator.
     if (paneId !== undefined && caller === undefined) return refuse("refused", "Agent pane unavailable");
-    const asked = operation.action === "name" ? operation : undefined;
-    let target = caller;
-    if (asked?.agent !== undefined) {
-      const matches = roster.filter((agent) => nameOf(agent) === asked?.agent && (asked?.machine === undefined || agent.nodeId === asked?.machine));
-      if (matches.length > 1) return refuse("invalid", `${asked?.agent} is on several machines or ambiguous; add --machine`);
-      if (matches.length === 0) {
-        return refuse("invalid", fleet.notReporting.size === 0 ? `unknown agent ${asked?.agent}` : `${asked?.agent} is not listed, and not every machine reports`);
-      }
-      target = matches[0];
-    }
-    if (target === undefined) return refuse("invalid", "Name an agent");
+    const target = this.#target(operation, caller, fleet);
+    if (!("nodeId" in target)) return target;
     const keys = keysOf(target);
     if (!hasKey(keys)) return notStarted(target);
     const entry = this.#entry(pull);
@@ -244,11 +235,30 @@ export class PullRequestAgents {
     if (operation.action === "opened" && entry !== undefined && !same) return refuse("already-named", `${entry.name} is already named for this pull request`);
     const problem = caller === undefined ? null : this.#mayName(caller, target, operation.action, { entry, current, same, fleet });
     if (problem !== null) return refuse("refused", problem);
+    return this.#keep(pull, target, { action: operation.action, caller, entry, same });
+  }
+
+  #target(operation: Exclude<Operation, { action: "read" }>, caller: Agent | undefined, fleet: FleetReading): Agent | Refusal {
+    const asked = operation.action === "name" ? operation : undefined;
+    let target = caller;
+    if (asked?.agent !== undefined) {
+      const matches = fleet.roster.filter((agent) => nameOf(agent) === asked?.agent && (asked?.machine === undefined || agent.nodeId === asked?.machine));
+      if (matches.length > 1) return refuse("invalid", `${asked?.agent} is on several machines or ambiguous; add --machine`);
+      if (matches.length === 0) {
+        return refuse("invalid", fleet.notReporting.size === 0 ? `unknown agent ${asked?.agent}` : `${asked?.agent} is not listed, and not every machine reports`);
+      }
+      target = matches[0];
+    }
+    return target ?? refuse("invalid", "Name an agent");
+  }
+
+  #keep(pull: Pull, target: Agent,
+    { action, caller, entry, same }: Readonly<{ action: "name" | "opened"; caller: Agent | undefined; entry: Entry | undefined; same: boolean }>): Result {
     const saidBy = caller === undefined ? "operator" : nameOf(caller);
     // gh read the name from GitHub's own address.
-    const shown = operation.action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
+    const shown = action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
     const since = same ? entry!.since : new Date(this.#now()).toISOString();
-    this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keys, node: target.nodeId, name: nameOf(target) }, shown, saidBy, since });
+    this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keysOf(target), node: target.nodeId, name: nameOf(target) }, shown, saidBy, since });
     return { kind: "named", repository: shown, name: nameOf(target), node: target.nodeId };
   }
 

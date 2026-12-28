@@ -399,6 +399,7 @@ void test("history keeps the established review identities and leaves research o
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
     "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read",
+    "review_run_read", "review_run_record",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);
@@ -2732,15 +2733,15 @@ void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
 void test("a lane copy request and its answers cross the wire, and a bad one is refused", () => {
   const frame = { type: "connector.action.request", requestId: "copy-1", nodeId: "node-a", budgetMs: 1000, fence: 1, daemonGeneration: 1, action: "lane.copy" };
   const make = { op: "make", attemptId: "start-1", lane: "lane-a", ticket: "ABC-1", kind: "claude", workingDirectory: "/work" };
-  for (const payload of [make, { op: "remove", attemptId: "start-1" }]) {
+  for (const payload of [make, { op: "remove", attemptId: "start-1" }, { op: "remove", attemptId: "copy-1", startId: "start-1" }]) {
     assert.deepEqual((parseSidecarFrame(JSON.stringify({ ...frame, payload })) as { payload: unknown }).payload, payload);
   }
   for (const payload of [{ ...make, ticket: "nope" }, { ...make, workingDirectory: "" }, { op: "list", attemptId: "start-1" }]) {
     assert.throws(() => parseSidecarFrame(JSON.stringify({ ...frame, payload })), UplinkWireError);
   }
   const reply = { type: "connector.action.reply", requestId: "copy-1", action: "lane.copy", outcome: "ok" };
-  for (const result of [{ kind: "removed" }, { kind: "kept", line: "It holds changes or files." },
-    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x" }]) {
+  for (const result of [{ kind: "removed" }, { kind: "kept", line: "It holds changes or files.", folder: "/r" },
+    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x", others: ["/r2/s"] }]) {
     assert.deepEqual((parseConnectorFrame(JSON.stringify({ ...reply, result })) as { result: unknown }).result, result);
   }
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { kind: "copy", root: "/r" } })), UplinkWireError);

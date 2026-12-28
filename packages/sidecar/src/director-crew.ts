@@ -6,6 +6,7 @@ import { checkNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { toGroupable, type SenderIdentityStore } from "./sender-identity.ts";
+import type { RepositoryNames } from "./repository-names.ts";
 
 const TICK = "the operator can still tick the crew";
 
@@ -15,6 +16,7 @@ type Options = Readonly<{
   asks: Readonly<{ readDirectorDesignation(): DirectorDesignation | null; directorCrews(): DirectorCrewStore | undefined }>;
   /** The crew of a machine in the fleet registry, if it has one. */
   crewFor: (nodeId: string) => string | undefined;
+  repositoryNames: () => RepositoryNames;
   onError: (error: Error) => void;
 }>;
 
@@ -39,7 +41,8 @@ export function directorCrewDisposition(options: Options): RouterDispositionTabl
     const { cairnAgentId, cairnAgentIdStatus, githubRepo } = target.message;
     const repository = githubRepo === undefined ? undefined : normalizeRepositoryKey(githubRepo);
     if (repository === undefined) return refused(`the agent has no verified repository; ${TICK}`);
-    if (!store.repositories().includes(repository)) return refused(`${repository} is not on the repository list; ${TICK}`);
+    const names = options.repositoryNames();
+    if (!store.repositories().some(listed => names.first(listed) === names.first(repository))) return refused(`${repository} is not on the repository list; ${TICK}`);
     if (cairnAgentId == null || cairnAgentIdStatus === "unproven" || cairnAgentIdStatus === "store-unreadable") {
       return refused("the agent's ID is not confirmed yet, try again");
     }

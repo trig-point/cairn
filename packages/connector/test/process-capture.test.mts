@@ -58,15 +58,40 @@ void test("Mac Claude: the versioned install path identifies pid 45428 as the ag
   assert.deepEqual(labels(result), [[shell, "other-process-in-pane"], [45428, "agent"]]);
 });
 
-void test("Mac Antigravity requires the installed executable, not a similar name", () => {
+void test("Mac Antigravity below the shell's child requires the installed executable, not a similar name", () => {
   const installed = posix.join(userInfo().homedir, ".local", "bin", "agy");
   for (const [name, executable] of [["agy", installed], ["antigravity-agy", installed], ["agy", "/tmp/agy"], ["agy", "agy"], ["agy", "/tmp/lookalike/.local/bin/agy"]] as const) {
-    const info = { shellPid: 100, foreground: [{ pid: 101, name, argv: [executable] }] };
-    const result = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, name)), "gemini", "mac");
+    const info = { shellPid: 100, foreground: [{ pid: 102, name, argv: [executable] }] };
+    const result = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "node"), valid(102, 101, name)), "gemini", "mac");
     assert.deepEqual(result.status === "observed" ? result.agent : undefined, name === "agy" && executable === installed && posix.isAbsolute(installed)
-      ? { kind: "identified", pid: 101, provider: "antigravity" }
+      ? { kind: "identified", pid: 102, provider: "antigravity" }
       : { kind: "unknown", reason: "no-match" }, `${name}: ${executable === installed ? "default install" : executable}`);
   }
+});
+
+void test("Mac Antigravity that is the shell's child is the agent, started by its name or its path", () => {
+  const installed = posix.join(userInfo().homedir, ".local", "bin", "agy");
+  for (const executable of ["agy", installed]) {
+    const info = { shellPid: 100, foreground: [{ pid: 101, name: "agy", argv: [executable, "--dangerously-skip-permissions"] }] };
+    const result = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "agy")), "gemini", "mac");
+    assert.deepEqual(result.status === "observed" ? result.agent : undefined,
+      { kind: "identified", pid: 101, provider: "antigravity" }, executable === "agy" ? "by name" : "by path");
+  }
+});
+
+void test("a Mac Antigravity name outside the pane or beside another is not the agent", () => {
+  const info = { shellPid: 100, foreground: [101, 102].map((pid) => ({ pid, name: "agy", argv: ["agy"] })) };
+  const outside = capture(info, table(valid(100, 500, "zsh"), valid(101, 900, "agy")), "gemini", "mac");
+  assert.deepEqual(outside.status === "observed" ? outside.agent : undefined, { kind: "unknown", reason: "no-match" });
+  const twice = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "agy"), valid(102, 100, "agy")), "gemini", "mac");
+  assert.deepEqual(twice.status === "observed" ? twice.agent : undefined, { kind: "unknown", reason: "several-matches" });
+});
+
+void test("a Mac Antigravity shell child with no foreground entry stays unknown", () => {
+  // A suspended gateway agy leaves the shell in front, so nothing shows how it was started.
+  const info = { shellPid: 100, foreground: [{ pid: 100, name: "zsh", argv: ["-zsh"] }] };
+  const result = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "agy", "T")), "gemini", "mac");
+  assert.deepEqual(result.status === "observed" ? result.agent : undefined, { kind: "unknown", reason: "no-match" });
 });
 
 void test("Windows Antigravity requires the installed agy.exe path", () => {
@@ -206,7 +231,7 @@ void test("Mac Claude: process-table identification refuses nested and ambiguous
 });
 
 void test("a marked agy is a captured agent only with a verified foreground pid", () => {
-  const info = { shellPid: 100, foreground: [{ pid: 101, name: "agy", argv: ["/tmp/cairn-agent-fixture/agy"] }] };
+  const info = { shellPid: 100, foreground: [{ pid: 101, name: "agy", argv: ["/tmp/cairn-agent-0f1e-a1B2c3/agy"] }] };
   const rows = table(valid(100, 500, "zsh"), valid(101, 100, "agy"));
   for (const platform of ["mac", "other"] as const) {
     const options = { processInfo: info, rows, agentKind: "gemini" as const, platform,

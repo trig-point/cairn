@@ -139,16 +139,16 @@ export function fakeTaskScheduler(control: TaskControls = {}) {
   return { manager, tasks, specs, loaded, stopped, disabled, held, failingStarts, alteredHosts, operations };
 }
 
-type WindowsMemberOptions = Readonly<{ missing?: readonly string[]; elevated?: boolean; realPathCheck?: boolean }>;
+type WindowsMemberOptions = Readonly<{ missing?: readonly string[]; agy?: boolean; elevated?: boolean; realPathCheck?: boolean }>;
 
-export async function windowsMember(fixture: Fixture, { missing = [], elevated = false, realPathCheck = false }: WindowsMemberOptions = {}) {
+export async function windowsMember(fixture: Fixture, { missing = [], agy = false, elevated = false, realPathCheck = false }: WindowsMemberOptions = {}) {
   const tools = join(fixture.root, "tools");
   await mkdir(tools);
   for (const program of ["herdr.exe", "codex", "codex.exe", "claude"].filter((name) => !missing.includes(name) && !(name === "codex.exe" && missing.includes("codex")))) {
     await writeFile(join(tools, program), "");
     await chmod(join(tools, program), 0o755);
   }
-  const resolveCli: AgentCliResolver = (command) => Promise.resolve(missing.includes(command)
+  const resolveCli: AgentCliResolver = (command) => Promise.resolve(missing.includes(command) || command === "agy" && !agy
     ? { found: false, command, absent: true, detail: "not on PATH" }
     : { found: true, command, directory: tools });
   const secured: Array<Readonly<{ scope: string; credentialExisted: boolean }>> = [];

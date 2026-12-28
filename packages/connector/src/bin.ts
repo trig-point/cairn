@@ -2,7 +2,7 @@
 import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
-import { isLoopbackBind } from "@cairn/contract";
+import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { createLaneCopies } from "./lane-copies/setup.ts";
@@ -86,6 +86,7 @@ import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
 import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
 import { readMachineCredential } from "./uplink/credential.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
 import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
@@ -282,11 +283,12 @@ function writeDiagnostic(message: string, error?: unknown): void {
   writeLine(process.stderr, error === undefined ? message : `${message}: ${describeError(error)}`);
 }
 
-function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly ("claude" | "codex")[] | undefined {
+export function installedAgentKinds(environment: NodeJS.ProcessEnv): readonly SetupAgentKind[] | undefined {
   const value = environment.CAIRN_INSTALLED_AGENT_KINDS;
   if (value === undefined) return undefined;
-  return value.split(",").map((kind) => {
-    if (kind !== "claude" && kind !== "codex") throw new ConnectorStartupError("CAIRN_INSTALLED_AGENT_KINDS must list claude, codex, or both");
+  return value.split(",").map((name) => {
+    const kind = SETUP_AGENT_KINDS.find((candidate) => candidate === name);
+    if (kind === undefined) throw new ConnectorStartupError(`CAIRN_INSTALLED_AGENT_KINDS can only list ${SETUP_AGENT_KINDS.join(", ")}`);
     return kind;
   });
 }
@@ -392,7 +394,7 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   const providedPaths = providedWindowsHarnessPaths(environment);
   return {
     createPrivateDirectory: (directory, signal) => withWindowsScriptSignal(signal, () => securePrivateDirectory(directory)),
-    readVersion: (path, options) => readWindowsCliVersion(path, options, environment, harnessVersionIn),
+    readVersion: (path, options) => readWindowsCliVersion(path, options, withoutMuseKeys(environment), harnessVersionIn),
     providedPathCopies: (cli, signal) => withWindowsScriptSignal(signal, async () => {
       const found = await resolveCli(cli);
       return providedPaths(found);
@@ -946,6 +948,7 @@ export async function buildConnector(
       spawnRoot: connectorConfig.paths.spawnRoot,
       agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
+      openMask,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,

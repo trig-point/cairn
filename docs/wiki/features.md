@@ -124,10 +124,9 @@ and reports **Not delivered**.
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
   answer; **No orchestrators open** means the list is complete and empty. Until the
   list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
-  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  With `sidecar.readyTicketNotices` set to `send`, that notice also names
-  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  director gets a copy of each reply for those crews. With `sidecar.readyTicketNotices` set to `send`, it also gets the
+  notice about [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets), only
+  for their projects: a day after the crew was told, or when no orchestrator can take it.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
@@ -399,14 +398,21 @@ asks GitHub for both names with its access for the new owner, and records nothin
 the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
 review data host (`reviewHistory.dataHostNodeId`).
 
-Reviews are then found under every recorded name, and reports show the present one. A new review is
-filed under the name it was given. No stored review changes. Whoever takes the old name later shares
-the history of reviews that are written by name. Tracked work and the architecture pages do not yet
-follow the link, so wait before renaming a repository they use.
+Reviews are then found under every recorded name, and reports show the present one. The review store
+files a new review under the name it was given. No stored review changes. Whoever takes the old name
+later shares the history of reviews that are written by name.
+
+Tracked work follows the link on a host that has it: both names show one set of pull requests and
+reviews, with page links to the present name. The host files them under the first linked name. A newly
+linked pull request given by a former name joins only when GitHub gives the same repository under that
+name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
+Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
+
+The architecture pages do not yet follow the link, so wait before renaming a repository they use.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction
-stays.
+stays. Forgetting the last former name removes the link, on the host too.
 
 ## Managed lanes
 
@@ -479,9 +485,24 @@ default branch, and the other differences under the workflow and action folders.
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
 
+## A lane's own copy
+
+A new lane with a ticket works in its own copy of the repository: a Git worktree on a new branch,
+made from the latest default branch on GitHub. This happens when the folder you name is in the main
+checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
+same subfolder. Resuming a conversation makes no copy.
+
+`.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
+folder and branch, and the folders of other copies for the same ticket. To start in one of those,
+pass it as `--cwd`.
+
+When no copy can be made, for example because the fetch fails, nothing starts and the answer says
+why. A failed start removes its copy only while the copy holds no work.
+
 ## Spawning and reopening lanes
 
-**Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
+**Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
+shows the model and effort Muse itself recorded.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to

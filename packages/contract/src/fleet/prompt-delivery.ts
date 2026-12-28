@@ -13,7 +13,7 @@ export type PromptDeliveryAgentKind = "claude" | "codex" | "gemini";
 
 type PromptDeliverySystem = "win32" | "darwin" | "linux";
 
-type PromptDeliveryTakenAt = "immediately" | "after-command" | "turn-end";
+export type PromptDeliveryTakenAt = "immediately" | "after-command" | "turn-end";
 
 export type PromptDeliverySpec = Readonly<{
   keys: readonly string[];
@@ -45,6 +45,38 @@ export const PROMPT_DELIVERY_MODES = {
 export type PromptDeliveryResolution =
   | Readonly<{ kind: "ok"; spec: PromptDeliverySpec }>
   | Readonly<{ kind: "refused"; reason: string }>;
+
+export type PromptDeliveryChoices = Readonly<{
+  ways: readonly PromptDeliveryWay[];
+  defaultWay: PromptDeliveryWay;
+  takenAt: Readonly<Record<PromptDeliveryWay, PromptDeliveryTakenAt>>;
+}>;
+
+/** Preserves existing Enter behavior when a turn is running: Codex steers immediately, Claude and Gemini queue. */
+export function promptDeliveryDefault(kind: string | undefined): PromptDeliveryWay | undefined {
+  if (!isPromptDeliveryAgentKind(kind)) return undefined;
+  return PROMPT_DELIVERY_MODES[kind].now.submit === "enter" ? "now" : "queue";
+}
+
+export function promptDeliveryChoices(
+  kind: string | undefined,
+  platform: string | undefined,
+  hasAttachments = false,
+): PromptDeliveryChoices | undefined {
+  if (platform === undefined || !isPromptDeliveryAgentKind(kind)) return undefined;
+  const defaultWay = promptDeliveryDefault(kind);
+  if (defaultWay === undefined) return undefined;
+  if (resolvePromptDelivery(kind, "now", platform, hasAttachments).kind !== "ok") return undefined;
+  if (resolvePromptDelivery(kind, "queue", platform, hasAttachments).kind !== "ok") return undefined;
+  return {
+    ways: ["queue", "now"],
+    defaultWay,
+    takenAt: {
+      now: PROMPT_DELIVERY_MODES[kind].now.takenAt,
+      queue: PROMPT_DELIVERY_MODES[kind].queue.takenAt,
+    },
+  };
+}
 
 function isPromptDeliveryAgentKind(kind: string | undefined): kind is PromptDeliveryAgentKind {
   return kind === "claude" || kind === "codex" || kind === "gemini";
