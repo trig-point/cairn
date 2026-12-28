@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION_MIN, type AgentRolesRequestMessage, type ServerMessage
 import { chromium, type Browser, type Page } from "playwright";
 
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
-import type { AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
+import { roleAwaitsRestart, roleRestartHint, roleSetter, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -172,6 +172,49 @@ void test("Set role stores the chosen role, keeps it on a refusal, and Use name 
   }
 });
 
+void test("a role set by a director leaves the phone's row alone, and the menu names the director as it is called now", async () => {
+  const setter = "codex-cairn-orch";
+  const snapshot = storyFleet((rows) => rows.map((row) => {
+    if (row.name === NAME) return { ...row, cairnAgentId: "cairn-orch", cairnAgentIdStatus: "bound", role: "orchestrator", startedRole: "lane" };
+    return row.name === setter ? { ...row, cairnAgentId: "cairn-director", cairnAgentIdStatus: "bound" } : row;
+  }));
+  const node = snapshot.agents.find((row) => row.name === NAME)!.machine;
+  const setterNode = snapshot.agents.find((row) => row.name === setter)!.machine;
+  const entry = (value: string): AgentRoleEntry => ({ ref: { kind: "cairn", node, value: "cairn-orch" }, role: "orchestrator", updatedAt: UPDATED_AT,
+    setByDirector: { ref: { kind: "cairn", node: setterNode, value }, name: "an-earlier-name" } });
+  for (const [value, by] of [["cairn-director", `director ${setter}`], ["not-in-the-list", "the director"]] as const) {
+    const page = await openDashboardPage(browser, { width: 884, height: 1000 }, { route: "/agents/new", snapshot, roles: true, context: { hasTouch: true, isMobile: true } });
+    try {
+      await fakeSidecar(page, [entry(value)])();
+      const header = page.locator(".fleet-rail__group-header", { hasText: NAME }).first();
+      const [box, arrow, row, note] = await Promise.all([header, header.locator(".fleet-rail__group-toggle"), header.locator(".rail-row-menu__anchor"), header.getByText("Restart to apply")]
+        .map(async (part) => (await part.boundingBox())!));
+      assert.ok(row!.x >= arrow!.x + arrow!.width - 1 && row!.y < arrow!.y + arrow!.height, "the arrow stands beside the row");
+      assert.ok(note!.y >= row!.y + row!.height - 1, "the restart note stands under the row");
+      assert.ok(box!.x + box!.width - row!.x - row!.width < 2, "the row and its menu button reach the right edge");
+      await openRoles(page);
+      await page.getByText(`Set by ${by}, `).waitFor();
+      assert.equal(await page.getByText("Set by").count(), 1, "only the menu says who set the role");
+    } finally {
+      await closeDashboardPage(page);
+    }
+  }
+});
+
+void test("a role's setter is named from the only row that holds its ref", () => {
+  const [row] = storyFleet((rows) => rows.filter(({ name }) => name === NAME)).agents;
+  const director = { ...row!, cairnAgentId: "cairn-director", cairnAgentIdStatus: "bound" as const };
+  const setByDirector = { ref: { kind: "cairn" as const, node: director.machine, value: "cairn-director" }, name: "an-earlier-name" };
+  const cases = [
+    ["a name Cairn restored", [{ ...director, agentName: null, publishedName: "claude", name: "cairn-director" }], "director cairn-director"],
+    ["an agent without a name", [{ ...director, agentName: null }], "the director"],
+    ["two rows with the ref", [director, { ...director, name: "copy" }], "the director"],
+    ["a stand-in for a parent that is away", [{ ...director, isParentStub: true as const }], "the director"],
+  ] as const;
+  for (const [label, agents, setter] of cases) assert.equal(roleSetter({ setByDirector }, agents), setter, label);
+  assert.equal(roleSetter({}, [director]), "you");
+});
+
 void test("Set role is disabled with its reason for a starting agent and a signed-out operator", async () => {
   const snapshot = storyFleet((rows) => rows.map((row) => row.name === STARTING ? { ...row, sessionId: null } : row));
   const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: "/agents/new", snapshot, roles: true });
@@ -215,4 +258,21 @@ void test("the fleet connection lists roles once a menu needs them, and drops th
   assert.deepEqual(bridge.agentRoles.view(), { kind: "signed-out" });
   bridge.callbacks.onClose({} as CloseEvent);
   assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
+});
+
+void test("a restart is awaited only where the role differs from a known start role", () => {
+  const rows = [
+    ["differs", { role: "orchestrator", startedRole: "lane" }, true],
+    ["agrees, as after a start with the new role", { role: "orchestrator", startedRole: "orchestrator" }, false],
+    ["start role unknown", { role: "orchestrator" }, false],
+    ["role unknown", { startedRole: "lane" }, false],
+    ["feed unreachable", { role: "orchestrator", startedRole: "lane", feed: "unreachable" }, false],
+    ["away for an account switch", { role: "orchestrator", startedRole: "lane", away: true }, false],
+  ] as const;
+  for (const [label, row, awaited] of rows) assert.equal(roleAwaitsRestart({ feed: "live", ...row }), awaited, label);
+});
+
+void test("the restart note says to resume only for kinds a resume gives the set role", () => {
+  for (const agentKind of ["claude", "codex", "gemini"] as const) assert.equal(roleRestartHint({ agentKind }), "End the agent and resume its conversation");
+  assert.equal(roleRestartHint({ agentKind: "muse" }), undefined);
 });
