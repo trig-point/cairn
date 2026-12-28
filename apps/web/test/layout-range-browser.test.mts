@@ -564,7 +564,7 @@ void test("Settings has Stuck starts, open, at its own address, and Home has non
         type: "agent.spawn.stuck.listed", starts: [] });
       const container = document.createElement("div");
       document.body.replaceChildren(container);
-      harness.act(() => harness.createRoot(container).render(harness.createPageStory(route, "allLive", { stuckStarts: client })));
+      await harness.act(() => { harness.createRoot(container).render(harness.createPageStory(route, "allLive", { stuckStarts: client })); });
     }, { origin: sharedWebTestServerUrl(), route });
 
     for (const { width, height } of LAYOUT_VIEWPORTS) {
