@@ -785,3 +785,16 @@ for (const syscall of ["open"] as const) {
     assert.ok(codex.log.indexOf("thread-reap") < codex.log.indexOf(archived), codex.log.join(" "));
   });
 }
+
+void test("a start records the role its session was given, and none where that is unknown", async (t) => {
+  for (const [payload, startedRole] of [
+    [{ name: "night-orch" }, "orchestrator"],
+    [{ agentRole: "director" }, "director"],
+    [{ name: "cairn-director" }, undefined],
+  ] as const) {
+    const harness = await world(t);
+    harness.receive(claudePayload(payload));
+    await harness.replied();
+    assert.equal((await harness.records())[0]?.launchSettings?.startedRole, startedRole, JSON.stringify(payload));
+  }
+});

@@ -30,6 +30,8 @@ export type SavedLaunchSettings = Readonly<{
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
+  /** The CAIRN_AGENT_KIND the session was started with; absent is unknown. */
+  startedRole?: AgentRole;
   /** The paid key that this launch was started on. Absent is a launch on no key, or one that nobody saved. */
   paidKey?: string;
 }>;
@@ -307,10 +309,8 @@ function refreshRegisteredRecord(
   const launch = { ...launchFieldsOf(candidate) };
   delete launch.launchProcess;
   delete launch.githubRepoVerified;
-  // A paid key is the launch's own: another launch of this conversation does not take it over.
-  const { paidKey, ...earlier } = record.launchSettings ?? {};
   return replaceLaunchFields(record, {
-    ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
+    ...launch, launchSettings: { ...carriedSettings(record.launchSettings, sameLaunch),
       ...candidate.launchSettings },
     ...(candidate.hiddenSkills === undefined && record.hiddenSkills !== undefined ? { hiddenSkills: record.hiddenSkills } : {}),
     ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
@@ -802,6 +802,12 @@ function storedOf(record: AgentIdentityRecord): StoredRecord {
   ) as StoredRecord;
 }
 
+// A paid key and a started role are the launch's own: another launch of this conversation does not take them over.
+function carriedSettings(saved: SavedLaunchSettings | undefined, sameLaunch: boolean): Partial<SavedLaunchSettings> {
+  const { paidKey, startedRole, ...earlier } = saved ?? {};
+  return sameLaunch ? { ...earlier, ...(paidKey === undefined ? {} : { paidKey }), ...(startedRole === undefined ? {} : { startedRole }) } : earlier;
+}
+
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
   const { model, effort, paidKey } = value;
@@ -816,6 +822,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
     ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
+    ...(isAgentRole(value.startedRole) ? { startedRole: value.startedRole } : {}),
     ...role,
   };
 }

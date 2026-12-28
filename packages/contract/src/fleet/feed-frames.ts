@@ -167,6 +167,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...(record.agent_switch === undefined ? {} : { agent_switch: parseAgentSwitch(record.agent_switch) }),
     ...parseLivePermissionMode(record),
     ...parseLastTurn(record.last_turn),
+    ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
@@ -240,6 +241,10 @@ function parseLiveLaunch(value: unknown): Pick<RawAgentSnapshot, "live_launch"> 
     ...(level === undefined ? {} : { effort: level }),
     ...(unconfirmed === true ? { unconfirmed: true as const } : {}),
   } };
+}
+
+function parseStartedRole(value: unknown): Pick<RawAgentSnapshot, "started_role"> {
+  return isAgentRole(value) ? { started_role: value } : {};
 }
 
 function parsePaid(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key" | "paid_record"> {
