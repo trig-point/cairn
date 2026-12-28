@@ -22,12 +22,8 @@ export interface GeminiForeground {
   readonly info: unknown;
 }
 
-export interface GeminiSessionSyncOptions {
-  /** The pane's foreground agy; undefined when the pane has none. Throws when it cannot be read. */
-  readonly foreground: (paneId: string) => Promise<GeminiForeground | undefined>;
-  readonly readHeld: (
-    pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void,
-  ) => Promise<ReadonlyMap<number, HeldConversation>>;
+/** What tells Herdr, and the route record, which conversation a pane is in. */
+export interface SessionReporter {
   /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
   readonly saved: () => ReadonlySet<string> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
@@ -36,13 +32,25 @@ export interface GeminiSessionSyncOptions {
   /** The agent name Herdr lists for the pane; a report of another conversation drops it. */
   readonly listedName: (paneId: string) => Promise<string | undefined>;
   readonly rename: (paneId: string, name: string) => Promise<void>;
+}
+
+interface SessionSyncReadings {
+  /** The pane's foreground agent process; undefined when the pane has none. Throws when it cannot be read. */
+  readonly foreground: (paneId: string) => Promise<GeminiForeground | undefined>;
+  readonly readHeld: (
+    pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void,
+  ) => Promise<ReadonlyMap<number, HeldConversation>>;
   readonly refresh: () => void;
-  /** Changes whenever an agy may have taken another conversation. */
+  /** Changes whenever an agent may have taken another conversation. */
   readonly folderStamp?: () => string;
   /** Changes whenever agy writes its conversation database. */
   readonly summariesStamp?: () => string;
   readonly onDiagnostic: (message: string, error?: unknown) => void;
 }
+
+/** A reporter comes whole or not at all. Without one the conversations are only read. */
+export type GeminiSessionSyncOptions = SessionSyncReadings
+  & (SessionReporter | Readonly<Partial<Record<keyof SessionReporter, never>>>);
 
 /** A starting agy can hold no lock for a moment. */
 const EMPTY_READINGS = 5;
@@ -95,6 +103,7 @@ function notReported(pane: { readonly paneId: string }, conversation: string): s
 /** Keeps the session Herdr lists for an agy pane the one its agy holds the lock of. */
 export class GeminiSessionSync {
   private readonly options: GeminiSessionSyncOptions;
+  private readonly reporter: SessionReporter | undefined;
   private readonly panes = new Map<string, PaneState>();
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
@@ -113,6 +122,12 @@ export class GeminiSessionSync {
 
   public constructor(options: GeminiSessionSyncOptions) {
     this.options = options;
+    this.reporter = options.report === undefined ? undefined : options;
+  }
+
+  /** What the terminal holds, also while its last reading failed; undefined before any. */
+  public holding(terminalId: string): string | null | undefined {
+    return this.held.get(terminalId);
   }
 
   /** True once this terminal's agy was seen holding that conversation's lock. */
@@ -223,7 +238,7 @@ export class GeminiSessionSync {
 
   /** Asked once per pass, however many panes wait. */
   private saved(): ReadonlySet<string> | undefined {
-    this.savedNow ??= { ids: this.options.saved() };
+    this.savedNow ??= { ids: this.reporter?.saved() };
     return this.savedNow.ids;
   }
 
@@ -280,12 +295,14 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.hold(pane.terminalId, lock.conversation);
+    const { reporter } = this;
+    if (reporter === undefined) return false;
     try {
       if (lock.conversation === pane.session) {
-        await this.remember(pane, lock.conversation);
+        await this.remember(reporter, pane, lock.conversation);
         return false;
       }
-      return await this.move(pane, lock.conversation, state);
+      return await this.move(reporter, pane, lock.conversation, state);
     } catch (error: unknown) {
       state.again = true;
       this.onDiagnosticOnce(notReported(pane, lock.conversation), error);
@@ -300,15 +317,16 @@ export class GeminiSessionSync {
   }
 
   /** A conversation Herdr lists already, from its own hook or a start, has its route remembered too. */
-  private async remember(pane: GeminiForeground & { paneId: string }, conversation: string): Promise<void> {
+  private async remember(reporter: SessionReporter, pane: GeminiForeground & { paneId: string }, conversation: string): Promise<void> {
     const key = `${pane.terminalId} ${conversation}`;
     if (this.remembered.has(key)) return;
-    if (await this.options.record(pane, conversation)) this.remembered.add(key);
+    if (await reporter.record(pane, conversation)) this.remembered.add(key);
     else this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
-  private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState): Promise<boolean> {
+  private async move(reporter: SessionReporter, pane: GeminiForeground & { paneId: string }, conversation: string,
+    state: PaneState): Promise<boolean> {
     const epoch = this.epoch;
     const saved = this.saved();
     if (saved === undefined) {
@@ -324,17 +342,17 @@ export class GeminiSessionSync {
       state.again = true;
       return false;
     }
-    if (!await this.options.record(now, conversation)) {
+    if (!await reporter.record(now, conversation)) {
       this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
       return false;
     }
     if (epoch !== this.epoch) return false;
-    const name = await this.options.listedName(pane.paneId);
+    const name = await reporter.listedName(pane.paneId);
     try {
-      await this.options.report(pane.paneId, conversation);
+      await reporter.report(pane.paneId, conversation);
     } finally {
       // A report can throw after Herdr applied it, and the name is gone then too.
-      if (name !== undefined) await this.keepName(pane, conversation, name);
+      if (name !== undefined) await this.keepName(reporter, pane, conversation, name);
     }
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
@@ -346,7 +364,7 @@ export class GeminiSessionSync {
   }
 
   /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
-  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
+  private async keepName(reporter: SessionReporter, pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
     const { paneId } = pane;
     const lost = `Gemini pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
@@ -358,9 +376,9 @@ export class GeminiSessionSync {
         return;
       }
       // A name set meanwhile is left.
-      if (await this.options.listedName(paneId) !== undefined) return;
-      await this.options.rename(paneId, name);
-      if (await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+      if (await reporter.listedName(paneId) !== undefined) return;
+      await reporter.rename(paneId, name);
+      if (await reporter.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
     } catch (error: unknown) {
       this.onDiagnosticOnce(lost, error);
     }

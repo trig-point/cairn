@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -83,8 +83,36 @@ void test("a suspended Muse under the pane's shell counts, and an unread process
   const info = { shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [] };
   const runs = async (readProcesses: () => Promise<ProcessTableRead>) => await readPaneRunsMuse(info, readProcesses);
   assert.equal(await runs(table([100, 1, "zsh"], [101, 100, "bash"], [102, 101, "muse-bin-1.5.5-R11585.1"])), true);
-  assert.equal(await runs(table([100, 1, "zsh"], [200, 1, "muse-bin-1.5.5-R11585.1"])), false, "another pane's Muse");
   assert.equal(await runs(table([1, 1, "launchd"])), undefined, "the shell is not listed");
   assert.equal(await runs(() => Promise.resolve({ kind: "failed", reason: "exit", detail: "ps failed", durationMs: 0 })), undefined);
   assert.equal(await readPaneRunsMuse({}, table([100, 1, "zsh"])), undefined, "no shell pid");
+});
+
+/** A stand-in ps, so the terminals are the case's own and no process has to lose its launcher. */
+async function fakePs(context: test.TestContext, lines: string) {
+  const folder = await mkdtemp(join(tmpdir(), "muse-ps-"));
+  context.after(async () => { await rm(folder, { recursive: true, force: true }); });
+  const psPath = join(folder, "ps");
+  await writeFile(psPath, `#!/bin/sh\nprintf '%s\\n' "$4" >> "${join(folder, "asked")}"\nprintf '${lines}'\n`, { mode: 0o755 });
+  return { psPath, asked: () => readFile(join(folder, "asked"), "utf8").catch(() => "") };
+}
+
+void test("a Muse that lost its launcher counts on the pane's terminal, and only then is ps asked", posix, async context => {
+  const rows = (parent: number, name = "muse-bin-1.5.5-R11585.1"): ProcessTableRead => ({ kind: "ok", durationMs: 0, rows: [
+    { kind: "valid", pid: 100, parentPid: 1, state: "S", startedAtMs: 1, basename: "zsh" },
+    { kind: "valid", pid: 200, parentPid: parent, state: "T", startedAtMs: 2, basename: name },
+  ] });
+  for (const [what, table, lines, runs, asked] of [
+    ["same terminal", rows(1), "100 ttys001\\n200 ttys001", true, "100,200\n"],
+    ["another terminal", rows(1), "100 ttys001\\n200 ttys002", false, "100,200\n"],
+    ["no terminal", rows(1), "100 ttys001\\n200 ??", false, "100,200\n"],
+    ["muse terminal unread", rows(1), "100 ttys001", undefined, "100,200\n"],
+    ["shell terminal unread", rows(1), "200 ttys001", undefined, "100,200\n"],
+    ["under the shell", rows(100), "", true, ""],
+    ["no muse at all", rows(1, "vim"), "", false, ""],
+  ] as const) {
+    const ps = await fakePs(context, lines);
+    assert.equal(await readPaneRunsMuse({ shell_pid: 100 }, () => Promise.resolve(table), { psPath: ps.psPath, timeoutMs }), runs, what);
+    assert.equal(await ps.asked(), asked, what);
+  }
 });
