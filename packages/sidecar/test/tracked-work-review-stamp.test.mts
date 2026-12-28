@@ -22,26 +22,34 @@ const member = (key: string, category = "started") => ({ issueRef: { connectionI
   transitions: [], blockedBy: [], sourceChangedAt: at(NOW), completedAt: null });
 
 const NONE: ReadonlySet<string> = new Set();
+const STALE_AFTER_MS = 90 * 60_000;
+const staleAfterMs = () => STALE_AFTER_MS;
 
 /** Runs the stamps over a store; `next` runs one more pass and returns the answer as entries. */
 function stamps(store: () => TrackedWorkStore, ready: ReadonlySet<string> = NONE, now = NOW) {
   const answers: ReadonlyMap<string, number>[] = [];
   let tick: (() => void) | undefined;
-  startReviewStamps({ store, ready: () => ready, now: () => now, onError: assert.ifError,
-    feed: { setReviewPullRequests: (next) => answers.push(next) }, timer: (callback) => { tick = callback; return () => undefined; } });
+  startReviewStamps({ staleAfterMs, store, ready: () => ready, now: () => now, onError: assert.ifError,
+    feed: { setTicketStamps: (next) => answers.push(next.reviewPullRequests) }, timer: (callback) => { tick = callback; return () => undefined; } });
   const last = () => [...answers.at(-1)!].sort();
   return { last, next: () => { tick!(); return last(); } };
+}
+
+/** The store lists items by ID, so a project registered later is listed first. */
+function fallingItemIds() {
+  let next = 9;
+  return () => `00000000-0000-4000-8000-00000000000${next--}`;
 }
 
 /** A tracked project with one started ticket, CAI-1, linked to pull request 798. */
 function tracked(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-review-stamp-"));
-  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform, newItemId: fallingItemIds() });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
   context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
-  const commit = (subject: ExternalRef, scope: RefreshScope, result: object, readAt = NOW) => {
-    const begun = store.beginRefresh(subject, scope, at(readAt));
+  const commit = (subject: ExternalRef, scope: RefreshScope, result: object, readAt = NOW, startedAt = readAt) => {
+    const begun = store.beginRefresh(subject, scope, at(startedAt));
     assert.ok(begun.kind === "begun");
     assert.equal(store.commitRefresh(begun.ticket, { readAt: at(readAt), sourceChangedAt: null, ...result } as never).kind, "accepted");
   };
@@ -54,7 +62,11 @@ function tracked(context: TestContext) {
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: keys.map((key) => member(key, category)) } });
   };
   const unstarted = () => members(PROJECT, ["CAI-1"], "unstarted");
-  return { store, pullRequest, members, unstarted, path: join(directory, "tracked-work.sqlite") };
+  const commitMembers = (list: readonly object[], readAt: number) => commit(PROJECT, { role: "membership" }, { outcome: "read", snapshot: { members: list } }, readAt);
+  const read = (project: ExternalRef, list: readonly object[], startedAt: number, readAt: number) =>
+    commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: list } }, readAt, startedAt);
+  const failedRead = (readAt: number) => commit(PROJECT, { role: "membership" }, { outcome: "failed", failure: "Source timed out" }, readAt);
+  return { read, failedRead, store, pullRequest, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
 }
 
 void test("only an open pull request with a recent status read names a ticket in review", async (context) => {
@@ -128,7 +140,7 @@ void test("the lane's row is sent again when its pull request opens and when it 
   let tick: (() => void) | undefined;
   let stopped = false;
   run.pullRequest("open");
-  const stop = startReviewStamps({ store: () => run.store, ready: () => NONE, feed: consumer, now: () => NOW, onError: assert.ifError,
+  const stop = startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, feed: consumer, now: () => NOW, onError: assert.ifError,
     timer: (callback) => { tick = callback; return () => { stopped = true; }; } });
   assert.deepEqual(seen.splice(0), [["builder", 798]]);
   // A replay reads the roster, not the publish path, and must carry the label too.
@@ -145,7 +157,128 @@ void test("the lane's row is sent again when its pull request opens and when it 
 void test("a store that can't be read clears the labels", () => {
   const answers: ReadonlyMap<string, number>[] = [];
   const errors: unknown[] = [];
-  startReviewStamps({ store: () => { throw new Error("closed"); }, ready: () => NONE, feed: { setReviewPullRequests: (next) => answers.push(next) },
+  startReviewStamps({ staleAfterMs, store: () => { throw new Error("closed"); }, ready: () => NONE, feed: { setTicketStamps: (next) => answers.push(next.reviewPullRequests) },
     timer: () => () => undefined, onError: (error) => errors.push(error) });
   assert.deepEqual([answers.map((answer) => answer.size), errors.length], [[0], 1]);
+});
+
+/** A lane on each key, and what the consumer sends about its ticket. */
+function lanes(context: TestContext, keys: Readonly<Record<string, string>>) {
+  const source = new ScriptedFeedSource("node");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
+  context.after(() => consumer.close());
+  source.open();
+  const list = (tickets: Readonly<Record<string, string>>) => source.list(Object.entries(tickets).map(([name, key]): RawAgentSnapshot => ({ terminal_id: `terminal-${name}`,
+    agent_status: "idle", agent: "claude", name, agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: `session-${name}` },
+    pane_id: `pane-${name}`, workspace_id: "workspace", role: "lane", lane_ticket: key })));
+  list(keys);
+  const finished = () => Object.fromEntries(consumer.getRoster().map(({ message }) => [message.name, message.ticketFinished]));
+  return { consumer, list, finished };
+}
+
+void test("a lane's row says whether its ticket is finished, and says nothing of a ticket that is not known", (context) => {
+  const run = tracked(context);
+  run.commitMembers([{ ...member("CAI-41", "completed"), completedAt: at(NOW) }, member("CAI-72", "canceled"), member("CAI-43", "started")], NOW);
+  const agents = lanes(context, { done: "CAI-41", dropped: "CAI-72", open: "CAI-43", outside: "CAI-900" });
+  let now = NOW;
+  let tick: (() => void) | undefined;
+  context.after(startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => now, onError: assert.ifError,
+    timer: (callback) => { tick = callback; return () => undefined; } }));
+  assert.deepEqual(agents.finished(), { done: true, dropped: true, open: false, outside: undefined });
+
+  // The value belongs to the ticket, not to the lane.
+  agents.list({ done: "CAI-43", dropped: "CAI-900", open: "CAI-41", outside: "CAI-900" });
+  assert.deepEqual(agents.finished(), { done: false, dropped: undefined, open: true, outside: undefined });
+
+  now = NOW + STALE_AFTER_MS + 1;
+  tick!();
+  assert.deepEqual(agents.finished(), { done: undefined, dropped: undefined, open: undefined, outside: undefined });
+});
+
+/** The stamps over a store, with a clock the test moves and one pass per `next`. */
+function finishedStamps(context: TestContext, store: () => TrackedWorkStore) {
+  const agents = lanes(context, { builder: "CAI-41" });
+  const sent: (boolean | undefined)[] = [];
+  agents.consumer.subscribe(({ message }) => { if (message.type === "agent.state") sent.push(message.ticketFinished); });
+  const clock = { now: NOW };
+  let tick: (() => void) | undefined;
+  context.after(startReviewStamps({ staleAfterMs, store, ready: () => NONE, feed: agents.consumer, now: () => clock.now, onError: () => undefined,
+    timer: (callback) => { tick = callback; return () => undefined; } }));
+  sent.length = 0;
+  return { clock, sent, finished: () => agents.finished().builder, next: () => { tick!(); } };
+}
+const done = { ...member("CAI-41", "completed"), completedAt: at(NOW) };
+
+void test("a change of the finished value alone reaches a subscriber once", (context) => {
+  const run = tracked(context);
+  run.commitMembers([member("CAI-41")], NOW);
+  const stamped = finishedStamps(context, () => run.store);
+  run.commitMembers([done], NOW);
+  stamped.next();
+  stamped.next();
+  assert.deepEqual(stamped.sent, [true]);
+});
+
+void test("of a ticket in two projects the read that started last counts, not the one that ended last", (context) => {
+  const run = tracked(context);
+  const other: ExternalRef = { connectionId: "linear", externalId: "other" };
+  assert.equal(run.store.register({ projectRef: other, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  run.read(other, [member("CAI-41")], NOW - 1_000, NOW - 500);
+  // The old project's slow read began before that one and ended after it.
+  run.read(PROJECT, [done], NOW - 2_000, NOW);
+  assert.equal(finishedStamps(context, () => run.store).finished(), false);
+});
+
+void test("an unchanged read renews the age, and a failed one drops the value", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done], NOW);
+  const stamped = finishedStamps(context, () => run.store);
+  stamped.clock.now = NOW + STALE_AFTER_MS;
+  run.commitMembers([done], stamped.clock.now);
+  stamped.clock.now += STALE_AFTER_MS;
+  stamped.next();
+  assert.equal(stamped.finished(), true);
+  run.failedRead(stamped.clock.now);
+  stamped.next();
+  assert.equal(stamped.finished(), undefined);
+});
+
+void test("a store that can't be read clears what was said about finished tickets", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done], NOW);
+  let broken = false;
+  const stamped = finishedStamps(context, () => { if (broken) throw new Error("closed"); return run.store; });
+  assert.equal(stamped.finished(), true);
+  broken = true;
+  stamped.next();
+  assert.equal(stamped.finished(), undefined);
+});
+
+void test("a project registered and never read takes nothing from the others", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done, member("CAI-1")], NOW);
+  run.pullRequest("open");
+  assert.equal(run.store.register({ projectRef: { connectionId: "linear", externalId: "new" }, words: "new", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const agents = lanes(context, { builder: "CAI-41" });
+  context.after(startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => NOW, onError: assert.ifError,
+    timer: () => () => undefined }));
+  assert.equal(agents.finished().builder, true);
+  assert.deepEqual(stamps(() => run.store).last(), [["CAI-1", 798]]);
+});
+
+void test("a connection with no known limit, and a key that two issues hold, say nothing about finished", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done], NOW);
+  const agents = lanes(context, { builder: "CAI-41" });
+  let limit: number | null = null;
+  let tick: (() => void) | undefined;
+  context.after(startReviewStamps({ staleAfterMs: () => limit, store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => NOW, onError: assert.ifError,
+    timer: (callback) => { tick = callback; return () => undefined; } }));
+  assert.equal(agents.finished().builder, undefined);
+  limit = STALE_AFTER_MS;
+  tick!();
+  assert.equal(agents.finished().builder, true);
+  run.commitMembers([done, { ...member("CAI-41"), issueRef: { connectionId: "linear", externalId: "another-issue" } }], NOW);
+  tick!();
+  assert.equal(agents.finished().builder, undefined);
 });

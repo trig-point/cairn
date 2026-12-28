@@ -108,7 +108,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   A photo taken on the phone always lands in the message box.
 - [x] 5.30 A message canceled with Escape in the terminal goes out later with the next message (CAI-7273) (merged: #1108)
   A message that Claude took back out of its queue is shown as canceled.
-- [ ] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274)
+- [x] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274) (merged: #1171)
   Follows 5.30.
 - [ ] 5.32 A waiting message can be canceled in the chat of a Gemini agent too (CAI-7396)
   Follows 5.31.
@@ -130,10 +130,6 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   After the footer has moved into the package. Tests: each status in its short form.
 - [x] 6.5 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
   Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
-- [ ] 6.6 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
-  The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
-- [ ] 6.7 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
-  Three small cases that 6.1 leaves; the next scroll already corrects them. Tests: one step for each case in the browser case of 6.1.
 
 ## 7. Documents opened from a chat
 
@@ -143,15 +139,6 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Reproduced on Dec 24, 2026, after the operator reported a broken reader: while the host is back but its connector is not, the page shows one line in place of the document, live or waiting, and the text returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
 - [x] 7.3 On a phone, an open document uses the full width, instead of half the screen beside the document list (CAI-6995) (merged: #842)
   Measured at 390 pixels while 7.2 was reproduced: the list beside the document takes 180 pixels on every screen and leaves the document 116. Uses the width rule the fleet pages already follow. Tests: the list is hidden at phone width and shown above it; the chosen list width is unchanged after a visit at phone width.
-- [ ] 7.4 Open a Markdown file from an agent's machine in the reader (CAI-2444)
-  Part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
-
-## 8. Running a command from a chat
-
-- [ ] 8.1 Send a code block's command to the pane's terminal with a button (CAI-6016)
-  Not now: an agent can post its command as an ask, and the operator runs it there with one click. The approach review's requirements are on the ticket.
-- [ ] 8.2 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
-  Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself.
 
 ## Keel
 
@@ -205,14 +192,9 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "6.3", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
     { "task": "6.5", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.6", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["6.1"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
-    { "task": "6.7", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["6.1"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
-    { "task": "7.4", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "waitsFor": "The operator says he wants to open Markdown files from the chat again.", "complexity": "judgment", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.2", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "7.3", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "8.1", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
-    { "task": "8.2", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["8.1"], "waitsFor": "The operator misses the output going back to the agent with one click, or the button in the chat itself.", "complexity": "judgment", "gate": "none" }
+    { "task": "7.3", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

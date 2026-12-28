@@ -3135,6 +3135,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
       reviewPullRequest: { kind: "integer", min: 1, optional: true },
+      // Whether Linear calls the lane's ticket done or canceled, from a recent stored read. Absent when not known.
+      ticketFinished: { kind: "boolean", optional: true },
       // The lane's saved start is one-shot. Stamped by the host; absent for every other row.
       oneShot: { kind: "boolean", optional: true },
       changedAt: { ...nonEmptyStringField, optional: true },

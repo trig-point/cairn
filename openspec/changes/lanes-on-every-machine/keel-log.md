@@ -97,3 +97,49 @@
 - 2026-12-27 | 15.1, 15.2, 15.3, 15.4, 15.5, 15.6, 15.7 | added | operator | Every open ticket of the project gets a row, with what it waits for.
 - 2026-12-27 | 16.1, 16.2, 16.3 | added | operator | Every open ticket of the project gets a row, with what it waits for.
 - 2026-12-27 | 12.86, 12.88 | stalled | other | The board called them ready, but nobody starts them now; the reason is in waitsFor.
+- 2026-12-27 | 15.7 | removed | operator | CAI-7637 is a duplicate in Linear.
+- 2026-12-27 | 14.1 | removed | split | CAI-4634 is now only the parent of the five tickets that build it.
+- 2026-12-27 | 12.22 | removed | operator | CAI-4790 is canceled in Linear.
+- 2026-12-28 | 12.15, 12.23, 12.34, 12.35, 12.63, 12.86 | removed | operator | CAI-6180, CAI-6676, CAI-6701, CAI-6706, CAI-6933 and CAI-7050, in this order, stand in Known issues, which has triggers instead of a plan.
+- 2026-12-28 | 12.11, 12.12, 12.88, 12.92 | removed | operator | CAI-5875, CAI-5872, CAI-7058 and CAI-7068, in this order, are in the project Agent status, connections and moving lanes; their rows belong in that plan.
+- 2026-12-28 | 12.64 | removed | operator | CAI-6935 is in the project Director tier; its row belongs in that plan.
+- 2026-12-28 | 15.5, 16.1, 16.2 | removed | operator | CAI-7558, CAI-7264 and CAI-7253, in this order, wait for 1.0.0, so they stand only in the project Known issues.
+- 2026-12-28 | 15.6, 16.3 | removed | operator | CAI-5311 and CAI-7356, in this order, wait for a trigger, so they stand only in the project Known issues.
+
+The lines above use the numbers from before the plan was sorted by the work on Dec 27, 2026. The lines below use the new ones. Each row, as new number = old number:
+
+| Section | Rows |
+| --- | --- |
+| 1 | 1.1 = 8.1, 1.2 = 8.2, 1.3 = 8.3, 1.4 = 8.11, 1.5 = 8.12, 1.6 = 8.13, 1.7 = 8.4, 1.8 = 8.10, 1.9 = 8.7, 1.10 = 8.5, 1.11 = 8.6, 1.12 = 8.8, 1.13 = 8.9, 1.14 = 8.14, 1.15 = 8.15, 1.16 = 8.16, 1.17 = 1.55, 1.18 = 1.61, 1.19 = 4.26, 1.20 = 4.27, 1.21 = 4.33, 1.22 = 4.37, 1.23 = 12.7, 1.24 = 12.19 |
+| 2 | 2.1 = 1.3, 2.2 = 1.4, 2.3 = 1.21, 2.4 = 1.59, 2.5 = 2.1, 2.6 = 2.5, 2.7 = 4.9, 2.8 = 4.5, 2.9 = 4.7, 2.10 = 4.8, 2.11 = 4.10, 2.12 = 4.11, 2.13 = 4.12, 2.14 = 12.24, 2.15 = 4.13, 2.16 = 4.15, 2.17 = 4.16, 2.18 = 4.17, 2.19 = 4.18, 2.20 = 4.28, 2.21 = 4.29, 2.22 = 4.34, 2.23 = 4.36, 2.24 = 4.38, 2.25 = 12.8, 2.26 = 12.17, 2.27 = 12.18, 2.28 = 12.27, 2.29 = 12.25, 2.30 = 12.26, 2.31 = 12.42, 2.32 = 12.47, 2.33 = 12.53, 2.34 = 12.57, 2.35 = 12.83, 2.36 = 12.85 |
+| 3 | 3.1 = 1.9, 3.2 = 1.14, 3.3 = 1.17, 3.4 = 1.20, 3.5 = 1.29, 3.6 = 1.34, 3.7 = 1.35, 3.8 = 1.36, 3.9 = 1.42, 3.10 = 1.44, 3.11 = 1.45, 3.12 = 1.46, 3.13 = 1.49, 3.14 = 1.53, 3.15 = 1.54, 3.16 = 1.56, 3.17 = 2.4, 3.18 = 2.6, 3.19 = 2.7, 3.20 = 2.8, 3.21 = 2.13, 3.22 = 2.14, 3.23 = 3.1, 3.24 = 4.19, 3.25 = 4.23, 3.26 = 4.25, 3.27 = 4.39, 3.28 = 6.1, 3.29 = 6.2, 3.30 = 6.3, 3.31 = 6.4, 3.32 = 6.5, 3.33 = 12.49, 3.34 = 12.54 |
+| 4 | 4.1 = 1.47, 4.2 = 1.48, 4.3 = 1.51, 4.4 = 1.52, 4.5 = 1.60, 4.6 = 12.1, 4.7 = 12.71, 4.8 = 12.72, 4.9 = 12.69, 4.10 = 12.76, 4.11 = 12.77, 4.12 = 2.2, 4.13 = 4.41, 4.14 = 9.5, 4.15 = 12.41, 4.16 = 12.79 |
+| 5 | 5.1 = 9.1, 5.2 = 9.2, 5.3 = 9.3, 5.4 = 9.4, 5.5 = 9.6, 5.6 = 9.9, 5.7 = 9.7, 5.8 = 9.8, 5.9 = 12.60, 5.10 = 12.61, 5.11 = 12.62, 5.12 = 12.73, 5.13 = 12.78, 5.14 = 12.90, 5.15 = 12.89, 5.16 = 12.93, 5.17 = 12.91, 5.18 = 12.94, 5.19 = 12.95, 5.20 = 12.96, 5.21 = 12.98, 5.22 = 12.99, 5.23 = 12.87, 5.25 = new |
+| 6 | 6.1 = 1.38, 6.2 = 4.22, 6.3 = 12.3, 6.4 = 12.5, 6.5 = 12.4, 6.6 = 12.29, 6.7 = 12.30, 6.8 = 12.37, 6.9 = 12.38, 6.10 = 12.31, 6.11 = 12.52, 6.12 = 12.32, 6.13 = 12.48, 6.14 = 12.51, 6.15 = 12.39, 6.16 = 12.55, 6.17 = 12.67, 6.18 = 12.70, 6.19 = 12.74, 6.20 = 12.6, 6.21 = 12.16, 6.22 = 12.33, 6.23 = 12.36, 6.24 = 12.40, 6.25 = 12.43, 6.26 = 12.65, 6.27 = 12.66, 6.28 = 12.80, 6.29 = 12.81, 6.30 = 12.82, 6.31 = 12.84, 6.33 = 15.4 |
+| 7 | 7.1 = 1.1, 7.2 = 1.2, 7.3 = 1.5, 7.4 = 1.6, 7.5 = 1.7, 7.6 = 1.11, 7.7 = 1.18, 7.8 = 1.22, 7.9 = 1.23, 7.10 = 1.31, 7.11 = 2.16, 7.12 = 4.3, 7.13 = 4.4, 7.14 = 12.2, 7.15 = 5.1, 7.16 = 12.28, 7.17 = 12.68 |
+| 8 | 8.1 = 1.57, 8.2 = 4.2, 8.3 = 4.43, 8.4 = 12.20, 8.5 = 12.58, 8.6 = 12.56, 8.7 = 12.59, 8.9 = new, 8.10 = new, 8.11 = new, 8.12 = new, 8.13 = new, 8.14 = 14.2 |
+| 9 | 9.1 = 13.1, 9.2 = 13.2, 9.3 = 13.3, 9.4 = 13.4, 9.5 = 13.5 |
+| 10 | 10.1 = 1.68, 10.2 = 2.3, 10.3 = 2.9, 10.4 = 4.24, 10.5 = 4.30, 10.6 = 4.31, 10.7 = 12.10, 10.8 = 12.100, 10.9 = 15.1, 10.10 = 15.2 |
+| 11 | 11.1 = 1.63, 11.2 = 1.64, 11.3 = 1.65, 11.4 = 1.66, 11.5 = 1.69, 11.6 = 1.70, 11.7 = 1.71, 11.8 = 1.72, 11.9 = 1.73, 11.10 = 1.74, 11.11 = 1.75, 11.12 = 1.76, 11.13 = 1.77, 11.14 = 1.78, 11.15 = 1.79, 11.16 = 1.80, 11.17 = 1.81, 11.18 = 4.32, 11.19 = 4.35, 11.20 = 4.40, 11.21 = 12.9, 11.22 = 12.13, 11.23 = 12.14, 11.24 = 12.21, 11.25 = 12.75 |
+| 12 | 12.1 = 1.8, 12.2 = 1.12, 12.3 = 1.13, 12.4 = 1.15, 12.5 = 1.16, 12.6 = 1.30, 12.7 = 1.32, 12.8 = 1.39, 12.9 = 2.15, 12.10 = 2.17, 12.11 = 4.14, 12.12 = 12.44, 12.13 = 12.45, 12.14 = 12.46, 12.15 = 12.50 |
+| 13 | 13.1 = 4.20, 13.2 = 4.42, 13.3 = 10.1, 13.4 = 10.2, 13.5 = 12.97, 13.6 = 14.3, 13.7 = 14.4, 13.8 = 15.3 |
+| 14 | 14.1 = 1.25, 14.2 = 1.40, 14.3 = 7.1, 14.4 = 7.2, 14.5 = 7.3, 14.6 = 11.1, 14.7 = 11.2, 14.8 = 11.3 |
+
+- 2026-12-27 | 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13, 1.14, 1.15, 1.16, 1.17, 1.18, 1.19, 1.20, 1.21, 1.22, 1.23, 1.24 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 2.10, 2.11, 2.12, 2.13, 2.14, 2.15, 2.16, 2.17, 2.18, 2.19, 2.20, 2.21, 2.22, 2.23, 2.24, 2.25, 2.26, 2.27, 2.28, 2.29, 2.30, 2.31, 2.32, 2.33, 2.34, 2.35, 2.36 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.15, 3.16, 3.17, 3.18, 3.19, 3.20, 3.21, 3.22, 3.23, 3.24, 3.25, 3.26, 3.27, 3.28, 3.29, 3.30, 3.31, 3.32, 3.33, 3.34 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11, 4.12, 4.13, 4.14, 4.15, 4.16 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 5.10, 5.11, 5.12, 5.13, 5.14, 5.15, 5.16, 5.17, 5.18, 5.19, 5.20, 5.21, 5.22, 5.23 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 6.10, 6.11, 6.12, 6.13, 6.14, 6.15, 6.16, 6.17, 6.18, 6.19, 6.20, 6.21, 6.22, 6.23, 6.24, 6.25, 6.26, 6.27, 6.28, 6.29, 6.30, 6.31, 6.33 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.12, 7.13, 7.14, 7.15, 7.16, 7.17 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.14 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 9.1, 9.2, 9.3, 9.4, 9.5 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 10.10 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7, 11.8, 11.9, 11.10, 11.11, 11.12, 11.13, 11.14, 11.15, 11.16, 11.17, 11.18, 11.19, 11.20, 11.21, 11.22, 11.23, 11.24, 11.25 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 12.10, 12.11, 12.12, 12.13, 12.14, 12.15 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
+- 2026-12-27 | 8.9, 8.10, 8.11, 8.12, 8.13 | added | split | CAI-4634 was too large for one pull request.
+- 2026-12-27 | 8.14 | dependency | split | It needs the command, which is now 8.13.
+- 2026-12-27 | 5.25 | added | bug | On Windows, Start did not bring back a Claude that was ended from outside.
+- 2026-12-28 | 2.28 | dependency | review | The row said in words that it also waited for CAI-6529; it now says so as a dependency on 1.23.
