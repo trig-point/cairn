@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { GEMINI_REFUSED_FAILURE, composeSidecar } from "@cairn/sidecar";
+import { GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, composeSidecar } from "@cairn/sidecar";
 import { configSchema, readMachineName } from "@cairn/contract/config";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 import { runMachineRenameCommand } from "../src/machine-rename.ts";
@@ -479,7 +479,7 @@ void test("the check starts a Gemini agent on the gateway only when the gateway 
 
 void test("beside another agent only a Gemini that cannot start yet is one line; alone, or once started, it fails", SOCKET, async () => {
   const signedOut = { code: "spawn-failed" as const, daemonCode: "gemini-signed-out", message: `Gemini is not signed in on ${REMOTE_NODE}; run agy and sign in` };
-  const unusable = { code: "validation-failed" as const, message: `The gemini launch route on machine ${REMOTE_NODE} is unusable: agy was never opened on this machine.` };
+  const unusable = { code: "validation-failed" as const, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE, message: `The gemini launch route on machine ${REMOTE_NODE} is unusable: agy was never opened on this machine.` };
   const refused = { code: "spawn-failed" as const, daemonCode: GEMINI_REFUSED_FAILURE, message: "Model gateway unreachable." };
   const unsupported = { code: "validation-failed" as const, message: "Agent kind gemini is not supported by the connected daemon" };
   const offline = { code: "machine-not-connected" as const, message: "Machine is not connected." };
@@ -488,6 +488,8 @@ void test("beside another agent only a Gemini that cannot start yet is one line;
   for (const [name, routes, others, start, expected] of [
     ["signed out beside Claude", own, { claude: "present" }, signedOut, { notices: [signedOut.message], failure: undefined }],
     ["unusable beside Claude", broken, { claude: "present" }, unusable, { notices: [unusable.message], failure: undefined }],
+    ["the route turns unusable after the first read", own, { claude: "present" }, unusable, { notices: [unusable.message], failure: undefined }],
+    ["another refusal on an unusable route", broken, { claude: "present" }, unsupported, { notices: undefined, failure: unsupported.message }],
     ["signed out alone", own, {}, signedOut, { notices: undefined, failure: signedOut.message }],
     ["unusable alone", broken, {}, unusable, { notices: undefined, failure: unusable.message }],
     ["the gateway refuses beside Claude", GEMINI_GATEWAY, { claude: "present" }, refused, { notices: undefined, failure: refused.message }],

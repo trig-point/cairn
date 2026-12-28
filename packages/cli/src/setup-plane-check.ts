@@ -9,6 +9,7 @@ import { SETUP_PROBE_DIRECTORY, USAGE_REQUEST_DEADLINE_MS, type AgentFeedStatusM
 import type { GeminiUsage } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { GEMINI_ROUTE_UNUSABLE_FAILURE } from "@cairn/sidecar";
 import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -76,7 +77,6 @@ const GEMINI_ACCOUNT_UNREAD = "Gemini account unknown; checking it anyway.";
 /** The host answers from a cache and says "reading" until its first read of the gateway lands. */
 const GEMINI_READ_ATTEMPTS = 15;
 
-type GeminiRoute = NonNullable<AgentFeedStatusMessage["launchRoutes"]>["gemini"];
 type GeminiGateway = "no-account" | "account" | "unread";
 
 function accountIn(usage: GeminiUsage | undefined): GeminiGateway | "reading" {
@@ -147,11 +147,10 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
 }
 
 /** Why Gemini cannot start there yet, when the machine refused it for that; a Gemini that started and failed has none. */
-function geminiNotReady(result: Awaited<ReturnType<typeof checkPlaneAgent>>, route: GeminiRoute): string | undefined {
+function geminiNotReady(result: Awaited<ReturnType<typeof checkPlaneAgent>>): string | undefined {
   const refusal = result.cleanup === "not-needed" ? result.evidence.find(message => message.type === "error") : undefined;
-  if (refusal?.daemonCode === "gemini-signed-out") return refusal.message;
-  // The host itself refuses a route the machine reports as unusable: before any pane, without a daemon code.
-  return route?.route === "unusable" && refusal?.code === "validation-failed" ? refusal.message : undefined;
+  if (refusal?.daemonCode === "gemini-signed-out" || refusal?.daemonCode === GEMINI_ROUTE_UNUSABLE_FAILURE) return refusal.message;
+  return undefined;
 }
 
 function addNotice(report: SetupPlaneReport, line: string): void {
@@ -159,8 +158,8 @@ function addNotice(report: SetupPlaneReport, line: string): void {
 }
 
 /** Beside another agent, a Gemini that cannot start yet is one line and leaves the machine's list. */
-function leaveGeminiOut(report: SetupPlaneReport, target: SetupPlaneReport["machines"][number], result: Awaited<ReturnType<typeof checkPlaneAgent>>, route: GeminiRoute): boolean {
-  const line = result.kind === "gemini" && target.kinds.length > 1 ? geminiNotReady(result, route) : undefined;
+function leaveGeminiOut(report: SetupPlaneReport, target: SetupPlaneReport["machines"][number], result: Awaited<ReturnType<typeof checkPlaneAgent>>): boolean {
+  const line = result.kind === "gemini" && target.kinds.length > 1 ? geminiNotReady(result) : undefined;
   if (line === undefined) return false;
   target.kinds = target.kinds.filter(installed => installed !== "gemini");
   addNotice(report, line);
@@ -211,7 +210,7 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
           ...pauseOptions(runtime.pause),
         });
-        if (leaveGeminiOut(report, target, result, statuses.get(machine)?.launchRoutes?.gemini)) continue;
+        if (leaveGeminiOut(report, target, result)) continue;
         report.results.push(result);
         if (!result.ok) {
           report.failure = agentFailure(result);
