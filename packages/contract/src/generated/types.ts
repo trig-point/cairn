@@ -456,7 +456,7 @@ export type WorkflowChangeResultMessage = {
         path: string;
         change: "added" | "changed" | "deleted";
       }>;
-      state: "open" | "withdrawn";
+      state: "open" | "withdrawn" | "sent";
       updatedAt: string;
     };
   } | {
@@ -471,12 +471,54 @@ export type WorkflowChangeResultMessage = {
         path: string;
         change: "added" | "changed" | "deleted";
       }>;
-      state: "open" | "withdrawn";
+      state: "open" | "withdrawn" | "sent";
       updatedAt: string;
     }>;
   } | {
     kind: "error";
     code: "unauthenticated" | "invalid" | "not-found" | "unavailable";
+    detail: string;
+  });
+};
+
+export type PullRequestAgentRequestMessage = {
+  type: "pull-request-agent.request";
+  requestId: string;
+  paneId?: string | undefined;
+  repository: string;
+  number: number;
+  operation: ({
+    action: "read";
+  } | {
+    action: "name";
+    agent?: string | undefined;
+    machine?: string | undefined;
+  } | {
+    action: "opened";
+  });
+};
+
+export type PullRequestAgentResultMessage = {
+  type: "pull-request-agent.result";
+  requestId: string;
+  result: ({
+    kind: "answer";
+    repository: string;
+    state: "worker" | "orchestrator" | "nobody" | "not-open" | "not-known";
+    agents: Array<{
+      name: string;
+      node: string;
+      ticket?: string | undefined;
+    }>;
+    reason?: string | undefined;
+  } | {
+    kind: "named";
+    repository: string;
+    name: string;
+    node: string;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "refused" | "already-named" | "unavailable";
     detail: string;
   });
 };
@@ -3615,6 +3657,7 @@ export type ClientMessage =
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
   | WorkflowChangeRequestMessage
+  | PullRequestAgentRequestMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
   | OperatorAskRunMessage
@@ -3701,6 +3744,7 @@ export type ServerMessage =
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
   | WorkflowChangeResultMessage
+  | PullRequestAgentResultMessage
   | OperatorRulingResultMessage
   | MachineUpdateResultMessage
   | MachineUpdateListMessage

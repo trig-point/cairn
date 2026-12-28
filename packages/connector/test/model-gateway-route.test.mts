@@ -725,11 +725,11 @@ void test("with a gateway both CLIs take the gateway route over any configured o
     assert.deepEqual(launchRoutesWith(table, gateway), {
       claude: { route: "configured", label: "model gateway" },
       codex: { route: "configured", label: "model gateway" },
-      muse: { route: "none" }, gemini: { route: "none" },
+      muse: { route: "unusable", reason: "missing-route-key" }, gemini: { route: "none" },
     });
-    const muse = await launchArgsWith(table, gateway, "muse", "w1:p1", 100, paths.files, undefined, undefined, undefined, undefined, true);
-    assert.partialDeepStrictEqual(muse, { accepted: true, flags: [], managedRoute: { label: "Own login", native: "muse" } });
-    assert.deepEqual(muse.accepted && muse.managedRoute, launchRoutesWith(table, gateway, true).muse);
+    // No Gemini port means no way to the balancer, so Muse is refused rather than started on its own sign-in.
+    assert.partialDeepStrictEqual(await launchArgsWith(table, gateway, "muse", "w1:p1", 100, paths.files),
+      { accepted: false, code: "gateway-unreachable", startCause: "Gateway route missing." });
     const codex = await launchArgsWith(table, gateway, "codex", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
     assert.equal(codex.accepted && codex.flags.includes("model_provider='cairn-gateway'"), true);
     const claude = await launchArgsWith(table, gateway, "claude", "w1:p1", RELAY_HANDSHAKE_MILLISECONDS, paths.files);
@@ -1149,6 +1149,20 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.deepEqual(JSON.parse(text), { showFeedbackSurvey: false, modelProvider: "gemini" });
   assert.equal(statSync(settings).mode & 0o777, 0o600);
   assert.equal(JSON.stringify([launch, text]).includes(KEY), false);
+  assert.deepEqual(route.report("muse"), { route: "configured", label: "Muse gateway" });
+  const muse = await route.launchArgs("muse", "pane");
+  assert.ok(muse.accepted && muse.muse !== undefined);
+  const settingsFlags = ["-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"];
+  assert.deepEqual(muse.flags, ["--base-url", `${route.geminiBaseUrl}/v1`, ...settingsFlags]);
+  assert.deepEqual(muse.muse.serveArgs,
+    ["serve", "-c", `endpoint_transport={"base_url":"${route.geminiBaseUrl}/v1","auth":"bearer"}`, ...settingsFlags]);
+  assert.deepEqual(muse.muse.env, { META_API_KEY: "cairn-gateway-placeholder", MUSE_NO_AUTO_UPDATE: "1",
+    NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" });
+  assert.equal(JSON.stringify(muse).includes(KEY), false);
+  assert.equal(await muse.verify?.(), undefined);
+  writeFileSync(paths.keyPath, `${KEY}-replaced`);
+  assert.equal(await muse.verify?.(), "Muse gateway route changed.");
+  writeFileSync(paths.keyPath, KEY);
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
@@ -1161,6 +1175,30 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.deepEqual(elsewhere.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
   assert.partialDeepStrictEqual(await elsewhere.launchArgs("gemini", "pane"),
     { accepted: false, startCause: "Gemini gateway needs macOS, Linux or Windows." });
+});
+
+void test("a Muse start with no Gemini port yet says the port is not ready, or that Herdr restores, and needs no agy", async (context) => {
+  const paths = scratch(context);
+  const configPath = join(paths.root, "herdr.toml");
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
+  const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  restore.generationChanged(1);
+  let held: string | undefined;
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, held: () => held,
+    ...(process.platform === "win32" ? { windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }) } : {}) });
+  context.after(() => route.stop());
+  assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Muse gateway port not ready." });
+  await route.startGeminiIngress();
+  const open = await route.launchArgs("muse", "pane");
+  assert.ok(open.accepted && open.muse !== undefined);
+  held = "new-machine runs the gateways.";
+  assert.equal(await open.verify?.(), "Model gateway unreachable.");
+  held = undefined;
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = true\n");
+  restore.generationChanged(2);
+  assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Herdr still restores agents itself." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;

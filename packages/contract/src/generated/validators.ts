@@ -36,6 +36,8 @@ import type {
   DirectorInboxResultMessage,
   WorkflowChangeRequestMessage,
   WorkflowChangeResultMessage,
+  PullRequestAgentRequestMessage,
+  PullRequestAgentResultMessage,
   OperatorRulingRequestMessage,
   OperatorRulingResultMessage,
   OperatorAskRequestMessage,
@@ -615,7 +617,7 @@ export const workflowChangeResultSchema = zod.object({
         "path": zod.string(),
         "change": zod.enum(["added", "changed", "deleted"]),
       }).strip()),
-      "state": zod.enum(["open", "withdrawn"]),
+      "state": zod.enum(["open", "withdrawn", "sent"]),
       "updatedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
     }).strip(),
   }).strict(), zod.object({
@@ -630,12 +632,52 @@ export const workflowChangeResultSchema = zod.object({
         "path": zod.string(),
         "change": zod.enum(["added", "changed", "deleted"]),
       }).strip()),
-      "state": zod.enum(["open", "withdrawn"]),
+      "state": zod.enum(["open", "withdrawn", "sent"]),
       "updatedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["unauthenticated", "invalid", "not-found", "unavailable"]),
+    "detail": zod.string().min(1),
+  }).strict()]),
+}).strip();
+export const pullRequestAgentRequestSchema = zod.object({
+  "type": zod.literal("pull-request-agent.request"),
+  "requestId": zod.string().min(1),
+  "paneId": zod.string().min(1).optional(),
+  "repository": zod.string().min(1),
+  "number": zod.number().int().min(1).max(2147483647),
+  "operation": zod.discriminatedUnion("action", [zod.object({
+    "action": zod.literal("read"),
+  }).strict(), zod.object({
+    "action": zod.literal("name"),
+    "agent": zod.string().min(1).optional(),
+    "machine": zod.string().min(1).optional(),
+  }).strict(), zod.object({
+    "action": zod.literal("opened"),
+  }).strict()]),
+}).strict();
+export const pullRequestAgentResultSchema = zod.object({
+  "type": zod.literal("pull-request-agent.result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("answer"),
+    "repository": zod.string().min(1),
+    "state": zod.enum(["worker", "orchestrator", "nobody", "not-open", "not-known"]),
+    "agents": zod.array(zod.object({
+      "name": zod.string().min(1),
+      "node": zod.string().min(1),
+      "ticket": zod.string().min(1).optional(),
+    }).strip()),
+    "reason": zod.string().optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("named"),
+    "repository": zod.string().min(1),
+    "name": zod.string().min(1),
+    "node": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["unauthenticated", "invalid", "refused", "already-named", "unavailable"]),
     "detail": zod.string().min(1),
   }).strict()]),
 }).strip();
@@ -4090,6 +4132,8 @@ export const wireMessageSchemas = {
   "director.inbox.result": directorInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
   "workflow-change.result": workflowChangeResultSchema,
+  "pull-request-agent.request": pullRequestAgentRequestSchema,
+  "pull-request-agent.result": pullRequestAgentResultSchema,
   "operator.ruling.request": operatorRulingRequestSchema,
   "operator.ruling.result": operatorRulingResultSchema,
   "operator.ask.request": operatorAskRequestSchema,
@@ -4255,6 +4299,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
+  pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -4342,6 +4387,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  pullRequestAgentResultSchema,
   operatorRulingResultSchema,
   machineUpdateResultSchema,
   machineUpdateListSchema,
@@ -4435,6 +4481,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
+  pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -4520,6 +4567,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  pullRequestAgentResultSchema,
   operatorRulingResultSchema,
   machineUpdateResultSchema,
   machineUpdateListSchema,
@@ -4662,6 +4710,10 @@ type WorkflowChangeRequestMessageConformance = AssertMutuallyAssignable<Workflow
 void (true satisfies WorkflowChangeRequestMessageConformance);
 type WorkflowChangeResultMessageConformance = AssertMutuallyAssignable<WorkflowChangeResultMessage, zod.infer<typeof workflowChangeResultSchema>>;
 void (true satisfies WorkflowChangeResultMessageConformance);
+type PullRequestAgentRequestMessageConformance = AssertMutuallyAssignable<PullRequestAgentRequestMessage, zod.infer<typeof pullRequestAgentRequestSchema>>;
+void (true satisfies PullRequestAgentRequestMessageConformance);
+type PullRequestAgentResultMessageConformance = AssertMutuallyAssignable<PullRequestAgentResultMessage, zod.infer<typeof pullRequestAgentResultSchema>>;
+void (true satisfies PullRequestAgentResultMessageConformance);
 type OperatorRulingRequestMessageConformance = AssertMutuallyAssignable<OperatorRulingRequestMessage, zod.infer<typeof operatorRulingRequestSchema>>;
 void (true satisfies OperatorRulingRequestMessageConformance);
 type OperatorRulingResultMessageConformance = AssertMutuallyAssignable<OperatorRulingResultMessage, zod.infer<typeof operatorRulingResultSchema>>;

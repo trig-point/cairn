@@ -20,6 +20,7 @@ import {
 	PROVIDER_ENDPOINTS_REASON_TEXT,
 	type ProviderEndpointChange,
 	type ProviderEndpointsWrite,
+	type PullRequestAgentToolInput,
 	ROLE_TOOLS_NOTE,
 	type ServerMessage,
 	type TrackedWorkDirectorRequestMessage,
@@ -33,10 +34,13 @@ import {
 	directorCrewToolInputSchema,
 	directorPaneSizeToolInputSchema,
 	directorRoleToolInputSchema,
+	githubPullRequestRequestSchema,
 	githubRepositoryNameSchema,
 	mayStartNotRead,
 	providerEndpointChangeSchema,
 	providerEndpointsResultSchema,
+	pullRequestAgentLines,
+	pullRequestAgentToolInputSchema,
 	trackedWorkDirectorRequestSchema,
 	trackedWorkMayStartGetSchema,
 	workflowChangeToolInputSchema,
@@ -72,6 +76,7 @@ import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, lo
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
+import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cairn/host-service/pull-request-agent-client";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
@@ -741,6 +746,54 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
 }
 
+async function askedPullRequest(environment: NodeJS.ProcessEnv, {number, repository, checkout}: PullRequestAgentToolInput):
+	Promise<{pull: {repository: string; number: number}} | {answer: ReturnType<typeof refusedInput>}> {
+	if (repository === undefined && (checkout === undefined || !isAbsolute(checkout))) return {answer: refusedInput("give repository, or checkout as an absolute path")};
+	const asked = githubPullRequestRequestSchema.safeParse({repository: repository ?? await originRepository(checkout!, environment), number});
+	return asked.success ? {pull: asked.data} : {answer: refusedInput("repository must be owner/name")};
+}
+
+function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string):
+	{paneId: string} | {answer: ReturnType<typeof refusedInput> | ReturnType<typeof failure>} {
+	// The shared server of a Mac host cannot prove who asks.
+	if (environment.MCPMUX_ENGINE === "1") {
+		const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${repository}`;
+		return {answer: {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const}};
+	}
+	const caller = callerPane(environment);
+	return "refusal" in caller ? {answer: failure(caller.refusal)} : {paneId: caller.paneId};
+}
+
+function pullRequestOperation(naming: boolean, {agent, machine}: PullRequestAgentToolInput): Parameters<typeof askPullRequestAgent>[0]["operation"] {
+	return naming ? {action: "name", ...agent === undefined ? {} : {agent}, ...machine === undefined ? {} : {machine}} : {action: "read"};
+}
+
+async function pullRequestAgent(options: SessionToolOptions, input: PullRequestAgentToolInput) {
+	const {number, agent, self} = input;
+	const {environment} = options;
+	if (agent !== undefined && self === true) return refusedInput("give agent or self, not both");
+	const naming = agent !== undefined || self === true;
+	let paneId: string | undefined;
+	try {
+		const asked = await askedPullRequest(environment, input);
+		if ("answer" in asked) return asked.answer;
+		if (naming) {
+			const pane = namingPane(environment, input, asked.pull.repository);
+			if ("answer" in pane) return pane.answer;
+			paneId = pane.paneId;
+		}
+		const result = await askPullRequestAgent({environment, ...asked.pull, paneId, checkPane: options.checkPane,
+			operation: pullRequestOperation(naming, input),
+			signal: AbortSignal.timeout(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS)});
+		const answer = line(pullRequestAgentLines(number, result).join("\n"));
+		return result.kind === "error" ? {...answer, isError: true as const} : answer;
+	} catch (error) {
+		if (error instanceof PullRequestAgentError) return refusedInput(error.message);
+		console.error("[cairn-mcp] no answer about a pull request:", error instanceof Error ? error.name : typeof error);
+		return failure(naming ? "unconfirmed" : "no-answer");
+	}
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
@@ -752,6 +805,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"with title and optionally ticket and reason; sending again for the branch replaces your change. list shows your changes. withdraw takes id.",
 		inputSchema: workflowChangeToolInputSchema,
 	}, input => workflowChange(options, input));
+	registrar.registerTool("pull_request_agent", {
+		roles: EVERY_AGENT,
+		title: "Who works on a pull request",
+		description: "Says which running agent works on a pull request, the same as cairn lane pull-request. Give number, and repository (owner/name) or checkout. " +
+			"agent or self names an agent for it: a lane only itself, an orchestrator itself and its lanes, the director anybody.",
+		inputSchema: pullRequestAgentToolInputSchema,
+	}, input => pullRequestAgent(options, input));
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project or initiative to the Tracked work board",

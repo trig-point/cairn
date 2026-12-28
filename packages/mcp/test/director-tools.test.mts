@@ -56,7 +56,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_set_orchestrator",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOL = "workflow_change";
+const EVERY_AGENT_TOOLS = ["workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -608,7 +608,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed.sort(), ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
+		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
 	}
 });
 
@@ -645,7 +645,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS].sort() : []);
+		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -806,6 +806,19 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director role set lane-one` instead.", isError: true});
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("pull_request_agent reads without a pane, names with one, and a Mac host's shared process names the CLI command", async context => {
+	const sidecar = await host(context, () => ({type: ["pull-request-agent", "result"].join("."), result: {kind: "answer", repository: "Acme/Widgets", state: "nobody", agents: []}}));
+	const {call} = await machine(context, sidecar.port);
+	const request = {name: "pull_request_agent", arguments: {number: 7, repository: "acme/widgets"}};
+	assert.deepEqual(await call(request), {text: "Acme/Widgets#7: nobody works on it\nName an agent: cairn lane pull-request 7 <agent> --repository Acme/Widgets", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "pull-request-agent.request", operation: {action: "read"}});
+	await call({...request, arguments: {...request.arguments, self: true}});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {paneId: PANE, operation: {action: "name"}});
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({...request, arguments: {...request.arguments, agent: "builder", machine: "m1"}}),
+		{text: "[pane-proof-needed] Run `cairn lane pull-request 7 builder --machine m1 --repository acme/widgets` instead.", isError: true});
 });
 
 void test("director_pane_size sends the caller's pane for the named agent and says what the host answers", async context => {
