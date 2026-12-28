@@ -8,7 +8,7 @@ import { RISK_RULES } from "./decide.ts";
 /** What the same rules chose over Dec 1 to 27, in percent, for the score version they ran with. */
 export const RISK_REPLAY = { scoreVersion: 1, none: 5, quick: 48, full: 48 } as const;
 /** After this many changes to code at "none" without a serious finding, the operator is asked again. */
-export const ASK_AGAIN_AT = 100;
+const ASK_AGAIN_AT = 100;
 const bot = /bot|cubic|coderabbit|sourcery|greptile|devin|aikido|copilot|macroscope|^caller:/iu;
 const quick: ReadonlySet<string> = new Set(RISK_RULES.quickSeats);
 // Only what can pass later: no answer from GitHub, a time limit, a server error, a rate limit or a busy store.
@@ -16,13 +16,13 @@ const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for
 const refused = /GitHub answered (401|404|403(?! \(rate limit\)))|GitHub token for [^:]+: (?!unavailable)/u;
 export const riskCausePasses = (causes: readonly string[]) => causes.some((cause) => passing.test(cause));
 /** The lists over all days show this many, the newest. */
-export const LISTED = 20;
+const LISTED = 20;
 
 export type Finding = Readonly<{ text: string; by: readonly string[]; accepted: boolean }>;
 type Round = Readonly<{
   at: number; commit: string | undefined; label: string; reviewed: readonly string[]; selected: number; found: number; serious: readonly Finding[];
 }>;
-export type Level = "none" | "quick" | "full" | "could-not-decide" | "missing";
+type Level = "none" | "quick" | "full" | "could-not-decide" | "missing";
 export type Change = Readonly<{
   number: number | null; numbers: readonly number[]; repository: string; pr: number; level: Level; answer: StoredRiskAnswer | undefined;
   /** The first panel round first; absent rounds mean no review is recorded. */
