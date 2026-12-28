@@ -142,3 +142,4 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 8.9, 8.10, 8.11, 8.12, 8.13 | added | split | CAI-4634 was too large for one pull request.
 - 2026-12-27 | 8.14 | dependency | split | It needs the command, which is now 8.13.
 - 2026-12-27 | 5.25 | added | bug | On Windows, Start did not bring back a Claude that was ended from outside.
+- 2026-12-28 | 2.28 | dependency | review | The row said in words that it also waited for CAI-6529; it now says so as a dependency on 1.23.
