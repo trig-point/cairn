@@ -541,7 +541,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     });
 }
 
-/** Refuses before the setup lock, the answers or a tool: during a move nothing changes on this machine. */
+/** Refuses before setup takes its lock, asks anything or runs a tool: during a move nothing changes on this machine. */
 async function refuseDuringMove(part: SetupPart | undefined, environment: NodeJS.ProcessEnv): Promise<void> {
   if (part === "check" || part === "agents") return;
   const refusal = await installMoveRefusal(environment);

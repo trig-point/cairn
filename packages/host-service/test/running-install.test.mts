@@ -37,10 +37,11 @@ void test("a held install lock is seen with or without its holder's name, is fre
 void test("on Windows a running host update counts too, and a task nobody can read is no \"free\"", async (context) => {
   const environment = await machine(context);
   const asked: string[] = [];
-  const task = (answer: () => Promise<boolean>) => (name: string) => { asked.push(name); return answer(); };
+  const task = (answer: () => Promise<boolean>) => (nameStart: string) => { asked.push(nameStart); return answer(); };
   assert.equal(await readRunningInstall(environment, "win32", task(() => Promise.resolve(true))), "the host update");
   assert.equal(await readRunningInstall(environment, "win32", task(() => Promise.resolve(false))), undefined);
   await assert.rejects(readRunningInstall(environment, "win32", task(() => Promise.reject(new Error("access denied")))), /access denied/u);
   assert.equal(await readRunningInstall(environment, "darwin", task(() => Promise.resolve(true))), undefined);
-  assert.deepEqual(asked, [TASK_NAME, TASK_NAME, TASK_NAME]);
+  assert.deepEqual(asked, ["Cairn-deploy-", "Cairn-deploy-", "Cairn-deploy-"]);
+  assert.ok(TASK_NAME.startsWith("Cairn-deploy-"));
 });

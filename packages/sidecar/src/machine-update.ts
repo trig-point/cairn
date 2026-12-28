@@ -209,7 +209,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   }
 
   let wasMoving = options.moving();
-  /** The move program writes the record from outside this process, so its begin and end are looked for. */
+  /** The move program writes the record from another process, so its begin and end are polled. */
   function checkMove(): void {
     const isMoving = options.moving();
     if (isMoving === wasMoving) return;

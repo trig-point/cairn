@@ -388,7 +388,7 @@ export function installAdmissionOptions(context: HostInstallContext, paths: Host
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
-/** An unsafe state folder makes the record unreadable too; planning then names its mode and the fix, and refuses. */
+/** An unsafe state folder makes the record unreadable too; planning then reports its mode and the fix, and refuses. */
 async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<boolean> {
   const unsafeFolders: string[] = [];
   if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);

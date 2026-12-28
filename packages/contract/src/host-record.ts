@@ -180,7 +180,7 @@ export function readGatewaysMovingSync(environment: ConfigEnvironment = process.
   return move !== "unread" && move?.role === "gateways";
 }
 
-/** For a click on Update, which can't wait either: a move of either role, and a record that can't be read, hold it back. */
+/** Holds back a click on Update while either role moves or the record can't be read. A click can't wait. */
 export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): boolean {
   return readRunningMoveSync(environment, onUnreadable) !== undefined;
 }

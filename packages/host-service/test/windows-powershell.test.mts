@@ -8,7 +8,7 @@ import { HARNESS_CLIS, harnessVersionIn } from "@cairn/contract/fleet";
 import * as scripts from "../dist/windows-powershell.js";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import * as powershell from "../src/windows-powershell.ts";
-import { isTaskRunning, readWindowsBootIdentity, runScript, runToolProcess, windowsUserData } from "../src/windows-powershell.ts";
+import { isAnyTaskRunning, readWindowsBootIdentity, runScript, runToolProcess, windowsUserData } from "../src/windows-powershell.ts";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
 
@@ -225,9 +225,18 @@ void test("a script loads Get-Acl when another PowerShell's security module come
   assert.deepEqual([run.exitCode, run.stdout.trim()], [0, "DirectorySecurity"], run.stderr);
 });
 
-void test("a task counts as running while it runs or is queued, not when it is absent, and an unclear answer throws", async () => {
-  const answer = (state: unknown) => () => Promise.resolve({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify({ state })}\n`, stderr: "" });
-  for (const [state, running] of [["Running", true], ["Queued", true], ["Ready", false], ["Disabled", false], ["Absent", false]] as const) assert.equal(await isTaskRunning("any", answer(state)), running, state);
-  for (const state of ["Unknown", "", null]) await assert.rejects(isTaskRunning("any", answer(state)), /Can't read the state of the task any/u);
-  await assert.rejects(isTaskRunning("any", () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "access denied" })), /Can't read the task any: /u);
+void test("any task whose name begins the same counts while it runs or is queued, an absent one doesn't, and an unclear answer throws", async () => {
+  const answer = (tasks: unknown) => () => Promise.resolve({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify({ tasks })}\n`, stderr: "" });
+  const states = (runner: unknown, resume: unknown) => answer([{ name: "cairn.sidecar", state: "Running" }, { name: "Cairn-deploy-runner", state: runner }, { name: "Cairn-deploy-resume", state: resume }]);
+  for (const [runner, resume, running] of [["Running", "Ready", true], ["Queued", "Ready", true], ["Ready", "Running", true], ["Ready", "Disabled", false]] as const) {
+    assert.equal(await isAnyTaskRunning("Cairn-deploy-", states(runner, resume)), running, `${runner} ${resume}`);
+  }
+  for (const none of [[], [{ name: "cairn.sidecar", state: "Running" }, { name: "other", state: "Unknown" }]]) assert.equal(await isAnyTaskRunning("Cairn-deploy-", answer(none)), false);
+  for (const state of ["Unknown", "", null]) await assert.rejects(isAnyTaskRunning("Cairn-deploy-", states("Running", state)), /Can't read the state of the task Cairn-deploy-resume/u);
+  await assert.rejects(isAnyTaskRunning("Cairn-deploy-", answer(undefined)), /Can't read the tasks Cairn-deploy-\*/u);
+  await assert.rejects(isAnyTaskRunning("Cairn-deploy-", () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "access denied" })), /Can't read the tasks Cairn-deploy-\*: /u);
+});
+
+void test("the real task list of this computer can be read, and no task has a made-up name", { skip: process.platform !== "win32", timeout: ceiling }, async () => {
+  assert.equal(await isAnyTaskRunning("cairn-test-no-such-task-"), false);
 });

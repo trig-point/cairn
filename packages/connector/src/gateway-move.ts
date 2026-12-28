@@ -22,7 +22,7 @@ export async function askGatewaysMoving(
   return moving === true ? "moving" : moving === false ? "not moving" : "no answer";
 }
 
-/** Whether the host says now that the gateways move. No answer, or a host that isn't connected, is no word. */
+/** Whether the host says now that the gateways move. No answer, or a host that isn't connected, counts as no. */
 export async function hostSaysGatewaysMove(connector: NonNullable<CairnConfig["connector"]>, signal?: AbortSignal): Promise<boolean> {
   return (await askConnector(connector, signal, () => undefined)).hostSays === true;
 }

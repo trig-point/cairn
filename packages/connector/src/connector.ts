@@ -1268,7 +1268,7 @@ export class FleetConnector {
     return this.options.gatewayMove?.gatewaysMoving() === true;
   }
 
-  /** Only while the host is connected: a word from before it went away must not keep this machine from being repaired. */
+  /** Only while the host is connected: what it said before the connection broke must not block a repair of this machine. */
   public hostSaysMoving(): boolean {
     return this.receiptAdmittedLink !== undefined && this.receiptAdmittedLink === this.controlLink && this.options.gatewayMove?.hostSaysMoving() === true;
   }
