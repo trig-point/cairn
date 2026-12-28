@@ -28,6 +28,7 @@ await test("probe directory check retains the missing-home reason", async () => 
     { state: "unknown", reason: "Home directory missing." });
 });
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { waitFor } from "./support/processes.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -249,9 +250,9 @@ process.stdin.on('end', () => process.exit(1)); process.stdin.resume();`);
     return undefined;
   }, clear: (handle: unknown) => { if (handle !== undefined) SYSTEM_TOOL_CLOCK.clear(handle); } };
   const running = createSetupFinalRuntime({ ...world.context, platform: process.platform, environment }, { clock }).plane(new AbortController().signal);
-  const poll = setInterval(() => { if (fire !== undefined && existsSync(marker)) { clearInterval(poll); fire(); } }, 20);
-  try { assert.equal((await running).failure?.code, "time-limit"); }
-  finally { clearInterval(poll); }
+  await waitFor(() => Promise.resolve(fire !== undefined && existsSync(marker) ? true : undefined), "the check helper to start");
+  fire!();
+  assert.equal((await running).failure?.code, "time-limit");
 });
 
 const SETUP_USER = "S-1-5-21-1-2-3-1001";
