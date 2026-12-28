@@ -123,6 +123,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
+  // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.
+  "packages/connector/src/actions/executor.ts :: answerBackgroundWorkDialog :: this.requestDaemon :: pane.send_keys":
+    "a saved switch's end on Windows: Enter only while the checked Claude lives and a screen just read has the first option marked",
   // Test contract corrected because: CAI-2506 adds the Enter agent.prompt presses again while
   // Claude Code's composer still holds an image prompt, inside the same admitted action.
   "packages/connector/src/actions/executor.ts :: enterIfStillHeld :: this.requestDaemon :: pane.send_keys":

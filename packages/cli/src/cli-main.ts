@@ -43,6 +43,7 @@ import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
@@ -81,6 +82,7 @@ const USAGE = [
   USAGE_COMMAND_HELP,
   ASK_USAGE,
   DIRECTOR_USAGE,
+  REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
@@ -460,9 +462,9 @@ async function runCli(): Promise<number> {
   });
   if (argumentList[0] === "corpus") return runCorpus(argumentList.slice(1), commandContext.signal);
   if (argumentList[0] === "backup") return runBackup(argumentList.slice(1));
-  if (argumentList[0] === "knowledge") return runKnowledgeCommand(argumentList.slice(1), {
-    environment: process.env, print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "knowledge" || argumentList[0] === "repository") {
+    return runRecordCommand(argumentList[0], argumentList.slice(1), commandContext.signal);
+  }
   if (argumentList[0] === "sign-herdr") return runSignHerdrCommand(argumentList.slice(1), (line) => { process.stdout.write(`${line}\n`); }, undefined,
     { progress: bindInstallProgress(), signal: commandContext.signal });
   if (argumentList[0] === "admit") return runAdmitCli(argumentList.slice(1));
@@ -472,6 +474,15 @@ async function runCli(): Promise<number> {
     warn: (line) => { process.stderr.write(`${line}\n`); },
   });
   return runInstallCli(argumentList);
+}
+
+function runRecordCommand(command: "knowledge" | "repository", args: string[], signal: AbortSignal | undefined) {
+  const io = {
+    environment: process.env, print: (line: string) => { process.stdout.write(`${line}\n`); },
+    warn: (line: string) => { process.stderr.write(`${line}\n`); },
+  };
+  return command === "knowledge" ? runKnowledgeCommand(args, io)
+    : runRepositoryCommand(args, { ...io, signal, progress: bindInstallProgress() });
 }
 
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
