@@ -821,7 +821,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings, gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings (past Muse and Gemini conversations from muse serve and agy acp), gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
       "parent": "connector",
       "pointers": [
         {
