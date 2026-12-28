@@ -228,10 +228,11 @@ export const githubAppsProbeVault = (stateDirectory: string, operations?: Creden
 export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<void> {
   const failures: unknown[] = [];
   for (const spec of [GITHUB_APPS_VAULT, GITHUB_APPS_PROBE_VAULT]) {
-    const { request } = keychainEntry(stateDirectory, spec);
+    const { account, host, request } = keychainEntry(stateDirectory, spec);
     try {
       await operations.keychain(request, "erase");
-      if ((await operations.keychain(request, "get")).includes("password=")) failures.push(spec.keychainName);
+      // Git's helper can stay silent about a locked Keychain; this lookup reads no secret and answers then too.
+      if (await operations.keychainEntryExists(host, account)) failures.push(spec.keychainName);
     } catch (error) {
       failures.push(error);
     }
