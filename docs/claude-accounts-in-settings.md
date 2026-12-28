@@ -35,7 +35,7 @@ Run these on the host unless the step names another machine. If you installed wi
 **The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
 
 - Installed with `cairn setup`: run `cairn setup --add-gateway`. When you add a gateway, name every agent kind you use. Without Claude or Codex in it, agents of that kind don't start on any machine; without Gemini, new Gemini agents use each machine's own sign-in. You can include a kind later, but the gateway itself can only be undone by uninstalling and installing again.
-- Installed with `cairn install`: follow [Include another agent kind in the gateway](wiki/install/day-two.md#include-another-agent-kind-in-the-gateway), naming every kind you use.
+- Installed with `cairn install`: follow [Add a model gateway](wiki/install/day-two.md#installed-with-cairn-install).
 
 **The gateway is a member that hasn't been rerun.** On that member, run `cairn setup --join <host address>` if you installed with `cairn setup`, else `cairn install --role member --node-id <gateway node> --model-gateway`.
 
