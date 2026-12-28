@@ -214,6 +214,8 @@ const storedSeat = z.object({
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
 export const panelRunInput = z.strictObject({
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
@@ -229,8 +231,6 @@ export const panelRunInput = z.strictObject({
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
-
-const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
 
 /** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
 export const companiesNowSchema = z.discriminatedUnion("state", [

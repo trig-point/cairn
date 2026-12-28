@@ -2287,7 +2287,11 @@ void test("a second company removes the notice from a stored run's read, also be
   assert.equal(call("review_set_up_record", own).companies?.state, "several");
   assert.equal(call("review_set_up_record", own).companies?.state, "several", "a repeat stores no second row");
   assert.deepEqual(states(), ["several", "several"]);
-  assert.equal(call("review_run_read", older).count?.oneCompany, false, "the commit's count reads what setup said up to its run");
+  assert.equal(call("review_run_read", older).count?.oneCompany, true, "the older result's own count stays as it was");
+  // A run after setup counts what setup said.
+  const commit = "b".repeat(40);
+  call("review_run_record", panelRun({ runId: "panel-run-2", commit, seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: new Date(Date.now() + 1000).toISOString() })] }));
+  assert.equal(call("review_run_read", { ...older, commit }).count?.oneCompany, false);
   sql.exec("UPDATE review_panel_set_up SET set_up_json = 'broken'");
   assert.equal(states()[1], "not-read");
 });
