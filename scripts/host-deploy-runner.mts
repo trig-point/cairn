@@ -1130,7 +1130,7 @@ export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRea
 const releasePaths = (io: DeployIo, paths: Paths): ReleasePaths => io.releasePaths ?? {
   releases: releasesFolder(process.env.LOCALAPPDATA), recordPath: installRecordFile(paths.profile, process.env.XDG_STATE_HOME),
 };
-const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead, pause: (ms) => delay(ms), now: Date.now };
+const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead, pause: (ms) => delay(ms), now: () => Date.now() };
 
 /**
  * After install refused a Herdr change, removes the release this run unpacked unless a process still names it, so a
@@ -1215,7 +1215,7 @@ async function stopForUpdate(run: Run, io: DeployIo, lookedAt: number): Promise<
   const { go, receipt, left } = run;
   const answer = await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: cairnTasks(go).join(","), CAIRN_RUNNER_STOP_RUNNING: "1" }, left(90_000));
   const states = answer.tasks as Record<string, string>;
-  run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...Object.keys(states)])].sort() };
+  run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...Object.keys(states)])] };
   receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt: answer.stoppingAt, gapMs: Date.parse(String(answer.stoppingAt)) - lookedAt };
   requireStopped(cairnTasks(run.go), states, STOPPED.before);
 }

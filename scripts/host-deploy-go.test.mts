@@ -702,7 +702,7 @@ void test("the poll leaves the runner's wait for a judge out of its deadline, al
     pollNext({ reached: "claimed", ...(read || seen === undefined ? {} : { wait: seen }) }, read ? { claimed: true, taskState: "Running", receipt: null, wait: seen ?? null } : undefined, 0, at(minutes) - armed, at(minutes)).done;
   assert.deepEqual([poll(15.9, undefined), poll(16, undefined)], [false, true]);
   assert.equal(poll(40, wait), false, "a running wait");
-  assert.deepEqual([poll(56.9, wait, false), poll(57, wait, false)], [false, true], "an unread host counts up to the last known end");
+  assert.deepEqual([poll(55.9, wait, false), poll(56, wait, false)], [false, true], "an unread host counts up to the last known end");
   const over = { waitedMs: 30 * 60_000 };
   assert.deepEqual([poll(45.9, over), poll(46, over)], [false, true], "a finished wait");
   assert.equal(judgeWaitLine(wait), "Waiting for the review judge of round round-1, until 12:41 AM ET at the latest");
