@@ -1,20 +1,11 @@
 import type { GitHubRestReply } from "./github-rest.ts";
+import type { BranchChecks, RequiredCheck, RequiredCheckSource, RequiredChecksRead } from "./tracked-work-store.ts";
 import type { GitHubMergeReader, SingleCall, SingleReply } from "./tracked-work-github.ts";
 
 /** Which checks each target branch requires, and from which app: the list GitHub does not show on a commit until a check exists there. */
 
-export type RequiredCheckSource = "rule" | "protection";
-/** `app` is the GitHub App the check must come from; null means any app. */
-export type RequiredCheck = Readonly<{ name: string; app: number | null; sources: readonly RequiredCheckSource[] }>;
-export type BranchChecks = Readonly<{ checks: readonly RequiredCheck[] }> | Readonly<{ failure: string }>;
-/** `failure` stands for the branches the read could not name; an empty `checks` is GitHub saying nothing is required. */
-export type RequiredChecksRead = Readonly<{ failure?: string; branches: ReadonlyMap<string, BranchChecks> }>;
-
 const PULLS_PER_CALL = 25;
 const RULES_PER_BRANCH = 50;
-
-/** GitHub's REST answer for one branch, or why there is none: any status but 200, a cut-off, a time-out. */
-export type BranchReply = GitHubRestReply;
 
 type Fields = Record<string, unknown>;
 const object = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
@@ -102,7 +93,7 @@ function rulesOfTarget(baseRef: unknown): Part {
 type Found = Readonly<{ name: string; app: number | null; source: RequiredCheckSource }>;
 type Part = readonly Found[] | Readonly<{ failure: string }>;
 
-function judge(rules: readonly Found[], reply: BranchReply): BranchChecks {
+function judge(rules: readonly Found[], reply: GitHubRestReply): BranchChecks {
   const older = "failure" in reply ? { failure: reply.failure } : fromProtection(object(object(reply.body)?.protection));
   return "failure" in older ? older : { checks: combined([...rules, ...older]) };
 }

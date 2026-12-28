@@ -46,7 +46,6 @@ import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, oneAnswerPerIssue, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
-import type { BranchChecks, RequiredCheck, RequiredChecksRead } from "./tracked-work-required-checks.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
   prepare(sql: string): Pick<StatementSync, "get" | "run" | "all">;
@@ -140,6 +139,13 @@ export type ReadyWaitRow = Readonly<{ issueRef: ExternalRef; since: string | nul
  * A `plan` row is about the project's unreadable plan: `issueId` is empty and `outsideSince` is the last good read.
  */
 export type KeelNoticeRow = Readonly<{ kind?: "ready" | "plan"; issueId: string; outsideSince: string; crew: string | null; toldTimes: number; directorToldAt: string | null; lastNoticeAt: string | null }>;
+
+export type RequiredCheckSource = "rule" | "protection";
+/** `app` is the GitHub App the check must come from; null means any app. */
+export type RequiredCheck = Readonly<{ name: string; app: number | null; sources: readonly RequiredCheckSource[] }>;
+export type BranchChecks = Readonly<{ checks: readonly RequiredCheck[] }> | Readonly<{ failure: string }>;
+/** `failure` stands for the branches the read could not name; an empty `checks` is GitHub saying nothing is required. */
+export type RequiredChecksRead = Readonly<{ failure?: string; branches: ReadonlyMap<string, BranchChecks> }>;
 
 export type RequiredChecksList = Readonly<{ checks: readonly RequiredCheck[]; firstReadAt: string; readAt: string }>;
 /** `earlier` is oldest first. `not-read` keeps the last list read, if there was one. */

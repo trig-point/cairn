@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { readRequiredChecks, type BranchChecks } from "../src/tracked-work-required-checks.ts";
+import { readRequiredChecks } from "../src/tracked-work-required-checks.ts";
+import type { BranchChecks } from "../src/tracked-work-store.ts";
 
 type Fields = Record<string, unknown>;
 const rulesOf = (...checks: readonly (readonly [string, number | null])[]) => ({ totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS", repositoryRuleset: { enforcement: "ACTIVE" },
