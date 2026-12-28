@@ -103,7 +103,8 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 #### Scenario: The list is not read
 
 - **WHEN** the list is still loading or cannot be read
-- **THEN** the page shows one line saying so and no table
+- **THEN** the page shows one line saying so, and keeps the table, numbers and filters of rows that an earlier read returned
+- **AND** the line for an empty record shows only when the newest read succeeded
 
 #### Scenario: Opening a map
 

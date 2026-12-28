@@ -144,9 +144,8 @@ void test("a map still being read is asked for until it is drawn, and not after"
     const maps = () => asked.filter((entry) => entry === mapAsk("octo/new-tool")).length;
     await stepUntil(page, page.getByText("Reading the map."));
     for (const ask of [2, 3, 4]) {
-      const next = page.waitForResponse((response) => response.url().includes(REPOSITORY_MAP_PATH));
-      await page.clock.runFor(REFRESH_RECHECK_MS);
-      await next;
+      // The page sets its next timer only once it has worked through a reply, so the clock moves in steps until it asks.
+      while (maps() < ask) await page.clock.runFor(10);
       assert.equal(maps(), ask);
     }
     await stepUntil(page, node(page, "widget"));
@@ -235,6 +234,21 @@ void test("Cairn's address draws its bundled map when the host's list cannot be 
     await node(page, "cairn").waitFor();
     await page.getByRole("banner").getByTitle(CAIRN_SOURCE_REPOSITORY).waitFor();
   });
+});
+
+void test("a failed reread keeps the rows read before, and does not call the record empty", async () => {
+  for (const rows of [ROWS.slice(4, 5), []]) {
+    const host: Host = { rows, maps: {}, refreshing: true };
+    await onHost(host, "/architecture", async (page) => {
+      await stepUntil(page, page.getByRole("heading", { level: 1, name: `Repository maps ${rows.length}` }));
+      host.rows = undefined;
+      await stepUntil(page, page.getByText("Repository list unavailable."));
+      assert.deepEqual(await listedNames(page), rows.map((row) => row.repository));
+      assert.equal(await page.getByRole("group", { name: "Status" }).count(), rows.length);
+      assert.equal(await page.getByText("Start an agent in a repository to list it.").count(), 0);
+      assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), rows.length === 0 ? "Repository maps" : "Repository maps 1");
+    }, true);
+  }
 });
 
 void test("a list still loading shows only its line", async () => {

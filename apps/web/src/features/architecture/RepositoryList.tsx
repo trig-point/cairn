@@ -138,7 +138,9 @@ function Row({ row, ...actions }: RowActions & { readonly row: RepositoryRow }):
 export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
   // Its own reader of the list, so coming back from a map reads the list again.
   const { data, isPending, isError, refreshing, refetch } = useRepositoryList(access);
+  // A failed reread keeps the rows read before.
   const rows = data ?? [];
+  const noAnswer = data === undefined || (isError && data.length === 0);
   useRecheck(refreshing || rows.some((row) => row.onboarding.state === "onboarding"), refetch);
   const readAgain = () => { void refetch(); };
   const heading = useRef<HTMLHeadingElement>(null);
@@ -150,10 +152,10 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
   return (
     <div className="grid gap-3">
-      <h1 ref={heading} tabIndex={-1} className="m-0 text-step-2 font-semibold">Repository maps{data === undefined ? null : <> <span className="font-normal text-ink-2">{rows.length}</span></>}</h1>
+      <h1 ref={heading} tabIndex={-1} className="m-0 text-step-2 font-semibold">Repository maps{noAnswer ? null : <> <span className="font-normal text-ink-2">{rows.length}</span></>}</h1>
       {isPending ? <p className="m-0">Loading repositories.</p> : null}
       {isError ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
-      {data?.length === 0 ? <p className="m-0">Start an agent in a repository to list it.</p> : null}
+      {!isError && data?.length === 0 ? <p className="m-0">Start an agent in a repository to list it.</p> : null}
       {rows.length === 0 ? null : <>
         <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
           {FILTERS.map((wanted) => (

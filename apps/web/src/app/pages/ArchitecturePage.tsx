@@ -47,8 +47,8 @@ export function ArchitecturePage(): React.JSX.Element {
   const unlisted = missing && (key === undefined || cairn || renamed.unknown);
   const awaited = missing && (renamed.asking || renamed.name !== undefined);
   const map = (): React.JSX.Element => {
-    // Cairn's stand-in map still asks the host for Cairn's layout; the list ignores that reply.
     if (unlisted) return <p role="status">Repository not listed.</p>;
+    // Cairn's map still asks the host for Cairn's layout; the list ignores that reply.
     if (oldLink) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
     if (missing && renamed.failed) return <p>Map unavailable.</p>;
