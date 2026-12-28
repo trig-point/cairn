@@ -17,7 +17,6 @@ const NEON_AGY_MODEL = "gemini-4-neon-medium";
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
 const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
-const AGY_MISSING = "agy CLI is unavailable";
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
   | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "unverifiedDrain"> & { readonly geminiRoute?: GeminiGatewayRoute };
@@ -141,11 +140,6 @@ function removeScratch(scratch: string): void {
   catch (error) { process.emitWarning(`Could not remove CLI review scratch (${(error as NodeJS.ErrnoException).code})`); }
 }
 
-/** Why this machine can never run the seat, asked before any listener opens. */
-export function neonHostRefusal(repo: string): string | undefined {
-  return resolveReviewExecutable(repo, trustedSeatPath(repo, process.env.PATH), "agy") === undefined ? AGY_MISSING : undefined;
-}
-
 /** One message of agy's stream-json input: an argument could not hold the prompt on Windows. */
 const promptLine = (prompt: string): string => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`;
 
@@ -174,7 +168,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const route = input.geminiRoute;
     if (!route) return done(unavailable("This machine's config has no Gemini gateway route"));
     const command = resolveReviewExecutable(repo, paths, "agy");
-    if (!command) return done(unavailable(AGY_MISSING));
+    if (!command) return done(unavailable("agy CLI is unavailable"));
     await resolveCheckout(input, deadline, gitEnv, git, reviewPreparation(preparationGate, signal));
     // The shared prefix lets the next round remove this folder if the process is killed.
     scratch = mkdtempSync(join(separateSeatRoots(repo).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));

@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
-import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
+import { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
@@ -83,8 +83,6 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
  */
 export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
-  // A Windows host can never run Neon, whatever the config says.
-  if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
   if (login.kind === "unreadable") return undefined;
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
@@ -176,7 +174,7 @@ async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof open
 }
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
-export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal, repo?: string): SeatLogins {
+export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
   // The panel doesn't hear the host; its connector does. No answer starts as before.
   // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
@@ -186,10 +184,8 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
   const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
   const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
-  const neonConnector = seats.some(seat => seat.kind === "neon") ? geminiConnector : undefined;
-  const neonRefusal = neonConnector && repo !== undefined ? neonHostRefusal(repo) : undefined;
-  const gemini = neonConnector && neonRefusal === undefined
-    ? unlessMoving(neonConnector, () => openReviewGeminiRoute(neonConnector, { signal })) : undefined;
+  const gemini = geminiConnector && seats.some(seat => seat.kind === "neon")
+    ? unlessMoving(geminiConnector, () => openReviewGeminiRoute(geminiConnector, { signal })) : undefined;
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
     ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
   return {
@@ -199,7 +195,6 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
       if (seat.kind === "gemini") return geminiSeatLogin(login, geminiSeat);
       if (login.kind === "unreadable") return { refusal: login.reason };
       if (usesGemini(seat)) {
-        if (neonRefusal !== undefined) return { refusal: neonRefusal, cannotRunHere: true };
         const opened = await gemini;
         if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route", cannotRunHere: true };
         return "refusal" in opened ? { refusal: opened.refusal } : { geminiRoute: { env: opened.env } };

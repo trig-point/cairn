@@ -2204,15 +2204,15 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped, panelStatus: envelope.panelStatus };
 }
 
-async function neonGatewayRound(context: TestContext, agy: string | undefined) {
+void test("a Neon seat that ran and failed counts like any failed seat", posix, async context => {
   const gemini = createHttpServer((_request, response) => response.end("{}"));
   context.after(() => gemini.close());
   gemini.listen(0, "127.0.0.1");
   await once(gemini, "listening");
-  return gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
     prepare: (scratch, _repo, bin) => {
-      if (agy !== undefined) writeFileSync(join(bin, "agy"), agy, { mode: 0o700 });
+      writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
       mkdirSync(join(scratch, "cairn"), { recursive: true });
       const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
         environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
@@ -2223,18 +2223,8 @@ async function neonGatewayRound(context: TestContext, agy: string | undefined) {
       writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
     },
   });
-}
-
-void test("a Neon seat that ran and failed counts like any failed seat", posix, async context => {
-  const round = await neonGatewayRound(context, "#!/bin/sh\nexit 1\n");
   assert.deepEqual(round.seats.get("neon-agy"), ["no_output", "agy exit 1 without an answer, 0 unreadable lines"], round.stderr);
   assert.equal(round.panelStatus, "failed", round.stderr);
-});
-
-void test("a Neon seat on a machine with a Gemini gateway but no agy is named and raises no bar", posix, async context => {
-  const round = await neonGatewayRound(context, undefined);
-  assert.deepEqual(round.seats.get("neon-agy"), ["unavailable", "agy CLI is unavailable"], round.stderr);
-  assert.equal(round.panelStatus, "passed", round.stderr);
 });
 
 void test("a Neon seat on a machine with no Gemini gateway is named and raises no bar", posix, async context => {
