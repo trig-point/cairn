@@ -357,7 +357,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     geminiModels: () => Promise.resolve(options.agy?.listedModels),
     ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
-      : { launchRoute: () => ({ accepted: true as const, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) }) }),
+      : { launchRoute: (() => ({ accepted: true, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) })) as never }),
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
