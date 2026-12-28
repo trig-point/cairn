@@ -607,7 +607,7 @@ export function fleetShellChrome({
         rows={snapshot.agents}
         selection={selection}
         renderStuckActions={stuckRailActions(snapshot.feeds)}
-        renderRowShell={railRowShell(snapshot.feeds)}
+        renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
         terminals={<TerminalGroup feeds={snapshot.feeds} />}
         railNotices={<><OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} pinned /><RestartNotices rows={snapshot.agents} /></>}
         railGroups={railGroups}

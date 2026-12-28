@@ -2668,6 +2668,7 @@ export const agentStateSchema = zod.object({
   "parentLinksUnavailable": zod.boolean().optional(),
   "parentLabel": zod.string().min(1).optional(),
   "role": zod.enum(["orchestrator", "lane", "director"]).optional(),
+  "startedRole": zod.enum(["orchestrator", "lane", "director"]).optional(),
   "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]).optional(),
   "harness": zod.string().min(1).optional(),
   "model": zod.string().min(1).optional(),
