@@ -1350,17 +1350,34 @@ void test("a refused restore leaves the candidate installed and restarts only th
   }
 });
 
-void test("an unreadable guarded restore holds the deploy with no restart", async (context) => {
-  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
-  const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => args[2] === "restore"
-    ? { code: 1, stdout: "", timedOut: false, stderr: "Cannot compare the tracked-work store.\n" } : undefined });
-  wire(steps, releaseDir, fake.io);
-  assert.equal(await runGo(paths, steps), 1);
-  const receipt = receiptOf(paths);
-  assert.equal(receipt.outcome, "ROLLBACK-UNSAFE");
-  assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u);
-  assert.equal(receipt.rollbackRestart, undefined);
-  assert.equal(fake.events.at(-1), "host-state restore");
+void test("after a failed restore the new release starts again only when nothing was changed", async (context) => {
+  const cases: [string, { code: number | null; timedOut?: true; plan?: true; link: "new" | "old" | "none" }, boolean][] = [
+    ["a store that cannot be compared", { code: 1, link: "new" }, true],
+    ["out of time before the first change", { code: null, timedOut: true, link: "new" }, true],
+    ["the first change was made", { code: 1, plan: true, link: "new" }, false],
+    ["a refusal over an earlier unfinished run", { code: 2, plan: true, link: "new" }, false],
+    ["everything is back, and only the end failed", { code: 1, link: "old" }, false],
+    ["the link cannot be read", { code: 1, link: "none" }, false],
+  ];
+  for (const [name, { code, timedOut = false, plan = false, link }, starts] of cases) {
+    const { paths, steps, releaseDir, neighbour } = harness(context, trackGo("cairn"));
+    const releases = join(paths.root, "releases");
+    mkdirSync(releases, { recursive: true });
+    const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
+      if (args[2] !== "restore") return undefined;
+      if (plan) writeFileSync(planOf(paths), "{}");
+      if (link !== "none") symlinkSync(link === "new" ? releaseDir : neighbour, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+      return { code, stdout: "", timedOut, stderr: "Cannot compare the tracked-work store.\n" };
+    } });
+    fake.io.releasePaths = { releases, recordPath: join(paths.root, "state", "install-record.json") };
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, name);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", name);
+    assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u, name);
+    assert.equal(receipt.rollbackRestart !== undefined, starts, name);
+    assert.equal(fake.events.at(-1), starts ? `start ${cairnOnly}` : "host-state restore", name);
+  }
 });
 
 void test("a rollback that fails or runs out of time ends FAILED with its step named and the backup in the receipt, never ROLLED-BACK", async (context) => {

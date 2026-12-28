@@ -1270,6 +1270,21 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
 /** What a way back needs of its run, also when it goes on after a restart. */
 type WayBack = Pick<Run, "paths" | "step" | "receipt"> & { go: UpdateFacts["go"] };
 
+/**
+ * The restore writes its plan before its first change. It can still fail after it removed the plan at its end; the old
+ * release is back by then, so without exit 2 the link must still name the new one.
+ */
+function changedNothing({ paths, receipt }: WayBack, error: unknown, releaseDir: string, backup: string, io: DeployIo): boolean {
+  try {
+    if (lstatSync(join(backup, RESTORE_PLAN_FILE), { throwIfNoEntry: false }) !== undefined) return false;
+    return error instanceof HostStateFailure && error.exitCode === 2
+      || realpathSync.native(join(releasePaths(io, paths).releases, "current")) === realpathSync.native(releaseDir);
+  } catch (unread) {
+    receipt.restoreUnclear = message(unread);
+    return false;
+  }
+}
+
 async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPath">, bin: string, releaseDir: string, backup: string, stopped: string[],
   budget: Run["left"], io: DeployIo): Promise<string[]> {
   const { go, paths, step, receipt } = run;
@@ -1277,8 +1292,7 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
   try {
     return await hostState(io, paths, bin, releaseDir, ["restore", backup], budget(180_000));
   } catch (error) {
-    // Exit 2 confirms the restore refused before changing any live store.
-    if (error instanceof HostStateFailure && error.exitCode === 2) {
+    if (changedNothing(run, error, releaseDir, backup, io)) {
       step("rollback-refused-restart");
       try {
         const started = await startAndCheck(io, go, checked, stopped, go.target.sha, budget(120_000));
