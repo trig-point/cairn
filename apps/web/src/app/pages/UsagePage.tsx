@@ -37,6 +37,10 @@ export function UsagePage(): React.JSX.Element {
     );
   }
 
+  // Every provider without a gateway: nothing is wrong, so one line stands for the whole page.
+  const noShared = reading.kind === "ready" && reading.providers.claude.status === "unconfigured"
+    && reading.providers.codex.status === "unconfigured" && (reading.gemini?.status ?? "not-installed") === "not-installed";
+
   return (
     <Shell backToAgents railless center={(
       <div className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-8 sm:px-8">
@@ -44,7 +48,7 @@ export function UsagePage(): React.JSX.Element {
           <h1 className="m-0 text-step-3 font-semibold tracking-tight">Usage</h1>
           <Button type="button" variant="outline" onClick={usage?.refresh} disabled={usage === undefined}>Refresh</Button>
         </header>
-        {reading.kind === "ready" ? (
+        {noShared ? <p role="status" className="m-0 text-ink-2">No shared accounts in use</p> : reading.kind === "ready" ? (
           <>
             <Provider name="Claude" provider={reading.providers.claude} />
             <Provider name="Codex" provider={reading.providers.codex} />

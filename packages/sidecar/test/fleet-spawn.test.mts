@@ -1914,3 +1914,26 @@ void test("a one-shot lane closes after its DONE and can be reopened, whichever 
     } finally { pool.close(); }
   });
 });
+
+void test("a Muse resume whose check failed says so instead of naming the conversation open", async () => {
+  const harness = spawnHarness();
+  const cause = "Could not check whether that Muse conversation is running";
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "session-live", cause } });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+    parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent", name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
+    startTimeoutMs: 5_000,
+    readinessTimeoutMs: 1_000,
+    daemonCallTimeoutMs: 1_000,
+    bypassFor: () => "allowed",
+  });
+
+  const response = await handler.handleClientMessage(spawnMessage(), SPAWN_REQUESTER);
+
+  assert.equal(response.type, "error", JSON.stringify(response));
+  const line = response.type === "error" ? response.message : "";
+  assert.match(line, new RegExp(cause, "u"));
+  assert.doesNotMatch(line, /Already open/u);
+});

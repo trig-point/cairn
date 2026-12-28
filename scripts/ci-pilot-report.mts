@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { timestamp, type ActionJob, type ActionRun } from "./ci-timing.mts";
 import { readEveryPage, type WorkflowJob } from "./ci-timing-report.mts";
@@ -302,7 +303,8 @@ async function graphRows<Key, Row>(
   for (let offset = 0; offset < keys.length; offset += graphBatchSize) {
     const batch = keys.slice(offset, offset + graphBatchSize);
     const fields = batch.map((key, index) => `item${index}: ${selection(key)}`).join("\n");
-    const reply = await gh("graphql", [`query={ repository(owner: "trig-point", name: "cairn") { ${fields} } }`]) as {
+    const [owner, name] = CAIRN_SOURCE_REPOSITORY.split("/");
+    const reply = await gh("graphql", [`query={ repository(owner: "${owner}", name: "${name}") { ${fields} } }`]) as {
       errors?: unknown[];
       data?: { repository?: Partial<Record<`item${number}`, Row | null>> };
     } | null;
@@ -586,7 +588,7 @@ export async function pilotCommand(
     }, path, fields);
     const list = request("list");
     quotaReset = await readQuotaReset(list, maxCalls);
-    const root = "repos/trig-point/cairn";
+    const root = `repos/${CAIRN_SOURCE_REPOSITORY}`;
     const listing = pageReader(list);
     const beforeRuns = await listWindow(listing, root, beforeWindow);
     listedWindows += 1;
