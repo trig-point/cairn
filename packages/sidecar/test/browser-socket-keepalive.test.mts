@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import type { AddressInfo } from "node:net";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { SecretValue } from "@cairn/contract/config";
 import WebSocket, { WebSocketServer } from "ws";
@@ -104,12 +104,12 @@ void test("closing a socket leaves no live ping timer", () => {
 type BrowserPair = Readonly<{ client: WebSocket; served: WebSocket }>;
 
 /** Opens a real browser client and completes its hello, returning both ends of the connection. */
-async function openBrowserClient(handle: SidecarHandle, served: Promise<WebSocket>, options: Readonly<{ autoPong: boolean }>): Promise<BrowserPair> {
+async function openBrowserClient(handle: SidecarHandle, served: Promise<WebSocket>, options: Readonly<{ autoPong: boolean; headers?: Record<string, string> }>): Promise<BrowserPair> {
   const socketUrl = new URL("/ws", "ws://127.0.0.1");
   socketUrl.hostname = handle.address.host;
   socketUrl.port = String(handle.address.port);
   const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(new SecretValue(VALID_TOKEN))];
-  const client = new WebSocket(socketUrl, protocols, { origin: ALLOWED_ORIGIN, autoPong: options.autoPong });
+  const client = new WebSocket(socketUrl, protocols, { origin: ALLOWED_ORIGIN, autoPong: options.autoPong, ...(options.headers === undefined ? {} : { headers: options.headers }) });
   await withTestDeadline(once(client, "open"), "browser upgrade");
   client.send(JSON.stringify({ type: "hello", requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [] }));
   return { client, served: await withTestDeadline(served, "browser hello") };
@@ -162,5 +162,92 @@ void test("a lane socket served through serveBrowserSocket is not pinged", async
   } finally {
     await closeWebSocket(client);
     await withTestDeadline(new Promise<void>((resolve) => { server.close(() => resolve()); }), "lane server close");
+  }
+});
+
+const CHROME_ON_ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141 Mobile Safari/537.36";
+
+async function servedPage(context: TestContext, autoPong: boolean, userAgent: string | null = CHROME_ON_ANDROID) {
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+    if (String(chunk).includes("page connection ended")) lines.push(String(chunk));
+    return write(chunk);
+  });
+  const served = Promise.withResolvers<WebSocket>();
+  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+    onConnection: (connection) => { served.resolve(connection.socket); },
+  });
+  const page = await openBrowserClient(handle, served.promise, {
+    autoPong,
+    ...(userAgent === null ? {} : { headers: { "user-agent": userAgent } }),
+  });
+  const ended = withTestDeadline(once(page.served, "close"), "page connection close");
+  return { handle, ...page, ended, lines };
+}
+
+function assertOneLine(lines: readonly string[], closing: string): void {
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, new RegExp(
+    `^cairn-sidecar: \\S+Z page connection ended: ${closing}, open \\d+\\.\\ds, Chrome on Android, signed in, token\\n$`, "u",
+  ));
+}
+
+void test("a page that closes leaves one line naming the other side", async (context) => {
+  const page = await servedPage(context, true);
+  try {
+    page.client.close(1000, "a reason that is not on the list");
+    await page.ended;
+    assertOneLine(page.lines, `code 1000, reason "other", closed by other side`);
+  } finally {
+    await closeTestSidecar(page.handle);
+  }
+});
+
+void test("a page whose network goes away leaves one line naming the host and no close code", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const page = await servedPage(context, false);
+  try {
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    await page.ended;
+    assertOneLine(page.lines, `code 1006, reason "", closed by host`);
+  } finally {
+    await closeWebSocket(page.client);
+    await closeTestSidecar(page.handle);
+  }
+});
+
+void test("a host restart leaves one line for an open page naming the restart", async (context) => {
+  const page = await servedPage(context, true);
+  await closeTestSidecar(page.handle);
+  await page.ended;
+  assertOneLine(page.lines, `code 1012, reason "service-restart", closed by host`);
+});
+
+void test("a host close the page never answers leaves one line with the host's code and reason", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const page = await servedPage(context, false);
+  try {
+    page.client.pause();
+    page.served.close(1012, "service-restart");
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    await page.ended;
+    assertOneLine(page.lines, `code 1012, reason "service-restart", closed by host`);
+  } finally {
+    page.client.terminate();
+    await closeTestSidecar(page.handle);
+  }
+});
+
+void test("a client without a browser's user agent leaves no line", async (context) => {
+  const page = await servedPage(context, true, null);
+  try {
+    page.client.close(1000);
+    await page.ended;
+    assert.deepEqual(page.lines, []);
+  } finally {
+    await closeTestSidecar(page.handle);
   }
 });
