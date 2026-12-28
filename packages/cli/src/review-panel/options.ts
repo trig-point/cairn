@@ -32,7 +32,7 @@ Run activate once on each computer. End brief.md with this line:
   --panel auto                      Let the commit's risk level pick no panel, the quick or the full one, where the
                                     host's setting allows it; otherwise the full panel. Not with --include or --exclude
   --timeout-ms <number>             Review budget (default: 1200000)
-  --expected-head <sha>             Require this exact commit and a clean checkout
+  --expected-head <sha>             Require this exact commit and a clean checkout; exit 2 otherwise, also with --panel auto
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file

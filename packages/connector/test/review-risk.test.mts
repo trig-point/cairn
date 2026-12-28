@@ -490,7 +490,19 @@ void test("no panel is stored only with the switch on, and only for the text cha
   await text.ask({ commit: commit("b"), pr: 1 });
   await text.until(() => text.rows().length === 3);
   assert.match(await store(text, { commit: commit("b") }), /^PANEL_NEEDED: the answer was read at another commit/u);
+  const readings = async () => Promise.all([
+    { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 1, head: commit("a") }], tickets: [] } },
+    { name: "review_run_read", arguments: { repository: "owner/repo", commit: commit("a") } }, { name: "review_query", arguments: { pr: 1 } },
+  ].map((operation) => text.send(operation as unknown as ReviewHistoryOperation)));
+  const before = await readings();
+  assert.match(JSON.stringify(before), /not-recorded/u);
   assert.deepEqual([await store(text, {}, "same"), await store(text, {}, "same")], ["recorded", "recorded"]);
+  assert.deepEqual(await readings(), before, "no reader of reviews takes the row for one");
+  // Its printed result is no run and no round either.
+  const printed = { version: 11, panelStatus: "not-needed", headSha: commit("a"), ...change(), level: "none", reasons: said.reasons } as unknown as Record<string, string>;
+  for (const name of ["review_run_record", "review_record"] as const) {
+    assert.match(JSON.stringify(await text.send({ name, operationId: `printed-${name}`, arguments: printed })), /BAD_INPUT/u, name);
+  }
   const reading = text.opened(new DatabaseSync(text.databasePath, { readOnly: true }));
   const rows = reading.prepare("SELECT * FROM review_no_panel").all().map((row) => ({ ...row, recorded_at: "" }));
   assert.deepEqual(rows, [{ node_id: "caller", run_id: "no-panel-1", repo: "owner/repo", pr: 1, commit_sha: commit("a"), target_branch: "main", merge_base: mergeBase,
