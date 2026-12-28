@@ -47,7 +47,10 @@ type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: numbe
 export const laterCommitsOf = ({ notJudged }: StoredAnswer): Readonly<{ laterCommits?: true }> =>
   notJudged.includes("commits-since-review") ? { laterCommits: true } : {};
 /** A stored row of a later or damaged shape shows as not read, never as "No lane". */
-const boardPullRequests = (agents: readonly unknown[]) => agents.map((stored) => boardPullRequestSchema.catch({ pullRequest: "?", state: "not-known", agents: [] }).parse(stored));
+const boardPullRequests = (agents: readonly unknown[]) => agents.map((stored) => {
+  const read = boardPullRequestSchema.safeParse(stored);
+  return read.success ? read.data : { pullRequest: "?", state: "not-known", agents: [] };
+});
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
