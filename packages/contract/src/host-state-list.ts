@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
 
@@ -66,6 +67,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
+  { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
   { name: "github-access", root: "state", path: "github-access", kind: "folder", after: "stays", keys: true },
   { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", after: "stays", keys: true },
   { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", after: "stays", keys: true },

@@ -105,6 +105,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       // Without the file no ended sign-in comes back, and the retry writes the live ones again.
       // Only for an end this write carried: a later one has its own save to try first.
       if (ends.length > 0) {
+        // Said here, because a failed removal would replace this error.
+        report(`The sign-in file could not be replaced: ${String(error)}`);
         await (options.remove ?? (path => rm(path, { force: true })))(options.path);
         await confirmConfigFileSurvives(options.path);
         unsaved.clear();
