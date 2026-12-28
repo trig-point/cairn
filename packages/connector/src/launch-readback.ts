@@ -259,6 +259,16 @@ function museLaunch(argv: readonly string[]): ObservedLaunchValues {
   };
 }
 
+// The log's value wins over the launch's; an effort muse changed to one it did not name leaves none.
+function joinMuseLaunch(recorded: MuseRecordedLaunch, fromArgv: ObservedLaunchValues): ReadLaunch {
+  const model = recorded.model ?? fromArgv.model;
+  const effort = recorded.effortUnnamed === true ? undefined : recorded.effort ?? fromArgv.effort;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
 /** The spellings `buildLaunchFlags` writes, read back; an effort the harness would refuse is dropped. */
 export function parseLaunchArgv(
   agentKind: SupportedAgentKind,
@@ -723,13 +733,7 @@ export class LaunchReadback {
         this.#options.onDiagnostic?.(`session ${target.sessionId} log unreadable; model stays unknown`, error);
       }
     }
-    const fromArgv = museLaunch(argv);
-    const model = recorded.model ?? fromArgv.model;
-    const effort = recorded.effortUnnamed === true ? undefined : recorded.effort ?? fromArgv.effort;
-    const launch: ReadLaunch = {
-      ...(model === undefined ? {} : { model }),
-      ...(effort === undefined ? {} : { effort }),
-    };
+    const launch = joinMuseLaunch(recorded, museLaunch(argv));
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, ...(recheck === undefined ? {} : { recheck }) };
   }
