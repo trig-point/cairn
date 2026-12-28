@@ -25,7 +25,11 @@ async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleM
     // Called by name, so that the PowerShell choke point sees one use and no value handed on.
     const mode = readMode === undefined ? await readConsoleMode(pid) : await readMode(pid);
     if (mode === POWERSHELL_PROMPT_MODE) return "prompt";
-    if (mode !== undefined) return POWERSHELL_BUSY_MODES.includes(mode) ? "busy" : "unknown";
+    if (mode !== undefined) {
+      if (POWERSHELL_BUSY_MODES.includes(mode)) return "busy";
+      onDiagnostic?.(`a pane shell stands in a console mode nobody measured: 0x${mode.toString(16)}`);
+      return "unknown";
+    }
     onDiagnostic?.("a pane shell's console mode could not be read");
   } catch (error) {
     onDiagnostic?.("a pane shell's console mode could not be read", error);

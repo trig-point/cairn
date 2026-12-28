@@ -1273,7 +1273,7 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 /** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
-export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
 /** Either the model of a new start, or the conversation whose saved model its machine reads. */
 export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
@@ -3529,6 +3529,7 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const payload = asRecord(value, context);
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
+  if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
   if (step !== "save") return { step, switchId };
   return {
     step,
