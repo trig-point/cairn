@@ -735,6 +735,10 @@ A release that keeps the hour between two ticket notices in the store moves it t
 refuses it. Take the backup above before upgrading, and restore it to roll back. What you tracked or changed on the
 board after the backup is lost.
 
+A release that reads which checks a branch requires moves the store to version 19, and an older release refuses it.
+Take the backup above before upgrading, and restore it to roll back. The check lists read since the backup, earlier
+ones included, are lost: GitHub cannot give old lists again.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
@@ -786,7 +790,7 @@ Linux uninstall refuses before changing anything. Without a terminal, the previe
 with `Uninstall requires --yes; no changes made.`
 
 Cairn removes its services, config, setup answers, rollback copies, credentials, keys, logs,
-locks, caches and other state. It keeps the review history, which lies in the cache folder, asks, rulings, tracked work and other agent records, and the GitHub and Linear keys saved in Settings. On Windows, it disables and stops tasks before removing their launchers.
+locks, caches and other state. It keeps the review history, which lies in the cache folder, asks, rulings, tracked work and other agent records. It deletes the GitHub and Linear keys saved in Settings, on macOS from the Keychain too. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global
@@ -814,6 +818,24 @@ The output names each item it leaves and tells you how to remove it:
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
+- The GitHub tokens and Linear keys themselves stay valid until you revoke them at GitHub and Linear.
+  Cairn's webhook in Linear and its GitHub apps on GitHub stay too; delete them there.
+- If macOS doesn't let uninstall erase a saved key, it prints the command that removes it, stops before
+  removing Cairn's files and exits 1. Run uninstall again to finish.
+- If you deleted Cairn's state folder by hand before uninstalling, the keys may still be in the macOS
+  Keychain. These lines remove this install's entries and no others. macOS says that an item could not
+  be found for each key you never saved.
+
+  ```sh
+  account=$(printf %s "${XDG_STATE_HOME:-$HOME/.local/state}/cairn" | shasum -a 256 | cut -d' ' -f1)
+  for name in cairn-github-access cairn-linear-connections cairn-linear-webhooks \
+    cairn-github-apps cairn-github-apps-probe \
+    cairn-github-workflow-push cairn-github-workflow-push-probe; do
+    security delete-internet-password -s "$name.invalid" -a "$account"
+  done
+  ```
+- On Windows, a folder made by `cairn host-state save` and any copy of Cairn's state folder also hold
+  these keys, and restoring one brings them back. Delete the copies you no longer need.
 - Delete the Cloudflare tunnel, DNS records, and Access application in the Cloudflare dashboard.
   Uninstall names them in the preview and again after it finishes. The Zero Trust organization
   and One-time PIN login stay.

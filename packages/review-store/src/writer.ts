@@ -6,7 +6,8 @@ import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameF
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
-import { recordPanelRunWithin } from "./panel-runs.ts";
+import { recordPanelRunWithin, roundRunProblems } from "./panel-runs.ts";
+import { commitOf } from "./report-rounds.ts";
 import { AmbiguousRepoError, repoLinkOf, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import type { RepoLinks } from "./repo-key.ts";
 import { changeRepositoryLinkWithin, readRepoLinks } from "./repository-links.ts";
@@ -131,6 +132,34 @@ function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewR
   return neonVotes === undefined ? round : { ...round, neonVotes };
 }
 
+type StampedHold = NonNullable<ReviewRoundInput["declinedHolds"]>[number] & { recordedBy?: string; recordedAt?: string };
+const unstamped = ({ machine, runId, reviewer, reason }: StampedHold) => ({ machine, runId, reviewer, reason });
+
+/** A correction that leaves the stored runs or the declined HOLDs out keeps what the round it replaces had. */
+function keptRuns(database: DatabaseSync, round: ReviewRoundInput): { round: ReviewRoundInput; before: readonly StampedHold[] } {
+  const stored = round.supersedesRoundKey === undefined ? undefined
+    : database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(round.supersedesRoundKey)?.payload_json;
+  if (typeof stored !== "string") return { round, before: [] };
+  const { runs, declinedHolds } = JSON.parse(stored) as Pick<ReviewRoundInput, "runs"> & { declinedHolds?: StampedHold[] };
+  return { before: declinedHolds ?? [], round: { ...round, ...(round.runs === undefined && runs && { runs }),
+    ...(round.declinedHolds === undefined && declinedHolds && { declinedHolds: declinedHolds.map(unstamped) }) } };
+}
+
+/** The host's own mark of who declined a HOLD and when; it is no part of what a repeated record is compared by. */
+function stampedPayload(payloadJson: string, before: readonly StampedHold[], sender: string, timestamp: string): string {
+  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
+  if (!payload.declinedHolds) return payloadJson;
+  return JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map((hold) => {
+    const kept = before.find((old) => JSON.stringify(unstamped(old)) === JSON.stringify(hold));
+    return { ...hold, recordedBy: kept?.recordedBy ?? sender, recordedAt: kept?.recordedAt ?? timestamp };
+  }) });
+}
+
+function unstampedPayload(payloadJson: string): string {
+  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
+  return payload.declinedHolds ? JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map(unstamped) }) : payloadJson;
+}
+
 /** The stored rounds with this label and target under any name of a linked repository. */
 function linkedRoundKeys(database: DatabaseSync, repo: string, label: string, target: string,
   stored: readonly string[], links: RepoLinks): { round_key: string; repo: string }[] {
@@ -157,10 +186,10 @@ function storedParent(database: DatabaseSync, round: ReviewRoundInput, stored: r
   return found === undefined ? round : { ...round, supersedesRoundKey: found.round_key };
 }
 
-function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp: string): ReviewRecordResult {
+function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp: string, sender = ""): ReviewRecordResult {
   const counts = storedRepoCounts(database);
   const links = readRepoLinks(database);
-  const round = keptNeonVotes(database, storedParent(database, input, [...counts.keys()], links));
+  const { round, before } = keptRuns(database, keptNeonVotes(database, storedParent(database, input, [...counts.keys()], links)));
   const existingPayload = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?");
   let repo: string;
   try {
@@ -182,7 +211,7 @@ function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp
   const supersedes = round.supersedesRoundKey === undefined ? {} : { supersedesRoundKey: round.supersedesRoundKey };
   const existing = existingPayload.get(key);
   if (existing !== undefined) {
-    if (existing.payload_json !== payloadJson) {
+    if (typeof existing.payload_json !== "string" || unstampedPayload(existing.payload_json) !== payloadJson) {
       return { ok: false, code: "ROUND_CONFLICT", problems: [
         `round ${round.correlationId} at ${repo}@${round.targetRef} is already recorded with different content`,
       ] };
@@ -196,7 +225,9 @@ function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp
     const problems = supersessionProblems(database, round.supersedesRoundKey, key);
     if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
   }
-  insertReviewRound(database, projection, timestamp);
+  const unmatched = roundRunProblems(database, round, commitOf(round.targetRef));
+  if (unmatched.length > 0) return { ok: false, code: "INVALID_ROUND", problems: unmatched };
+  insertReviewRound(database, { ...projection, payloadJson: stampedPayload(payloadJson, before, sender, timestamp) }, timestamp);
   numberRound(database, repo, round);
   return { ok: true, status: "recorded", roundKey: key, eventCount: events.length, ...supersedes };
 }
@@ -227,7 +258,7 @@ function writeReceipted(
         if (!isISO8601DateTime(timestamp)) {
           return { ok: false, code: "INVALID_ROUND", problems: ["timestamp must be an ISO-8601 timestamp"] };
         }
-        return recordWithin(database, validated.round, timestamp);
+        return recordWithin(database, validated.round, timestamp, identity.callerNodeId);
       });
     }
     case "cluster-disposition": {

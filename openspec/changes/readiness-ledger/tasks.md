@@ -3,8 +3,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 ## 1. The review record the host keeps
 
 - [ ] 1.1 CAI-7433: when a pull request's panel ends, its own command stores each reviewer's answer on the host, for the exact commit (review-service-orch)
-- [ ] 1.2 CAI-7436: the host counts the result from the stored answers, by a rule that one login can meet, Claude, Codex or Gemini, shows the orchestrator's own decisions beside it, and the board and the daily report read that count (review-service-orch)
-- [ ] 1.3 CAI-7439: `review_record` refuses a typed verdict or result (review-service-orch)
+- [ ] 1.2 CAI-7436: the host counts the result from the stored answers and shows the orchestrator's own decisions beside it. A majority of the voting reviewers decides, not points. Each file needs two reviewers with two models, and two companies where two are set up, so one login can meet it; companies take the place of a named reviewer. A HOLD stays until it is declined with a reason or a new commit is made: a later SHIP does not answer it (review-service-orch)
+- [ ] 1.4 CAI-7736: the board and everything on the way to it can read every answer of the count of 1.2, before anything sends one; "no result" and "findings not recorded" are two stops with two actions, and neither reads as clear to merge (review-service-orch)
+- [ ] 1.3 CAI-7439: `review_record` refuses a typed verdict or result, and the board and the daily report read the count of 1.2 (review-service-orch)
 - [ ] 1.5 CAI-7518: after a repair, one model that isn't the author's reads what changed since the review, and the host stores one receipt, pass or fail (review-service-orch)
 - [ ] 1.6 CAI-7455: agent-config's review scripts send only what an agent decided about findings, and read the result from the host's count (review-service-orch)
 - [x] 1.7 CAI-7450: a review leaves named files out of the patch and still runs on the pull request's real commit (review-service-orch)
@@ -26,7 +27,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 ## 4. The answer before a merge
 
 - [ ] 4.1 CAI-7520: one function and its store answer "may this merge?" for one commit from the facts of 1.2, 1.5 and 2.3 and the lifted stops of 6.1, and ask again when a fact changes or a read failed
-- [ ] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069) and checks that this much review is stored. The command and the MCP tool of 2.4 show the ledger's answer from here on
+- [ ] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069), decides whether it means a quick or a full review, and checks that this much review is stored. The command and the MCP tool of 2.4 show the ledger's answer from here on
 - [ ] 4.3 CAI-7522: the board shows the answer with its reasons, including without Linear and for pull requests without a ticket, and says for each repository whether GitHub requires the ledger's check. The list of covered repositories and their open pull requests comes from 4.1 (learning-orch)
 - [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
 - [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
@@ -94,6 +95,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
   "tasks": [
     { "task": "1.1", "ticket": "CAI-7433", "noPr": null, "dependsOn": ["1.7"], "complexity": "judgment", "gate": "none" },
     { "task": "1.2", "ticket": "CAI-7436", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "1.4", "ticket": "CAI-7736", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "1.3", "ticket": "CAI-7439", "noPr": null, "dependsOn": ["1.6"], "complexity": "judgment", "gate": "none", "waitsFor": "every machine runs a Cairn version whose review panel stores the answers itself" },
     { "task": "1.5", "ticket": "CAI-7518", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-7455", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version whose review panel stores the answers itself" },

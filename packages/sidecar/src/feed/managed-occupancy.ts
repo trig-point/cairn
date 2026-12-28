@@ -17,7 +17,6 @@ type Launch = {
   requestId: string;
   result?: AgentSpawnedMessage;
   observed?: AgentStateMessage;
-  restarting?: "held" | "gap";
   switchId?: string;
 };
 
@@ -81,18 +80,6 @@ export class ManagedOccupancy {
     };
   }
 
-  public holdRestart(nodeId: string, occurrenceId: string): (() => void) | undefined {
-    const launch = [...this.launches.get(nodeId) ?? []].find((entry) =>
-      (entry.observed ?? entry.result)?.occurrenceId === occurrenceId);
-    if (launch === undefined) return undefined;
-    launch.restarting = "held";
-    this.revision += 1;
-    return () => {
-      delete launch.restarting;
-      this.revision += 1;
-    };
-  }
-
   /** A launch whose agent is in a switch goes where that switch now has it, known by the switch's ID. */
   public follow(nodeId: string, switches: readonly OpenSwitch[]): void {
     for (const launch of this.launches.get(nodeId) ?? []) {
@@ -118,7 +105,6 @@ export class ManagedOccupancy {
       const matched = matching.length === 1 ? matching[0] : undefined;
       if (matched !== undefined) {
         if (launch.observed?.occurrenceId !== matched.occurrenceId) {
-          if (launch.restarting === "gap") delete launch.restarting;
           this.revision += 1;
         }
         launch.observed = matched;
@@ -127,11 +113,8 @@ export class ManagedOccupancy {
         && (launch.position?.sessionId !== position.sessionId || position.sequence > launch.position.sequence)
         && matching.length === 0 && provesManagedDeparture(
           agents, launch.target.paneId, (launch.observed ?? launch.result)?.sessionId, present.has(launch.target.paneId))) {
-        if (launch.restarting !== undefined) launch.restarting = "gap";
-        else {
-          launches?.delete(launch);
-          this.revision += 1;
-        }
+        launches?.delete(launch);
+        this.revision += 1;
       }
     }
   }

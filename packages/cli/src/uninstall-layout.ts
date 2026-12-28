@@ -2,7 +2,7 @@ import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
+import { SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
@@ -35,7 +35,7 @@ function runLockFiles(statePath: string): string[] {
 export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 // review-runs and review-unsent are not listed: they stay, so a later install still sends a waiting run.
-const STATE_TREES = ["credentials", "keys", GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
+const STATE_TREES = ["credentials", "keys", ...VAULT_DIRECTORIES, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",

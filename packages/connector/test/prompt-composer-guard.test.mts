@@ -151,10 +151,13 @@ class SteppedTime {
 
 type SendOptions = Readonly<{
   attachments?: PromptAttachmentPort; platform?: NodeJS.Platform; firstBrief?: string; clock?: () => number; frames?: string[]; diagnostics?: string[];
+  causes?: unknown[];
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
   verifySubmission?: true;
   expectedAgent?: { terminalId: string; sessionId: string };
   commandProof?: CommandProofReader; requireIdleEmpty?: string; sessionCommand?: string;
+  extra?: Record<string, unknown>;
+  requireFailedTurn?: { sessionId: string; turnId: string }; failedTurns?: ActionExecutorOptions["failedTurns"];
   beforePrompt?: (executor: ActionExecutor, link: ActionControlLink) => Promise<void>; afterPrompt?: () => Promise<void>;
 }>;
 
@@ -170,11 +173,12 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     ...(options.resizePane === undefined ? {} : { resizePane: options.resizePane }),
     client: daemon,
     ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
+    failedTurns: options.failedTurns,
     maxBudgetMilliseconds: BUDGET_MILLISECONDS,
     maxOutstandingActions: 4,
     isCurrentLink: (candidate) => candidate === link,
     ...(options.attachments === undefined ? {} : { promptAttachments: options.attachments }),
-    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string) => options.diagnostics?.push(message) }),
+    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string, cause?: unknown) => { options.diagnostics?.push(message); options.causes?.push(cause); } }),
   });
   const base = { paneId: PANE_ID, text: options.sessionCommand ?? options.firstBrief ?? REPORT_TEXT, ...(options.firstBrief === undefined ? {} : { firstClaudeBrief: { sessionId: SESSION_ID, terminalId: "term_fixture" } }) };
   const prompt = { ...base, ...(options.expectedAgent === undefined ? {} : { expectedAgent: options.expectedAgent }), ...(options.verifySubmission ? { verifySubmission: true as const } : {}) };
@@ -190,7 +194,8 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     daemonGeneration: 7,
     action: "agent.prompt",
     payload: { ...(guarded ? { ...withImages, composerGuard: true } : withImages),
-      ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty, ...(options.sessionCommand === undefined ? {} : { sessionCommand: true as const }) } }) },
+      ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty, ...(options.sessionCommand === undefined ? {} : { sessionCommand: true as const }) } }),
+      ...(options.requireFailedTurn === undefined ? {} : { requireFailedTurn: options.requireFailedTurn }), ...options.extra },
   }, link);
   await options.afterPrompt?.();
   const replyOf = () => frames
@@ -788,5 +793,104 @@ void test("a command's proof is waited for, and none within Claude's start limit
     const reply = JSON.parse(frames[0] ?? "{}") as ConnectorActionReplyFrame;
     assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, result);
     if (answers.length === 0) assert.ok(time.nowMs >= CLAUDE_MCP_START_TIMEOUT_MILLISECONDS);
+  }
+});
+
+// Claude Code's empty box after an API error, and Codex's with its dim placeholder.
+const AFTER_ERROR_SCREEN = ["❯ go on", "", "⏺ API Error: 500", "", RULE, "❯\u00a0\u001b[2mSend a message to try again\u001b[22m", RULE, "  cwd │ Ctx: 3%"].join("\n");
+const CODEX_EMPTY_SCREEN = [RULE, "\u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+const CODEX_DRAFT_SCREEN = [RULE, "\u001b[1m›\u001b[0m half a codex draft", RULE].join("\n");
+const promptFixture = (name: string) => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
+const CODEX_WORKING_SCREEN = promptFixture("codex-0.174.0-working-ansi");
+const CODEX_QUESTION_SCREEN = promptFixture("codex-0.162.1-queued-question-collapsed-ansi");
+const FAILED = { id: "turn-1", at: "2026-12-28T08:00:00.000Z", error: { code: "server_error", curable: true, message: "500" } };
+
+async function retry(kind: string, screen: string, status: string, turn: typeof FAILED | { id: string; at: string } | null = FAILED,
+  sessionId = SESSION_ID, promptFailure?: Error) {
+  const daemon = new GuardDaemon(kind, screen);
+  daemon.status = status;
+  daemon.promptFailure = promptFailure;
+  const asked: string[] = [];
+  const reply = await sendPrompt(daemon, false, { requireFailedTurn: { sessionId, turnId: "turn-1" },
+    failedTurns: { readTurn: (readKind, id) => { asked.push(`${readKind}:${id}`); return Promise.resolve(turn ?? undefined); } } });
+  return { daemon, reply, asked };
+}
+
+void test("a retry is typed once into Claude or Codex that rests on that failed turn over an empty line", hang, async () => {
+  for (const [kind, screen, status] of [["claude", AFTER_ERROR_SCREEN, "idle"], ["codex", CODEX_EMPTY_SCREEN, "done"]] as const) {
+    const { daemon, reply, asked } = await retry(kind, screen, status);
+    assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true }, kind);
+    assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"], kind);
+    assert.equal(daemon.promptWritesWithConnect, true);
+    assert.deepEqual(asked, [`${kind}:${SESSION_ID}`]);
+  }
+});
+
+void test("a retry types nothing and names what failed", hang, async () => {
+  const cases = [
+    ["claude draft", "claude", fixture("idle-draft-ansi"), "idle", FAILED, SESSION_ID, "prompt-draft-present"],
+    ["codex draft", "codex", CODEX_DRAFT_SCREEN, "idle", FAILED, SESSION_ID, "prompt-draft-present"],
+    ["claude question", "claude", PERMISSION_SCREEN, "idle", FAILED, SESSION_ID, "prompt-menu-open"],
+    ["claude turn on screen", "claude", fixture("turn-running-ansi"), "done", FAILED, SESSION_ID, "busy"],
+    ["codex working", "codex", CODEX_EMPTY_SCREEN, "working", FAILED, SESSION_ID, "busy"],
+    ["unreadable screen", "claude", NO_COMPOSER_SCREEN, "idle", FAILED, SESSION_ID, "prompt-composer-unconfirmed"],
+    ["another session", "claude", AFTER_ERROR_SCREEN, "idle", FAILED, "another-session", "not-found"],
+    ["another turn", "claude", AFTER_ERROR_SCREEN, "idle", { ...FAILED, id: "turn-2" }, SESSION_ID, "failed-turn-changed"],
+    ["a clean end", "codex", CODEX_EMPTY_SCREEN, "idle", { id: "turn-1", at: FAILED.at }, SESSION_ID, "failed-turn-changed"],
+    ["a turn begun", "claude", AFTER_ERROR_SCREEN, "idle", null, SESSION_ID, "failed-turn-changed"],
+    ["codex turn still shown", "codex", CODEX_WORKING_SCREEN, "idle", FAILED, SESSION_ID, "busy"],
+    ["codex queued question", "codex", CODEX_QUESTION_SCREEN, "idle", FAILED, SESSION_ID, "prompt-menu-open"],
+    ["codex blank typed lines", "codex", [RULE, "\u001b[1m›\u001b[0m ", "", RULE].join("\n"), "idle", FAILED, SESSION_ID, "prompt-composer-unconfirmed"],
+    ["another kind", "gemini", CODEX_EMPTY_SCREEN, "idle", FAILED, SESSION_ID, "unsupported-action"],
+  ] as const;
+  for (const [name, kind, screen, status, turn, sessionId, code] of cases) {
+    const { daemon, reply } = await retry(kind, screen, status, turn, sessionId);
+    assert.equal(reply.outcome, "refused", name);
+    assert.equal(refusalCode(reply), code, name);
+    // A draft's rows go only to a sender that asked for them.
+    assert.deepEqual(reply.outcome === "refused" ? reply.reason : reply, { code }, name);
+    assert.equal(daemon.typed(), false, name);
+  }
+  // Beside the retry's condition every other field would be dropped unread.
+  for (const extra of [
+    { requireIdleEmpty: { claudeSessionId: SESSION_ID } }, { verifySubmission: true }, { composerGuard: true }, { inputLineCheck: true },
+    { delivery: "queue" }, { attachments: [{ data: PNG_BASE64 }] }, { expectedAgent: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+    { firstClaudeBrief: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+  ]) {
+    const both = new GuardDaemon("claude", AFTER_ERROR_SCREEN);
+    both.status = "idle";
+    const mixed = await sendPrompt(both, false, { extra, requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" },
+      failedTurns: { readTurn: () => Promise.resolve(FAILED) } });
+    assert.equal(refusalCode(mixed), "invalid-payload", Object.keys(extra)[0]);
+    assert.equal(both.typed(), false);
+  }
+});
+
+void test("a retry whose write got no answer is reported as unknown, not as refused", hang, async () => {
+  const { daemon, reply } = await retry("claude", AFTER_ERROR_SCREEN, "idle", FAILED, SESSION_ID, new Error("socket closed"));
+  assert.equal(daemon.typed(), true);
+  assert.equal(reply.outcome, "unknown");
+});
+
+void test("a retry over queued messages or an unreadable turn file says so, and the log says what it read", hang, async () => {
+  const unread = new Error("turn file gone");
+  const gone = () => Promise.resolve(FAILED);
+  for (const [screen, readTurn, code, guard, agentFailure] of [
+    [[RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[22m", RULE].join("\n"), () => Promise.resolve(FAILED), "prompt-messages-queued", "queued"],
+    [AFTER_ERROR_SCREEN, () => Promise.reject(unread), "prompt-pane-unread", "not-reached"],
+    [AFTER_ERROR_SCREEN, gone, "prompt-pane-unread", "not-reached", unread],
+    [unread, gone, "prompt-pane-unread", "not-reached"],
+  ] as const) {
+    const daemon = new GuardDaemon("claude", screen);
+    daemon.status = "idle";
+    daemon.agentFailure = agentFailure;
+    const diagnostics: string[] = [];
+    const causes: unknown[] = [];
+    const reply = await sendPrompt(daemon, false, { requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" },
+      failedTurns: { readTurn }, diagnostics, causes });
+    assert.equal(refusalCode(reply), code);
+    assert.equal(daemon.typed(), false);
+    assert.match(diagnostics.join("\n"), new RegExp(`guard=${guard} `, "u"));
+    assert.equal(causes.includes(unread), code === "prompt-pane-unread");
   }
 });

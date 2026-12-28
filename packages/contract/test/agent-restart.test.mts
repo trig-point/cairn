@@ -42,16 +42,6 @@ void test("the restart request names the agent, its launch, the lease epoch and 
   assert.throws(() => parseClientMessage({ ...request, occurrenceId: "" }), ZodError);
 });
 
-void test("a failure after the stop carries the session and the machine's refusal code", () => {
-  const failed = { ...restarted, outcome: "start-failed", startCode: "bypass-unrecorded" } as const;
-  assert.deepEqual(parseServerMessage(failed), failed);
-  const dropped = { ...restarted, droppedFlags: ["--add-dir", "--allowedTools", "-n", OTHER_ARGUMENTS_ENTRY] } as const;
-  assert.deepEqual(parseServerMessage(dropped), dropped);
-  assert.deepEqual(parseServerMessage({ ...restarted, droppedFlags: [] }), { ...restarted, droppedFlags: [] });
-  assert.throws(() => parseServerMessage({ ...restarted, sessionId: "" }), ZodError);
-  assert.throws(() => parseServerMessage({ ...restarted, permissionMode: undefined }), ZodError);
-});
-
 function listWith(observed: unknown): unknown {
   return {
     event: "agent.list",
