@@ -1323,28 +1323,34 @@ void test("a run that chooses only Claude overrides the Mac's configuration, and
     assert.equal(chosen.agent, agent);
   }
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
-  process.env.CAIRN_ONE_COMPUTER_ACCOUNT = "claude"; process.env.CAIRN_MACOS_GUEST = "1";
+  // The last three name the real sign-in folder of the computer that runs this test.
+  const settings = { CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_MACOS_GUEST: "1", GH_CONFIG_DIR: "", XDG_CONFIG_HOME: "", APPDATA: "" };
+  const before = Object.keys(settings).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, settings);
   // The nightly runs this file on Linux.
   const system = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...system, value: "linux" });
   context.after(() => {
     Object.defineProperty(process, "platform", system);
-    delete process.env.CAIRN_ONE_COMPUTER_ACCOUNT; delete process.env.CAIRN_MACOS_GUEST;
+    for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     return rm(home, { recursive: true, force: true });
   });
   const repository = { CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_ONE_COMPUTER_REPOSITORY: "fixture/repo", CAIRN_ONE_COMPUTER_REPOSITORY_ID: "7" };
   assert.deepEqual(guestAgentEnvironment({ agent: "claude" }, repository), { CAIRN_INSTALLED_AGENT: "claude", ...repository });
-  const { calls, run, left } = guestCommands("auth token");
+  const { calls, run: guestRun, left } = guestCommands("auth token");
+  const signedOut = (run: typeof execute): typeof execute => async (program, args, options) => ({ ...await run(program, args, options), ...(program === "git" ? { exitCode: 128, stderr: "fatal: could not read Username: terminal prompts disabled" } : {}) });
+  const run = signedOut(guestRun);
   await mkdir(join(home, ".config/gh"), { recursive: true });
   await writeFile(join(home, ".config/gh/hosts.yml"), "oauth_token: fixture");
   await prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, left, run, () => Promise.resolve(calls.length < 5
     ? { found: true, command: "codex", directory: "/opt/agents/bin", executable: "/opt/agents/bin/codex", environment: {} }
     : { found: false, command: "codex", absent: true, detail: "absent" }), "darwin");
   const commands = calls.map(({ command }) => command);
-  assert.deepEqual([...commands.slice(0, 2), ...commands.slice(4)], [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"], ["/opt/agents/bin/gh", "--version"], ["/opt/agents/bin/gh", "auth", "token"]]);
+  assert.deepEqual([...commands.slice(0, 2), ...commands.slice(4)], [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"], ["/opt/agents/bin/gh", "--version"], ["/opt/agents/bin/gh", "auth", "token"], ["git", "credential", "fill"]]);
   assert.deepEqual(await readdir(join(home, ".config/gh")), []);
-  await assert.rejects(prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, left, guestCommands().run, () => Promise.resolve({ found: false, command: "codex", absent: true, detail: "absent" }), "darwin"),
-    /The guest still has a GitHub sign-in/u);
+  const killed: typeof execute = async (program, args, options) => ({ ...await guestRun(program, args, options), ...(args[0] === "auth" ? { code: 1, exitCode: null } : {}) });
+  for (const [guest, refusal] of [[signedOut(guestCommands().run), /The guest still has a GitHub sign-in/u], [killed, /it ended with a signal/u], [guestRun, /Git in the guest still has a GitHub sign-in/u]] as const)
+    await assert.rejects(prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, () => 60_000, guest, () => Promise.resolve({ found: false, command: "codex", absent: true, detail: "absent" }), "darwin"), refusal);
   assert.match(commands[2]!.join(" "), /^\/bin\/bash -c .*install\.sh \| bash$/u);
   assert.match(commands[3]!.join(" "), /claude --version/u);
   assert.deepEqual((await readdir(home)).sort(), [".claude", ".claude.json", ".config"]);

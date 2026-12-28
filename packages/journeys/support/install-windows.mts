@@ -33,7 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
-import { dayOutcome, dayParts, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
+import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -61,8 +61,7 @@ const swapOptions = () => ({ configPath: join(home, ".config", "cairn", "config.
 const statePath = () => join(runDirectory(), "state.json");
 let windowWatch: Awaited<ReturnType<typeof startWindowsWindowWatch>> | undefined;
 export function windowsSignInPaths(accountHome: string, env = process.env): string[] {
-  const gh = env.GH_CONFIG_DIR || (env.XDG_CONFIG_HOME ? join(env.XDG_CONFIG_HOME, "gh") : env.APPDATA ? join(env.APPDATA, "GitHub CLI") : join(accountHome, ".config/gh"));
-  return [join(gh, "hosts.yml"), join(accountHome, ".cloudflared/cert.pem")];
+  return [join(gitHubFolders(accountHome, env)[0]!, "hosts.yml"), join(accountHome, ".cloudflared/cert.pem")];
 }
 
 function required(name: string): string {
@@ -79,7 +78,7 @@ async function commandWithOutput(program: string, args: string[], env = process.
     const captured = captureCommandOutput(child.stdout, child.stderr);
     child.once("error", error => reject(Object.assign(error, { privateOutput: captured().output })));
     child.once("close", (code, signal) => {
-      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output, exitCode: code }));
+      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output }));
       else resolveResult({ code, ...captured() });
     });
   });
@@ -169,7 +168,8 @@ async function inventory(): Promise<State> {
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
   if (oneComputer === "claude") await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
   if (oneComputer) {
-    await removeGitHubSignIn(windowsSignInPaths(home)[0]!, args => command("cmd.exe", ["/d", "/c", "gh", ...args]).then(() => 0, (error: { exitCode?: number | null }) => { if (error.exitCode) return error.exitCode; throw error; }));
+    const { execute } = await import("./install-macos-host-guest.mts");
+    await removeGitHubSignIn(home, (program, args, options) => execute(program, args, { ...options, timeoutMs: HANG_CEILING_MS }));
   }
   await pointAgentsAtStandIn(home, oneComputer === "claude" ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);

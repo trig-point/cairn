@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { appendFile, rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import type { AgentCliResolution } from "@cairn/host-service";
@@ -26,6 +27,7 @@ export function oneComputerAccount(environment = process.env): Account | undefin
 export function requireAccountSteps(platform: InstallPlatform, environment = process.env): Account | undefined {
   const account = oneComputerAccount(environment);
   if (account !== undefined && !accountHasSteps(account, platform)) throw new Error(`The account ${account} has no steps on ${platform} yet`);
+  if (account !== undefined && !environment.CAIRN_PRODUCT_BROWSER_FAILURE) throw new Error("A one-computer run needs CAIRN_PRODUCT_BROWSER_FAILURE, which turns the agent checks on");
   return account;
 }
 
@@ -48,6 +50,8 @@ const isPart = (value: unknown): value is Part => {
 export const parseParts = (value: unknown): Part[] | undefined => Array.isArray(value) && value.length > 0 && value.every(isPart) ? value : undefined;
 
 const stageParts = [["install", "setup"], ["machine-check", "agent started and stopped"], ["journey", "agent started by command"], ["browser", "agent answered in the browser"]] as const;
+/** What the results job expects of each system; it names every part that a record leaves out. */
+export const requiredParts: readonly string[] = [...stageParts.map(([, part]) => part), ...dayParts().map(({ part }) => part)];
 /** Hands one system's result to the results job, as a job output. A part that left nothing is marked as not tested. */
 export async function recordSystem(platform: InstallPlatform, stage: (name: string) => Part["outcome"] | undefined, day: Part[] | undefined, environment = process.env): Promise<void> {
   const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, CAIRN_INSTALL_BUILD: build, GITHUB_OUTPUT: output } = environment, account = oneComputerAccount(environment);
@@ -82,14 +86,34 @@ export function requireThrowawayGuest(environment = process.env, platform = proc
   if (environment.CAIRN_WINDOWS_GUEST_RESET_ATTEMPT !== attempt) throw refuse(`CAIRN_WINDOWS_GUEST_RESET_ATTEMPT is not this attempt, ${attempt}`);
 }
 
-/** An agent in a one-computer run works only with the test repository, so it must not find another GitHub sign-in. `gh` is asked last, because it also looks in the environment and the system's password store. Its output may hold a token and is discarded. */
-export async function removeGitHubSignIn(hostsFile: string, gh: (args: string[]) => Promise<number>, platform = process.platform): Promise<void> {
+/** Every folder where gh may keep its sign-in, first the one that this process uses. A lane without a repository can be sent to another one. */
+export const gitHubFolders = (home: string, env = process.env): string[] => [env.GH_CONFIG_DIR, env.XDG_CONFIG_HOME && join(env.XDG_CONFIG_HOME, "gh"),
+  env.APPDATA && join(env.APPDATA, "GitHub CLI"), join(home, ".config/gh")].filter((folder): folder is string => Boolean(folder));
+
+/** `exitCode` is null when a signal ended the program. */
+type SignInProbe = (program: "gh" | "git", args: string[], options: { env: NodeJS.ProcessEnv; input?: string }) => Promise<{ exitCode: number | null; stderr: string }>;
+
+/** An agent in a one-computer run works only with the test repository, so it must not find another GitHub sign-in. gh and git are asked last, because they also look in the environment and the system's password store. What they print may hold a token and is discarded. */
+export async function removeGitHubSignIn(home: string, probe: SignInProbe, platform = process.platform): Promise<void> {
   requireThrowawayGuest(process.env, platform);
-  await rm(hostsFile, { force: true });
-  if (await gh(["--version"]) !== 0) throw new Error("GitHub CLI doesn't run in the guest, so its sign-in can't be checked");
-  const code = await gh(["auth", "token"]);
-  if (code === 0) throw new Error("The guest still has a GitHub sign-in");
-  if (code !== 1) throw new Error(`GitHub CLI didn't say whether the guest is signed in; it ended with ${code}`);
+  const folders = [...new Set(gitHubFolders(home))];
+  const outside = folders.find(folder => /^\.\.|^[A-Za-z]:|^\//u.test(relative(home, folder)));
+  if (outside !== undefined) throw new Error(`gh's folder ${outside} is outside the guest's home folder`);
+  for (const folder of folders) await rm(join(folder, "hosts.yml"), { force: true });
+  // Git's own answer leaves these files out; its downloads read them later.
+  for (const name of [".netrc", "_netrc"]) if (existsSync(join(home, name))) throw new Error(`The guest has a ${name}, which git may sign in with`);
+  if ((await probe("gh", ["--version"], { env: process.env })).exitCode !== 0) throw new Error("GitHub CLI doesn't run in the guest, so its sign-in can't be checked");
+  for (const folder of folders) {
+    const { exitCode } = await probe("gh", ["auth", "token"], { env: { ...process.env, GH_CONFIG_DIR: folder } });
+    if (exitCode === 0) throw new Error("The guest still has a GitHub sign-in");
+    if (exitCode !== 1) throw new Error(`GitHub CLI didn't say whether the guest is signed in; it ended with ${exitCode ?? "a signal"}`);
+  }
+  const { GITHUB_HOST } = await import("@cairn/contract/config");
+  const git = await probe("git", ["credential", "fill"], { input: `protocol=https\nhost=${GITHUB_HOST}\n\n`,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", LC_ALL: "C" } });
+  if (git.exitCode === 0) throw new Error("Git in the guest still has a GitHub sign-in");
+  // A broken git setup ends with 128 too.
+  if (git.exitCode !== 128 || !/could not read (?:Username|Password)/u.test(git.stderr)) throw new Error(`Git didn't say whether the guest is signed in; it ended with ${git.exitCode ?? "a signal"}`);
 }
 
 /** Removes every Codex that setup would find, and its folder in the home directory. Guests got it from npm or, on Windows, from OpenAI's installer; any other copy stops the run. `run` rejects when a command fails. */

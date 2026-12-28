@@ -395,7 +395,7 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "age
   }
   if (oneComputerAccount() === "claude") {
     await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search, platform);
-    await removeGitHubSignIn(join(config.home, ".config/gh/hosts.yml"), args => run(config.gh, args, { timeoutMs: left() }).then(({ code }) => code), platform);
+    await removeGitHubSignIn(config.home, (program, args, probe) => run(program === "gh" ? config.gh : program, args, { ...probe, timeoutMs: left() }), platform);
     await pointAgentsAtStandIn(config.home, "no-codex");
     return;
   }

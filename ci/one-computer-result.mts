@@ -1,7 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { parseReceiptJson } from "../packages/journeys/support/install-stage-receipts.mts";
-import { accountHasSteps, oneComputerAccount, otherAccount, parseSystem, type Part } from "../packages/journeys/support/one-computer.mts";
+import { accountHasSteps, oneComputerAccount, otherAccount, parseSystem, requiredParts, type Part } from "../packages/journeys/support/one-computer.mts";
 
 type Row = Omit<Part, "part"> & { part?: string; platform: string };
 
@@ -12,10 +12,11 @@ export function oneComputerResults(env: NodeJS.ProcessEnv) {
   const problems = env.GITHUB_RUN_ATTEMPT === "1" ? [] : ["Partial rerun refused"];
   const rows = (["macos", "windows"] as const).flatMap((platform): Row[] => {
     const key = platform.toUpperCase(), job = env[`${key}_JOB`] || "unknown", system = parseSystem(parseReceiptJson(env[`${key}_SYSTEM`] ?? ""), platform, env);
-    if (system === undefined) return [{ platform, outcome: "not tested", detail: accountHasSteps(account, platform) ? `no result, job ${job}` : "no steps for this account yet" }];
+    if (system === undefined) return [{ platform, outcome: ["failure", "cancelled"].includes(job) ? "failed" : "not tested", detail: accountHasSteps(account, platform) ? `no result, job ${job}` : "no steps for this account yet" }];
     problems.push(...[otherAccount(system.account, `The results job for ${platform}`, env)].filter(problem => problem !== undefined));
     const unexplained = job !== "success" && !system.parts.some(({ outcome }) => outcome === "failed");
-    return [...system.parts.map(part => ({ platform, ...part })), ...(unexplained ? [{ platform, part: "the whole job", outcome: "failed", detail: job } as const] : [])];
+    const missing = requiredParts.filter(name => !system.parts.some(({ part }) => part === name));
+    return [...system.parts.map(part => ({ platform, ...part })), ...missing.map(part => ({ platform, part, outcome: "not tested", detail: "no result" } as const)), ...(unexplained ? [{ platform, part: "the whole job", outcome: "failed", detail: job } as const] : [])];
   });
   const outcome = problems.length > 0 || rows.some(row => row.outcome === "failed") ? "failed" : rows.every(row => row.outcome === "passed") ? "passed" : "not tested";
   return { passed: outcome === "passed", summary: [`One computer, account ${account}: ${outcome}`, ...problems,
