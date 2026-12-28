@@ -1322,16 +1322,16 @@ void test("a lane's message to its parent goes through the composed host and is 
 });
 
 /** Sends to the parent once the host knows the sender, and gives back the answer. */
-async function answerToParent(host: Awaited<ReturnType<typeof autoCloseHost>>) {
-  host.world.control.send(agentList("idle", [completingLane]));
-  const answers = () => host.lane.messages.filter((message) => message.type === "agent.message.result");
+async function answerToParent(rig: Awaited<ReturnType<typeof autoCloseHost>>) {
+  rig.world.control.send(agentList("idle", [completingLane]));
+  const answers = () => rig.lane.messages.filter((message) => message.type === "agent.message.result");
   let asked = 0;
   // The list arrives on its own; until it has, the host knows no agent in the sender's pane.
   await waitFor(() => {
     const last = answers().at(-1);
     if (last !== undefined && last.reason !== "your pane does not hold exactly one agent") return true;
     if (answers().length === asked) {
-      host.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
+      rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
         question: false, text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
     }
     return false;
@@ -1340,9 +1340,9 @@ async function answerToParent(host: Awaited<ReturnType<typeof autoCloseHost>>) {
 }
 
 void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
-  const host = await autoCloseHost(context, { terminalPane: true });
-  assert.partialDeepStrictEqual(await answerToParent(host), { outcome: "refused", reason: "your parent can't be reached" });
-  assert.deepEqual(host.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
+  const rig = await autoCloseHost(context, { terminalPane: true });
+  assert.partialDeepStrictEqual(await answerToParent(rig), { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
 });
 
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {

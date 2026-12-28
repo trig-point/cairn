@@ -17,8 +17,7 @@ type Answer = Omit<AgentMessageResultMessage, "type" | "requestId">;
 type Fleet = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor">;
   director: () => DirectorDesignation | null;
-  /** A plain terminal and what runs in it are the operator's: an agent never reaches one. */
-  /** Undefined while the host can't tell. */
+  /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
   hidden: (nodeId: string, paneId: string, agentId: string) => boolean | undefined;
   machines: () => readonly string[];
 }>;

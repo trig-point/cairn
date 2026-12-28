@@ -221,10 +221,8 @@ export class AgentMessageDelivery {
         const found = this.#find(message);
         // Asked on every pass, so a sender whose parent changed hears of the new one while the old one is away or busy.
         const may = this.#stillAllowed(message, typeof found === "object" && !("gone" in found) ? found : undefined);
-        if (typeof may === "object" || this.#expire(message, found)) continue;
-        const line = JSON.stringify([message.senderKey, message.targetKey]);
-        if (may === "wait") waiting.add(line);
-        if (waiting.has(line) || busy.has(message.targetKey)) continue;
+        if (typeof may === "object" || this.#expire(message, found) || this.#behindWaiting(waiting, message, may)) continue;
+        if (busy.has(message.targetKey)) continue;
         busy.add(message.targetKey);
         if (typeof found === "object" && !("gone" in found)) this.#start(message, found);
       }
@@ -237,6 +235,13 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
+  }
+
+  /** True for a message that waits for a fact, and for its sender's later ones to that target. */
+  #behindWaiting(waiting: Set<string>, { senderKey, targetKey }: SavedAgentMessage, may: MayWrite): boolean {
+    const line = JSON.stringify([senderKey, targetKey]);
+    if (may === "wait") waiting.add(line);
+    return waiting.has(line);
   }
 
   #start(message: SavedAgentMessage, found: Found): void {
