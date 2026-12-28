@@ -494,6 +494,12 @@ export class SenderIdentityStore {
     }
   }
 
+  /** The verified name of the one agent in a pane, or none. */
+  public agentNameInPane(nodeId: string, paneId: string | undefined, roster: readonly AttributedAgentStateMessage[]): string | undefined {
+    const found = paneId === undefined ? undefined : resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });
+    return found === undefined ? undefined : displayNameOf(found.entry.message);
+  }
+
   /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */
   public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
     const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });

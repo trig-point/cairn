@@ -181,7 +181,7 @@ function judgeOn(identity: SubscriptionJudgeAdmission["identity"], account: stri
     ...(account !== undefined && { account }),
     identity,
     withSeat: (id, count, run) => {
-      const window = budget.plan(count);
+      const window = budget.plan(count, true);
       const timer = new JudgePhaseTimer(window.now, `Subscription judge ${id}, ${count} findings`, diagnostic);
       const onPhase = (phase: string) => timer.enter(phase);
       onPhase("paid reserve");
@@ -191,7 +191,8 @@ function judgeOn(identity: SubscriptionJudgeAdmission["identity"], account: stri
         // A returned failure (ok: false) fails the phase that produced it; seat cleanup is reported on its own.
         if (result !== undefined) timer.enter("seat cleanup", reportsFailure(result) ? "failed" : "ok");
         return result;
-      }).then(result => {
+      // The last write follows, whether or not the seat ever got as far as a score.
+      }).finally(() => window.endStart()).then(result => {
         if (result === undefined) timer.close("failed");
         else timer.close(reportsFailure(result) ? "failed" : "ok", "ok");
         return result;

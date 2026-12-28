@@ -384,9 +384,12 @@ for (const [name, options, started] of [
       if (message.type !== "agent.spawn" || !("cut" in options)) return;
       if (options.cut === "abort") limit.abort(); else closePeers();
     };
-    await withPlane({ ..."cut" in options ? {} : options, onRequest }, async ({ plane, runtime }) => {
+    // Stopped by the limit, the start is never answered, and the wait for it is over at once.
+    const unanswered = "cut" in options && options.cut === "abort";
+    await withPlane({ ..."cut" in options ? {} : options, ...(unanswered ? { spawn: "held" as const } : {}), onRequest }, async ({ plane, runtime }) => {
     closePeers = plane.closePeers;
-    const result = await checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, signal: AbortSignal.any([limit.signal, runtime.signal!]) });
+    const result = await checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, signal: AbortSignal.any([limit.signal, runtime.signal!]),
+      ...(unanswered ? { cleanupSignal: () => AbortSignal.abort() } : {}) });
     assert.equal(result.ok, false); assert.equal(result.stage, "start");
     assert.equal(result.cleanup, started ? "unconfirmed" : "not-needed");
     assert.equal(result.cleanupReason, started ? "No kill attempted: spawned identity is unavailable." : "No agent was started.");
@@ -595,7 +598,8 @@ for (const toolName of ["mcp__cairn-corpus__index_status", "cairn-corpus.index_s
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
     assert.equal(result.ok, true, result.reason);
     const [sent] = markers(plane);
-    assert.ok(sent?.type === "session.prompt" && sent.prompt.includes("index_status"), JSON.stringify(sent));
+    // The install tests' stand-in model knows these words: change toolCheck in packages/journeys/support/stand-in-model.mts with them.
+    assert.equal(sent?.type === "session.prompt" ? sent.prompt : undefined, `Call the index_status tool of the cairn-corpus server once and use no other tool. Then reply with exactly ${MARKER}.`);
   }));
 }
 
@@ -678,5 +682,23 @@ void test("a machine that disconnects while its reply is read keeps the plane's 
   await withPlane({ transcript: "offline" }, async ({ runtime }) => {
     const result = await checkPlaneAgent(INPUT, {}, runtime);
     assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
+  });
+});
+
+void test("CAI-7329: a check stopped during a start kills the agent once the start is answered", SOCKET_TEST, async () => {
+  const stop = new AbortController();
+  const onRequest = (message: ClientMessage): void => { if (message.type === "agent.spawn") stop.abort(); };
+  await withPlane({ spawn: "held", onRequest }, async ({ plane, runtime }) => {
+    let limits = 0;
+    const cleanupSignal = (): AbortSignal => {
+      limits += 1;
+      plane.broadcast({ type: "agent.spawned", requestId: `lane-start-spawn-${planeAgentCheckName(NONCE)}`, nodeId: INPUT.machine,
+        agentId: GONE.agentId, name: planeAgentCheckName(NONCE), sessionId: null, paneId: GONE.paneId, parentAgentId: null,
+        occurrenceId: GONE.occurrenceId, cairnAgentId: "cai-agent-lane", cairnAgentIdStatus: "recorded" });
+      return AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS);
+    };
+    const result = await checkPlaneAgent({ ...INPUT, kind: "claude" }, {},
+      { ...runtime, signal: AbortSignal.any([stop.signal, runtime.signal!]), cleanupSignal });
+    assert.deepEqual([result.cleanup, kills(plane).length, limits], ["gone", 1, 1], result.cleanupReason);
   });
 });

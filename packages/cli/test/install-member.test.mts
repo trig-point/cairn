@@ -251,7 +251,7 @@ for (const present of ["claude", "codex", "neither"]) void test(`macOS member in
     resolveCli: fixture.launchctl.control.resolveCli,
   } });
   if (present === "neither") {
-    assert.match(refusalReason(result), /Claude Code or Codex is required/u);
+    assert.match(refusalReason(result), /Claude Code, Codex or Gemini is required/u);
     await assertTreeUnchanged(fixture, before);
     assert.equal(fixture.launchctl.loaded.size, 0);
   } else {
@@ -1110,6 +1110,32 @@ for (const row of ADDITIONS) void test(`a member update after adding ${row.added
   const consented = await member.update(true);
   assert.equal(consented.outcome.status, "written", consented.outcome.status === "refused" ? consented.outcome.reason : "");
   assert.deepEqual([consented.herdr.includes("bootstrap"), consented.kept, (await member.herdr()).text !== installed.text], [row.keptBack === 1, 0, row.keptBack === 1]);
+}));
+
+void test("a macOS member whose only agent is agy installs both services with agy's folder on PATH", launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, { agy: "g" });
+  const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(saved.agentKinds, ["gemini"]);
+  const folder = dirname(saved.antigravityPaths!.binary);
+  for (const name of ["cairn.herdr", "cairn.connector"]) {
+    const path = /<key>PATH<\/key><string>([^<]*)<\/string>/u.exec(saved.services[name]!.recorded![0]!.text)?.[1];
+    assert.ok(path?.split(":").includes(folder), name);
+  }
+  assert.equal((await member.update()).outcome.status, "written");
+}));
+
+void test("a member update whose agy lookup fails beside Claude Code changes neither service and says so once", launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, { claude: "a", agy: "g" });
+  const before = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const resolveCli: typeof member.desk.resolveCli = (command) => command === "agy"
+    ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : member.desk.resolveCli(command);
+  const printed = fixture.output.length;
+  const run = await member.update(false, false, { member: { ...member.context.member, resolveCli } });
+  assert.equal(run.outcome.status, "written", run.outcome.status === "refused" ? run.outcome.reason : "");
+  const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual([run.herdr, run.connector, saved.agentKinds, saved.antigravityPaths], [[], [], ["claude"], before.antigravityPaths]);
+  assert.match(saved.services["cairn.connector"]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>claude<\/string>/u);
+  assert.deepEqual(fixture.output.slice(printed).filter(line => line.includes("Gemini")), ["Gemini left as it was: agy lookup failed: login shell failed"]);
 }));
 
 const LOSSES = [

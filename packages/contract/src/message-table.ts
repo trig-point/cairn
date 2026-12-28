@@ -240,6 +240,12 @@ const machineUpdateRunFields = {
   ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
   // What the machine said about itself after the click.
   reportedBuild: { ...nonEmptyStringField, optional: true },
+  // The host's check of the machine once it is on the wanted build.
+  check: { kind: "object", optional: true, fields: {
+    state: { kind: "enum", values: ["checking", "passed", "failed"] },
+    fault: { kind: "enum", values: ["build", "outside", "uncertain"], optional: true },
+    code: { ...nonEmptyStringField, optional: true }, reason: { ...nonEmptyStringField, optional: true },
+  } },
 } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
@@ -438,6 +444,8 @@ const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.sour
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
 // The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
 const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
+/** The ticket a web start names. The host drops an unusable one and never refuses the start over it. */
+const startTicketField = { kind: "string", optional: true } as const;
 const managedOfferField = {
   kind: "object",
   fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField, paidKey: paidKeyField },
@@ -820,7 +828,7 @@ const workflowChangeSummary: FieldDefinition = {
     branch: nonEmptyStringField,
     title: nonEmptyStringField,
     files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
-    state: { kind: "enum", values: ["open", "withdrawn"] },
+    state: { kind: "enum", values: ["open", "withdrawn", "sent"] },
     updatedAt: utcMillisecondTimestampField,
   },
 };
@@ -1537,6 +1545,54 @@ export const wireMessageTable = {
       },
     },
   },
+  "pull-request-agent.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.request" },
+      requestId: requestIdField,
+      // Absent only from the operator's own shell; the host refuses a pane it can't match.
+      paneId: { ...requiredIdentifier, optional: true },
+      repository: requiredIdentifier,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: {},
+          // Without an agent the caller names itself.
+          name: { agent: { ...requiredIdentifier, optional: true }, machine: { ...requiredIdentifier, optional: true } },
+          opened: {},
+        },
+      },
+    },
+  },
+  "pull-request-agent.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          answer: {
+            // As GitHub writes it, when the host knows that.
+            repository: requiredIdentifier,
+            state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
+            agents: { kind: "array", items: { kind: "object", fields: {
+              name: requiredIdentifier, node: requiredIdentifier,
+              // Absent when the agent was named for the pull request.
+              ticket: { ...requiredIdentifier, optional: true },
+            } } },
+            reason: { kind: "string", optional: true },
+          },
+          named: { repository: requiredIdentifier, name: requiredIdentifier, node: requiredIdentifier },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "already-named", "unavailable"] }, detail: nonEmptyStringField },
+        },
+      },
+    },
+  },
   "operator.ruling.request": {
     direction: "client-to-server",
     fields: {
@@ -1640,6 +1696,11 @@ export const wireMessageTable = {
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
+  },
+  // The check alone again: no installer runs.
+  "machine.update.check": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.check" }, requestId: requestIdField, nodeId: nodeIdField, runId: askIdField },
   },
   "machine.update.output": {
     direction: "client-to-server",
@@ -2522,6 +2583,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
       paidKey: paidKeyField,
+      ticket: startTicketField,
     },
   },
   "agent.spawn.managed": {
@@ -2530,6 +2592,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawn.managed" },
       requestId: requestIdField,
       ...spawnLaunchFields,
+      ticket: startTicketField,
       placement: managedPlacementField,
       paidKey: paidKeyField,
     },

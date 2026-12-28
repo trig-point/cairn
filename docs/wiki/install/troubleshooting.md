@@ -49,16 +49,16 @@ The command should print all three tool paths and exit 0. If you can't find Git'
 
 ## Service PATH
 
-Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
+Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex, agy | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
 
 ```bash
-"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex'
+"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex agy'
 ```
 
 It should print an absolute path for each tool you installed. Run the Cairn install from
-a shell where Claude Code, Codex, or both resolve, because macOS launchd doesn't read your shell profile. If the
-connector's service environment doesn't say which CLIs are installed, it reports both. Once the services
-start, the installer checks that the connector reports every installed CLI as present. If the service's PATH
+a shell where the agents you use resolve, because macOS launchd doesn't read your shell profile. If the
+connector's service environment doesn't say which CLIs are installed, it reports Claude Code and Codex. Once the services
+start, the installer checks that the connector reports installed Claude Code and Codex as present, or Gemini if it's the only one. If the service's PATH
 is missing one of them, readiness fails even though the service is running:
 
 ```text
@@ -189,7 +189,7 @@ from the member. Keep the reusable credential out of messages and shared files. 
 
 ## Cloudflare checks
 
-Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means `sidecar.access` is missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
+Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means the Access settings are missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
 
 ## Fleet and service checks
 
