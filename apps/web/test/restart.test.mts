@@ -239,13 +239,24 @@ void test("a second click leaves a running switch and the input it holds alone",
   assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
 });
 
-void test("the answer of a switch that arrives after a reconnect is still taken", () => {
-  const store = new RestartStateStore();
-  store.begin(target, "bypass", "claude", "scratch-lane");
-  store.markSending(target, "restart-1");
-  store.markConnectionLost();
-  assert.equal(store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
-    outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" }), true);
-  assert.equal(restartNotice(store.get(target)), null);
-  assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
+void test("after a reconnect the row gives the input back once, though the answer never came", () => {
+  const lost = () => {
+    const store = new RestartStateStore();
+    store.begin(target, "bypass", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID });
+    store.markSending(target, "restart-1");
+    store.markConnectionLost();
+    return store;
+  };
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  const seen = lost();
+  assert.equal(seen.settleSwitch(target, row({ bypass: false })), undefined);
+  assert.equal(restartNotice(seen.get(target)), "Restart outcome unknown");
+  assert.equal(seen.settleSwitch(target, row({ agentSwitch: saved("starting"), bypass: false })), undefined);
+  assert.equal(restartNotice(seen.get(target)), null);
+  assert.deepEqual(seen.settleSwitch(target, row()), key);
+  assert.equal(seen.settleSwitch(target, row()), undefined);
+  // It was over before the page was back.
+  const over = lost();
+  assert.deepEqual(over.settleSwitch(target, row()), key);
+  assert.equal(over.settleSwitch(target, row()), undefined);
 });

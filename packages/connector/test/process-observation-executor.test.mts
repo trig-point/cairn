@@ -205,10 +205,20 @@ async function turns(count = 5): Promise<void> {
   }
 }
 
+/** As Claude 2.1.358 asked on Windows, with its own marker on the given line. */
+function backgroundWork(marked: "1" | "2"): string {
+  const option = (number: string, words: string) => `${number === marked ? "  ❯ " : "    "}${number}. ${words}`;
+  return ["──────────────", "  Background work is running", "  The following will stop when you exit:", "",
+    "  scheduled task · every day at 3:07 AM · say lor-task-one", "", option("1", "Exit and stop tasks"),
+    option("2", "Move to background and exit"), option("3", "Stay"), "", "  enter to confirm · esc to cancel"].join("\n");
+}
+
 /** What the pane shows, going by how many keys went into it. */
 function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed?: string; lostKeys?: boolean; after?: string }>) {
-  if (keys >= 2 && after === "background work") {
-    return Promise.resolve({ read: { text: "Background work is running\n❯ 1. Exit and stop tasks\n  2. Move to background and exit\n  3. Stay" } });
+  if (keys >= 2 && after === "background work") return Promise.resolve({ read: { text: backgroundWork("1") } });
+  if (keys >= 2 && after === "another option") return Promise.resolve({ read: { text: backgroundWork("2") } });
+  if (keys >= 2 && after === "quoted") {
+    return Promise.resolve({ read: { text: `${backgroundWork("1")}\n──────────────\n❯\u00a0a draft\n──────────────` } });
   }
   if (keys >= 2 && after === "read fails") return Promise.reject(new Error("no reply"));
   if (keys >= 2 && after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
@@ -230,7 +240,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
-  after?: "background work" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
+  after?: "background work" | "another option" | "quoted" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
   /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
   held?: "before the save" | "after the save";
@@ -453,6 +463,19 @@ void test("a Windows end answers Claude's question about background work, and sa
     assert.equal((await made.end()).outcome, leaves ? "ok" : "unknown");
     assert.deepEqual(made.keys, ["ctrl+c", "ctrl+c", "enter"]);
     assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, !leaves);
+  }
+});
+
+void test("a Windows end presses Enter only on Claude's active question with the first option marked, read just now", async (context) => {
+  for (const [name, options, keys, named] of [
+    ["the words stand above an input box", { after: "quoted" }, 2, false],
+    ["another option is marked", { after: "another option" }, 2, true],
+    ["the screen is old", { after: "background work", lookTakesMs: 6_000 }, 2, true],
+  ] as const) {
+    const made = await switchEndFixture(context, { ...options, stepped: true, alive: () => true });
+    assert.equal((await made.end()).outcome, "unknown", name);
+    assert.equal(made.keys.length, keys, name);
+    assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, named, name);
   }
 });
 

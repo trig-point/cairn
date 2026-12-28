@@ -480,6 +480,7 @@ export type SaveSwitchOutcome =
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
 export type CancelSwitchOutcome =
+  | Readonly<{ kind: "kept"; switch: SavedSwitch }>
   | Readonly<{ kind: "cancelled"; switch: SavedSwitch }>
   | Readonly<{ kind: "in-effect" }>
   | Readonly<{ kind: "not-found" }>
@@ -548,13 +549,23 @@ export function switchInEffect(saved: SavedSwitch): boolean {
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
 export async function cancelAgentSwitch(path: string, switchId: string,
-  assertWanted: () => void = () => undefined, unmark = false): Promise<CancelSwitchOutcome> {
+  assertWanted: () => void = () => undefined, unmark = false, keepClosed = false,
+  processGone: (target: ProcessIdentity) => Promise<boolean> = () => Promise.resolve(false)): Promise<CancelSwitchOutcome> {
   let outcome: CancelSwitchOutcome = { kind: "not-found" };
+  const stored = await readAgentIdentities(path);
+  const standing = stored.kind === "ok" ? stored.records.find((record) => record.switch?.id === switchId)?.switch : undefined;
+  // Looked at last before the write: a switch whose process is gone is all that starts the agent again.
+  if (standing?.state === "waiting" && standing.goneAtMs === undefined && await processGone(standing.process)) return { kind: "in-effect" };
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
+    // Its row still has to say why the machine closed it.
+    if (keepClosed && saved.state === "closed") {
+      outcome = { kind: "kept", switch: saved };
+      return false;
+    }
     if (switchInEffect(saved)) {
       outcome = { kind: "in-effect" };
       return false;

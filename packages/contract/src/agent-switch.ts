@@ -39,7 +39,9 @@ export type AgentSwitchActionPayload =
     expectedRoute?: ManagedRoute;
     paidKey?: string;
   }>
-  | Readonly<{ step: "end" | "start" | "cancel"; switchId: string }>;
+  | Readonly<{ step: "end" | "start"; switchId: string }>
+  /** `onlyOpen`: a closed switch stays, for its row to say why. Without it a cancel also dismisses. */
+  | Readonly<{ step: "cancel"; switchId: string; onlyOpen?: true }>;
 
 export type AgentSwitchActionResult = Readonly<{ switch: AgentSwitch }>;
 

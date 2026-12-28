@@ -32,6 +32,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   let held = false;
   const seen = {
     writes: [] as string[], saves: 0, reads: 0, readsAtEnd: 0, box: EMPTY_BOX, keyRefusal: options.keyRefusal,
+    onlyOpen: undefined as true | undefined,
     /** The switch as the machine holds it. */
     state: undefined as AgentSwitch["state"] | undefined,
     /** What the next write meets in the pane. */
@@ -53,6 +54,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   const port: SavedSwitchPort = {
     connection: () => link,
     switchStep: (_node, _caller, payload: AgentSwitchActionPayload) => {
+      if (payload.step === "cancel") seen.onlyOpen = payload.onlyOpen;
       if (payload.step === "save") {
         const scripted = options.saves?.[seen.saves];
         seen.saves += 1;
@@ -411,10 +413,14 @@ void test("a lost answer to a save cancels the switch, and an answer in another 
     // Test contract corrected because: a code or a state is no sentence, so neither is shown.
     [["done", "refused"], undefined, ["cancel"]],
     [["refused"], undefined, []],
-    [["done", "stopped"], undefined, []],
   ] as const) {
     const rig = world(QUIET, { saves });
     assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("not-saved", detail), writes], saves.join());
+  }
+  // Test contract corrected because: a switch the machine names as open is saved, wherever it stands.
+  for (const state of ["starting", "stopped"] as const) {
+    const rig = world(QUIET, { saves: ["done", state] });
+    assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("left"), []], state);
   }
 });
 
@@ -462,5 +468,7 @@ void test("a machine held during the wrap-up is asked to cancel, and the row ans
     rig.hold();
     rig.list();
     assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("left"), ["prompt", "cancel"]], cancel ?? "taken");
+    // The run takes back only what is still open.
+    assert.equal(rig.seen.onlyOpen, true);
   }
 });

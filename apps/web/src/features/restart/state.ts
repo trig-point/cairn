@@ -195,6 +195,11 @@ function withoutError(record: RestartRecord): RestartRecord {
   return answered;
 }
 
+/** A Claude switch whose answer was lost with the connection. */
+export function awaitsRow(record: RestartRecord): boolean {
+  return record.status === "failed" && record.errorCode === "answer-lost" && record.agentKind === "claude";
+}
+
 export function restartInFlight(record: RestartRecord | undefined): boolean {
   return record?.status === "claiming" || record?.status === "sending";
 }
@@ -284,7 +289,7 @@ export class RestartStateStore {
       return true;
     }
     this.set({
-      ...withoutError(record),
+      ...record,
       status: message.outcome === "restarted" || message.outcome === "switching" ? message.outcome : "refused",
       outcome: message.outcome,
       ...(message.switchId === undefined ? {} : { switchId: message.switchId }),
@@ -325,11 +330,22 @@ export class RestartStateStore {
     target: Pick<RestartTarget, "nodeId" | "agentId">,
     row: Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass">>,
   ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
-    const record = this.get(target);
+    let record = this.get(target);
+    const saved = row.agentSwitch;
+    // A lost connection drops the answer, so the row is all that tells how the switch went.
+    if (record !== undefined && awaitsRow(record) && record.lease !== undefined) {
+      const { sessionId } = record.lease;
+      if (saved?.permissionMode === record.permissionMode) {
+        record = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
+        this.set(record);
+      } else if (saved === undefined && row.away !== true && row.sessionId === sessionId && row.bypass === (record.permissionMode === "bypass")) {
+        this.set({ ...withoutError(record), status: "restarted", sessionId, leaseReclaimed: true });
+        return { nodeId: record.nodeId, sessionId };
+      }
+    }
     if (record?.status !== "switching" || record.sessionId === undefined) {
       return undefined;
     }
-    const saved = row.agentSwitch;
     const mine = saved !== undefined && saved.id === record.switchId;
     if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
       return undefined;
@@ -369,9 +385,7 @@ export class RestartStateStore {
 
   private findSending(requestId: string | undefined): RestartRecord | undefined {
     for (const record of this.records.values()) {
-      // The answer of a switch can arrive after a reconnect.
-      const awaited = record.status === "sending" || (record.status === "failed" && record.errorCode === "answer-lost");
-      if (awaited && record.requestId === requestId) {
+      if (record.status === "sending" && record.requestId === requestId) {
         return record;
       }
     }

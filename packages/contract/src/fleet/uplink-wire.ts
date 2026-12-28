@@ -3437,6 +3437,7 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const payload = asRecord(value, context);
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
+  if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
   if (step !== "save") return { step, switchId };
   return {
     step,

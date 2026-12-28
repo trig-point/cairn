@@ -210,8 +210,7 @@ import {
   readTextPromptScreen,
   type ClaudeImagePrompt,
   type PromptBaseline,
-  type PromptScreenReading,
-} from "./claude-prompt-input.ts";
+  type PromptScreenReading, readBackgroundWorkQuestion } from "./claude-prompt-input.ts";
 import type { PromptAttachmentPort, PromptImage } from "./prompt-attachment-store.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { CorpusApprovalPort } from "../corpus/publish-approval.ts";
@@ -507,7 +506,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
-  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   commandProof?: CommandProofReader | undefined;
@@ -538,7 +537,7 @@ export type AgentIdentityPort = Readonly<{
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
-  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean) => Promise<CancelSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
   completeSwitch?: (switchId: string, launched: SwitchedLaunch) => Promise<void>;
@@ -4295,7 +4294,6 @@ export class ActionExecutor {
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,
       readBirth: async (pid) => await startProcessReader.readBirth(pid),
-      processExists: (pid) => this.processAlive(pid),
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
@@ -4481,9 +4479,10 @@ export class ActionExecutor {
   }
 
   /** With background work Claude asks before it leaves. The person was told that the work stops. */
-  private async answerBackgroundWorkDialog(entry: PendingAction, saved: SavedSwitch): Promise<void> {
-    const { home, process: target } = saved;
-    if (!this.processAlive(target.pid) || !await this.showsBackgroundWorkDialog(entry, home.paneId)) return;
+  private async answerBackgroundWorkDialog(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
+    const lookedAtMs = this.wallClock().getTime();
+    if (!this.processAlive(target.pid) || await this.backgroundWorkQuestion(entry, home.paneId) !== "marked") return;
+    if (!this.processAlive(target.pid) || this.wallClock().getTime() - lookedAtMs > SWITCH_END_MAX_SCREEN_AGE_MS) return;
     try {
       await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
     } catch (error: unknown) {
@@ -4494,20 +4493,20 @@ export class ActionExecutor {
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
   }
 
-  /** A dialog left open blocks the pane, so the row says that it is there. */
+  /** A question left open blocks the pane, so the row of an open switch says that it is there. */
   private async noteBackgroundWorkDialog(entry: PendingAction, { id, home }: SavedSwitch): Promise<void> {
-    if (!await this.showsBackgroundWorkDialog(entry, home.paneId)) return;
+    if (await this.backgroundWorkQuestion(entry, home.paneId) === undefined) return;
     try {
-      await this.identities?.updateSwitch?.(id, (current) => ({ ...current, detail: SWITCH_ASKS_ABOUT_BACKGROUND_WORK }));
+      await this.identities?.updateSwitch?.(id, (current) => current.state === "waiting"
+        ? { ...current, detail: SWITCH_ASKS_ABOUT_BACKGROUND_WORK } : undefined);
     } catch (error: unknown) {
       this.onDiagnostic("Could not record Claude's open question", safeErrorName(error));
     }
   }
 
-  /** Only with "Exit and stop tasks" highlighted, so that Enter can mean nothing else. */
-  private async showsBackgroundWorkDialog(entry: PendingAction, paneId: string): Promise<boolean> {
+  private async backgroundWorkQuestion(entry: PendingAction, paneId: string): Promise<"marked" | "open" | undefined> {
     const screen = await this.readSwitchScreen(entry, paneId);
-    return screen !== undefined && screen.includes("Background work is running") && /[❯>]\s*1\.\s*Exit and stop tasks/u.test(screen);
+    return screen === undefined ? undefined : readBackgroundWorkQuestion(screen);
   }
 
   private async readSwitchScreen(entry: PendingAction, paneId: string, deadline?: Deadline): Promise<string | undefined> {

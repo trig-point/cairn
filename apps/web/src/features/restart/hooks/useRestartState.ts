@@ -15,6 +15,7 @@ import { useLeaseKeepalive, useLeaseTransport, type LeaseKey, type LeaseTranspor
 import { renameLeaseStep } from "../../rename/index.ts";
 import { beginSwitch,
   restartDetail,
+  awaitsRow,
   restartInFlight,
   restartNotice,
   RestartStateStore,
@@ -187,14 +188,14 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     }
   }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
   useEffect(() => {
-    if (machine === undefined || agentId === undefined || record?.status !== "switching") {
+    if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
     const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
     if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
       leaseTransport.claimLease(key);
     }
-  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record?.status, sessionId, store]);
+  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {

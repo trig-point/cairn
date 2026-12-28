@@ -2129,3 +2129,29 @@ void test("a switch that can start nowhere ends as stopped, so a person can canc
     assert.equal((await made.standing())?.[0], "stopped", name);
   }
 });
+
+void test("a row that says switching ends as stopped, whatever keeps the switch from going on", async (context) => {
+  const live = () => Promise.resolve(new Set([sessionOf(1)]));
+  for (const [name, options, panes, ends, arrange] of [
+    ["only the old process is read", { liveClaudeSessions: live }, [shellPane()], ["stopped", "other-process", undefined], "old"],
+    ["a Claude outside Herdr has the conversation", { liveClaudeSessions: live }, [], ["stopped", "other-process", undefined], undefined],
+    ["an upgrade holds the lock", {}, [shellPane()], ["stopped", "start-refused", undefined], "lock"],
+    ["judging throws", {}, [shellPane()], ["stopped", "start-refused", undefined], "throws"],
+    ["the sessions are unread", { liveClaudeSessions: () => Promise.resolve(undefined) }, [shellPane()], ["stopped", "start-refused", "Sessions unread"], undefined],
+    ["a reconnect comes in the middle", { ready: () => false }, [shellPane()], ["stopped", "start-refused", "Machine not ready"], "reconnect"],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch(arrange === "old" ? { process: { pid: 20, startedAtMs: 500 } } : {}), options);
+    if (arrange === "old") made.state.processes.set("w1:p1", inPane("bypass"));
+    const lock = arrange === "lock" ? await takeHerdrUpgradeLock(made.root) : undefined;
+    if (arrange === "throws") made.state.prompt = () => Promise.reject(new Error("unread"));
+    await made.list([...panes]);
+    assert.equal((await made.standing())[0], "waiting", name);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    if (arrange === "reconnect") made.sweep.reset();
+    await made.list([...panes], [], 2);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    await made.list([...panes], [], 2);
+    lock?.release();
+    assert.deepEqual(await made.standing(), ends, name);
+  }
+});

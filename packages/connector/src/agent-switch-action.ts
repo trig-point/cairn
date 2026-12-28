@@ -16,7 +16,7 @@ type SwitchStore = Readonly<{
   herdrSession: string;
   read(): Promise<AgentIdentityStoreRead>;
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
-  cancelSwitch?: (switchId: string, assertWanted?: () => void) => Promise<CancelSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   /** The store as last read, re-read only when the file changed. */
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
@@ -33,7 +33,6 @@ export type AgentSwitchDependencies = Readonly<{
   listAgents(): Promise<readonly RawAgentSnapshot[]>;
   processInfo(paneId: string): Promise<unknown>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
-  processExists?: (pid: number) => boolean;
   nowMs(): number;
   newAgentId(): string;
   allowBypass: boolean;
@@ -51,7 +50,7 @@ export type AgentSwitchDependencies = Readonly<{
   /** Throws where the caller no longer waits for the answer. */
   assertWanted?: () => void;
   /** For an agent a Herdr restart ended and that is not back, cancel is the not-back list's dismissal. */
-  cancelMissing?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  cancelMissing?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
 }>;
 
 /** "not-missing" leaves the plain close to the caller. */
@@ -65,7 +64,7 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   if (stored.kind !== "ok") throw refuse("launch-precondition-failed", WORDS.unreadable);
   const owner = stored.records.find((record) => record.switch?.id === payload.switchId);
   if (payload.step === "end" && deps.end !== undefined) return { switch: await endSwitch(owner, deps, deps.end) };
-  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps) };
+  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps, payload.onlyOpen === true) };
   if (payload.step === "start") return { switch: await startAgain(payload.switchId, owner, deps) };
   if (payload.step !== "save") throw refuse("unsupported-action", WORDS.notBuilt);
   // Answered before anything is read from the pane: the agent may be gone by the time the request is repeated.
@@ -83,19 +82,19 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
 }
 
 async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
-  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
+  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies,
+  keepClosed: boolean): Promise<AgentSwitch> {
   const { refuse, assertWanted = () => undefined } = deps;
   const saved = owner?.switch;
   if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
   if (deps.end?.writes.get(switchId) === "sending") throw refuse("busy", WORDS.running);
-  // Gone, and not yet written so.
-  if (saved.state === "waiting" && saved.goneAtMs === undefined && await processGone(saved, deps)) throw refuse("busy", WORDS.running);
-  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
+  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted, keepClosed) ?? "not-missing";
   if (typeof missing === "object") return shownSwitch(missing.cancelled);
   if (missing === "waiting") throw refuse("busy", WORDS.waiting);
   if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
   if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
-  const outcome = await cancelSwitch(switchId, assertWanted);
+  const outcome = await cancelSwitch(switchId, assertWanted, false, keepClosed);
+  if (outcome.kind === "kept") return shownSwitch(outcome.switch);
   if (outcome.kind === "cancelled") {
     deps.log?.(`switch ${switchId}: cancelled`);
     return shownSwitch(outcome.switch);
@@ -103,13 +102,6 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
   if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
   throw refuse("launch-precondition-failed", WORDS.unreadable);
-}
-
-/** A process that cannot be read is not proved gone. */
-async function processGone({ process: target }: SavedSwitch, deps: AgentSwitchDependencies): Promise<boolean> {
-  if (deps.processExists?.(target.pid) === false) return true;
-  const birth = await deps.readBirth(target.pid);
-  return birth !== undefined && birth.startedAtMs !== target.startedAtMs;
 }
 
 /** The row's Start: a stopped switch waits again, and the sweep starts it behind the same checks. */

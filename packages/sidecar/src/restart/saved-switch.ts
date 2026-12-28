@@ -124,13 +124,15 @@ async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, 
     progress.saved = true;
     const saved = await deps.port.switchStep(nodeId, caller, payload, link);
     if (saved.kind === "refused") progress.saved = before;
-    const waiting = saved.kind === "done" && saved.switch.id === switchId && saved.switch.state === "waiting";
-    if (saved.kind === "done") progress.saved = waiting;
+    const open = saved.kind === "done" && saved.switch.id === switchId && !["closed", "switched"].includes(saved.switch.state);
+    if (saved.kind === "done") progress.saved = open;
     if (deps.port.connection(nodeId) !== link) return stopped("connection-lost");
-    if (!waiting) {
+    if (!open) {
       // Only the machine's own sentence is shown, never a code or a state.
       return stopped("not-saved", saved.kind === "refused" ? saved.words : undefined);
     }
+    // The agent has gone already, and its machine carries the switch on.
+    if (saved.switch.state !== "waiting") return stopped("left");
   }
   return undefined;
 }
@@ -358,8 +360,9 @@ const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lo
 /** A switch that will not be carried out must not keep holding its pane, or refuse the next click. */
 async function cancel(deps: SavedSwitchDependencies, { nodeId, caller, switchId }: SavedSwitchRequest, link: object): Promise<void> {
   if (deps.port.connection(nodeId) !== link) return;
-  const cancelled = await deps.port.switchStep(nodeId, caller, { step: "cancel", switchId }, link);
-  if (cancelled.kind !== "done") {
+  const cancelled = await deps.port.switchStep(nodeId, caller, { step: "cancel", switchId, onlyOpen: true }, link);
+  // A switch that is done or already dismissed is no longer there to take back.
+  if (cancelled.kind !== "done" && !(cancelled.kind === "refused" && cancelled.code === "not-found")) {
     deps.onDiagnostic(`Could not cancel switch ${switchId}: ${cancelled.kind === "refused" ? cancelled.code : "no answer"}`);
   }
 }

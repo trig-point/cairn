@@ -39,7 +39,7 @@ export type RestartSweepOptions = Readonly<{
   write(decision: IdentityDecision): void;
   idle(): Promise<void>;
   /** Closes the switch of a dismissed agent and removes its mark, in one write of its own. */
-  closeSwitch(switchId: string, assertWanted: () => void): Promise<CancelSwitchOutcome>;
+  closeSwitch(switchId: string, assertWanted: () => void, keepClosed: boolean): Promise<CancelSwitchOutcome>;
   ready(): boolean;
   resume(target: LocalResume): Promise<unknown>;
   processInfo(paneId: string): Promise<unknown>;
@@ -203,7 +203,7 @@ export class RestartSweep {
    * without it; `assertWanted` throws once the caller has been told that the action failed.
    */
   private async dismiss(cairnAgentId: string, assertWanted: () => void,
-    onClosed: (saved: SavedSwitch) => void = () => undefined): Promise<string | undefined> {
+    onClosed: (saved: SavedSwitch) => void = () => undefined, keepClosed = false): Promise<string | undefined> {
     await this.idle();
     const off = this.options.gate === undefined ? "this machine restarts nothing" : undefined;
     if (!this.worked) return off ?? "still waiting for Herdr";
@@ -212,7 +212,7 @@ export class RestartSweep {
     // A missing agent's process is gone, written or not.
     if (run.missing?.has(cairnAgentId) === true && record?.switch?.state === "waiting") return "The switch is still running";
     if (record !== undefined && run.missing?.has(cairnAgentId) !== true && record.switch !== undefined) {
-      return await this.close(record.switch.id, assertWanted, onClosed);
+      return await this.close(record.switch.id, assertWanted, onClosed, keepClosed);
     }
     if (run.missing?.has(cairnAgentId) !== true || record === undefined) return off ?? "not in the list";
     const lists = this.lists;
@@ -231,7 +231,7 @@ export class RestartSweep {
     let dismissed = false;
     try {
       const refused = record.switch === undefined ? await this.unmark(record, assertWanted)
-        : await this.close(record.switch.id, assertWanted, onClosed);
+        : await this.close(record.switch.id, assertWanted, onClosed, keepClosed);
       if (refused !== undefined) return refused;
       dismissed = true;
     } finally {
@@ -244,9 +244,9 @@ export class RestartSweep {
   }
 
   private async close(switchId: string, assertWanted: () => void,
-    onClosed: (saved: SavedSwitch) => void): Promise<string | undefined> {
+    onClosed: (saved: SavedSwitch) => void, keepClosed: boolean): Promise<string | undefined> {
     let outcome: CancelSwitchOutcome;
-    try { outcome = await this.options.closeSwitch(switchId, assertWanted); }
+    try { outcome = await this.options.closeSwitch(switchId, assertWanted, keepClosed); }
     catch (error) {
       // The caller's own error where it stopped waiting.
       assertWanted();
@@ -255,6 +255,8 @@ export class RestartSweep {
     if (outcome.kind === "store-unreadable") throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
     if (outcome.kind === "in-effect") return "The switch is still running";
     if (outcome.kind === "not-found") return "the agent changed";
+    // Nothing was dismissed, so the plain close answers for it.
+    if (outcome.kind === "kept") return "not in the list";
     onClosed(outcome.switch);
     return undefined;
   }
@@ -280,13 +282,13 @@ export class RestartSweep {
   }
 
   /** Cancel for a saved switch: of a missing agent it is the dismissal, so nothing starts it afterwards. */
-  public async cancelSwitch(cairnAgentId: string, assertWanted: () => void): Promise<MissingCancel> {
+  public async cancelSwitch(cairnAgentId: string, assertWanted: () => void, keepClosed = false): Promise<MissingCancel> {
     await this.idle();
     if (!this.worked) return "waiting";
     if (this.options.run.missing?.has(cairnAgentId) !== true) return "not-missing";
     let refused: string | undefined;
     let closed: SavedSwitch | undefined;
-    try { refused = await this.dismiss(cairnAgentId, assertWanted, (saved) => { closed = saved; }); }
+    try { refused = await this.dismiss(cairnAgentId, assertWanted, (saved) => { closed = saved; }, keepClosed); }
     catch (error) {
       if (!(error instanceof UnrecordedDismissal)) throw error;
       return "unrecorded";
@@ -570,6 +572,7 @@ export class RestartSweep {
       },
       shellState: async (paneId) => await this.shellState(paneId),
       platform: options.platform,
+      full: () => this.inFlight >= STARTS_AT_ONCE,
       launch: async (cairnAgentId, work) => await this.launch(cairnAgentId, this.epoch, work),
       current: (epoch) => epoch === this.epoch,
       passes: (error) => !error.routeMissing && !error.final && !error.asks && !error.paid

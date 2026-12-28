@@ -874,7 +874,8 @@ export class FleetConnector {
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
-          cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
+          cancelMissingSwitch: async (id, assertWanted, keepClosed) =>
+            await this.restartSweep?.cancelSwitch(id, assertWanted, keepClosed) ?? "not-missing",
           ...livePermissionOptions(options),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
@@ -1156,7 +1157,8 @@ export class FleetConnector {
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
       idle: async () => await identities.hintWriter.idle(),
-      closeSwitch: async (switchId, assertWanted) => await identities.port.cancelSwitch?.(switchId, assertWanted, true) ?? { kind: "not-found" },
+      closeSwitch: async (switchId, assertWanted, keepClosed) =>
+        await identities.port.cancelSwitch?.(switchId, assertWanted, true, keepClosed) ?? { kind: "not-found" },
       ready: () => this.resumeReady(),
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>

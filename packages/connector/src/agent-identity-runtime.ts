@@ -1,3 +1,4 @@
+import type { ProcessIdentity } from "./agent-identities.ts";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -105,6 +106,19 @@ async function withSessionChange(update: SessionRotation, { sessionSettings, tim
   }
 }
 
+/** A process that cannot be read is not proved gone. */
+async function processReplacedOrGone({ pid, startedAtMs }: ProcessIdentity, reader: AgentProcessReader): Promise<boolean> {
+  try { process.kill(pid, 0); }
+  catch (error: unknown) {
+    // Only "no such process" proves it gone; a refusal to signal still names a live one.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return true;
+    if (code !== "EPERM") throw error;
+  }
+  const birth = await reader.readBirth(pid);
+  return birth !== undefined && birth.startedAtMs !== startedAtMs;
+}
+
 export function createAgentIdentities(options: Readonly<{
   path: string;
   herdrSession: string;
@@ -140,7 +154,9 @@ export function createAgentIdentities(options: Readonly<{
       relaunch: async (request) => await relaunchAgentIdentity(options.path, request),
       forget: async (cairnAgentId, launchId) => await deleteAgentIdentity(options.path, cairnAgentId, launchId),
       saveSwitch: async (candidate, checks) => await saveAgentSwitch(options.path, candidate, checks),
-      cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
+      cancelSwitch: async (switchId, assertWanted, unmark, keepClosed) =>
+        await cancelAgentSwitch(options.path, switchId, assertWanted, unmark, keepClosed,
+          options.processReader === undefined ? undefined : async (target) => await processReplacedOrGone(target, options.processReader!)),
       peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
       completeSwitch: async (switchId, launched) => await completeAgentSwitch(options.path, switchId, launched),
