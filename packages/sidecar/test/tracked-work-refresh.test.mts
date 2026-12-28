@@ -3933,7 +3933,7 @@ void test("one failed description read leaves the other answers and is asked aga
 
 void test("CAI-7434: a pass reads what an open pull request's target branch requires, once an hour", async () => {
   let asked = 0;
-  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] }, branchProtectionRule: null, refUpdateRule: null } } } };
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
   const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
     required: () => { asked++; return Promise.resolve(Response.json({ data: required })); } });
   run.link("active", [cairnPr(1)], X, "started");

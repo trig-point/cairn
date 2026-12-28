@@ -12,16 +12,22 @@ export type RequiredChecksRead = Readonly<{ failure?: string; branches: Readonly
 const PULLS_PER_CALL = 25;
 const RULES_PER_BRANCH = 50;
 
+/** GitHub's REST answer for one branch, or why there is none: any status but 200, a cut-off, a time-out. */
+export type BranchReply = Readonly<{ body: unknown }> | Readonly<{ failure: string }>;
+export type RequiredChecksReader = Pick<GitHubMergeReader, "sendCall">
+  & Readonly<{ readBranch(repository: string, branch: string, signal: AbortSignal): Promise<BranchReply> }>;
+
 type Fields = Record<string, unknown>;
 const object = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 
 /**
- * Reads the target branches of the given open pull requests of one repository, and what each branch requires.
+ * Reads the target branches of the given open pull requests of one repository, and what each branch requires:
+ * the rules from GraphQL, the older branch protection from REST, once per branch.
  * Null when nothing was asked of GitHub, such as over budget, so there is nothing to record.
  */
-export async function readRequiredChecks(reader: Pick<GitHubMergeReader, "sendCall">, repository: string, numbers: readonly number[], signal: AbortSignal): Promise<RequiredChecksRead | null> {
+export async function readRequiredChecks(reader: RequiredChecksReader, repository: string, numbers: readonly number[], signal: AbortSignal): Promise<RequiredChecksRead | null> {
   const [owner, name] = repository.split("/") as [string, string];
-  const branches = new Map<string, BranchChecks>();
+  const targets = new Map<string, Part>();
   let failure: string | undefined;
   for (let start = 0; start < numbers.length; start += PULLS_PER_CALL) {
     const chunk = numbers.slice(start, start + PULLS_PER_CALL);
@@ -29,10 +35,15 @@ export async function readRequiredChecks(reader: Pick<GitHubMergeReader, "sendCa
     if ("failure" in reply) {
       // Nothing was asked and nothing came before, so there is nothing to record. Answers that did come are kept.
       if (!reply.record && start === 0) return null;
-      return { failure: failure ?? reply.failure, branches };
+      failure ??= reply.failure;
+      break;
     }
-    const unnamed = interpret(repository, reply, chunk.length, branches);
+    const unnamed = interpret(repository, reply, chunk.length, targets);
     failure ??= unnamed;
+  }
+  const branches = new Map<string, BranchChecks>();
+  for (const [branch, rules] of targets) {
+    branches.set(branch, "failure" in rules ? rules : judge(rules, await reader.readBranch(repository, branch, signal)));
   }
   return { ...failure === undefined ? {} : { failure }, branches };
 }
@@ -51,15 +62,13 @@ function requiredChecksCall(owner: string, name: string, numbers: readonly numbe
   fragment Required on Ref {
     rules(first: ${RULES_PER_BRANCH}) { totalCount nodes { type repositoryRuleset { enforcement }
       parameters { __typename ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } } } } }
-    branchProtectionRule { requiresStatusChecks requiredStatusChecks { context app { databaseId } } }
-    refUpdateRule { requiredStatusCheckContexts }
   }`,
     variables: { owner, name, ...Object.fromEntries(numbers.map((number, index) => [`number${index}`, number])) },
   };
 }
 
-/** Adds each open pull request's target branch; returns why a branch could not be named, if one could not. */
-function interpret(repository: string, reply: Extract<SingleReply, { data: Fields }>, count: number, branches: Map<string, BranchChecks>): string | undefined {
+/** Adds each open pull request's target branch and its rules; returns why a branch could not be named, if one could not. */
+function interpret(repository: string, reply: Extract<SingleReply, { data: Fields }>, count: number, targets: Map<string, Part>): string | undefined {
   const reason = (errors: readonly Fields[]): string => errors.some((error) => error.type === "FORBIDDEN" || /not accessible/iu.test(String(error.message))) ? "forbidden" : "read-error";
   const found = object(reply.data.repository);
   if (found === undefined) return reply.errors.length > 0 ? reason(reply.errors) : "repository-unreadable";
@@ -76,12 +85,14 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
       continue;
     }
     if (pull.state !== "OPEN") continue;
-    // The reason names the part GitHub refused, such as `forbidden:branchProtectionRule`.
+    // The reason names the part GitHub refused, such as `forbidden:rules`.
     const field: unknown = (errors[0]?.path as unknown[] | undefined)?.[3];
-    const answer: BranchChecks = errors.length > 0 ? { failure: `${reason(errors)}:${typeof field === "string" ? field : "baseRef"}` } : judge(object(pull.baseRef));
-    const earlier = branches.get(pull.baseRefName);
+    const ref = object(pull.baseRef);
+    const answer: Part = errors.length > 0 ? { failure: `${reason(errors)}:${typeof field === "string" ? field : "baseRef"}` }
+      : ref === undefined ? { failure: "branch-not-found" } : fromRules(ref);
+    const earlier = targets.get(pull.baseRefName);
     // One failed answer for a branch wins: a second pull request's list cannot vouch for what was refused.
-    if (earlier === undefined || "failure" in answer) branches.set(pull.baseRefName, answer);
+    if (earlier === undefined || "failure" in answer) targets.set(pull.baseRefName, answer);
   }
   return unnamed;
 }
@@ -89,11 +100,8 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
 type Found = Readonly<{ name: string; app: number | null; source: RequiredCheckSource }>;
 type Part = readonly Found[] | Readonly<{ failure: string }>;
 
-function judge(ref: Fields | undefined): BranchChecks {
-  if (ref === undefined) return { failure: "branch-not-found" };
-  const rules = fromRules(ref);
-  if ("failure" in rules) return rules;
-  const older = fromProtection(ref, rules);
+function judge(rules: readonly Found[], reply: BranchReply): BranchChecks {
+  const older = "failure" in reply ? reply : fromProtection(object(object(reply.body)?.protection));
   return "failure" in older ? older : { checks: combined([...rules, ...older]) };
 }
 
@@ -126,18 +134,19 @@ function fromRules(ref: Fields): Part {
   return found;
 }
 
-function fromProtection(ref: Fields, rules: readonly Found[]): Part {
-  if (ref.branchProtectionRule === null) {
-    // A key that may not see the older protection can also get null, but it still sees the contexts here.
-    const contexts = ref.refUpdateRule === null ? [] : object(ref.refUpdateRule)?.requiredStatusCheckContexts;
-    if (!Array.isArray(contexts)) return { failure: "malformed-response:refUpdateRule" };
-    return contexts.every((context) => rules.some((check) => check.name === context)) ? [] : { failure: "protection-unreadable" };
-  }
-  const older = object(ref.branchProtectionRule);
-  if (typeof older?.requiresStatusChecks !== "boolean") return { failure: "malformed-response:branchProtectionRule" };
-  if (!older.requiresStatusChecks) return [];
-  const checks = entries(older.requiredStatusChecks, "protection", (check) => check.app === null ? null : object(check.app)?.databaseId);
-  return checks ?? { failure: "malformed-response:branchProtectionRule" };
+// The only field a key without the right to administer is answered in full about the older protection.
+function fromProtection(protection: Fields | undefined): Part {
+  const malformed = { failure: "malformed-response:protection" };
+  if (typeof protection?.enabled !== "boolean") return malformed;
+  if (!protection.enabled) return [];
+  const required = object(protection.required_status_checks);
+  if (typeof required?.enforcement_level !== "string") return malformed;
+  if (required.enforcement_level === "off") return [];
+  const checks = entries(required.checks, "protection", (check) => check.app_id);
+  const contexts = required.contexts;
+  // Enforced with no check named is an answer this cannot read, never "nothing required".
+  if (checks === null || checks.length === 0 || !Array.isArray(contexts)) return malformed;
+  return contexts.every((context) => checks.some((check) => check.name === context)) ? checks : { failure: "protection-checks-incomplete" };
 }
 
 /** One entry per name and app, in a fixed order so an unchanged list compares equal. */
