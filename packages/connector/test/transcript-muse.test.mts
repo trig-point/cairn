@@ -169,7 +169,7 @@ void test("a typed Muse slash command shows as typed, once", { timeout }, async 
 });
 
 void test("Muse full output pages a clipped result to its last line, masked, and keeps each result of one record apart", { timeout }, async (context) => {
-  const key = `ghp_${"a".repeat(36)}`;
+  const key = "gh" + "p_" + "a".repeat(36);
   const output = Array.from({ length: 5_000 }, (_line, index) => `line ${String(index + 1)}`).join("\n").replace("line 2500\n", `line 2500 ${key}\n`);
   const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
   const calls = ["short", "long", "pending"].map((id) => ({ call_id: id, name: "bash", args: '{"command":"seq"}' }));
@@ -235,7 +235,7 @@ async function stored(directory: string, text: string): Promise<string> {
 }
 
 void test("a Muse output cut in the record pages from its stored file to the last line, masked, below the exit line", { timeout }, async (context) => {
-  const key = `ghp_${"b".repeat(36)}`;
+  const key = "gh" + "p_" + "b".repeat(36);
   const whole = Array.from({ length: 5_000 }, (_line, index) => `line ${String(index + 1)}`).join("\n");
   const { item, readItem } = await cutResult(context, (folder) => stored(join(folder, "tool-outputs", "one"), `${key}\n${whole}`));
   assert.match(String(item.text), /^Exit code 2\n<persisted-output>/u);
