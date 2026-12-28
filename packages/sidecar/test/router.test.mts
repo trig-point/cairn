@@ -1779,6 +1779,23 @@ void test("a browser start asks for a one-shot lane only when marked, and one th
   assert.deepEqual(asked, [true, undefined]);
 });
 
+void test("a browser's direct Muse or Gemini start is let through as that kind's own start", async () => {
+  const asked: (string | undefined)[] = [];
+  const spawnHandler = { handleClientMessage: ({ requestId }: AgentSpawnMessage, requester: SpawnRequester) => {
+    asked.push(requester.profileException);
+    return Promise.resolve({ type: "error", requestId, code: "spawn-failed", message: "stub" } as const);
+  } } as unknown as SpawnHandler;
+  const fixture = await startRouterFixture(undefined, () => undefined, { spawnHandler });
+  fixture.source.open();
+  const socket = await connectClient(fixture.sidecar, "own-kind", PROTOCOL_VERSION_MIN);
+  const reader = new JsonFrameQueue(socket);
+  for (const kind of ["muse", "gemini"]) {
+    send(socket, { type: "agent.spawn", requestId: `${kind}-start`, nodeId: "node-router", kind, name: "agent", parentAgentId: null, workingDirectory: "repo" });
+    assert.equal(parseServerMessage(await reader.next()).type, "error");
+  }
+  assert.deepEqual(asked, ["muse", "gemini"]);
+});
+
 void test("a browser start hands its ticket to the start in both message types, and a host without Linear refuses no team", async () => {
   const asked: (readonly [string | undefined, string | undefined])[] = [];
   const stub = async ({ requestId }: AgentSpawnMessage | AgentSpawnManagedMessage, requester: SpawnRequester) => {
