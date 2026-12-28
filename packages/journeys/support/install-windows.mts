@@ -34,6 +34,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
+import { requireNoGitHubLogin } from "./no-github-login.mts";
 import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
@@ -173,6 +174,8 @@ async function inventory(): Promise<State> {
     const { execute } = await import("./install-macos-host-guest.mts");
     await removeGitHubSignIn(home, (program, args, options) => execute(program, args, { ...options, timeoutMs: HANG_CEILING_MS }));
   }
+  // After the removal, as on the Mac: a one-computer run takes a leftover login away itself.
+  await requireNoGitHubLogin("at the start", windowsSignInPaths(home)[0]!);
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
@@ -457,7 +460,7 @@ export function waitForWindowsRemoval(parent: string, paths: string[], signal = 
 
 async function verify(state: State): Promise<void> {
   const summary = required("GITHUB_STEP_SUMMARY");
-  const errors: unknown[] = [];
+  const errors = await collectFailures([() => requireNoGitHubLogin("at the end", windowsSignInPaths(home)[0]!)]);
   if (state.started) {
     // Lets uninstall's after-exit cleaner finish before nothing-running looks; a folder it leaves is allowed.
     await waitForWindowsRemoval(required("LOCALAPPDATA"), [join(required("LOCALAPPDATA"), "Cairn", "tools"), join(required("LOCALAPPDATA"), "Cairn", "bin")])

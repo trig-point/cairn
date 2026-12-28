@@ -384,7 +384,7 @@ function githubRepoField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "g
   return snapshot.github_repo === undefined ? {} : { githubRepo: snapshot.github_repo };
 }
 
-function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode" | "agentSwitch" | "geminiRoute" | "paidKey" | "paidRecord" | "startedRole"> {
+function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage, "permissionMode" | "livePermissionMode" | "lastTurn" | "agentSwitch" | "geminiRoute" | "paidKey" | "paidRecord" | "startedRole"> {
   return {
     ...(snapshot.started_role === undefined ? {} : { startedRole: snapshot.started_role }),
     ...(snapshot.gemini_route === undefined ? {} : { geminiRoute: snapshot.gemini_route }),
@@ -392,6 +392,7 @@ function permissionModeField(snapshot: RawAgentSnapshot): Pick<AgentStateMessage
     ...(snapshot.paid_record === undefined ? {} : { paidRecord: snapshot.paid_record }),
     ...(snapshot.permission_mode === undefined ? {} : { permissionMode: snapshot.permission_mode }),
     ...(snapshot.live_permission_mode === undefined ? {} : { livePermissionMode: snapshot.live_permission_mode }),
+    ...(snapshot.last_turn === undefined || snapshot.agent_status === "working" ? {} : { lastTurn: snapshot.last_turn }),
     ...(snapshot.agent_switch === undefined ? {} : { agentSwitch: snapshot.agent_switch }),
   };
 }

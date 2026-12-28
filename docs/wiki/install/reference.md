@@ -631,6 +631,10 @@ If a host update left a Windows host broken, follow [Go back after a Windows hos
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
+A release from before the **Checks for** line under **Failed reads in this
+project** may not read a board status that the newer one stored. If Tracked Work
+fails to load after you go back, update the host again.
+
 If the machine you move back runs the Gemini gateway, first run `cairn model-gateway close gemini` on it, before you stop the sidecar or install the older release. It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
@@ -727,6 +731,10 @@ A release that lets a tracked initiative take in projects already on the board m
 and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
 tracked or changed on the board after the backup is lost.
 
+A release that keeps the hour between two ticket notices in the store moves it to version 18, and an older release
+refuses it. Take the backup above before upgrading, and restore it to roll back. What you tracked or changed on the
+board after the backup is lost.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
@@ -778,7 +786,7 @@ Linux uninstall refuses before changing anything. Without a terminal, the previe
 with `Uninstall requires --yes; no changes made.`
 
 Cairn removes its services, config, setup answers, rollback copies, credentials, keys, logs,
-locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
+locks, caches and other state. It keeps the review history, which lies in the cache folder, asks, rulings, tracked work and other agent records, and the GitHub and Linear keys saved in Settings. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global

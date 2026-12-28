@@ -14,6 +14,7 @@ import { claudeRefusesHomeFolder } from "./trust/claude-trust.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { resolveCodexHome, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
 
+import type { OpenMask } from "./transcript/mask.ts";
 import { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { paidConversationsPath } from "./paid-conversations.ts";
 
@@ -49,7 +50,9 @@ export function createPaneReaders(options: Readonly<{
   nodeId: string;
   spawnRoot: string | undefined;
   agentRoutes: AgentRoutesConfig | undefined;
-  claudeReader: Readonly<{ readPermissionMode: ReturnType<typeof claudeTranscriptReaderFromConfig>["readPermissionMode"] }>;
+  claudeReader: Readonly<{ readLive: ReturnType<typeof claudeTranscriptReaderFromConfig>["readLive"] }>;
+  /** Masks an API error's text in a Codex file; without it only known key shapes are masked. */
+  openMask: OpenMask | undefined;
   /** Undefined where no session files are read; a Claude live mode is then sent whatever its age. */
   claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined finds a Codex session's file by its ID. */
@@ -80,10 +83,11 @@ export function createPaneReaders(options: Readonly<{
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
-      readClaude: async (sessionId, startedAt) => await options.claudeReader.readPermissionMode(sessionId,
+      readClaude: async (sessionId, startedAt) => await options.claudeReader.readLive(sessionId,
         startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
       readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
-      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
+      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
+        options.openMask),
       readGeminiProcessInfo: readProcessInfo,
       onDiagnostic,
     }),

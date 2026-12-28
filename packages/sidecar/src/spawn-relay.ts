@@ -12,6 +12,7 @@ import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/age
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
+import { OWN_COPY_DEADLINE_MS, RELAY_REPLY_RESERVE_MS, STARTUP_READ_BUDGET_MS } from "./spawn/own-copy.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 import { fleetBrief, type FleetBrief, type ReadFleet } from "./spawn-relay-fleet.ts";
@@ -51,7 +52,6 @@ type Options = Readonly<{
   /** Whether no connected Linear workspace has the team. */
   lacksTeam: (teamKey: string) => Promise<boolean>;
 }>;
-const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 const orchestratorField = ({ orchestrator }: Pick<PromptRelayFrame, "orchestrator">) => orchestrator === undefined ? {} : { orchestrator };
@@ -70,6 +70,8 @@ function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<Dir
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
+    ...(spawned.ownCopy === undefined ? {} : { ownCopy: spawned.ownCopy }),
+    ...(spawned.ownCopyLine === undefined ? {} : { ownCopyLine: spawned.ownCopyLine }),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -87,8 +89,21 @@ function laneFilesLine(name: string): string | undefined {
   return `Put helper files in %LOCALAPPDATA%\\Temp\\agent-${name} (WSL: /var/tmp/agent-${name}) and label Docker objects cairn-lane=${name}. Remove all of it before your final report.`;
 }
 
-function kickoffBytes(firstPrompt: string, fleet: FleetBrief): NonNullable<SpawnRequester["kickoffBytes"]> {
-  const briefBytes = Buffer.byteLength(firstPrompt) + fleet.maxBytes;
+function ownCopyLine(branch: string, mainCheckout: string): string {
+  return `You work in your own copy on branch ${branch}. .env files and dependencies are not in it. The main checkout is at ${mainCheckout}.`;
+}
+
+function ownCopyText({ ownCopy }: AgentSpawnedMessage): string[] {
+  return ownCopy === undefined ? [] : [ownCopyLine(ownCopy.branch, ownCopy.mainCheckout)];
+}
+
+/** Sized before the copy exists, from the longest branch a copy gets and a path no shorter than the usual one. */
+function ownCopyBytes(ticket: string | undefined, workingDirectory: string): number {
+  return ticket === undefined ? 0 : Buffer.byteLength(ownCopyLine(`agent/${"x".repeat(80)}`, workingDirectory.padEnd(260, "x"))) + 1;
+}
+
+function kickoffBytes(firstPrompt: string, fleet: FleetBrief, copyBytes: number): NonNullable<SpawnRequester["kickoffBytes"]> {
+  const briefBytes = Buffer.byteLength(firstPrompt) + fleet.maxBytes + copyBytes;
   return parent => {
     const lineBytes = parent.kind === "standalone" ? Buffer.byteLength(NO_PARENT)
       : Math.max(Buffer.byteLength(UNVERIFIED_PARENT), Buffer.byteLength(parentLine(parent.parentName, parent.parentNode)));
@@ -311,17 +326,19 @@ export class SpawnRelay {
     const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
     const refusal = orchestratorRefusal(request, director);
     if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
+    const arrived = performance.now();
+    const copyTimeLeft = () => OWN_COPY_DEADLINE_MS - (performance.now() - arrived);
     const leaseLost = new AbortController();
-    const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
+    const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - RELAY_REPLY_RESERVE_MS - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
     const ownerId = `node:${source}`;
     const target = "placement" in request ? ("nodeId" in request.placement ? request.placement.nodeId : undefined) : request.nodeId;
     const fleet = fleetBrief(this.#options.fleet, target, cause => { this.#options.onDiagnostic?.(new Error("brief-without-machine-list", { cause })); });
     const spawned = "placement" in request
-      ? await this.startManaged(source, request, ownerId, fleet, signal, host)
-      : await this.startForRelay(source, request, ownerId, fleet, signal);
+      ? await this.startManaged(source, request, ownerId, fleet, signal, copyTimeLeft, host)
+      : await this.startForRelay(source, request, ownerId, fleet, signal, copyTimeLeft);
     if (!("type" in spawned)) return spawned;
-    const fleetLines = fleet.lines(spawned.nodeId);
+    const fleetLines = [...ownCopyText(spawned), ...fleet.lines(spawned.nodeId)];
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     // Written before the brief, so the new agent has its role when it first acts.
@@ -456,7 +473,7 @@ export class SpawnRelay {
     });
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, copyTimeLeft: () => number, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
     void type; void orchestrator;
     const { resumeSessionId } = intent;
@@ -481,11 +498,12 @@ export class SpawnRelay {
       oneShot,
       ...orchestratorField(frame),
       ...(host === undefined ? { fromLane: true as const } : {}),
+      copyTimeLeft,
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
       onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
       ...host,
-      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet),
+      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async () => {
           if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
@@ -534,10 +552,10 @@ export class SpawnRelay {
   }
 
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, copyTimeLeft: () => number): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet), isCurrent: () => !signal.aborted,
-      oneShot: frame.oneShot, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)), isCurrent: () => !signal.aborted,
+      oneShot: frame.oneShot, copyTimeLeft, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;

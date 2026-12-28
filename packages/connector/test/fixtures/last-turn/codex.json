@@ -1,0 +1,83 @@
+{
+ "refused": [
+  {
+   "timestamp": "2026-12-28T08:08:31.102Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_started",
+    "turn_id": "01a2bbb1-a479-7172-8221-e68eccb88fc5"
+   }
+  },
+  {
+   "timestamp": "2026-12-28T08:09:03.792Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_complete",
+    "turn_id": "01a2bbb1-a479-7172-8221-e68eccb88fc5",
+    "error": {
+     "message": "stream disconnected before completion: error sending request",
+     "codex_error_info": "other"
+    }
+   }
+  }
+ ],
+ "cutMidAnswer": [
+  {
+   "timestamp": "2026-12-28T08:09:12.472Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_started",
+    "turn_id": "01a2bbb2-4613-7370-8676-3e9ff1ff4d10"
+   }
+  },
+  {
+   "timestamp": "2026-12-28T08:09:38.928Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_complete",
+    "turn_id": "01a2bbb2-4613-7370-8676-3e9ff1ff4d10",
+    "error": {
+     "message": "stream disconnected before completion: error sending request",
+     "codex_error_info": "other"
+    }
+   }
+  }
+ ],
+ "completed": [
+  {
+   "timestamp": "2026-12-28T08:09:44.299Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_started",
+    "turn_id": "01a2bbb2-c265-7482-8a35-f12e043a9963"
+   }
+  },
+  {
+   "timestamp": "2026-12-28T08:09:49.048Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_complete",
+    "turn_id": "01a2bbb2-c265-7482-8a35-f12e043a9963"
+   }
+  }
+ ],
+ "interrupted": [
+  {
+   "timestamp": "2026-12-28T08:10:00.586Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "task_started",
+    "turn_id": "01a2bbb3-0205-7153-9915-fde3f9ee9683"
+   }
+  },
+  {
+   "timestamp": "2026-12-28T08:10:01.058Z",
+   "type": "event_msg",
+   "payload": {
+    "type": "turn_aborted",
+    "turn_id": "01a2bbb3-0205-7153-9915-fde3f9ee9683",
+    "reason": "interrupted"
+   }
+  }
+ ]
+}

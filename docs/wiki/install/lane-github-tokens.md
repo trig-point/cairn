@@ -64,6 +64,11 @@ If GitHub shows **Pending**, wait for the organization to approve the token.
 | Read | Commit statuses, Metadata |
 | No access | Administration, Workflows |
 
+The board needs Actions read for a private repository: after a check is run again,
+it reads the workflow runs to tell whether an old failure still counts. Without
+that right the board keeps **CI failed** and lists the pull request under
+**Failed reads in this project**.
+
 ## Add it to Cairn
 
 Open the Cairn web app over HTTPS. Use the organization name or GitHub username
