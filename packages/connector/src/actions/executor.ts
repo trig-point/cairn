@@ -5788,7 +5788,7 @@ export class ActionExecutor {
       return state === "unread" ? await this.readShellState(info) : state;
     } catch (error) {
       if (error instanceof ActionRefusalError || entry.cancelled) throw error;
-      this.onDiagnostic("Could not read the pane's terminal before a start", error);
+      this.onDiagnostic("Could not read the pane's terminal before typing", error);
       return "unread";
     }
   }
