@@ -1,19 +1,19 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GIT_RELAY_PATH } from "@cairn/connector";
-import { normalizeRepositoryKey } from "@cairn/contract";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import type { PanelRunWrite, PanelStopCode } from "@cairn/contract/review-history-tools";
 import { sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
+import { repositoryOf } from "./repository-of.ts";
 import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 
 /** Leaves room in the frame for the request around the write. */
 export const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
 /** One limit for this run and every waiting one, so a slow host delays a command only this long. */
 const DELIVERY_LIMIT_MILLISECONDS = 20_000;
-const REFUSED = ".refused.json";
+// Not ending in ".json", so no run ID can name a waiting file like a set-aside one.
+const REFUSED = ".json.refused";
 
 // Beside review-runs, not inside it: `activate` stops at an unknown folder there.
 export const unsentRunsRoot = () => join(dirname(resolveReviewRunsRoot()), "review-unsent");
@@ -39,15 +39,6 @@ export interface PanelRunEnd {
 }
 
 type Git = (...args: string[]) => Promise<string>;
-
-async function repositoryOf(git: Git, remote: string): Promise<string> {
-  // `remote get-url` would give the relay's own address, so the configured one is read.
-  const url = await git("config", "--default", "", "--get", `remote.${remote}.url`);
-  const relayed = url.indexOf(GIT_RELAY_PATH);
-  const key = normalizeRepositoryKey(relayed < 0 ? url : url.slice(relayed + GIT_RELAY_PATH.length));
-  if (key === undefined) throw new Error(`remote ${remote} is not a GitHub repository`);
-  return key;
-}
 
 async function singleMergeBase(git: Git, base: string, head: string): Promise<string> {
   let bases: string[];
@@ -78,24 +69,22 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   };
 }
 
-/** Cuts the middle of the longest answers until the write fits, keeping the end, where the verdict line is. */
-export function fitPanelRun(write: PanelRunWrite, limit = PANEL_WRITE_LIMIT): PanelRunWrite {
-  const seats = write.seats.map(seat => ({ ...seat }));
-  const fitted = { ...write, seats };
-  while (Buffer.byteLength(JSON.stringify(fitted)) > limit) {
-    const longest = seats.reduce((first, second) => second.text.length > first.text.length ? second : first);
-    if (longest.text.length < 1_024) throw new Error("the run is too large for one request");
-    const kept = Math.floor(longest.text.length / 4);
-    longest.text = `${longest.text.slice(0, kept).toWellFormed()}\n[cut]\n${longest.text.slice(-kept).toWellFormed()}`;
-    longest.textCut = true;
-  }
-  return fitted;
+/** Which stop code a run that did not end well is stored with. */
+export function panelStopCode(end: Readonly<{ endedWell: boolean; checkout: "changed" | "unread" | undefined;
+  outOfTime: boolean; stopped: boolean; unwritten: boolean }>): PanelStopCode | null {
+  if (end.endedWell) return null;
+  if (end.checkout) return end.checkout === "unread" ? "checkout-unverified" : "checkout-changed";
+  if (end.outOfTime) return "time-limit";
+  if (end.stopped) return "stopped";
+  return end.unwritten ? "results-not-written" : "failed";
 }
 
 /** Saves the only copy that is ever sent. A failure is said here and never changes the review's result. */
 export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, { cleanAfter, stopCode }: PanelRunEnd): void {
   try {
-    const write = fitPanelRun({ ...draft, cleanAfter, complete: stopCode === null, stopCode });
+    const write: PanelRunWrite = { ...draft, cleanAfter, complete: stopCode === null, stopCode };
+    // An answer is stored whole or not at all: a cut one could read as another verdict.
+    if (Buffer.byteLength(JSON.stringify(write)) > PANEL_WRITE_LIMIT) throw new Error("the run is too large for one request");
     const operation = { name: "review_run_record", arguments: write,
       operationId: `panel-${createHash("sha256").update(write.runId).digest("hex")}` };
     mkdirSync(unsentRunsRoot(), { recursive: true, mode: 0o700 });
@@ -114,7 +103,7 @@ async function sendSaved(runId: string, send: PanelSend, signal: AbortSignal) {
 
 function unsentRunIds(): string[] {
   try {
-    return readdirSync(unsentRunsRoot()).filter(name => name.endsWith(".json") && !name.startsWith(".") && !name.endsWith(REFUSED))
+    return readdirSync(unsentRunsRoot()).filter(name => name.endsWith(".json") && !name.startsWith("."))
       .map(name => name.slice(0, -".json".length)).sort();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`Saved review runs could not be listed: ${words(error)}`);
@@ -133,7 +122,10 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
       if (answer.kind !== "unreached") continue;
       warn(`Run ${id} is not stored yet: ${answer.why}\nStore it with: cairn review-panel store ${id}`);
       return;
-    } catch (error) { warn(`Saved run ${id} could not be sent: ${words(error)}`); }
+    } catch (error) {
+      // Another panel on this machine sent it first.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`Saved run ${id} could not be sent: ${words(error)}`);
+    }
   }
 }
 

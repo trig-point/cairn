@@ -25,7 +25,7 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
-import { deliverPanelRuns, draftPanelRun, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import { deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
 import type { PanelSend } from "../review-request.ts";
 import type { PanelStopCode } from "@cairn/contract/review-history-tools";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
@@ -230,6 +230,8 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
+  /** Called before the saved run is sent, for a caller that prints its own result. */
+  beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
   storeApproach?: typeof storeApproachCheck };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
@@ -312,20 +314,6 @@ async function patchExclusion(options: PanelOptions, { head, base }: Commits): P
   if (!head || !base) throw new Error("--leave-out needs a readable checkout and base");
   const git = reviewGit(realpathSync.native(options.repo));
   return resolvePatchExclusion(git, base, head, options.leftOutPaths);
-}
-
-// Seats review the pinned base commit, so a fetch that moves the base ref changes nothing: only HEAD and cleanliness matter here.
-async function confirmPinnedCheckout(options: PanelOptions, context: { head: string } | null, reviews: string): Promise<void> {
-  if (options.expectedHead === undefined || context === null) return;
-  let problem = "Review checkout changed during the run";
-  try {
-    const repo = realpathSync.native(options.repo);
-    const snapshot = await checkoutSnapshot(repo, reviewGit(repo));
-    if (snapshot.treeClean && snapshot.headSha === context.head) return;
-  } catch (error) {
-    problem = `Review checkout could not be read after the run: ${error instanceof Error ? error.message : String(error)}`;
-  }
-  throw new Error(`${problem}; finished reviews are in ${reviews}`);
 }
 
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
@@ -465,11 +453,18 @@ async function patchRefusal(options: PanelOptions, prompt: string, commits: Comm
 
 async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
   let result = run.result;
-  if (Buffer.byteLength(result.stdout) > maxStoredOutput) result = { exitCode: 2, stdout: "", stderr: "Review result exceeds 1 MiB" };
+  let unwritten = false;
+  if (Buffer.byteLength(result.stdout) > maxStoredOutput) {
+    result = { exitCode: 2, stdout: "", stderr: "Review result exceeds 1 MiB" };
+    unwritten = true;
+  }
   const finalize = () => run.finalize?.(result.exitCode === 0 ? "completed" : "failed");
   if (pinned) {
     try { finalize(); }
-    catch (error) { result = failure(new Error("Review run manifest could not be finalized", { cause: error })); }
+    catch (error) {
+      result = failure(new Error("Review run manifest could not be finalized", { cause: error }));
+      unwritten = true;
+    }
   }
   try { await publish(result); }
   catch (error) {
@@ -480,7 +475,7 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
     try { finalize(); }
     catch { process.stderr.write("Review run manifest could not be finalized\n"); }
   }
-  return result;
+  return { result, unwritten };
 }
 
 async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
@@ -527,8 +522,9 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       .catch((error: unknown) => ({ result: failure(error) }));
     held = false;
     const activeAdmission = admission;
-    const result = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
+    const { result, unwritten } = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
       result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
+    if (run.stored) saveStoredRun(run.stored, result, unwritten);
     return await emitAndStore(result, output, start.store);
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
@@ -618,22 +614,31 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
   }
 }
 
-async function checkoutUnchanged({ repo, head }: { repo: string; head: string }): Promise<boolean> {
+type CheckoutLook = Readonly<{ state: "unchanged" | "changed" }> | Readonly<{ state: "unread"; why: string }>;
+
+// Seats review the pinned base commit, so a fetch that moves the base ref changes nothing: only HEAD and cleanliness matter here.
+async function lookAtCheckout({ repo, head }: { repo: string; head: string }): Promise<CheckoutLook> {
   try {
     const after = await checkoutSnapshot(repo, reviewGit(repo));
-    return after.treeClean && after.headSha === head;
-  } catch (error) {
-    process.stderr.write(`cairn review-panel: checkout not read after the run: ${error instanceof Error ? error.message : String(error)}\n`);
-    return false;
-  }
+    return { state: after.treeClean && after.headSha === head ? "unchanged" : "changed" };
+  } catch (error) { return { state: "unread", why: error instanceof Error ? error.message : String(error) }; }
 }
 
-function stopCodeOf(exitCode: number, stopReason: string | undefined, signal: AbortSignal, budget: AbortSignal,
-  sidecarErrors: number): PanelStopCode | null {
-  if (exitCode === 0 && stopReason === undefined) return null;
-  if (budget.aborted) return "time-limit";
-  if (signal.aborted || stopReason !== undefined) return "stopped";
-  return sidecarErrors > 0 ? "results-not-written" : "failed";
+/** What the store gets once the command knows how it ends. */
+interface StoredRunEnd {
+  readonly draft: NonNullable<Awaited<ReturnType<typeof draftStoredRun>>>;
+  readonly cleanAfter: boolean;
+  readonly checkout: "changed" | "unread" | undefined;
+  readonly outOfTime: boolean;
+  readonly stopped: boolean;
+  readonly unwritten: boolean;
+  readonly stopReason: string | undefined;
+}
+
+function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten: boolean): void {
+  const stopCode = panelStopCode({ ...end, endedWell: result.exitCode === 0 && end.stopReason === undefined,
+    unwritten: end.unwritten || unwritten });
+  savePanelRun(end.draft, { cleanAfter: end.cleanAfter, stopCode });
 }
 
 async function runReservedPanel(options: PanelOptions, prompt: string,
@@ -652,6 +657,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const signal = AbortSignal.any([budget, abort.signal]);
   const windows = process.platform === "win32";
   const exitWords = roundExitWords();
+  let stored: StoredRunEnd | undefined;
   const preparationEnds = Date.now() + options.timeoutMs;
   const windowsPreparation = (seat?: string) => windows ? {
     deadline: preparationEnds,
@@ -760,11 +766,15 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     // Drafted from the results in memory, before the last look at the checkout can end the run.
     const draft = execution.calibration || isolated !== undefined || !context ? undefined
       : await draftStoredRun(options, context, snapshot!.treeClean, exclusion?.files ?? [], results, cannotRunSeats);
-    const cleanAfter = draft !== undefined && await checkoutUnchanged(context!);
-    try { await confirmPinnedCheckout(options, context, sidecarDir); }
-    catch (error) {
-      if (draft) savePanelRun(draft, { cleanAfter, stopCode: "checkout-changed" });
-      throw error;
+    const pinned = options.expectedHead !== undefined;
+    const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
+    const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
+    if (draft) stored = { draft, cleanAfter: look?.state === "unchanged", checkout, outOfTime: budget.aborted,
+      stopped: signal.aborted, unwritten: sidecarErrors.length > 0, stopReason: exitWords.reason(signal) };
+    if (look?.state === "unread" && !pinned) process.stderr.write(`cairn review-panel: checkout not read after the run: ${look.why}\n`);
+    if (checkout) {
+      const problem = look?.state === "unread" ? `Review checkout could not be read after the run: ${look.why}` : "Review checkout changed during the run";
+      throw new Error(`${problem}; finished reviews are in ${sidecarDir}`);
     }
     const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
@@ -773,12 +783,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
     const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    if (draft) savePanelRun(draft, { cleanAfter, stopCode: stopCodeOf(exitCode, stopReason, signal, budget, sidecarErrors.length) });
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize };
+    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, ...(stored && { stored }) };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));
-    return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize };
+    return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize, ...(stored && { stored }) };
   } finally {
     clearInterval(interval);
     clearInterval(calibrationWatcher);
@@ -802,8 +811,11 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {
       exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
-      // After the result is out and the signal handlers are gone.
-      if (execution.artifactRoot === undefined) await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+      // Only after the result is out, this command's or its caller's.
+      if (execution.artifactRoot === undefined) {
+        execution.beforeDelivery?.(exitCode);
+        await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+      }
     }
   } catch (error: unknown) {
     process.stderr.write(`cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}\n`);

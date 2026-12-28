@@ -193,7 +193,7 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 /** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
 const storedSeat = z.object({
   seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
-  status: text, text: z.string(), textCut: z.literal(true).optional(), startedAt: dateTime, durationMs: count,
+  status: text, text: z.string(), startedAt: dateTime, durationMs: count,
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
 export const panelRunInput = z.strictObject({
@@ -211,7 +211,8 @@ export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
 
 export const panelRunReadInput = z.union([
-  z.strictObject({ repository: repositoryName, commit: commitId, page: z.number().int().min(1).optional() }),
+  // Stored names and commits are lower case, so a caller's capitals are folded on the way in.
+  z.strictObject({ repository: z.string().toLowerCase().pipe(repositoryName), commit: z.string().toLowerCase().pipe(commitId), page: z.number().int().min(1).optional() }),
   z.strictObject({ machine: text, runId: storedRunId }),
 ]);
 /** The same two questions as one object, the shape an MCP tool can declare. */

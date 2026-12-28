@@ -19,7 +19,8 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { fitPanelRun } from "../src/review-panel/stored-run.ts";
+import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import type { PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { openSeatLogins } from "../src/review-panel/seat-login.ts";
@@ -2735,7 +2736,10 @@ async function storedRunFixture(context: TestContext) {
     return { exitCode, output };
   };
   const unsent = () => { try { return readdirSync(join(scratch, "cairn", "review-unsent")).sort(); } catch { return []; } };
-  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, answers: (next: typeof answer) => { answer = next; } };
+  // Runs inside the stand-in seat, before it answers.
+  const seatAlso = (code: string) => writeFileSync(join(bin, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
+    `${code}\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
+  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, execution, seatAlso, answers: (next: typeof answer) => { answer = next; } };
 }
 
 void test("a pull request panel stores each answer for the exact commit without a call from an agent", posix, async context => {
@@ -2786,11 +2790,14 @@ void test("the next run gives its own result and sends itself before the waiting
   assert.equal((await fixture.run("own-run-3")).exitCode, 0);
   assert.equal(fixture.sent.length, 2);
   assert.deepEqual(fixture.sent.map(entry => entry.arguments.runId), ["own-run-3", "waiting-run"]);
-  assert.deepEqual(fixture.unsent(), ["own-run-3.refused.json", "waiting-run.refused.json"]);
+  assert.deepEqual(fixture.unsent(), ["own-run-3.json.refused", "waiting-run.json.refused"]);
   assert.equal((await fixture.run("own-run-4")).exitCode, 0);
   assert.equal(fixture.sent.length, 3, "only the new run");
   assert.equal((await fixture.store("waiting-run")).exitCode, 2);
   assert.equal(fixture.sent.length, 3);
+  fixture.answers({ kind: "stored" });
+  await fixture.run("named.refused");
+  assert.equal(fixture.sent.at(-1)!.arguments.runId, "named.refused");
 });
 
 void test("a run whose checkout moved keeps its answers, and one with no merge base is not stored", posix, async context => {
@@ -2810,13 +2817,54 @@ void test("a run whose checkout moved keeps its answers, and one with no merge b
   assert.match(fixture.errors.join(""), /Run orphan-run-1 is not stored: no merge base/u);
 });
 
-void test("an answer too long for one request is cut in the middle and marked, and keeps its verdict line", () => {
+void test("a run too large for one request is not saved, and no answer is cut", posix, async context => {
+  const fixture = await storedRunFixture(context);
   const seat = { seatId: "codex", askedModel: "model", cannotRunHere: false, votes: true, status: "reviewed",
-    startedAt: "2026-12-22T00:00:00.000Z", durationMs: 1, text: `${"long finding\n".repeat(2_000)}VERDICT: HOLD` };
-  const write = { seats: [seat, { ...seat, seatId: "other", text: "VERDICT: SHIP" }] } as unknown as PanelRunWrite;
-  const fitted = fitPanelRun(write, 8_000);
-  assert.ok(Buffer.byteLength(JSON.stringify(fitted)) <= 8_000);
-  assert.deepEqual(fitted.seats.map(entry => entry.textCut), [true, undefined]);
-  assert.match(fitted.seats[0]!.text, /\n\[cut\]\n[^]*VERDICT: HOLD$/u);
-  assert.equal(write.seats[0]!.text, seat.text);
+    startedAt: "2026-12-22T00:00:00.000Z", durationMs: 1, text: `${"long finding\n".repeat(300_000)}VERDICT: HOLD` };
+  savePanelRun({ runId: "large-run", seats: [seat] } as unknown as Parameters<typeof savePanelRun>[0], { cleanAfter: true, stopCode: null });
+  assert.deepEqual(fixture.unsent(), []);
+  assert.match(fixture.errors.join(""), /Run large-run was not saved, so it cannot be stored: the run is too large for one request\n/u);
+});
+
+void test("a checkout that cannot be read after the run is stored as unverified, not as changed", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.seatAlso(`require("node:fs").writeFileSync(${JSON.stringify(join(fixture.repo, ".git", "index"))}, "not an index");`);
+  assert.equal((await fixture.run("unread-run-1", "--expected-head", fixture.head)).exitCode, 2);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.complete, write.stopCode, write.cleanAfter], [false, "checkout-unverified", false]);
+  assert.match(fixture.errors.join(""), /Review checkout could not be read after the run/u);
+});
+
+void test("a run whose command ends badly after its seats is not stored as complete", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  // A folder where the run's own record belongs, so its last write fails.
+  const record = join(fixture.repo, "..", "cairn", "review-runs", "unrecorded-run-1", "run.json");
+  fixture.seatAlso(`fs.rmSync(${JSON.stringify(record)}); fs.mkdirSync(${JSON.stringify(record)});`);
+  assert.equal((await fixture.run("unrecorded-run-1", "--expected-head", fixture.head, "--sidecar-dir", join(fixture.repo, "..", "sidecars"))).exitCode, 2);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.complete, write.stopCode, write.seats[0]!.status], [false, "results-not-written", "reviewed"]);
+});
+
+void test("ship run prints its result before the saved run is sent", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const events: string[] = [];
+  const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => events.push("result"),
+    { ...fixture.execution, sendPanelRun: () => { events.push("send"); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+  assert.deepEqual(events, ["result", "send"]);
+  assert.equal(exitCode, 0);
+});
+
+void test("each way a run ends badly has its own stop code", () => {
+  const ended = { endedWell: false, checkout: undefined, outOfTime: false, stopped: false, unwritten: false };
+  const cases: [Partial<Parameters<typeof panelStopCode>[0]>, ReturnType<typeof panelStopCode>][] = [
+    [{ endedWell: true }, null],
+    [{ stopped: true }, "stopped"],
+    [{ outOfTime: true, stopped: true }, "time-limit"],
+    [{ checkout: "unread" }, "checkout-unverified"],
+    [{ checkout: "changed" }, "checkout-changed"],
+    [{ unwritten: true }, "results-not-written"],
+    [{}, "failed"],
+  ];
+  for (const [end, code] of cases) assert.equal(panelStopCode({ ...ended, ...end }), code, JSON.stringify(end));
 });
