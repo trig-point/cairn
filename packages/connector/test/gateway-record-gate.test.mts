@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { GatewayClientPorts } from "../src/model-gateway/client-ports.ts";
+import { ModelGateway, launchArgsWith } from "../src/model-gateway/index.ts";
+import { openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
+import { GatewayRecordGate, heldUsageReaders } from "../src/model-gateway/record-gate.ts";
+import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
+import { LaunchRouteTable } from "../src/launch-routes.ts";
+import { answering } from "./support/answering-balancer.mts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { echo, exchangeThrough, FLEET_SECRET, freePort, GATEWAY_NODE, GATEWAY_SECRET, startBalancer, startRelay, until } from "./support/relay-harness.mts";
+
+// The fixtures write owner-only files by mode, which is not how Windows says it.
+const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" };
+const AT = "2027-01-15T18:30:00.000Z";
+const entry = (number: number, machine: string, previousMachine: string, outcome: HostRecordEntry["outcome"]): HostRecordEntry =>
+  ({ role: "gateways", number, machine, previousMachine, at: AT, by: "operator", how: "button", outcome });
+
+async function gatewayMachine(context: TestContext) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-record-gate-")));
+  const environment = { HOME: root };
+  const { recordPath } = resolveHostRecordPaths(environment);
+  await mkdir(join(root, ".local", "state", "cairn"), { recursive: true, mode: 0o700 });
+  const clientKeyPath = join(root, "client-key");
+  await writeFile(clientKeyPath, "made-up-client-key-0123456789\n", { mode: 0o600 });
+  let reached = 0;
+  const balancer = await startBalancer(answering((socket) => { reached += 1; echo(socket); }));
+  const relay = await startRelay(2);
+  const config = { mode: "gateway" as const, relayUrl: relay.relayUrl, clientKeyPath, codex: { port: balancer.port } };
+  const lines: string[] = [];
+  const running: ModelGateway[] = [];
+  const member = new GatewayClientPorts({ relayUrl: relay.relayUrl, secret: FLEET_SECRET, ports: { codex: 0 }, clock: relay.clock });
+  const { codex: memberPort } = await member.start();
+  context.after(async () => {
+    for (const gateway of running) await gateway.stop();
+    await member.stop();
+    await relay.close();
+    await balancer.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  return {
+    environment, config, lines, relay, memberPort: memberPort!,
+    reached: () => reached,
+    record: async (...entries: HostRecordEntry[]) => {
+      await writeFile(recordPath, JSON.stringify({ version: 1, entries }));
+      await chmod(recordPath, 0o600);
+    },
+    damage: async () => { await writeFile(recordPath, "{"); },
+    recordText: () => readFile(recordPath, "utf8"),
+    /** One connector start: a new gate and gateway over the same files. */
+    start: async (watchFolder?: ConstructorParameters<typeof GatewayRecordGate>[0]["watchFolder"]) => {
+      const onDiagnostic = (line: string) => { lines.push(line); };
+      const gate = new GatewayRecordGate({ environment, nodeId: GATEWAY_NODE, onDiagnostic, clock: relay.clock, ...(watchFolder === undefined ? {} : { watchFolder }) });
+      const gateway = new ModelGateway({ config, secret: GATEWAY_SECRET, nodeId: GATEWAY_NODE, stateRoot: join(root, "connector"),
+        claudeHome: root, installRecordPath: join(root, "no-install-record.json"), recordGate: gate, clock: relay.clock, onDiagnostic });
+      running.push(gateway);
+      await gateway.startRecorded();
+      return { gate, gateway };
+    },
+    pooled: () => until(() => relay.relay.counts().idlePool === 2, context.signal),
+    closed: () => until(() => relay.relay.counts().idlePool === 0, context.signal),
+  };
+}
+
+const passes = async (port: number): Promise<boolean> => (await exchangeThrough(port, Buffer.from("ping"))).received.toString() === "ping";
+
+void test("a gateway machine with no entry and no number from the host serves as before", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const { gate, gateway } = await machine.start();
+  await machine.pooled();
+  await gate.heard("some-other-machine", undefined);
+  assert.equal(gateway.held(), undefined);
+  assert.equal(await passes(machine.memberPort), true);
+  assert.deepEqual(machine.lines, []);
+});
+
+void test("an old record and a host that announces another machine stop serving, also after a restart with the host off", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(1, GATEWAY_NODE, "first-machine", "done"));
+  const before = await machine.recordText();
+  const first = await machine.start();
+  await machine.pooled();
+  await first.gate.heard("new-machine", 2);
+  await machine.closed();
+  assert.equal(first.gateway.held(), "new-machine runs the gateways.");
+  await first.gateway.stop();
+  const second = await machine.start();
+  assert.equal(second.gateway.held(), "new-machine runs the gateways.");
+  assert.equal(await passes(machine.memberPort), false);
+  assert.equal(machine.reached(), 0);
+  assert.equal(await machine.recordText(), before, "the connector never writes the record");
+});
+
+void test("a lower number from the host closes nothing and is logged once", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(3, GATEWAY_NODE, "old-machine", "started"));
+  const { gate, gateway } = await machine.start();
+  await gate.heard("old-machine", 2);
+  await gate.heard("old-machine", 2);
+  assert.equal(gateway.held(), undefined);
+  assert.deepEqual(machine.lines, ["model gateway: the host still announces old-machine (number 2)"]);
+});
+
+void test("an open move leaves the old machine serving, an answer in flight included, and a move that goes back serves again", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const { gate, gateway } = await machine.start();
+  await machine.pooled();
+  const answer = connect({ host: "127.0.0.1", port: machine.memberPort, allowHalfOpen: true });
+  context.after(() => answer.destroy());
+  let received = "";
+  answer.on("data", (bytes: Buffer) => { received += bytes.toString(); });
+  answer.write("first ");
+  await until(() => received === "first ", context.signal);
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "open"));
+  await gate.refresh();
+  answer.end("second");
+  await once(answer, "end");
+  assert.equal(received, "first second");
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  await gate.refresh();
+  await machine.closed();
+  assert.equal(gateway.held(), "new-machine runs the gateways.");
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"), entry(3, GATEWAY_NODE, "new-machine", "open"));
+  await gate.refresh();
+  assert.equal(gateway.held(), "Gateways are moving.");
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"), entry(3, GATEWAY_NODE, "new-machine", "went-back"));
+  await gate.refresh();
+  assert.equal(gateway.held(), "new-machine runs the gateways.");
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "went-back"));
+  await gate.refresh();
+  await machine.pooled();
+  assert.equal(gateway.held(), undefined);
+  assert.equal(await passes(machine.memberPort), true);
+});
+
+void test("the new machine of an open move opens the relay and passes nothing on", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(2, GATEWAY_NODE, "old-machine", "open"));
+  const { gateway } = await machine.start();
+  await machine.pooled();
+  assert.equal(await passes(machine.memberPort), false);
+  assert.equal(machine.reached(), 0);
+  assert.equal(gateway.held(), "Gateways are moving.");
+});
+
+void test("a closed machine refuses an agent's launch and a review seat with who runs the gateways", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  const { gateway } = await machine.start();
+  const launched = await launchArgsWith(null, new LaunchRouteTable({}), gateway, "codex", "w1:p1", 100,
+    new ClaudeSettingsFiles({ routeDirectory: join(machine.environment.HOME, "settings") }));
+  assert.deepEqual(launched, { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: "new-machine runs the gateways." });
+  await assert.rejects(gateway.route.openCodexIngress(), { message: "new-machine runs the gateways." });
+  await mkdir(join(machine.environment.HOME, ".config", "cairn"), { recursive: true });
+  await writeFile(join(machine.environment.HOME, ".config", "cairn", "config.json"), JSON.stringify({ daemon: { nodeId: GATEWAY_NODE } }));
+  assert.deepEqual(await openReviewCodexRoute({ modelGateway: machine.config, paths: { stateRoot: join(machine.environment.HOME, "connector") } },
+    { environment: machine.environment }), { refusal: "new-machine runs the gateways." });
+});
+
+void test("an unread record opens nothing at a start and is tried again, and closes nothing that runs", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.damage();
+  // No file event arrives, so only the retry can read the repaired record.
+  const { gate, gateway } = await machine.start(() => { throw new Error("no watcher here"); });
+  assert.equal(gateway.held(), "The host record is unread.");
+  assert.equal(machine.relay.relay.counts().idlePool, 0);
+  await machine.record(entry(1, GATEWAY_NODE, "old-machine", "done"));
+  machine.relay.clock.advance(5_000);
+  await until(() => gateway.held() === undefined, context.signal);
+  await machine.pooled();
+  await machine.damage();
+  await gate.refresh();
+  assert.equal(gateway.held(), undefined);
+  assert.equal(await passes(machine.memberPort), true);
+  assert.equal(machine.lines.filter((line) => line.startsWith("model gateway: stays closed")).length, 1);
+  assert.equal(machine.lines.filter((line) => line.startsWith("model gateway: the host record is not watched (no watcher here)")).length, 1);
+});
+
+void test("a closed machine opens no usage source, and reads one again once it serves", options, async () => {
+  let held = true;
+  let opened = 0;
+  const readers = heldUsageReaders({ claude: () => { opened += 1; return Promise.resolve(undefined); } }, () => held);
+  const signal = new AbortController().signal;
+  assert.equal(await readers.claude!({ port: 1 }, signal), undefined);
+  assert.equal(opened, 0);
+  held = false;
+  await readers.claude!({ port: 1 }, signal);
+  assert.equal(opened, 1);
+});

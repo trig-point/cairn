@@ -7,7 +7,7 @@ import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME } from "@cairn/contract/host-move";
-import { HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
+import { GATEWAY_FAULT_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -39,7 +39,7 @@ const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),
   resolveProvenBuildsPath("fleet-revocation.json"),
-  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME];
+  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, GATEWAY_FAULT_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
 const isCutOffWrite = (name: string, files: readonly string[]) => files.some((file) => name.startsWith(file) && WRITER_STAGE.test(name.slice(file.length)));

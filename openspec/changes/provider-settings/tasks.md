@@ -340,6 +340,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.79 Usage shows the limits of the computer's own Claude plan when no gateway is there (CAI-7508)
 
+- [ ] 4.80 The operator gets an alert when a machine offers itself as gateway without the record, or when an old gateway container runs (CAI-7600)
+
+  Task 4.67 stops such a machine from serving and logs why. This task adds the alert and looks for old containers.
+
 ## 5. Muse lanes
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -774,17 +778,18 @@ Their numbers are not used again.
     { "task": "4.66", "ticket": "CAI-7298", "noPr": null, "dependsOn": ["4.62", "4.63"], "complexity": "judgment", "gate": "none" },
     { "task": "4.67", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.68", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287).", "complexity": "judgment", "gate": "none" },
-    { "task": "4.69", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.74", "4.75", "4.76"], "waitsFor": "CAI-7307 and CAI-7386.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.69", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.80", "4.68", "4.74", "4.75", "4.76"], "waitsFor": "CAI-7307 and CAI-7386.", "complexity": "judgment", "gate": "none" },
     { "task": "4.70", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["4.69"], "complexity": "judgment", "gate": "none" },
     { "task": "4.71", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["4.70"], "complexity": "judgment", "gate": "none" },
     { "task": "4.72", "ticket": "CAI-7275", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.73", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.69", "4.70", "4.71", "4.74", "4.75", "4.76"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.73", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.80", "4.68", "4.69", "4.70", "4.71", "4.74", "4.75", "4.76"], "complexity": "judgment", "gate": "none" },
     { "task": "4.74", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
     { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.77", "ticket": "CAI-7430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.78", "ticket": "CAI-7507", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.79", "ticket": "CAI-7508", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.80", "ticket": "CAI-7600", "noPr": null, "dependsOn": ["4.67"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },

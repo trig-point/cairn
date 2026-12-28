@@ -21,6 +21,7 @@ import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
 import { codexPaidProviderSettings, codexProviderSettings } from "./codex-default.ts";
+import { readGatewayRefusal } from "./record-gate.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
 import { codexLbVerdict, geminiVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
@@ -40,6 +41,7 @@ export type ReviewClaudeRoute =
 
 export type ReviewClaudeRouteOptions = Readonly<{
   platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; windowsPrivacy?: WindowsPrivacy;
+  environment?: NodeJS.ProcessEnv;
 }>;
 
 /** One Codex review seat's way to the pool: its launch flags, or why there is none. */
@@ -66,6 +68,8 @@ export async function openReviewCodexRoute(
 ): Promise<ReviewCodexRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.codex === undefined) return { refusal: "This machine's config has no Codex gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
@@ -81,6 +85,8 @@ export async function openReviewGeminiRoute(
 ): Promise<ReviewGeminiRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   // The only seat on this route refuses on Windows, so no key file is judged there.
   if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
@@ -96,6 +102,8 @@ export async function openReviewGeminiKey(
 ): Promise<ReviewGeminiKey> {
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
@@ -111,12 +119,19 @@ export async function openReviewClaudeRoute(
 ): Promise<ReviewClaudeRoute> {
   const gateway = connector.modelGateway;
   if (gateway?.claude === undefined) return { refusal: "This machine's config has no Claude gateway route" };
+  const held = await seatRefusal(gateway, options);
+  if (held !== undefined) return { refusal: held };
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openReviewClaudeRoute(options);
+}
+
+/** A seat on a gateway machine asks the operator's record first; a member's way goes through the relay. */
+async function seatRefusal(gateway: GatewayConfig, { environment }: ReviewClaudeRouteOptions): Promise<string | undefined> {
+  return gateway.mode === "gateway" ? await readGatewayRefusal(environment) : undefined;
 }
 
 const GEMINI_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "linux", "win32"]);
@@ -153,6 +168,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   now?: () => number;
   paidConversationsPath?: string;
   clock?: RelayClock;
+  /** Why no port to the gateway may open now, or undefined. */
+  held?: () => string | undefined;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
   /** Other route directories where recovery retires keyed files; their key-free files belong to another process. */
@@ -594,11 +611,17 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
   }
 
+  private refuseHeld(): void {
+    const held = this.gatewayOptions.held?.();
+    if (held !== undefined) throw new Error(held);
+  }
+
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
   private async listenRemembered(
     name: "Claude" | "Codex" | "Gemini" | "paid Codex", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
     onlySaved = false,
   ): Promise<LaneIngress> {
+    this.refuseHeld();
     const remembered = portPath === undefined ? undefined : rememberedPort(portPath);
     if (onlySaved && remembered === undefined && portPath !== undefined && existsSync(portPath)) {
       throw new Error(`The ${name} port file cannot be read`);

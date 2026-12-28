@@ -108,3 +108,4 @@
 - 2026-12-27 | 4.79 | added | operator | Usage should show a computer's own Claude plan limits.
 - 2026-12-27 | 4.67 | dependency | other | It waits for nothing any more: all it named is on main.
 - 2026-12-27 | 4.69 | dependency | other | It now waits only for the two that are still open.
+- 2026-12-27 | 4.80 | added | split | The alerts and the old-container check of 4.67 became their own task.
