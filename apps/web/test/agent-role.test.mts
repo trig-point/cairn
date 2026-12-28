@@ -201,7 +201,7 @@ void test("a role set by a director leaves the phone's row alone, and the menu n
   }
 });
 
-void test("a role's setter is named only from the one live row that holds its ref", () => {
+void test("a role's setter is named from the only row that holds its ref", () => {
   const [row] = storyFleet((rows) => rows.filter(({ name }) => name === NAME)).agents;
   const director = { ...row!, cairnAgentId: "cairn-director", cairnAgentIdStatus: "bound" as const };
   const setByDirector = { ref: { kind: "cairn" as const, node: director.machine, value: "cairn-director" }, name: "an-earlier-name" };

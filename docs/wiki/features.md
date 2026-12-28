@@ -153,7 +153,7 @@ An agent whose starting role Cairn does not know shows no note.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
-so under the agent's row and in **Set role**, with the time, and you change it there.
+so in **Set role**, with the time, and you change it there.
 
 ### The director adds a crew it started
 

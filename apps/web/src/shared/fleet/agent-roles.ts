@@ -40,7 +40,7 @@ export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly
   return undefined;
 }
 
-/** Who set the role. A director goes by its name of now, read from the one live row that holds its ref. */
+/** Who set the role. A director goes by its name of now, read from the only row that holds its ref. */
 export function roleSetter({ setByDirector }: Pick<AgentRoleEntry, "setByDirector">, agents: readonly AgentRow[]): string {
   if (setByDirector === undefined) return "you";
   const [director, ...others] = agents.filter((agent) => agent.isParentStub !== true && agentRoleRefs(agent).some((ref) => sameRef(ref, setByDirector.ref)));
