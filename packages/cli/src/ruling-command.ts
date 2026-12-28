@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
-  operatorRulingRequestSchema, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
+  operatorRulingRequestSchema, quoted, receiptCheckWords, receiptSourceLines, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
 } from "@cairn/contract";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const RULING_USAGE = [
-  "  cairn ruling list --json [--include-ended] [--timeout-ms <n>]",
+  "  cairn ruling list [--json] [--include-ended] [--timeout-ms <n>]",
   "  cairn ruling (add | clear | retire | scope | import) --json [--timeout-ms <n>] < payload.json",
   "  Exit 2 invalid, 3 not configured, 4 host unreachable, 5 refused.",
 ].join("\n");
@@ -17,6 +17,9 @@ type RefusalCode = keyof typeof RULING_EXIT;
 type Operation = OperatorRulingRequestMessage["operation"];
 type Result = OperatorRulingResultMessage["result"];
 type ListResult = Extract<Result, { kind: "list" }>;
+type ListOperation = Extract<Operation, { action: "list" }>;
+type Listed = ListResult["entries"][number];
+type Check = NonNullable<Listed["receipts"]>["raw"];
 const OPERATIONS = new Set(["list", "add", "clear", "retire", "scope", "import"]);
 const DEFAULT_TIMEOUT_MILLISECONDS = 3_000;
 const STDIN_LIMIT_BYTES = 1024 * 1024;
@@ -67,8 +70,11 @@ function readStdin(stream: RulingIo["stdin"], signal: AbortSignal): Promise<stri
   });
 }
 
-async function readOperation(action: string, includeEnded: boolean, io: RulingIo, signal: AbortSignal): Promise<Operation> {
-  if (action === "list") return { action, includeEnded };
+type Command = Readonly<{ action: string; includeEnded: boolean; json: boolean; timeoutMilliseconds: number }>;
+
+async function readOperation({ action, includeEnded, json }: Command, io: RulingIo, signal: AbortSignal): Promise<Operation> {
+  // The texts are asked for only to be read: the JSON list is read at every prompt and stays small.
+  if (action === "list") return { action, includeEnded, ...(json ? {} : { withTexts: true }) };
   if (includeEnded) throw new RulingRefusal("invalid", "--include-ended requires ruling list");
   let payload: unknown;
   try { payload = JSON.parse(await readStdin(io.stdin, signal)) as unknown; }
@@ -79,7 +85,7 @@ async function readOperation(action: string, includeEnded: boolean, io: RulingIo
   return { ...payload, action } as Operation;
 }
 
-function parseCommand(args: readonly string[]): { action: string; includeEnded: boolean; timeoutMilliseconds: number } {
+function parseCommand(args: readonly string[]): Command {
   const [action, ...rest] = args;
   let parsed;
   try {
@@ -89,13 +95,13 @@ function parseCommand(args: readonly string[]): { action: string; includeEnded: 
   } catch { throw new RulingRefusal("invalid", "Unknown or malformed option"); }
   const { values } = parsed;
   if (action === undefined || !OPERATIONS.has(action)) throw new RulingRefusal("invalid", "Unknown ruling operation");
-  if (values.json !== true) throw new RulingRefusal("invalid", "--json is required");
+  if (values.json !== true && action !== "list") throw new RulingRefusal("invalid", "--json is required");
   const timeoutText = values["timeout-ms"];
   const timeoutMilliseconds = timeoutText === undefined ? DEFAULT_TIMEOUT_MILLISECONDS : Number(timeoutText);
   if (!/^[1-9][0-9]{0,5}$/u.test(timeoutText ?? "1") || timeoutMilliseconds > 600_000) {
     throw new RulingRefusal("invalid", "--timeout-ms must be an integer from 1 to 600000");
   }
-  return { action, includeEnded: values["include-ended"] === true, timeoutMilliseconds };
+  return { action, includeEnded: values["include-ended"] === true, json: values.json === true, timeoutMilliseconds };
 }
 
 function connectRefusal(error: unknown, signal: AbortSignal): RulingRefusal {
@@ -130,12 +136,12 @@ async function exchange(connection: PlaneConnection, operation: Operation, signa
 }
 
 /** Follows list pages on the same connection so the caller gets one revision's full list. */
-async function listAll(connection: PlaneConnection, includeEnded: boolean, signal: AbortSignal): Promise<Omit<ListResult, "nextOffset">> {
-  let page = await exchange(connection, { action: "list", includeEnded }, signal) as ListResult;
+async function listAll(connection: PlaneConnection, operation: ListOperation, signal: AbortSignal): Promise<Omit<ListResult, "nextOffset">> {
+  let page = await exchange(connection, operation, signal) as ListResult;
   const { storeId, revision } = page;
   const entries = [...page.entries];
   while (page.nextOffset !== null) {
-    page = await exchange(connection, { action: "list", includeEnded, cursor: { storeId, revision, offset: page.nextOffset } }, signal) as ListResult;
+    page = await exchange(connection, { ...operation, cursor: { storeId, revision, offset: page.nextOffset } }, signal) as ListResult;
     if (page.storeId !== storeId || page.revision !== revision) throw new RulingRefusal("refused", "Rulings changed. Restart the list.", "conflict");
     entries.push(...page.entries);
   }
@@ -151,8 +157,8 @@ function untilAborted<Value>(work: Promise<Value>, signal: AbortSignal): Promise
   });
 }
 
-async function runRuling(args: readonly string[], io: RulingIo): Promise<unknown> {
-  const { action, includeEnded, timeoutMilliseconds } = parseCommand(args);
+async function runRuling(command: Command, io: RulingIo): Promise<unknown> {
+  const { timeoutMilliseconds } = command;
   const signal = (io.deadline ?? AbortSignal.timeout)(timeoutMilliseconds);
   const clock = io.clock ?? admissionClock;
   const started = clock.now();
@@ -160,13 +166,13 @@ async function runRuling(args: readonly string[], io: RulingIo): Promise<unknown
   const cancelProgress = clock.schedule(() => {
     io.warn(`cairn ruling: ${step} (${String(Math.floor((clock.now() - started) / 1_000))}s)`);
   }, PROGRESS_AFTER_MILLISECONDS);
-  try { return await exchangeOperation(action, includeEnded, io, signal, next => { step = next; }); }
+  try { return await exchangeOperation(command, io, signal, next => { step = next; }); }
   finally { cancelProgress(); }
 }
 
-async function exchangeOperation(action: string, includeEnded: boolean, io: RulingIo, signal: AbortSignal, enter: (step: string) => void): Promise<unknown> {
+async function exchangeOperation(command: Command, io: RulingIo, signal: AbortSignal, enter: (step: string) => void): Promise<unknown> {
   const parsed = operatorRulingRequestSchema.safeParse({ type: "operator.ruling.request", requestId: "check",
-    operation: await readOperation(action, includeEnded, io, signal) });
+    operation: await readOperation(command, io, signal) });
   if (!parsed.success) throw new RulingRefusal("invalid", "Payload does not match the ruling operation");
   const { operation } = parsed.data;
   enter("Loading the Cairn connection");
@@ -179,8 +185,32 @@ async function exchangeOperation(action: string, includeEnded: boolean, io: Ruli
   const connection = await (io.open ?? openPlaneConnection)(endpoint, signal).catch((error: unknown) => { throw connectRefusal(error, signal); });
   try {
     enter("Waiting for the host");
-    return operation.action === "list" ? await listAll(connection, includeEnded, signal) : await exchange(connection, operation, signal);
+    return operation.action === "list" ? await listAll(connection, operation, signal) : await exchange(connection, operation, signal);
   } finally { connection.close("terminate"); }
+}
+
+function textLines(label: string, words: string | undefined, check: Check | undefined, rule?: string): string[] {
+  const said = words === undefined ? "none given" : quoted(words);
+  // No ruling is checked again later, so it is never "not checked yet".
+  const result = check === undefined || check.result === "not-checked" ? "not checked" : receiptCheckWords(check);
+  return [`  ${label}: ${said}`, ...(rule === undefined ? [] : [`  Rule: ${quoted(rule)}`]), `  Check: ${result}`,
+    ...(check === undefined ? [] : receiptSourceLines(check))];
+}
+
+function entryLines({ entry, receipts, textsLeftOut }: Listed): string[] {
+  const ended = entry.clearedAt !== undefined || entry.retired !== undefined;
+  return [
+    `${entry.id} (${entry.kind}${ended ? ", ended" : ""})`,
+    ...(textsLeftOut === true ? ["  Messages left out: too long for one reply (cairn receipt check shows one)"] : []),
+    ...textLines("Words", entry.raw.words ?? entry.raw.option, receipts?.raw, entry.rule),
+    ...(entry.confirmed === undefined ? [] : textLines("Yes to the card", entry.confirmed.words, receipts?.confirmed)),
+    ...(entry.earlierScopes ?? []).flatMap((earlier, index) => textLines("Earlier yes", earlier.confirmed.words, receipts?.earlier[index])),
+    ...(ended ? textLines("Ended with", entry.retired?.words ?? receipts?.ended?.words, receipts?.ended) : []),
+  ];
+}
+
+function rulingLines({ entries }: Omit<ListResult, "nextOffset">): string {
+  return entries.length === 0 ? "No rulings\n" : `${entries.map(listed => entryLines(listed).join("\n")).join("\n\n")}\n`;
 }
 
 export async function runRulingCommand(args: readonly string[], io: RulingIo): Promise<number> {
@@ -190,8 +220,15 @@ export async function runRulingCommand(args: readonly string[], io: RulingIo): P
   }
   let exitCode: number;
   let output: unknown;
+  let command: Command | undefined;
   try {
-    output = { ok: true, result: await runRuling(args, io) };
+    command = parseCommand(args);
+    const result = await runRuling(command, io);
+    if (command.action === "list" && !command.json) {
+      await io.print(rulingLines(result as Omit<ListResult, "nextOffset">));
+      return 0;
+    }
+    output = { ok: true, result };
     exitCode = 0;
   } catch (error) {
     const refusal = error instanceof RulingRefusal ? error : new RulingRefusal("host-unreachable", error instanceof Error ? error.message : String(error), "internal");
@@ -199,6 +236,7 @@ export async function runRulingCommand(args: readonly string[], io: RulingIo): P
     exitCode = RULING_EXIT[refusal.code];
     io.warn(`cairn ruling: ${refusal.message}`);
   }
-  await io.print(`${JSON.stringify(output)}\n`);
+  // A plain list that failed prints nothing: the warning above says why.
+  if (command?.action !== "list" || command.json) await io.print(`${JSON.stringify(output)}\n`);
   return exitCode;
 }

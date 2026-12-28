@@ -2014,7 +2014,8 @@ async function composeStartedSidecar(
   });
   askRuns.resume();
   updates.resume();
-  const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
+  const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
+  const rulings = operatorRulingDisposition(statePath, uplink !== undefined, receiptChecks);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
@@ -2092,7 +2093,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
-      "receipt-check.request": receiptCheckDisposition({ database: asks.openDatabase, identities: senderIdentity, onError: error => diagnostics(error) }),
+      "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,

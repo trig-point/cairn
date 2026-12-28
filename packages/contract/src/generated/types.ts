@@ -707,6 +707,7 @@ export type OperatorRulingRequestMessage = {
   operation: ({
     action: "list";
     includeEnded: boolean;
+    withTexts?: boolean | undefined;
     cursor?: {
       storeId: string;
       revision: number;
@@ -754,12 +755,49 @@ export type OperatorRulingRequestMessage = {
       } | undefined;
       legacy?: true | undefined;
     };
+    rawSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
+    confirmedSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "clear";
     id: string;
     setAt: string;
     clearedAt: string;
     clearedReason?: string | undefined;
+    words?: string | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "retire";
     id: string;
@@ -768,6 +806,18 @@ export type OperatorRulingRequestMessage = {
       at: string;
       session: string;
     };
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "scope";
     id: string;
@@ -778,6 +828,18 @@ export type OperatorRulingRequestMessage = {
       session: string;
       card: string;
     } | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "import";
     entries: Array<{
@@ -875,6 +937,49 @@ export type OperatorRulingResultMessage = {
         machine: string;
         receivedAt: string;
       };
+      receipts?: {
+        raw: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        };
+        confirmed?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        ended?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        earlier: Array<{
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        }>;
+      } | undefined;
+      textsLeftOut?: boolean | undefined;
     }>;
     nextOffset: number | null;
   } | {
@@ -925,6 +1030,49 @@ export type OperatorRulingResultMessage = {
     };
     revision: number;
     changed: boolean;
+    receipts?: {
+      raw: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      };
+      confirmed?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      ended?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      earlier: Array<{
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      }>;
+    } | undefined;
+    notes?: Array<string> | undefined;
   } | {
     kind: "import";
     storeId: string;

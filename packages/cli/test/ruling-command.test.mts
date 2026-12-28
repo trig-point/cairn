@@ -236,3 +236,29 @@ void test("the cairn entry exits with the refusal JSON when the stdin writer nev
   assert.deepEqual({ ended, output: JSON.parse(stdout) as unknown },
     { ended: { code: 2, signal: null }, output: { ok: false, code: "invalid", message: "Timed out reading stdin" } });
 });
+
+void test("ruling list without --json asks for the messages and prints each of the operator's texts first", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const receipts = { raw: { result: "found", how: "said", text: "please, no merges on friday" }, earlier: [] } as const;
+  const { requests, environment } = await rulingHost(context, () => ({ kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ entry, origin, receipts }, { entry: { ...entry, id: "second", retired: words }, origin, textsLeftOut: true }] }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(requests.map(request => request.operation), [{ action: "list", includeEnded: false, withTexts: true }]);
+  assert.equal(printed.join(""), [
+    "no-merge-friday (standing)",
+    '  Words: "no merges on friday"',
+    '  Rule: "Do not merge on Fridays"',
+    "  Check: found (said)",
+    '  Whole message: "please, no merges on friday"',
+    "",
+    "second (standing, ended)",
+    "  Messages left out: too long for one reply (cairn receipt check shows one)",
+    '  Words: "no merges on friday"',
+    '  Rule: "Do not merge on Fridays"',
+    "  Check: not checked",
+    '  Ended with: "done with it"',
+    "  Check: not checked",
+  ].join("\n") + "\n");
+});

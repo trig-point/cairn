@@ -1387,6 +1387,19 @@
       ]
     },
     {
+      "id": "uplink-checks-receipts",
+      "from": "sidecar-uplink",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Rulings: reads kept messages and answers, stores the result",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "const receiptChecks = "
+        }
+      ]
+    },
+    {
       "id": "input-types-messages",
       "from": "sidecar-input",
       "to": "fleet-state",
