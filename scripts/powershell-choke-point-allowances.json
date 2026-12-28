@@ -316,6 +316,14 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-unpack.ts#unpackGateway": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "unpackGateway: a parameter reaches unpackFile"
+    },
     "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
       "value": [
         ""
@@ -3095,6 +3103,10 @@
     "packages/cli/src/corpus-restore-command.ts": {
       "count": 1,
       "reason": "putCorpusInPlace in runCorpusRestoreCommand"
+    },
+    "packages/cli/src/gateway-move-unpack.ts": {
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in unpackFile; securePrivateDirectory in unpackFile; unpackFile in unpackGateway"
     },
     "packages/cli/src/gateway-role-files.ts": {
       "count": 2,

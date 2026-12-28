@@ -29,7 +29,7 @@ export type { SeatLaunchRecord, SeatProcessGate, SignedInReviewResult } from "./
 export { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, stopReviewGroup } from "./seat-cli-process.ts";
 export { classifyCompletedReview, limitResetTime } from "./seat-cli-output.ts";
 export { checkoutGit, checkoutGitEnvironment } from "./seat-checkout.ts";
-export { snapshotGitEnvironment } from "./seat-snapshot.ts";
+export { resolvePatchExclusion, snapshotGitEnvironment, type PatchExclusion } from "./seat-snapshot.ts";
 export { discoverSeatTools, externalToolPath, trustedSeatPath, unofferedSeatTools } from "./seat-tools.ts";
 export { installedAdmissionDirectory, privateReviewFile, reviewBootIdentity, reviewProcessIdentity } from "./review-admission/admission-host.ts";
 export { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";

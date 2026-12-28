@@ -24,12 +24,18 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
+type Listed = { tag_name: string; draft: boolean; prerelease: boolean };
+
 export function publicReleases(command: ReadCommand, repo = repository): PublicRelease[] {
-  const pages = JSON.parse(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"])) as {
-    tag_name: string; target_commitish: string; body: string | null; draft: boolean; prerelease: boolean;
-  }[][];
-  return pages.flat().filter(release => release.draft === false && release.prerelease === false && stableTag.test(release.tag_name))
-    .sort((left, right) => compareVersions(left.tag_name, right.tag_name)).map(release => ({ ...release, body: release.body ?? "" }));
+  return stableReleases((JSON.parse(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"])) as (Listed & Omit<PublicRelease, "body"> & { body: string | null })[][]).flat())
+    .map(release => ({ ...release, body: release.body ?? "" }));
+}
+
+/** The public vX.Y.Z releases in GitHub's release list, highest version first. */
+export function stableReleases<Release extends Listed>(releases: readonly Release[]): Release[] {
+  return releases
+    .filter(release => release.draft === false && release.prerelease === false && stableTag.test(release.tag_name))
+    .sort((left, right) => compareVersions(left.tag_name, right.tag_name));
 }
 
 function latestReleaseTag(command: ReadCommand, repo: string): string {

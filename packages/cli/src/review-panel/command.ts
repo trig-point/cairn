@@ -8,8 +8,8 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
-  readGatewayModels, findPatchRefusal, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -38,7 +38,7 @@ type Checkout = { readonly repo: string; readonly headSha: string; readonly tree
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
-  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void };
+  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void; readonly exclusion?: PatchExclusion };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
 const maxStoredOutput = 1024 * 1024;
@@ -267,6 +267,7 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
 export function calibrationPanelIdentity(args: string[]) {
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Expected calibration panel options");
+  if (options.leftOutPaths) throw new Error("Calibration does not take --leave-out");
   const billing = requestedBilling() ?? "work";
   const login = readSeatLogin(options.seats);
   const routes = providerRoutes();
@@ -300,6 +301,14 @@ async function pinnedCommits(options: PanelOptions): Promise<Commits> {
     base: await resolve(() => resolveBase(git, baseRef)) };
 }
 
+/** Read before the request is admitted, so a refused path starts no seat and uses no round. */
+async function patchExclusion(options: PanelOptions, { head, base }: Commits): Promise<PatchExclusion | undefined> {
+  if (!options.leftOutPaths) return undefined;
+  if (!head || !base) throw new Error("--leave-out needs a readable checkout and base");
+  const git = reviewGit(realpathSync.native(options.repo));
+  return resolvePatchExclusion(git, base, head, options.leftOutPaths);
+}
+
 // Seats review the pinned base commit, so a fetch that moves the base ref changes nothing: only HEAD and cleanliness matter here.
 async function confirmPinnedCheckout(options: PanelOptions, context: { head: string } | null, reviews: string): Promise<void> {
   if (options.expectedHead === undefined || context === null) return;
@@ -324,7 +333,8 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(options.expectedHead === undefined ? [] : [options.expectedHead]),
     ...(login.kind === "own" ? [] : [login.kind]),
     // "pool" alone also names earlier runs whose Codex seat used the machine's own login.
-    ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : [])])).digest("hex");
+    ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : []),
+    ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : [])])).digest("hex");
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
@@ -400,6 +410,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   const enabled = execution.calibration === undefined;
   let setup: Promise<SeatSetup> | undefined;
   const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
+  let exclusion: PatchExclusion | undefined;
   return {
     key: profile.key,
     fingerprint: async () => {
@@ -407,14 +418,15 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       if (options.expectedHead !== undefined && commits.head !== options.expectedHead) {
         throw new Error("Checkout HEAD differs from --expected-head");
       }
+      exclusion = await patchExclusion(options, commits);
       return requestFingerprint(options, prompt, billing, routes, commits, login);
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal),
+    patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal, exclusion),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, exclusion, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -428,7 +440,7 @@ async function readSeatSetup(repo: string | undefined, enabled: boolean) {
 type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
 
 async function patchRefusal(options: PanelOptions, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
-  seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal) {
+  seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined) {
   // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
   const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
@@ -438,7 +450,7 @@ async function patchRefusal(options: PanelOptions, prompt: string, commits: Comm
     const repo = realpathSync.native(options.repo);
     const { seatTools: { tools }, rules: { text } } = await seatSetup(repo);
     return await findPatchRefusal({ repo, head, baseRef: base, prompt, seats, signal,
-      ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }) });
+      ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }), ...(exclusion && { exclusion }) });
   } catch (error) {
     // Each seat still measures for itself, so a failed check only loses the early refusal.
     process.stderr.write(`Review panel: patch size not checked (${error instanceof Error ? error.message : "unknown error"})\n`);
@@ -590,9 +602,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
-    evidenceDirectory: string | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
+    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
   }): Promise<PanelRun> {
-  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login } = execution;
+  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
   // Zero until a seat starts, unknown while seats run, then their real outcomes.
@@ -640,7 +652,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
     const gitCommand = windows ? git?.command : undefined;
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
-      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }) } : null;
+      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
     const billed = await sharedStep("Review origin", abort,
@@ -708,7 +720,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     await confirmPinnedCheckout(options, context, sidecarDir);
     const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
-      stopReason,
+      stopReason, ...(exclusion && { filesNotInPatch: exclusion.files }),
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });

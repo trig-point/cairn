@@ -11,6 +11,22 @@ export type Planted = { files: { path: string; sha256: string }[]; profile: { pa
 export const CHECK_STAGES = ["nothing-running", "keys-removed", "owned-files-unchanged"] as const;
 export type CheckStage = typeof CHECK_STAGES[number];
 
+// Every leftover filter reads this list.
+const NAMES = ["cairn", "tidewaiter"] as const;
+const ANY_NAME = NAMES.join("|");
+const DOTTED_NAME = new RegExp(`(?:^|[.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
+const TASK_NAME = new RegExp(`(?:^|[\\\\.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
+// Service and keychain names are free text, so a name counts unless it sits inside a longer word; a capital starts a new word ("CairnRelay").
+const anyCase = (name: string) => [...name].map(letter => `[${letter}${letter.toUpperCase()}]`).join("");
+const NAMED_WORD = new RegExp(`(?:(?<![a-zA-Z])|(?<=[a-z])(?=[A-Z]))(?:${NAMES.map(anyCase).join("|")})(?![a-z])`, "u");
+
+/** The message's product name: the first listed name in the leftover's own file name, "Cairn" when it holds none. A folder or computer name may hold the other. */
+function product(leftover: string): string {
+  const file = leftover.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? "";
+  const name = NAMED_WORD.exec(file)?.[0].toLowerCase() ?? NAMES[0];
+  return `${name[0]!.toUpperCase()}${name.slice(1)}`;
+}
+
 const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 
 function replicaRunnerLabel(): string | undefined {
@@ -26,7 +42,7 @@ function scheduledTaskRows(records: unknown): string[] {
       throw new Error("Malformed scheduled-task inventory row");
     }
     return `${record.path}${record.name}`;
-  }).filter(name => /(?:^|[\\.-])cairn(?:[.-]|$)/iu.test(name)).sort();
+  }).filter(name => TASK_NAME.test(name)).sort();
 }
 
 export const scheduledTaskInventory = (output: string): string[] => scheduledTaskRows(JSON.parse(output));
@@ -44,7 +60,7 @@ export function launchdInventory(output: string): string[] {
     const fields = /^(?:-|\d+)\s+-?\d+\s+(\S+)$/u.exec(row.trim());
     if (fields?.[1] === undefined) throw new Error("Malformed launchctl inventory row");
     if (fields[1] === replicaRunnerLabel()) return [];
-    return /(?:^|[.-])cairn(?:[.-]|$)/iu.test(fields[1]) || fields[1] === "com.aidb.corpus.install" ? [fields[1]] : [];
+    return DOTTED_NAME.test(fields[1]) || fields[1] === "com.aidb.corpus.install" ? [fields[1]] : [];
   }).sort();
 }
 
@@ -67,13 +83,14 @@ export function macInventoryProbes(
   };
 }
 
-export function keychainInventory(output: string, include = new RegExp(`cairn|${HERDR_SIGNING_IDENTITY_NAME}`, "iu")): string[] {
+export function keychainInventory(output: string, include = new RegExp(`${NAMED_WORD.source}|${anyCase(HERDR_SIGNING_IDENTITY_NAME)}`, "u")): string[] {
   if (output.trim() === "") throw new Error("Unreadable keychain inventory");
   const records = output.split(/(?=^keychain:)/mu).filter(record => record.trim() !== "");
   return records.flatMap(record => {
     const header = /^keychain: "[^\n]+"\r?\nversion: \d+\r?\nclass: ("[a-zA-Z0-9]{4}"|0x[\da-fA-F]+)[\t ]*\r?\nattributes:\r?(?:\n|$)/u.exec(record);
     if (header === null) throw new Error("Malformed keychain inventory record");
-    if (!include.test(record)) return [];
+    // The header holds the keychain's path, so an account named like the product would match every item there.
+    if (!include.test(record.slice(header[0].length))) return [];
     // An unreadable label still has to name the item, so the class stands in for it.
     const label = /^\s+(?:"(?:svce|labl|srvr)"|0x0000000[17])\s*<blob>=(?:0x[\da-fA-F]+\s+)?"([^"\r\n]+)"\r?$/mu.exec(record)?.[1]
       ?? `class:${header[1]}`;
@@ -83,6 +100,13 @@ export function keychainInventory(output: string, include = new RegExp(`cairn|${
 
 export const keychainLabels = (output: string): string[] => keychainInventory(output).map(entry => entry.slice(0, entry.lastIndexOf(":")));
 
+// A root may not sit inside a longer word: "bin/cairn" does not take "bin/cairnfoo", nor "cairn-uninstall-" "mycairn-uninstall-".
+function runsFrom(command: string, root: string): boolean {
+  const literal = root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const start = /^[a-z]/iu.test(root) ? "(?<![a-z])" : "", end = /[\\/-]$/u.test(root) ? "" : "(?![a-z])";
+  return new RegExp(`${start}${literal}${end}`, "iu").test(command);
+}
+
 /** Processes started from a Cairn folder, except the harness's own process tree (itself, its parent and their children). */
 export function cairnProcesses(rows: ProcessRow[], roots: string[], harness = [process.pid, process.ppid]): string[] {
   if (rows.length === 0) throw new Error("Unreadable process list");
@@ -91,17 +115,19 @@ export function cairnProcesses(rows: ProcessRow[], roots: string[], harness = [p
     for (let current = pid, steps = 0; current > 0 && steps <= rows.length; current = parents.get(current) ?? 0, steps++) if (harness.includes(current)) return true;
     return false;
   };
-  const folded = roots.map(root => root.toLowerCase());
-  return rows.filter(row => folded.some(root => row.command.toLowerCase().includes(root)) && !ours(row.pid)).map(row => `Cairn process still running: ${row.pid} ${row.command}`);
+  return rows.flatMap(row => {
+    const root = roots.find(candidate => runsFrom(row.command, candidate));
+    return root === undefined || ours(row.pid) ? [] : [`${product(root)} process still running: ${row.pid} ${row.command}`];
+  });
 }
 
 export async function macRunning(home: string, command: InventoryCommand): Promise<string[]> {
-  const services = launchdInventory(await command("/bin/launchctl", ["list"])).map(label => `Cairn service still loaded: ${label}`);
+  const services = launchdInventory(await command("/bin/launchctl", ["list"])).map(label => `${product(label)} service still loaded: ${label}`);
   const rows = (await command("/bin/ps", ["-axww", "-o", "pid=,ppid=,command="])).split("\n").flatMap(line => {
     const fields = /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line);
     return fields === null ? [] : [{ pid: Number(fields[1]), ppid: Number(fields[2]), command: fields[3]! }];
   });
-  return [...services, ...cairnProcesses(rows, [`${join(home, ".local/share/cairn")}/`, join(home, ".local/bin/cairn")])];
+  return [...services, ...cairnProcesses(rows, NAMES.flatMap(name => [`${join(home, ".local/share", name)}/`, join(home, ".local/bin", name)]))];
 }
 
 export const WINDOWS_RUNNING_SOURCE = "$ErrorActionPreference='Stop'; @{tasks=@(Get-ScheduledTask | ForEach-Object { @{path=$_.TaskPath;name=$_.TaskName} }); services=@(Get-Service | ForEach-Object { $_.Name }); "
@@ -112,16 +138,16 @@ export function windowsRunning(output: string, localAppData: string, harness?: n
   const rows = listing?.processes, services = listing?.services;
   if (!Array.isArray(services) || !services.every(name => typeof name === "string") || !Array.isArray(rows)
     || !rows.every((row: Partial<ProcessRow> | null) => Number.isInteger(row?.pid) && Number.isInteger(row?.ppid) && typeof row?.command === "string")) throw new Error("Unreadable Windows process listing");
-  return [...scheduledTaskRows(listing!.tasks).map(task => `Cairn task still registered: ${task}`),
-    ...services.filter(name => /cairn/iu.test(name)).map(name => `Cairn Windows service still present: ${name}`),
+  return [...scheduledTaskRows(listing!.tasks).map(task => `${product(task)} task still registered: ${task}`),
+    ...services.filter(name => NAMED_WORD.test(name)).map(name => `${product(name)} Windows service still present: ${name}`),
     // Uninstall's after-exit cleaner runs from the temporary folder as cmd /c cairn-uninstall-<id>.cmd.
-    ...cairnProcesses(rows as ProcessRow[], [`${localAppData.replace(/[\\/]+$/u, "")}\\Cairn\\`, "cairn-uninstall-"], harness)];
+    ...cairnProcesses(rows as ProcessRow[], NAMES.flatMap(name => [`${localAppData.replace(/[\\/]+$/u, "")}\\${name}\\`, `${name}-uninstall-`]), harness)];
 }
 
 /** The key pairs setup makes; the same paths the harness reads to fingerprint the run's deploy keys. */
 export function cairnKeyPaths(stateHome: string, home: string, node: string): string[] {
-  const corpus = join(stateHome, "cairn", "keys", `cairn-${node}-corpus`), producer = join(home, ".config", "aidb-corpus", "id_ed25519");
-  return [corpus, `${corpus}.pub`, producer, `${producer}.pub`];
+  const corpus = NAMES.map(name => join(stateHome, name, "keys", `${name}-${node}-corpus`)), producer = join(home, ".config", "aidb-corpus", "id_ed25519");
+  return [...corpus, producer].flatMap(path => [path, `${path}.pub`]);
 }
 
 export async function existingPaths(paths: string[]): Promise<string[]> {
@@ -136,7 +162,7 @@ export async function existingPaths(paths: string[]): Promise<string[]> {
 /** A key or keychain item left after uninstall passes only when it predates install or uninstall's output names it whole: "id_ed25519.pub" does not name "id_ed25519". */
 export function unnamedKeys(left: string[], before: string[], uninstallOutput: string): string[] {
   const named = (item: string) => new RegExp(`(?<![\\w/\\\\.-])${item.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?=[:,]|\\s\\(|$)`, "imu").test(uninstallOutput);
-  return left.filter(item => !before.includes(item) && !named(item)).map(item => `Cairn key left and not named: ${item}`);
+  return left.filter(item => !before.includes(item) && !named(item)).map(item => `${product(item)} key left and not named: ${item}`);
 }
 
 const profileLines = (text: string) => { const lines = text.split(/\r?\n/u); if (lines.at(-1) === "") lines.pop(); return lines.map(line => sha256(line)); };

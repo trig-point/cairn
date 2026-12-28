@@ -4,7 +4,7 @@ import { createServer, type ClientRequest, type IncomingMessage, type ServerResp
 import { request, type RequestOptions } from "node:https";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { AGENT_CONFIG_REPOSITORY } from "@cairn/contract/config-values";
-import { githubOwnerSchema, type GitHubTokenResult } from "@cairn/contract/fleet";
+import { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, type GitHubTokenResult } from "@cairn/contract/fleet";
 import { forwardFiltered } from "./github-lane-output.ts";
 import { closeServer } from "./local-socket.ts";
 
@@ -56,6 +56,12 @@ export function githubRepositoryOwner(repository: string | undefined): string | 
   return owner.success ? owner.data : undefined;
 }
 
+// Git and gh print this one sentence; the scheduled fetch knows it by its first words.
+export function missingGitHubTokenMessage(owner: string, browserOrigin: string | undefined): string {
+  const where = browserOrigin === undefined ? "in Settings" : `at ${browserOrigin}/settings#${GITHUB_ACCESS_SECTION_ID}`;
+  return `No GitHub token for ${owner}. Add it ${where}.`;
+}
+
 function gitTarget(input: IncomingMessage): { owner: string; path: string; repository: string; service: string } | undefined {
   const match = /^\/cairn-github\/([^/?]+\/[^/?]+)\/([^?]+)(?:\?service=(git-(?:upload|receive)-pack))?$/iu.exec(input.url ?? "");
   if (match === null) return;
@@ -103,7 +109,7 @@ export async function startGitHubGitRelay(
       const lookup = await tokenFor(target.owner, AbortSignal.timeout(10_000));
       if (isRetiring?.() === true) return refuse(response, 503, "GitHub Git relay unavailable.");
       if (lookup.kind !== "available") return refuse(response, lookup.kind === "missing" ? 403 : 503, lookup.kind === "missing"
-        ? "No GitHub token for " + target.owner + ". Add it in Settings." : "GitHub token unavailable.");
+        ? missingGitHubTokenMessage(target.owner, lookup.browserOrigin) : "GitHub token unavailable.");
       if (response.destroyed) return;
       const headers = Object.fromEntries(["content-type", "content-length", "content-encoding", "git-protocol"]
         .flatMap(key => input.headers[key] === undefined ? [] : [[key, input.headers[key]]]));
