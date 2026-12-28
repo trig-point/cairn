@@ -687,13 +687,25 @@ void test("the terminal view has no message box and one Stop at the top, and a c
     const terminal = await page.locator(".xterm").elementHandle();
     assert.equal(await box.count(), 0);
     assert.deepEqual([await stop.count(), await stopInBox()], [1, false]);
-    const sized = (await sentOf(page, "pane.resize")).length;
+    // A size goes out only after the terminal's resize delay, so the test steps that clock.
+    await page.clock.install();
+    const terminalSettles = async (): Promise<void> => {
+      // Answers after the page's own size observers have run for the new layout.
+      await terminal!.evaluate((element) => new Promise<void>((resolve) => {
+        new ResizeObserver((_entries, observer) => { observer.disconnect(); resolve(); }).observe(element);
+      }));
+      await page.clock.runFor(1_000);
+    };
+    const lastSize = async () => (await sentOf(page, "pane.resize")).at(-1)!.geometry;
+    const size = await lastSize();
     await page.getByRole("tab", { name: "Chat" }).click();
+    await terminalSettles();
+    assert.deepEqual(await lastSize(), size, "the chat view sends no smaller size");
     assert.equal(await box.inputValue(), "Look.");
     await page.getByRole("tab", { name: "Terminal" }).click();
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await terminalSettles();
+    assert.deepEqual(await lastSize(), size, "the terminal view sends no other size");
     assert.equal(await terminal!.evaluate((element) => element === document.querySelector(".xterm")), true);
-    assert.equal((await sentOf(page, "pane.resize")).length, sized, "no size goes out for a change of view");
     await stop.click();
     assert.equal((await nthSent(page, "agent.keys", 1)).type, "agent.keys");
   } finally {
