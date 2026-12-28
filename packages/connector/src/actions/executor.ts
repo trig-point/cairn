@@ -1448,6 +1448,11 @@ export class ActionExecutor {
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
+  private async runCounted(entry: PendingAction): Promise<void> {
+    if (entry.request.action !== "agent.start" || this.countStart === undefined) return await this.run(entry);
+    return await this.countStart(async () => { await this.run(entry); });
+  }
+
   public receive(request: ConnectorActionRequestFrame, link: ActionControlLink): void {
     if (!this.accepting) {
       return;
@@ -1540,8 +1545,7 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const release = request.action === "agent.start" ? this.restoredWorkspaces?.hold(request.payload.paneId) : undefined;
-    const running = request.action === "agent.start" && this.countStart !== undefined
-      ? this.countStart(async () => { await this.run(entry); }) : this.run(entry);
+    const running = this.runCounted(entry);
     if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => {
       this.runningStarts.delete(entry);
       release?.();
