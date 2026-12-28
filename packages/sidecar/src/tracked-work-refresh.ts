@@ -353,7 +353,7 @@ export class TrackedWorkRefresher {
     const driver = this.#driverOf(connectionId);
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
-    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal));
+    this.#spawn(this.#teamKeys.read(connectionId, driver, this.#shutdown.signal).then(() => undefined));
   }
 
   /** Not awaited by the pass either. */
@@ -1602,6 +1602,8 @@ const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassR
 const VAULT_STOP_WAIT_MS = 5_000;
 /** Delay before asking again a vault that did not answer. */
 const DISCOVERY_RETRY_MS = 60_000;
+/** How long a start waits to hear of a team made since the last read. */
+const TEAM_RECHECK_MS = 3_000;
 const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
 
 /**
@@ -1630,11 +1632,11 @@ export async function startTrackedWork(options: Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
   board?: BoardPassReaders | undefined;
-}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
+}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
-  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {} };
+  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
@@ -1764,6 +1766,9 @@ export async function startTrackedWork(options: Readonly<{
     linear,
     lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal, choose }),
     stopLookups: () => lookups.abort(),
+    // While the vault has not answered, a connection may still arrive.
+    lacksTeam: (teamKey) => !settled || refresher === undefined ? Promise.resolve(false)
+      : teamKeys.lacks(teamKey, snapshot.registry.connections(), refresher.shutdownSignal, AbortSignal.timeout(TEAM_RECHECK_MS)),
     teamKeys: () => {
       if (refresher === undefined) return { teams: [], incomplete: "unavailable" };
       const { teams, unread } = teamKeys.list(snapshot.registry.connections().map(([connectionId]) => connectionId));
