@@ -41,7 +41,7 @@ const pageSize = 20;
 const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...seats.map((seat) => Date.parse(seat.startedAt)))).toISOString();
 
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
-function runRepositories(database: DatabaseSync, repo: string): string[] {
+export function runRepositories(database: DatabaseSync, repo: string): string[] {
   const stored = tableExists(database)
     ? database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[] : [];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
@@ -116,6 +116,10 @@ const activeRounds = (database: DatabaseSync, repository: string, commit: string
   database.prepare(`SELECT round_key, recorded_at, payload_json FROM review_round AS round WHERE instr(target_ref, ?) > 0
     AND repo IN (SELECT value FROM json_each(?)) AND ${activeReviewRoundClause("round")}`)
     .all(commit, JSON.stringify(runRepositories(database, repository))) as RoundRow[];
+
+/** The round payloads for this commit that no later record replaced. */
+export const roundPayloads = (database: DatabaseSync, repository: string, commit: string) =>
+  activeRounds(database, repository, commit).map(({ payload_json }) => JSON.parse(payload_json) as Record<string, unknown>);
 
 type RecordedRound = Readonly<{ key: string; at: string; payloadJson: string;
   payload: ReviewRoundInput & { readonly declinedHolds?: readonly StampedHold[] } }>;

@@ -2518,6 +2518,7 @@ export const agentRestartSchema = zod.object({
   "occurrenceId": zod.string().min(1),
   "epoch": zod.number().int().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
+  "forRole": zod.literal(true).optional(),
 }).strip();
 export const agentForgetSchema = zod.object({
   "type": zod.literal("agent.forget"),
@@ -3140,6 +3141,7 @@ export const agentStateSchema = zod.object({
     "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
     "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
     "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+    "forRole": zod.literal(true).optional(),
   }).strip().optional(),
   "away": zod.boolean().optional(),
   "slashCommands": zod.array(zod.object({
@@ -3530,6 +3532,7 @@ export const agentRestartsResultSchema = zod.object({
         "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
         "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
         "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+        "forRole": zod.literal(true).optional(),
       }).strip().optional(),
     }).strip()).optional(),
   }).strip()),

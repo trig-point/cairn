@@ -179,7 +179,7 @@ void test("the dashboard card and the list row mark a one-shot lane and no other
       railGroups: { snapshot: { read: { kind: "missing" }, writable: true, notSaved: false } } as unknown as FleetDashboardProps["railGroups"] })),
     renderToStaticMarkup(createElement(dashboardModule.FleetDashboard, { ...shared, variant: "list", creatingGroup: false, onCreatingGroupChange: () => undefined,
       railGroups: { snapshot: { read: { kind: "missing" }, writable: true, notSaved: false } } as unknown as FleetDashboardProps["railGroups"] })),
-    renderToStaticMarkup(createElement(overviewModule.FleetOverview, { ...shared, fragment: "" })),
+    renderToStaticMarkup(createElement(overviewModule.FleetOverview, { ...shared, fragment: "", railGroups: { read: { kind: "missing" }, writable: true, notSaved: false } })),
   ]) {
     assert.equal(markup.match(/>One-shot</gu)?.length, 1);
     assert.match(markup.slice(markup.indexOf("once-lane"), markup.indexOf("plain-lane")), />One-shot</u);
