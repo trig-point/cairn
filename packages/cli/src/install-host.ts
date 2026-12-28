@@ -241,7 +241,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   try {
     // Asked again: a move writes its entry first and looks at this lock after that, so one of the two sees the other.
-    const moving = await readInstallMoveRefusal(context.environment);
+    const moving = await hasUnsafeFolder(context.environment, context.platform, request.nodeId) ? undefined : await readInstallMoveRefusal(context.environment);
     if (moving !== undefined) return { status: "refused", reason: moving };
     await sweepWindowsHostStages(paths, context);
     const legacyRefusal = await legacyHostInstallRefusal(context);
@@ -388,12 +388,16 @@ export function installAdmissionOptions(context: HostInstallContext, paths: Host
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
-/** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
-export async function hostRecordRefusal(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> {
-  // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
+/** An unsafe state folder makes the record unreadable too; planning then names its mode and the fix, and refuses. */
+async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<boolean> {
   const unsafeFolders: string[] = [];
   if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);
-  if (unsafeFolders.length > 0) return undefined;
+  return unsafeFolders.length > 0;
+}
+
+/** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
+export async function hostRecordRefusal(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> {
+  if (await hasUnsafeFolder(environment, platform, nodeId)) return undefined;
   const moving = await installMoveRefusal(environment);
   if (moving !== undefined) return moving;
   const refusal = await readHostRefusal(environment, nodeId);

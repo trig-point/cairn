@@ -1,5 +1,5 @@
 import { hostSaysGatewaysMove } from "@cairn/connector";
-import { parseExistingConfig, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { ConfigResolutionError, parseExistingConfig, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { readOptionalText } from "./host-install-config.ts";
 
@@ -17,8 +17,9 @@ async function installedConnector(environment: ConfigEnvironment): Promise<Cairn
   try {
     const text = await readOptionalText(path);
     return text === undefined ? undefined : parseExistingConfig(text, path).connector;
-  } catch {
-    // The install itself names what is wrong with the config.
+  } catch (error) {
+    // The install itself names what is wrong with a config that doesn't parse.
+    if (!(error instanceof ConfigResolutionError)) throw error;
     return undefined;
   }
 }

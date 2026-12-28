@@ -1459,7 +1459,8 @@ void test("the connector finishes an unfinished move at start, follows the host'
   echo(true);
   await uplink.waitFor(answered!());
   for (const socket of server.clients) socket.terminate();
-  await uplink.until(() => !connector.hostSaysMoving());
+  // The guard above takes a closed connection for a failure; here it is what the case waits for.
+  await new UplinkTestGuard(context.signal).until(() => !connector.hostSaysMoving());
   assert.equal(connector.gatewaysMoving(), true);
 });
 

@@ -407,6 +407,6 @@ void test("another move that still runs in the host's record opens nothing", asy
   await put(home("host"), [said("started", { role: "host", number: 2 })]);
   const { log, start, waitsFor } = await move(home, { host: "host", old: "old", new: "new" });
   assert.equal(await start(), "went-back");
-  assert.deepEqual(log, ["prepare", "start old again", "undo prepare"]);
+  assert.deepEqual(log, ["prepare", "undo prepare"]);
   assert.equal((await waitsFor())?.reason, "Moving host to new (number 2).");
 });

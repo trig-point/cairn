@@ -52,7 +52,7 @@ void test("an install is refused while a move is open or started on this machine
     if (journal !== undefined) await saveProgramRun({ ...await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment), end: journal === "{" ? null : journal }, environment);
     if (journal === "{") await writeFile(journalPath, journal);
     const said = await readInstallMoveRefusal(environment);
-    const unreadable = { record: recordPath, journal: journalPath }[refusal ?? ""];
+    const unreadable = refusal === "record" ? recordPath : refusal === "journal" ? journalPath : undefined;
     if (unreadable === undefined) assert.equal(said, refusal, name);
     else assert.ok(said?.startsWith(`Can't read ${unreadable}: `), name);
     // The page goes by the record alone: a plan that still waits for its yes holds no update back.

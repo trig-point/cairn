@@ -1002,7 +1002,7 @@ void test("a member install refuses before the first change while a move is open
   await assertTreeUnchanged(fixture, before);
   hostSays = false;
   assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written", "a machine is repairable while the host is away");
-}));
+}, SOCKET_FIXTURE_PARENT));
 
 void test("host role, changed node and malformed config remain refusals", async () => sandbox(async (fixture) => {
   await installed(fixture);
