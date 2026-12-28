@@ -4,7 +4,8 @@ import { createAccessTokenVerifier, operatorAccessClaims, type AccessVerifierOpt
 const ACCESS_ASSERTION_HEADER = "cf-access-jwt-assertion";
 const ACCESS_ASSERTION_COOKIE = "CF_Authorization";
 
-export type VerifiedOperatorAccess = Readonly<{ email: string; expiresAt: number; assertion: string }>;
+/** `assertion` is Cloudflare's signed token; a local sign-in has none. */
+export type VerifiedOperatorAccess = Readonly<{ email: string; expiresAt: number; assertion?: string }>;
 
 type OperatorConnection = Readonly<{
   operatorAccess?: VerifiedOperatorAccess;
@@ -49,6 +50,8 @@ export type AccessVerificationOutcome =
   | Readonly<{ kind: "identity"; email: string; serviceExpiresAt?: number; operatorAccess?: VerifiedOperatorAccess }>;
 
 export interface AccessAssertionVerifier {
+  /** The local verifier: a settings route still takes the passphrase beside it. */
+  readonly acceptsPassphrase?: true;
   verify(headers: IncomingHttpHeaders): Promise<AccessVerificationOutcome>;
 }
 
