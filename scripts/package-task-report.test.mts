@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { globSync } from "node:fs";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   packagesFromSelection,
+  packageTestFiles,
   emptyRun,
   parseTestCounts,
   renderHeader,
@@ -21,6 +23,7 @@ import {
   type Launch,
 } from "./package-task-report.mts";
 import { macosTestPackages } from "./macos-test-packages.mts";
+import { rerunFiles } from "./nightly-triage.mts";
 
 const selection = JSON.stringify({
   tasks: [
@@ -215,6 +218,89 @@ void test("a package whose shard held none of its files passes, while an exit 0 
   assert.equal(renderClosing(results), "\n2 of 3 passed.\n");
 });
 
+type PartRun = Readonly<{ files?: readonly string[]; exitCode?: number; fail?: number; timedOut?: boolean }>;
+
+/** Runs one package split in two; each part answers with the files and counts given for it. */
+async function runSplitFixture(first: PartRun, second: PartRun) {
+  const files = ["test/a.test.mts", "test/b.test.mts"];
+  const answers = new Map([["1/2", first], ["2/2", second]]);
+  let output = "";
+  let now = 0;
+  const ceilings: number[] = [];
+  const launches = new Map<string, Launch>([["@cairn/cli", {
+    command: "pnpm", args: [], shell: false, env: { KEPT: "yes" }, split: { shards: [{ index: 1, total: 2 }, { index: 2, total: 2 }], files },
+  }]]);
+  const exit = await reportPackages(launches, "test", { ceilingMinutes: 10 }, {
+    requireTests: true,
+    clock: () => now,
+    write: (text) => { output += text; },
+    ceilingFactory: (milliseconds) => () => { ceilings.push(milliseconds / 60_000); return () => undefined; },
+    launch: (launch, ceiling) => {
+      ceiling(() => undefined)();
+      assert.equal(launch.env?.KEPT, "yes");
+      const part = answers.get(launch.env.CAIRN_TEST_SHARD!)!;
+      now += 300_000;
+      const timedOut = part.timedOut ?? false;
+      return Promise.resolve({
+        exitCode: timedOut ? null : part.exitCode ?? 0, timedOut, output: "", ...(part.files === undefined ? {} : { finishedFiles: part.files }),
+        counts: { tests: 3, pass: 3 - (part.fail ?? 0), fail: part.fail ?? 0, cancelled: 0, skipped: 0 },
+      });
+    },
+  });
+  return { exit, output, ceilings };
+}
+
+void test("a split package runs each part under its own ceiling and reports one row with the sums above a row per part", async () => {
+  const result = await runSplitFixture({ files: ["test/a.test.mts"] }, { files: ["test/b.test.mts"] });
+  assert.equal(result.exit, 0);
+  assert.deepEqual(result.ceilings, [10, 10]);
+  assert.ok(result.output.includes([
+    "| @cairn/cli | passed | 6 | 6 | 0 | 0 | 0 | 600 |",
+    "| @cairn/cli part 1 of 2 | passed | 3 | 3 | 0 | 0 | 0 | 300 |",
+    "| @cairn/cli part 2 of 2 | passed | 3 | 3 | 0 | 0 | 0 | 300 |",
+    "",
+    "1 of 1 passed.",
+  ].join("\n")), result.output);
+});
+
+void test("a split package is red when its parts did not finish every file exactly once, though every part passed", async () => {
+  const cases: [PartRun, PartRun, string][] = [
+    [{ files: ["test/a.test.mts"] }, { files: ["test/c.test.mts"] }, "test/b.test.mts finished in no part"],
+    [{ files: ["test/a.test.mts", "test/b.test.mts"] }, { files: ["test/b.test.mts"] }, "test/b.test.mts finished more than once, in parts 1 and 2"],
+    [{ files: ["test/a.test.mts"] }, {}, "the list of files that part 2 finished could not be read"],
+  ];
+  for (const [first, second, problem] of cases) {
+    const result = await runSplitFixture(first, second);
+    assert.equal(result.exit, 1, problem);
+    assert.ok(result.output.includes(`@cairn/cli parts: ${problem}\n`), result.output);
+    assert.match(result.output, /\| @cairn\/cli \| incomplete parts \|/u);
+  }
+});
+
+void test("a part cut off by its ceiling leaves the package timed out, still runs the next part and names the files without a result", async () => {
+  const result = await runSplitFixture({ files: [], timedOut: true }, { files: ["test/b.test.mts"] });
+  assert.equal(result.exit, 1);
+  assert.match(result.output, /\| @cairn\/cli \| timed out \|/u);
+  assert.match(result.output, /\| @cairn\/cli part 2 of 2 \| passed \|/u);
+});
+
+void test("the Nightly's second try runs a file that failed in one part once and explains the package's red with it", async (context) => {
+  context.mock.method(process.stdout, "write", () => true);
+  const { output } = await runSplitFixture({ files: ["test/a.test.mts"] }, { files: ["test/b.test.mts"], exitCode: 1, fail: 1 });
+  assert.match(output, /\| @cairn\/cli \| failed \(exit 1\) \| 6 \| 5 \| 1 \|/u);
+  const failure = "::group::@cairn/cli test\nTEST_FILE_FINISHED test/b.test.mts failed ms=5\ntest at test/b.test.mts:1:1\nAssertionError [ERR_ASSERTION]: wrong\n::endgroup::\n";
+  const rerun: string[] = [];
+  const result = await rerunFiles("macos", failure + output, (args) => { rerun.push(args.at(-1)!); return Promise.resolve({ code: 0, log: "" }); });
+  assert.deepEqual(rerun, ["test/b.test.mts"]);
+  assert.deepEqual(result.failures.map((entry) => [entry.file, entry.rerun?.outcome, entry.reason]), [["packages/cli/test/b.test.mts", "passed", undefined]]);
+});
+
+void test("the files a split package must finish are the ones its own test script names", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  assert.deepEqual(packageTestFiles("@cairn/cli", root).sort(), globSync("test/*.test.mts", { cwd: join(root, "packages/cli") }).map((file) => file.replaceAll("\\", "/")).sort());
+  assert.throws(() => packageTestFiles("@cairn/absent", root), /not a workspace package/u);
+});
+
 void test("a failing touched file fails the step", async () => {
   const result = await runTouchedFixture(1, 1);
   assert.deepEqual(result.launched, ["first", "second"]);
@@ -304,6 +390,7 @@ void test("a launch reports its exit code and output", async () => {
   assert.equal(run.exitCode, 3);
   assert.equal(run.timedOut, false);
   assert.equal(run.output, "ℹ tests 1\n");
+  assert.deepEqual(run.finishedFiles, []);
 });
 
 function isAlive(pid: number): boolean {
@@ -342,4 +429,10 @@ void test("an expired ceiling kills the launch and its child, and says it timed 
   assert.ok(grandchildPid !== undefined);
   // A killed grandchild can linger as a zombie until init reaps it, so poll for it to go rather than check once.
   while (isAlive(grandchildPid)) await new Promise((resolve) => setTimeout(resolve, 10));
+});
+
+void test("a launch names the files its reporter finished, also behind text without a line end", async () => {
+  const child = "process.stdout.write('TEST_FILE_FINISHED test/a.test.mts passed ms=5\\nloose textTEST_FILE_FINISHED test/b c.test.mts failed ms=7\\nTEST_FILE_STARTED test/d.test.mts\\n')";
+  const run = await runLaunch({ ...node, args: ["-e", child] }, neverExpires, () => undefined);
+  assert.deepEqual(run.finishedFiles, ["test/a.test.mts", "test/b c.test.mts"]);
 });
