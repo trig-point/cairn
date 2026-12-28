@@ -69,7 +69,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
   const noAccounts = available !== undefined && flow === undefined && !pending && !row.unread && accounts.length === 0;
   const names = labels(accounts, shownLabels);
   // Nothing shows until the list was asked for, so a host without this gateway never flashes the section.
-  const hidden = !operator || (live.data === undefined && !live.isError) || (read?.status === "unavailable" && read.reason === "not-configured");
+  const hidden = !operator || (live.data === undefined && !live.isError) || (read?.status === "unavailable" && (read.reason === "not-configured" || read.reason === "not-in-gateway"));
   const reason = read?.status === "unavailable" ? words.reasons[read.reason] : live.isError ? "request refused" : null;
   const [keysChanged, setKeysChanged] = useState(0);
   const { readAgain } = row;

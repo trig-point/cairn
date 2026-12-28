@@ -72,6 +72,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
   Yes on macOS, but a smaller way does the same (3.21). On Windows the pause is rare, and it stays as it is.
 - [x] 3.21 CAI-6829 Typing in a plain terminal on a Mac no longer stutters: Cairn's typed line reaches Herdr together with the connection
   Tests: a real local socket gets exactly one line; a Herdr that is gone reads as not sent; when the write is not possible, today's way sends it once; an error after the write reads as unconfirmed.
+- [ ] 3.22 CAI-7080 On Windows, the operator can open a plain terminal, or run an ask's command, as administrator
+  - Waits for: Version 1.0.0 is released.
 
 ## Keel
 
@@ -109,7 +111,8 @@ Each checkbox maps to one implementation PR. The protection comes first, so noth
     { "task": "3.18", "ticket": "CAI-6753", "noPr": null, "dependsOn": ["3.10"], "complexity": "standard", "gate": "none" },
     { "task": "3.19", "ticket": "CAI-6768", "noPr": "OPS", "dependsOn": [], "waitsFor": "Herdr answers the report.", "complexity": "mechanical", "gate": "none" },
     { "task": "3.20", "ticket": "CAI-6814", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.21", "ticket": "CAI-6829", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
+    { "task": "3.21", "ticket": "CAI-6829", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.22", "ticket": "CAI-7080", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

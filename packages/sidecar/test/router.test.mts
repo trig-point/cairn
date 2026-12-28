@@ -1425,10 +1425,42 @@ void test("message router dispatches session input, keys, and prompt through the
       epoch: leaseResponse.epoch,
       startedBy: "text",
     });
+    send(socket, {
+      type: "session.prompt",
+      requestId: "prompt-router-queue-request",
+      nodeId: "node-router",
+      sessionId: "session-router",
+      epoch: leaseResponse.epoch,
+      prompt: "queued router prompt",
+      delivery: "queue",
+    });
+    assert.deepEqual(await frames.next(), {
+      type: "prompt.delivered",
+      requestId: "prompt-router-queue-request",
+      sessionId: "session-router",
+      epoch: leaseResponse.epoch,
+    });
+    // Send keys after the queued prompt to prove prompt.delivered was emitted once, not twice.
+    send(socket, {
+      type: "session.keys",
+      requestId: "after-queue-keys",
+      nodeId: "node-router",
+      sessionId: "session-router",
+      epoch: leaseResponse.epoch,
+      data: "\x1b[B",
+    });
+    assert.deepEqual(await frames.next(), {
+      type: "keys.accepted",
+      requestId: "after-queue-keys",
+      nodeId: "node-router",
+      sessionId: "session-router",
+    });
     assert.deepEqual(delivered, [
       { kind: "input", text: "literal input" },
       { kind: "keys", text: "down" },
       { kind: "prompt", text: "free-form prompt" },
+      { kind: "prompt", text: "queued router prompt" },
+      { kind: "keys", text: "down" },
     ]);
   } finally {
     await closeWebSocket(socket);
