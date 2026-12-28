@@ -44,7 +44,8 @@ async function world(context: test.TestContext) {
     await rm(join(conversations.folder, `${id}.json`));
   };
   const state = { inFront: true, dead: false, pid: process.pid, startedAtMs: 1 as number | undefined, refreshes: 0,
-    onRefresh: () => undefined as void, lsofPath };
+    onRefresh: () => undefined as void, lsofPath,
+    diagnostics: [] as string[] };
   const muse = new MuseSessions(() => !state.dead, dataHome);
   const row = { agent: "muse", pane_id: "w1:p1", terminal_id: "term-1", workspace_id: "w1" };
   type Row = typeof row & { agent_session?: { value: string } };
@@ -62,7 +63,7 @@ async function world(context: test.TestContext) {
         : [{ pid: 3, argv: ["zsh"] }] } }),
     startedAt: () => Promise.resolve(state.startedAtMs),
     refresh: () => { state.refreshes += 1; state.onRefresh(); },
-    onDiagnostic: () => undefined,
+    onDiagnostic: (message) => { state.diagnostics.push(message); },
   });
   const look = async () => {
     sync.statusChanged("w1:p1");
@@ -133,6 +134,21 @@ void test("another Muse that starts, says /new and quits changes nothing in this
   state.pid = 7;
   await enter(FIRST);
   assert.equal(single(), undefined);
+  assert.equal(listed().agent_session?.value, FIRST);
+});
+
+void test("an unreadable Muse file gives no conversation in a single answer, and one line in the diagnostics", posix, async context => {
+  const { state, enter, leave, look, listed, single, conversations } = await world(context);
+  await enter(FIRST);
+  await look();
+  await leave(FIRST);
+  assert.equal(single(), undefined);
+  assert.deepEqual(state.diagnostics, [], "no file is not a failure");
+  // A folder where the file should be cannot be read, by root either.
+  await mkdir(join(conversations.folder, `${FIRST}.json`));
+  assert.equal(single(), undefined);
+  assert.equal(single(), undefined);
+  assert.deepEqual(state.diagnostics, ["A Muse conversation file could not be read."]);
   assert.equal(listed().agent_session?.value, FIRST);
 });
 

@@ -30,6 +30,9 @@ export class MuseSessions {
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
   private socket: string | undefined;
+  private unreadSaid = false;
+  /** The connector's diagnostics, set where its sync is made. */
+  public diagnose: (message: string, error: unknown) => void = () => undefined;
 
   public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string) {
     this.isAlive = isAlive;
@@ -70,14 +73,24 @@ export class MuseSessions {
 
   /** The conversation while Muse's file for it still names this process; a swap removes the file. */
   private current(terminalId: string): string | undefined {
-    const conversation = this.conversation(terminalId);
-    if (conversation === undefined) return undefined;
+    const entry = this.entries.get(terminalId);
+    if (entry === undefined || !this.isAlive(entry.pid)) return undefined;
+    const path = join(this.folder, `${entry.conversation}.json`);
     try {
-      const file = JSON.parse(readFileSync(join(this.folder, `${conversation}.json`), "utf8")) as { process_generation_hint?: unknown };
-      return file.process_generation_hint === `pid=${this.entries.get(terminalId)!.pid}` ? conversation : undefined;
-    } catch {
+      // No file is the normal answer after a swap.
+      if (statSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+      const file = JSON.parse(readFileSync(path, "utf8")) as { process_generation_hint?: unknown };
+      return file.process_generation_hint === `pid=${entry.pid}` ? entry.conversation : undefined;
+    } catch (error: unknown) {
+      this.reportUnread(error);
       return undefined;
     }
+  }
+
+  private reportUnread(error: unknown): void {
+    if (this.unreadSaid) return;
+    this.unreadSaid = true;
+    this.diagnose("A Muse conversation file could not be read.", error);
   }
 
   /** Another Herdr, known by its socket, numbers its terminals afresh. An unread socket changes nothing. */
@@ -145,6 +158,7 @@ export interface MuseSessionSyncOptions {
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
 export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSyncOptions): GeminiSessionSync {
   const conversations = museConversations(options.dataHome);
+  muse.diagnose = options.onDiagnostic;
   const sync = new GeminiSessionSync({
     label: "Muse",
     foreground: async (paneId) => {
