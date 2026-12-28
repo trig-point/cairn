@@ -856,13 +856,13 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 ### Requirement: Each ticket on the board has one next step or one stop
 
-For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
+For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. A passed round, a SHIP with no critical finding open, SHALL also cover later commits: with passed checks on the head the answer is clear to merge and names those commits as not judged, also where its findings touch security, keys, money, concurrency or data. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
 A read of a ticket's links, or of a pull request's status, checks or review, SHALL count as unknown when it is older than a lane's last work on the ticket, and the answer SHALL name which read is missing. The ticket's own read SHALL be compared with the merge of its pull requests instead; the reads of its approach check and requirements are compared with neither. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read, so a finished ticket whose pull request is known to be merged SHALL keep that answer when a lane worked after the read; one whose read found no merge SHALL be unknown until a read after that work. Two open pull requests SHALL count as two only when both reads are current. When the reads of a closed pull request are in doubt and its ticket has no lane and is not started, a hold in the plan, a blocker or a missing place in the plan SHALL be named first; if no plan names the ticket, no later read will come, and the answer SHALL be the stop for a closed pull request.
 
 A lane start that is still being sent SHALL count as work on the ticket, with its own mark in the answer, and SHALL be told apart from a start that nobody confirmed, which is a stop. A finished ticket whose pull requests are in doubt and will not be read again, because it was cancelled or is in no tracked project, SHALL be named apart from one that a later read will answer. The cause of a stop SHALL name the ticket by its issue reference and pull requests in a fixed order, so that a new ticket key or another order of the links gives the same cause.
 
-A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
+A review result judges only its commit, except that a SHIP with no critical finding open SHALL also cover later commits as said above. When the head is another commit, a result with a critical finding, and a HOLD with a finding that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round. HOLD alone SHALL never clear a merge.
 
 When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
 
@@ -880,7 +880,18 @@ The last accepted read of each plan SHALL decide which tickets have a row, also 
 
 #### Scenario: Main was merged into a pull request after it shipped
 
-- **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
+- **WHEN** the last round is SHIP with no critical finding open, the head is a later commit and the checks on it passed
+- **THEN** the answer is clear to merge, for that head and that round, also where a finding touches keys
+- **AND** it names as not judged the commits since the review
+
+#### Scenario: The checks on the later commit have not passed
+
+- **WHEN** the last round is SHIP with no critical finding open, the head is a later commit and its checks are pending, failed, missing or could not be read
+- **THEN** the answer is the one those checks give on the reviewed commit, never clear to merge
+
+#### Scenario: A HOLD is followed by a later commit
+
+- **WHEN** the last round is HOLD with only a low finding open, and the head is another commit
 - **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
 - **AND** it names as not judged whether the new commits only merge main
 

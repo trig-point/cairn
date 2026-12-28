@@ -141,7 +141,7 @@ const RULES: readonly Row[] = [
   ["SHIP, high open", "send-findings-back", { ...pull(round("SHIP", "A", "high")), ...IDLE }],
   ["findings and no lane", "findings-without-lane", pull(round("HOLD", "A", "medium"))],
   ["HOLD with only low open", "hold-without-findings", { ...pull(round("HOLD", "A", "low")), ...IDLE }],
-  ["another commit after findings that touch money", "start-review-round", pull(round("SHIP", "B", "low", { touches: ["money"] }))],
+  ["another commit after passed findings that touch money", "clear-to-merge", pull(round("SHIP", "B", "low", { touches: ["money"] }))],
   ["never reviewed, and every round needs the operator", "round-needs-operator", pull(null), { operatorFromRound: 1 }],
   ["a draft that shipped", "draft", { ...pull(round("SHIP", "A", "none"), { draft: true }), ...IDLE }],
   ["a draft held on another commit", "draft", { ...pull(round("HOLD", "B", "high"), { draft: true }), ...IDLE }],
@@ -163,12 +163,18 @@ const RULES: readonly Row[] = [
 
 const REPLAY: readonly Row[] = [
   ["HOLD on A, head A, medium open, idle lane", "send-findings-back", { ...pull(round("HOLD", "A", "medium")), ...IDLE }],
-  ["then SHIP on B, medium open, head D after two merges of main", "head-not-reviewed", { ...pull(round("SHIP", "B", "medium", { number: 2 }), { head: "D" }), ...IDLE }],
+  ["then SHIP on B, medium open, head D after two merges of main", "clear-to-merge", { ...pull(round("SHIP", "B", "medium", { number: 2 }), { head: "D" }), ...IDLE }],
   ["round 2 is HOLD on A with medium open, head B", "head-not-reviewed", pull(round("HOLD", "A", "medium", { number: 2 }), { head: "B" }), { operatorFromRound: 3 }],
   ["round 2 is HOLD on A with critical open, head B", "round-needs-operator", pull(round("HOLD", "A", "critical", { number: 2 }), { head: "B" }), { operatorFromRound: 3 }],
   ["SHIP on A, nothing open, head A, checks passed", "clear-to-merge", pull(round("SHIP", "A", "none"))],
   ["the same with checks pending", "checks-pending", pull(round("SHIP", "A", "none"), { checks: "pending" })],
-  ["SHIP on A with low open, head B", "head-not-reviewed", pull(round("SHIP", "A", "low"), { head: "B" })],
+  ["SHIP on A with low open, head B", "clear-to-merge", pull(round("SHIP", "A", "low"), { head: "B" })],
+  ["SHIP on A with medium open, head B, checks passed", "clear-to-merge", pull(round("SHIP", "A", "medium"), { head: "B" })],
+  ["the same with checks pending on B", "checks-pending", pull(round("SHIP", "A", "medium"), { head: "B", checks: "pending" })],
+  ["the same with checks failed on B", "failed-checks-without-lane", pull(round("SHIP", "A", "medium"), { head: "B", checks: "failed" })],
+  ["the same with checks unread on B", "checks-not-read", pull(round("SHIP", "A", "medium"), { head: "B", checks: "unknown" })],
+  ["the same with no checks on B", "no-checks", pull(round("SHIP", "A", "medium"), { head: "B", checks: "none" })],
+  ["SHIP on A, high open that touches keys, head B", "clear-to-merge", pull(round("SHIP", "A", "high", { touches: ["keys"] }), { head: "B" })],
   ["SHIP on A, critical open, head B", "start-review-round", pull(round("SHIP", "A", "critical"), { head: "B" })],
   ["no recorded round", "start-review-round", pull(null)],
   ["a round without severity", "review-worst-not-recorded", pull(round("SHIP", "A", "not-recorded"))],
@@ -215,9 +221,12 @@ void test("a step names its target, the age of its oldest read and what nobody j
   assert.equal(minutesOld({ ...delivery([], "o/r#7"), ...IDLE, questions: read([], 7) }), 7);
   assert.equal(minutesOld({ ...DONE, delivery: read({ open: [], merged: "o/r#7" }, 6) }), 6);
   assert.deepEqual(answer({ plan: read(null) }).notJudged.at(-1), "may-need-no-pull-request");
-  const unreviewed = answer(pull(round("SHIP", "B", "low")));
+  const repaired = answer(pull(round("SHIP", "B", "medium")));
+  assert.ok(repaired.kind === "step");
+  assert.deepEqual([repaired.step, repaired.target.commit, repaired.notJudged.at(-1)], ["clear-to-merge", "A", "commits-since-review"]);
+  const unreviewed = answer(pull(round("HOLD", "B", "low")));
   assert.ok(unreviewed.kind === "stop");
-  assert.deepEqual([unreviewed.facts, unreviewed.notJudged], [{ pullRequest: "o/r#7", round: 1, result: "SHIP", worst: "low", touches: [], commit: "B", head: "A" }, ["merges-main-only"]]);
+  assert.deepEqual([unreviewed.facts, unreviewed.notJudged], [{ pullRequest: "o/r#7", round: 1, result: "HOLD", worst: "low", touches: [], commit: "B", head: "A" }, ["merges-main-only"]]);
 });
 
 void test("a cleared stop that comes back on another commit or machine is a stop of its own, unless it waits, could not be checked or returns in normal work", () => {
@@ -321,7 +330,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "failed-checks-without-lane": [withChecks("failed"), SHIPPED, `${OVER} passed`],
   "no-checks": [withChecks("none"), withChecks("pending"), `${OVER} passed`],
   "hold-without-findings": [pull(round("HOLD", "A", "low")), pull(round("HOLD", "A", "high", { number: 2 })), `${OVER} new-round`],
-  "head-not-reviewed": [pull(round("SHIP", "B", "low")), pull(round("HOLD", "A", "high")), `${OVER} new-round`],
+  "head-not-reviewed": [pull(round("HOLD", "B", "low")), pull(round("HOLD", "A", "high")), `${OVER} new-round`],
   "round-needs-operator": [pull(round("HOLD", "B", "critical", { number: 3 })), pull(round("HOLD", "B", "critical", { number: 4 })), `${OVER} new-round`],
   "step-needs-operator": [SHIPPED, DONE_ALONE, "finished"],
   draft: [pull(round("SHIP", "A", "none"), { draft: true }), withChecks("failed"), OVER],
