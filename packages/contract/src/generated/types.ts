@@ -2598,7 +2598,7 @@ export type AgentStateMessage = {
   } | undefined;
   effortObservation?: {
     value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
-    source: "live" | "at-start";
+    source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   unknownReason?: "screen-pending" | "screen-unreadable" | "screen-unparsed" | "prompt-unrecognized" | "not-observed" | "background-unread" | "record-unreadable" | "record-unrecognized" | "record-gap" | undefined;
   background?: boolean | undefined;

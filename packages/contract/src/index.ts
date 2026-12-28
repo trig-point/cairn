@@ -176,6 +176,7 @@ export { directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NO
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
+export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
@@ -202,7 +203,7 @@ export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRo
 
 export { isLinearKey, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, LINEAR_WORKSPACE_PATTERN, linearConnectionChangeSchema, linearConnectionNameSchema, linearConnectionRowSchema, linearConnectionsResponseSchema, linearKeySchema, linearVaultRowsSchema, linearWebhookRowsSchema, linearWorkspaceSchema, LINEAR_VAULT_MAX_ROWS, type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearVaultRows, type LinearWebhookRow, type LinearWebhookRows, type LinearWebhookState } from "./linear-connections.ts";
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
-export { GITHUB_APPS_PATH, GITHUB_APP_STATUS_PATH, GITHUB_APPS_VAULT_DIRECTORY, GITHUB_APPS_MAX, githubAppChangeSchema, githubAppVaultSchema, githubAppListSchema, githubAppBeginSchema, githubAppSavedSchema, githubAppStatusListSchema, githubAccountSchema, githubAppConversionSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema, type GitHubAppChange, type GitHubApp, type GitHubAppVaultRow, type GitHubAppStatus } from "./github-app.ts";
+export { GITHUB_APPS_PATH, GITHUB_APP_STATUS_PATH, GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, GITHUB_APPS_MAX, githubAppChangeSchema, githubAppVaultSchema, githubWorkflowAppVaultSchema, githubAppListSchema, githubAppBeginSchema, githubAppSavedSchema, githubAppStatusListSchema, githubAccountSchema, githubAppConversionSchema, githubWorkflowAppConversionSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema, type GitHubAppChange, type GitHubApp, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow, type GitHubAppStatus } from "./github-app.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
@@ -246,6 +247,7 @@ export {
   type LaneTemplate,
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
+export { isSafeLaneSkillName } from "./lane-skills.ts";
 export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
