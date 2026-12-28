@@ -19,7 +19,7 @@ import { withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 const PLAN = { role: "gateways" as const, from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The model gateways"],
-  away: { minutes: 3, measuredAt: ENTRY.at }, copyCheckedAt: ENTRY.at, modelCalls: "stop" as const, agents: [], leftovers: [], wayBack: "Move them back.", waitsForWindowsSignIn: false, madeAt: ENTRY.at };
+  away: { minutes: 3, measuredAt: ENTRY.at }, copyCheckedAt: ENTRY.at, modelCalls: "stop" as const, agents: [], leftovers: [], notReported: [], wayBack: "Move them back.", waitsForWindowsSignIn: false, madeAt: ENTRY.at };
 
 /** A host's state folder with a plan and an open journal, and no entry yet. */
 async function host(context: TestContext) {
