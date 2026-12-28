@@ -136,6 +136,8 @@ type Sent = Readonly<{ target: NoticeTarget; text: string; receipts: NoticeRecei
 function directedSibling(store: TrackedWorkStore, projectId = "directed"): string {
   const itemId = register(store, projectId);
   assert.equal(store.setOrchestratorName(itemId, "providers-orch").kind, "saved");
+  // An unread plan could name any ticket, so no rowless one would be ready. Other IDs are read by their test.
+  if (projectId === "directed" || projectId === "directed-2") observe(store, projectId, { members: [], keel: [] });
   return itemId;
 }
 
@@ -640,7 +642,7 @@ void test("CAI-6840: a restart keeps the hour between two notices of a project, 
   for (const restarts of [true, false]) {
     const path = scratch(context);
     let store = openStore(path);
-    const itemId = register(store);
+    register(store);
     observe(store, "project-1", { members: [member("CAI-1", "started"), member("CAI-2")], keel: ["CAI-1"] });
     let run = harness(store);
     run.evaluate();

@@ -599,15 +599,16 @@ export class TrackedWorkRefresher {
         this.#diagnostics(`Tracked work: keel notice for ${itemId} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    this.#tellRound("ready tickets", () => this.#notices?.tellTickets(round));
+    this.#tellRound("unreadable plans", () => this.#notices?.tellUnreadable(judged, round));
+  }
+
+  /** One failed message of a round must not cost the others. */
+  #tellRound(about: string, tell: () => void): void {
     try {
-      this.#notices?.tellTickets(round);
+      tell();
     } catch (error) {
-      this.#diagnostics(`Tracked work: notice about ready tickets failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    try {
-      this.#notices?.tellUnreadable(judged, round);
-    } catch (error) {
-      this.#diagnostics(`Tracked work: notice about unreadable plans failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.#diagnostics(`Tracked work: notice about ${about} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

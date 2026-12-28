@@ -138,11 +138,14 @@ function dueTickets({ tickets, rows }: Candidate, audience: Audience, now: numbe
   return tickets.filter(({ row }) => isDue(row, audience, now, copyFloors));
 }
 
-/** By priority, then the longest wait; a ticket with Low or no priority is never one of them. */
+/** By priority, then the longest wait, then key: the order tickets are picked and written in. */
+const byUrgency = (left: NoticeTicket, right: NoticeTicket): number => left.priority! - right.priority!
+  || Date.parse(left.row.outsideSince) - Date.parse(right.row.outsideSince) || left.key.localeCompare(right.key, "en", { numeric: true });
+
+/** A ticket with Low or no priority is never named. */
 function namedOf(parts: readonly Part[]): ReadonlySet<NoticeTicket> {
   const nameable = parts.flatMap(({ tickets }) => tickets).filter(({ priority }) => priority !== null && priority > 0 && priority < LOW_PRIORITY);
-  return new Set(nameable.sort((left, right) => left.priority! - right.priority! || Date.parse(left.row.outsideSince) - Date.parse(right.row.outsideSince)
-    || left.key.localeCompare(right.key, "en", { numeric: true })).slice(0, KEEL_NOTICE_NAMED_MAX));
+  return new Set(nameable.sort(byUrgency).slice(0, KEEL_NOTICE_NAMED_MAX));
 }
 
 const presentMembers = (membership: ItemEvidence["membership"]) => new Map((newestConfirmed(membership)?.snapshot?.members ?? [])
@@ -803,7 +806,7 @@ const DIRECTOR_ASK = ' Ask it to start them, or to begin each description with "
 function messageText(parts: readonly Part[], more: number): string {
   const { recipient: { audience, why = "" } } = parts[0]!;
   const tickets = parts.flatMap(({ candidate: { projectName, input: { evaluatedAt } }, tickets }) => tickets.map((ticket) => ({ ...ticket, projectName, evaluatedAt })))
-    .sort((left, right) => left.priority! - right.priority! || Date.parse(left.row.outsideSince) - Date.parse(right.row.outsideSince))
+    .sort(byUrgency)
     .map(({ key, title, row, projectName, evaluatedAt }) => `${key}${title === null ? "" : ` "${bounded(title, TITLE_MAX)}"`} (${bounded(projectName, PROJECT_NAME_MAX)}, ${waited(row.outsideSince, evaluatedAt)})`);
   const many = tickets.length + more > 1;
   // With no orchestrator to ask, the director is told what the crew would be.
