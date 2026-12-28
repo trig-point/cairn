@@ -137,6 +137,17 @@ function newCursor(value: unknown, seen: Set<string>): string | undefined {
   return value;
 }
 
+/** A private repository's key is given the counts and refused each single check. */
+const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type, path }) || (type === "FORBIDDEN" && list(path).includes("contexts"));
+
+/** The pull request and its head commit, if that is still the commit asked about. */
+function headCommit(data: Fields, head: string): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {
+  const pull = fields(fields(data.repository)?.pullRequest);
+  const commit = fields(fields(list(fields(pull?.commits)?.nodes)[0])?.commit);
+  if (pull === undefined || commit === undefined) return { failure: "malformed-response" };
+  return pull.headRefOid === head && commit.oid === head ? { pull, commit } : { failure: "head-changed" };
+}
+
 type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
 
 /** Every page of the head commit's checks and statuses, with the pull request they were read under. */
@@ -151,13 +162,12 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
     if (++pages > MAX_PAGES) return { failure: "too-many-pages" };
     const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
     if ("failure" in reply) return { failure: reply.failure };
-    // A private repository's key is given the counts and refused each single check.
-    if (reply.errors.some(({ type, path }) => isRefusedCheck({ type, path }) || (type === "FORBIDDEN" && list(path).includes("contexts")))) return { failure: "checks-refused" };
+    if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
     if (reply.errors.length > 0) return { failure: "read-error" };
-    pull = fields(fields(reply.data.repository)?.pullRequest);
-    const commit = fields(fields(list(fields(pull?.commits)?.nodes)[0])?.commit);
-    if (pull === undefined || commit === undefined) return { failure: "malformed-response" };
-    if (pull.headRefOid !== head || commit.oid !== head) return { failure: "head-changed" };
+    const found = headCommit(reply.data, head);
+    if ("failure" in found) return found;
+    pull = found.pull;
+    const { commit } = found;
     // No rollup is a commit with no check and no status.
     if (commit.statusCheckRollup === null) break;
     const contexts = fields(fields(commit.statusCheckRollup)?.contexts);
