@@ -14,7 +14,7 @@ function readDecisions(file: string) {
   throw new Error(`Nothing was recorded, ${file} needs a correction: ${parsed.error.issues.map(({ path, message }) => `${path.join(".") || "file"}: ${message}`).join("; ")}`);
 }
 
-/** One call under one operation ID. An answer that got lost is asked for once more, which writes nothing new. */
+/** One call under one operation ID. A lost answer is asked for again, which writes nothing new. */
 async function askTwice(ask: HistoryAsk, operation: Parameters<HistoryAsk>[0]) {
   const lost: unknown[] = [];
   for (let attempt = 0; attempt < 2; attempt++) {

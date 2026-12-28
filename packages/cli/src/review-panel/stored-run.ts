@@ -141,7 +141,7 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
   return kept;
 }
 
-/** Says how to record the findings, once the run is stored or waits. A run returned from before has no saved copy, so the host is asked. */
+/** Says how to record the findings, once the run is stored or waiting. A previously returned run has no saved copy, so the host is asked. */
 export async function nameRecordCommand(runId: string, kept: boolean | undefined, returned: boolean, isStored = isRunStored): Promise<void> {
   try {
     if (!(kept ?? (returned && await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS))))) return;
@@ -150,7 +150,7 @@ export async function nameRecordCommand(runId: string, kept: boolean | undefined
   } catch (error) { warn(`It is not known whether run ${runId} is stored: ${words(error)}`); }
 }
 
-/** Sends a run that still waits here, before its findings are recorded. A run without a saved copy is the host's to judge. */
+/** Sends a run that is still waiting here, before its findings are recorded. A run without a saved copy is the host's to judge. */
 export async function storeWaitingRun(runId: string, send: PanelSend): Promise<void> {
   if (existsSync(join(unsentRunsRoot(), `${runId}${REFUSED}`))) throw new Error(`The review store refused run ${runId}, so nothing was recorded`);
   if (!existsSync(join(unsentRunsRoot(), `${runId}.json`))) return;

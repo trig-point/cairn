@@ -232,7 +232,7 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
-  /** Asks the host about a run returned from before, and sends the decisions about one. */
+  /** Asks the host about a previously returned run, and sends the decisions about one. */
   isRunStored?: (runId: string, signal: AbortSignal) => Promise<boolean>;
   askHistory?: HistoryAsk;
   /** Called before the saved run is sent, for a caller that prints its own result. */

@@ -60,7 +60,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 - [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up
 - [ ] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them
-- [x] 8.8 CAI-7750: an agent records what it decided about a stored review with one command or MCP tool, and the host builds the round and answers with its count (review-service-orch)
+- [x] 8.11 CAI-7750: an agent records what it decided about a stored review with one command or MCP tool, and the host builds the round and answers with its count (review-service-orch)
 - [ ] 8.10 CAI-7189: the Gemini reviewers run on Windows (review-service-orch)
 
 ## 9. The operator's design decisions
@@ -99,7 +99,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "1.4", "ticket": "CAI-7736", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "1.3", "ticket": "CAI-7439", "noPr": null, "dependsOn": ["1.6"], "complexity": "judgment", "gate": "none", "waitsFor": "every machine runs a Cairn version whose review panel stores the answers itself" },
     { "task": "1.5", "ticket": "CAI-7518", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "1.6", "ticket": "CAI-7455", "noPr": null, "dependsOn": ["1.2", "8.8"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version whose review panel stores the answers itself" },
+    { "task": "1.6", "ticket": "CAI-7455", "noPr": null, "dependsOn": ["1.2", "8.11"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version whose review panel stores the answers itself" },
     { "task": "1.7", "ticket": "CAI-7450", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-7434", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-7437", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
@@ -127,11 +127,11 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.1", "ticket": "CAI-7472", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-7471", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-7459", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the Windows test computers for installs get the current agents before setup (CAI-7597)" },
-    { "task": "8.4", "ticket": "CAI-7473", "noPr": null, "dependsOn": ["1.2", "8.3", "8.5", "8.7", "8.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "8.4", "ticket": "CAI-7473", "noPr": null, "dependsOn": ["1.2", "8.3", "8.5", "8.7", "8.11"], "complexity": "judgment", "gate": "none" },
     { "task": "8.5", "ticket": "CAI-7502", "noPr": null, "dependsOn": ["8.3"], "complexity": "standard", "gate": "none" },
     { "task": "8.6", "ticket": "CAI-7532", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-7550", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.8", "ticket": "CAI-7750", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "8.11", "ticket": "CAI-7750", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-7645", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["1.5", "3.5", "9.5", "10.1"], "complexity": "judgment", "gate": "none" },
