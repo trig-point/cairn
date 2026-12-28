@@ -17,7 +17,7 @@ const SELECT = "SELECT e.record, c.result, c.checked_at FROM design_decisions e 
 function checked(row: Record<string, unknown>): CheckedDesignDecision {
   return {
     entry: JSON.parse(String(row.record)) as StoredDesignDecision,
-    check: row.result === null ? { result: "not-checked" } : { ...JSON.parse(String(row.result)) as ReceiptCheck, at: row.checked_at as string },
+    check: row.result === null ? { result: "not-checked" } : { ...JSON.parse(row.result as string) as ReceiptCheck, at: row.checked_at as string },
   };
 }
 
