@@ -4129,17 +4129,15 @@ void test("an address removed before the ticket was completed again does not vou
 void test("CAI-7434: a renamed repository's required checks are asked under its present name and stored under the linked one", async () => {
   const urls: string[] = [];
   const required = { repository: { nameWithOwner: "new-owner/engine", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
-  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
     required: (url) => {
       urls.push(url as string);
       return Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required }));
     } });
   storeReviews(run.store, [RENAMED_LINK]);
-  run.link("active", [cairnPr(1)], X, "started");
-  await run.poll(0);
-  run.fireDue(2);
-  await run.refresher.idle();
-  await run.pass(3);
+  run.states.set("new-owner/engine#1", "open");
+  run.link("done", ["new-owner/engine#1"]);
+  await run.pass(1);
   assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
   assert.match(urls.at(-1)!, /\/repos\/new-owner\/engine\/branches\/main$/u);
   await run.refresher.stop();

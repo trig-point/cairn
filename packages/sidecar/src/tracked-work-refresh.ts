@@ -1674,7 +1674,7 @@ export class TrackedWorkRefresher {
     return this.#track(requiredChecksRead(connectionId), true, (signal) => this.#askRequiredChecks(connectionId, reader, signal));
   }
 
-  async #askRequiredChecks(connectionId: string, reader: MergePhase, signal: AbortSignal): Promise<void> {
+  async #openNumbersByRepository(connectionId: string): Promise<Map<string, Set<number>>> {
     const open = new Map<string, Set<number>>();
     const statusOf = this.#statusOf();
     for (const item of this.#store.listItems().filter((each) => each.projectRef.connectionId === connectionId)) {
@@ -1686,6 +1686,11 @@ export class TrackedWorkRefresher {
         open.set(repository, (open.get(repository) ?? new Set<number>()).add(Number(parsed[3])));
       }
     }
+    return open;
+  }
+
+  async #askRequiredChecks(connectionId: string, reader: MergePhase, signal: AbortSignal): Promise<void> {
+    const open = await this.#openNumbersByRepository(connectionId);
     for (const [repository, numbers] of open) {
       if (signal.aborted) return;
       const now = this.#now().getTime();

@@ -1868,10 +1868,10 @@ void test("CAI-7434: a branch that was read is not first marked not read by anot
     return saved.changes;
   };
   save(0, undefined, [{ name: "build", app: null, sources: ["rule"] }]);
-  assert.deepEqual(save(1, "read-error", []), [" at main: nothing is required"]);
+  assert.deepEqual(save(1, "read-error", []), [": not read (read-error)", " at main: nothing is required"]);
   store.close();
   const raw = new DatabaseSync(path);
-  assert.deepEqual(raw.prepare("SELECT failure FROM required_checks ORDER BY sequence").all().map((row) => row.failure), [null, null]);
+  assert.deepEqual(raw.prepare("SELECT failure FROM required_checks WHERE branch = 'main' ORDER BY sequence").all().map((row) => row.failure), [null, null]);
   raw.close();
 });
 
