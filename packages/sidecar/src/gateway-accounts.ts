@@ -1,5 +1,5 @@
 import { PAID_KEY_PREFIX, type ProviderAccountsResult } from "@cairn/contract";
-import { GATEWAY_ROUTE_LABEL, type LaunchRoutes, type UsageProvider } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, GATEWAYS_MOVING, type LaunchRoutes, type UsageProvider } from "@cairn/contract/fleet";
 
 const names: Record<UsageProvider, string> = { claude: "Claude", codex: "Codex" };
 
@@ -21,6 +21,22 @@ export function createGatewayAccountRefusal({ launchRoutesFor, hasNoAccount }: R
     const route = launchRoutesFor(nodeId)?.[kind];
     if (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL) return undefined;
     return hasNoAccount(kind) ? noAccountMessage(kind) : undefined;
+  };
+}
+
+/**
+ * Asked before a start makes or stops anything, only for a clear answer: the connector's own check, which knows the
+ * route exactly, is what holds. A paid key runs through a gateway whatever the route says.
+ */
+export function createGatewayStartRefusal({ launchRoutesFor, moving }: Readonly<{
+  launchRoutesFor: (nodeId: string) => LaunchRoutes | undefined;
+  moving: () => boolean;
+}>): (nodeId: string, kind: string, paid: boolean) => string | undefined {
+  return (nodeId, kind, paid) => {
+    // Only "none" proves a start goes past the gateways. Muse has no gateway.
+    const past = kind !== "claude" && kind !== "codex" && kind !== "gemini" || launchRoutesFor(nodeId)?.[kind]?.route === "none";
+    if (!paid && past) return undefined;
+    return moving() ? GATEWAYS_MOVING : undefined;
   };
 }
 
