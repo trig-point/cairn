@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { securePrivateDirectory } from "@cairn/host-service";
 import { preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { ConfigPublicationError, nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { CORPUS_STAGING_FOLDER_PREFIX } from "@cairn/contract/config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { assertWriteAuthorized } from "@cairn/corpus-core/corpus-write-guard";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -23,7 +24,7 @@ import { markInstallReceipt, recordInstallWrite } from "./install-receipt-writes
 import { nativeDirectoryProtection } from "./corpus-private-directories.ts";
 export type { CorpusInitContext } from "./corpus-context.ts";
 
-export const STAGING_PREFIX = ".cairn-corpus-";
+export const STAGING_PREFIX = CORPUS_STAGING_FOLDER_PREFIX;
 
 export const CORPUS_USAGE = "  cairn corpus init (creates the installed host's corpus; destination must be absent or owned by this install)";
 

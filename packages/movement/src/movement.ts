@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { SESSION_CLAIM_LOCK_FOLDER_NAME, SESSION_MOVE_JOURNAL_FOLDER_NAME, SESSION_MOVE_STAGING_FOLDER_NAME } from "@cairn/contract/config";
 import {
   acquireClaimMutex,
   claimMutexDatabasePath,
@@ -28,7 +29,7 @@ export const TRANSFER_RECEIPT_VERSION = 1 as const;
 export const TOMBSTONE_MARKER_KIND = "cairn-session-moved" as const;
 export const TOMBSTONE_SUFFIX = ".moved";
 export const TOMBSTONE_MARKER_FILE_SUFFIX = ".moved.json";
-export const TOMBSTONE_JOURNAL_DIRECTORY_NAME = ".cairn-move";
+export const TOMBSTONE_JOURNAL_DIRECTORY_NAME = SESSION_MOVE_JOURNAL_FOLDER_NAME;
 export const TOMBSTONE_JOURNAL_FILE_SUFFIX = ".commit.json";
 export const TOMBSTONE_JOURNAL_VERSION = 2 as const;
 const LEGACY_TOMBSTONE_JOURNAL_VERSION = 1;
@@ -44,7 +45,7 @@ const STAGING_OWNER_FILE_NAME = ".owner.json";
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const EXCLUDED_DIRECTORY_NAMES = new Set([
-  ".cairn-claim-locks",
+  SESSION_CLAIM_LOCK_FOLDER_NAME,
   "shell-snapshot",
   "shell-snapshots",
   "shell_snapshot",
@@ -1977,7 +1978,7 @@ async function directoryContainsOnlyPersistentClaimLocksOrToleratedChild(
     if (remainingEntries.length !== 1) return false;
     const remainingEntry = remainingEntries[0];
     if (remainingEntry === undefined || !remainingEntry.isDirectory()) return false;
-    if (remainingEntry.name === ".cairn-claim-locks") return true;
+    if (remainingEntry.name === SESSION_CLAIM_LOCK_FOLDER_NAME) return true;
     return toleratedCreatedDirectories.has(resolve(directoryPath, remainingEntry.name));
   } catch (inspectionError: unknown) {
     return errorCode(inspectionError) === "ENOENT";
@@ -2377,7 +2378,7 @@ export async function importSession(options: ImportOptions): Promise<ImportResul
   const writtenStagingPaths: string[] = [];
   let receiptOwned = false;
   let claimReleaseDeferred = false;
-  const stagingParent = join(targetClaudeHome, ".cairn-staging");
+  const stagingParent = join(targetClaudeHome, SESSION_MOVE_STAGING_FOLDER_NAME);
   const stagingRoot = join(stagingParent, manifest.sessionId);
   const directoryCreator = options.createDirectory;
   const renameStagingRoot = options.renameStagingRoot ?? defaultRemoveStagingRoot;

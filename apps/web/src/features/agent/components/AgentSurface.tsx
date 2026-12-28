@@ -2,6 +2,7 @@ import { AgentActionConfirmation } from "../../../shared/components/AgentActionC
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { usePaneHeightHold } from "../../../shared/usePaneHeightHold.ts";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -23,7 +24,7 @@ import {
   createUnclaimedLeaseState,
   type LeaseState,
 } from "../../lease/index.ts";
-import { encodedBatch } from "../../send/index.ts";
+import { encodedBatch, CancelWaitingContext, type CancelReply, type CanceledSend, type ClearLineReply } from "../../send/index.ts";
 import {
   AttachImageButton,
   AttachmentStrip,
@@ -92,7 +93,7 @@ import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
-import type { ClearLineReply } from "../../send/index.ts";
+import { cancelSends } from "../canceledSends.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -203,6 +204,7 @@ interface SurfaceTopBarProps {
 
 
 interface PromptInputProps {
+  onCancelWaiting?: AgentSurfaceProps["onCancelWaiting"];
   pageRef: RefObject<HTMLDivElement | null>;
   /** This agent's unsent text and images, kept while another agent is open. */
   draft: ComposerDraft;
@@ -479,6 +481,8 @@ interface AgentSurfaceBaseProps {
   sends?: readonly RecentSend[];
   /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
   onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
+  /** Takes the named waiting messages back at the agent; absent when that is unavailable. */
+  onCancelWaiting?: ((sendIds: readonly string[]) => Promise<CancelReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
@@ -980,9 +984,13 @@ function PromptInput({
   questionWaiting,
   sendStore,
   onClearLine,
+  onCancelWaiting,
   phone,
 }: PromptInputProps): React.JSX.Element {
-  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
+  useEffect(() => {
+    draft.notice = undefined;
+  }, [draft]);
   const [submittedAt, setSubmittedAt] = useState<string>();
   const [prompt, setPrompt] = useState(draft.text);
   const composerFormRef = useRef<HTMLFormElement>(null);
@@ -1028,6 +1036,17 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
+  const cancelRef = useContext(CancelWaitingContext);
+  const { setInputLine } = images;
+  useLayoutEffect(() => {
+    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine };
+    return () => { draft.box = undefined; };
+  }, [draft, setInputLine]);
+  useEffect(() => {
+    if (cancelRef === null || onCancelWaiting === undefined) return undefined;
+    cancelRef.current = (sends) => { cancelSends({ draft, sends, route: sendRoute, store: sendStore, request: onCancelWaiting }); };
+    return () => { cancelRef.current = undefined; };
+  }, [cancelRef, draft, onCancelWaiting, sendRoute, sendStore]);
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,
@@ -1399,7 +1418,13 @@ function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["mac
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
 }
 
+/** The handler's place, only where the page can ask the machine to take a message back. */
+function offeredIf<Place>(request: unknown, place: Place): Place | null {
+  return request === undefined ? null : place;
+}
+
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
+  const cancelWaitingRef = useRef<((sends: readonly CanceledSend[]) => void) | undefined>(undefined);
   const {
     agent,
     currentUser,
@@ -1509,6 +1534,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       onStop={onStop}
       sendStore={props.sendStore}
       onClearLine={props.onClearLine}
+      onCancelWaiting={props.onCancelWaiting}
       phone={phone}
     />
   ) : promptSlot ?? null;
@@ -1547,6 +1573,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
   // takes its own grid row.
   return (
+    <CancelWaitingContext value={offeredIf(props.onCancelWaiting, cancelWaitingRef)}>
     <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"} data-agent-kind={agent.agentKind}>
       <div className={classes.grid}>
         <div className={classes.head}>
@@ -1603,6 +1630,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
           fallbackFocus={() => pageRef.current?.querySelector<HTMLElement>("[data-agent-controls]")} />
       ) : null}
     </div>
+    </CancelWaitingContext>
   );
 }
 

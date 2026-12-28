@@ -13,6 +13,7 @@ It has to be worth something for one person with one computer and one login, whi
 - The host asks "may this ticket start?" at every start, from the command line or the web, and at first only records what it would have refused.
 - One answer to "may this merge?", for one commit. It stops for three things: a required check that isn't green or can't be read, code without the review it needs, and a serious finding nobody has answered.
 - A decision of the operator about how a product is built stands in the ledger with their words. Work that goes against it stops from the first day, at a start and in Cairn's merge command, until they have answered. Nobody else can end a decision.
+- Whatever rests on the operator's words names the message they come from. The host finds that message and compares the words, and a stop or a ruling counts only once it has found them.
 - Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. Cairn's own merge command asks once more right before it merges.
 - Only the operator lifts a stop, for one pull request at one commit, with a reason. A setting can give one named agent that right for 1, 3, 7 or 14 days.
 - On one login, Claude, Codex or Gemini, a review counts with two different models of that company. Cairn says plainly that this is a reduced setup, and what to add, until a second company is set up. Setup leaves the computer ready to review, and Cairn brings the instructions an agent needs.
@@ -24,7 +25,7 @@ After a repaired review one model that isn't the author's reads what changed, an
 
 ### New Capabilities
 
-- `readiness-ledger`: the host-written review record, the named checks, the start question, the answer to "may this merge?", its check on GitHub, lifting a stop, the operator's design decisions, and the trial before the ledger stops anything else.
+- `readiness-ledger`: the host-written review record, the named checks, the start question, the answer to "may this merge?", its check on GitHub, lifting a stop, the operator's design decisions, the receipt for the operator's words, and the trial before the ledger stops anything else.
 
 ### Modified Capabilities
 

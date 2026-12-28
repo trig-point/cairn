@@ -3,6 +3,7 @@ import {
   type PromptDeliveryWay,
 } from "./prompt-delivery.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
+import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
@@ -1211,6 +1212,7 @@ export type KeysInputActionPayload = Readonly<{
   stopSessionId?: string;
   /** Set on the operator's Clear line: the session and the rows he was shown. */
   clearLine?: Readonly<{ sessionId: string; rows: readonly string[] }>;
+  cancelWaiting?: Readonly<{ sessionId: string; sendIds: readonly string[] }>;
   paneId: string;
   keys: readonly string[];
 }> & ExpectedTerminal;
@@ -1587,6 +1589,7 @@ export type PaneResizeActionResult = Readonly<{
 export type AcceptedActionResult = Readonly<{
   stopNotice?: string;
   inputLine?: InputLineRows;
+  cancel?: CancelOutcome;
   accepted: boolean;
 }>;
 
@@ -1770,6 +1773,8 @@ type TranscriptReadActionResult = Readonly<{
   items: readonly TranscriptItem[];
   cursor: string;
   reachedEnd: boolean;
+  /** Set only when every message waiting at the agent is an operator's send; their delivery IDs. */
+  waiting?: readonly string[];
 }>;
 
 /** nextOffset is where the following chunk starts; last is true exactly when it equals totalBytes. */
@@ -3344,6 +3349,7 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
     keys: requiredStringArray(payload, "keys"),
     ...presentFields({ stopSessionId: optionalText(payload, "stopSessionId") }),
     ...(payload.clearLine === undefined ? {} : { clearLine: parseClearLine(payload.clearLine) }),
+    ...(payload.cancelWaiting === undefined ? {} : { cancelWaiting: parseCancelWaiting(payload.cancelWaiting) }),
     ...expectedTerminalOf(payload),
   };
 }
@@ -3361,8 +3367,14 @@ function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["cle
   return { sessionId: requiredString(record, "sessionId"), rows: parseInputLineRows(record.rows) };
 }
 
+function parseCancelWaiting(value: unknown): NonNullable<KeysInputActionPayload["cancelWaiting"]> {
+  const record = asRecord(value, "Uplink pane.keys cancelWaiting");
+  return { sessionId: requiredString(record, "sessionId"), sendIds: requiredStringArray(record, "sendIds") };
+}
+
 function parseInputLine(value: unknown): InputLineRows {
   const record = asRecord(value, "Uplink pane.keys inputLine");
+  if (record.unread === true) return { unread: true };
   if (record.clearable !== undefined && record.clearable !== false) {
     throw new UplinkWireError("Uplink inputLine clearable may only be false");
   }
@@ -3879,6 +3891,7 @@ function parseTranscriptReadResult(value: unknown): TranscriptReadActionResult {
     items: arrayOf(result, "items", context, MAX_TRANSCRIPT_READ_LIMIT).map(parseTranscriptItem),
     cursor: requiredString(result, "cursor"),
     reachedEnd: requiredBoolean(result, "reachedEnd"),
+    ...(result.waiting === undefined ? {} : { waiting: requiredStringArray(result, "waiting") }),
   };
 }
 
@@ -4547,8 +4560,10 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
   const result = asRecord(value, "Uplink action result");
+  if (result.cancel !== undefined && result.inputLine === undefined) throw new UplinkWireError("Uplink Cancel result carries no input line");
   return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }),
-    ...(result.inputLine === undefined ? {} : { inputLine: parseInputLine(result.inputLine) }) };
+    ...(result.inputLine === undefined ? {} : { inputLine: parseInputLine(result.inputLine) }),
+    ...(result.cancel === undefined ? {} : { cancel: oneOf(result, "cancel", CANCEL_OUTCOMES, "Uplink action result") }) };
 }
 
 function parseDirectoryListResult(value: unknown): DirectoryListActionResult {
