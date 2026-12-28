@@ -17,10 +17,11 @@ import { Worker } from "node:worker_threads";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefusal, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefusal, reviewSeatScratchRoot, installedAdmissionDirectory, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { MessageChannel } from "node:worker_threads";
+import { reviewSetUpVariables } from "../src/seat-credential.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { createRepoReader } from "../src/seat-repo-reader.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
@@ -2230,6 +2231,37 @@ void test("a panel's credential lasts through the longest wait and run, and a ju
   assert.deepEqual(printed.match(/long timer \d+/gu), [`long timer ${PANEL_HANDOFF_LIFETIME_MS}`]);
 });
 
+void test("the owner tells its consumer a route was asked for when it cannot prepare it", { skip: unsupportedCredentialPlatform }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-owner-asked-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const print = "process.stdout.write(JSON.stringify([process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, process.env.CAIRN_REVIEW_GOOGLE_BASE_URL]))";
+  for (const [name, settings] of [["unreadable key", { YO_PROXY_SECRET: "not a token" }],
+    ["bad address", { YO_PROXY_SECRET: "fixture-only", YO_PROXY_URL: "not a url" }]] as const) {
+    let printed = "";
+    const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ...settings },
+      args: [new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--google", "not a url", "--",
+        process.execPath, "-e", print],
+      receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+    await owner.exited;
+    assert.equal(printed, '["",""]', name);
+  }
+});
+
+void test("the owner hands its consumer every variable the set-up check reads", { skip: unsupportedCredentialPlatform }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-owner-hands-on-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const given = Object.fromEntries(reviewSetUpVariables.map(name => [name, `/fixture/${name}`]));
+  const print = `process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(reviewSetUpVariables)}.map(name => [name, process.env[name]]))))`;
+  let printed = "";
+  const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, YO_PROXY_SECRET: "fixture-only", ...given },
+    args: [new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--", process.execPath, "-e", print],
+    receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+  await owner.exited;
+  assert.deepEqual(JSON.parse(printed), given);
+});
+
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-fleet-replacement-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -3589,4 +3621,19 @@ void test("a seat whose request lost its job receipt is not tried again, though 
     return Promise.resolve({ exitCode: null, usage: null, providerFinishReason: null, status: "no_output", reason: "Seat stopped", receiptLost: true });
   });
   assert.deepEqual([runs, result.status], [1, "no_output"]);
+});
+
+void test("review admission and Windows scratch folders stay under the home state folder", context => {
+  const host = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...host, value: "win32" });
+  context.after(() => Object.defineProperty(process, "platform", host));
+  const home = join(tmpdir(), "home");
+  const stateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(tmpdir(), "moved-state");
+  context.after(() => {
+    if (stateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = stateHome;
+  });
+  assert.equal(installedAdmissionDirectory(home), join(home, ".local", "state", "cairn", "review-admission"));
+  assert.equal(reviewSeatScratchRoot(home), join(home, ".local", "state", "cairn", "review-scratch"));
 });

@@ -12,6 +12,7 @@ import {
 } from "@cairn/contract";
 import {
   CONNECTOR_PROTOCOL_VERSION,
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
   decodeSocketText,
   machineSubprotocols,
   serializeFrame,
@@ -554,3 +555,139 @@ for (const { title, origin, offered, command, marked } of [
     assert.equal(sent[0]?.inputLineCheck, marked ? true : undefined);
   });
 }
+
+void test("submitPrompt forwards delivery, skips verifySubmission for queue, and preserves not-proven refusals", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3] as Record<string, unknown>);
+    const refusal = sent.length === 3
+      ? { outcome: "refused", reason: { code: "prompt-delivery-not-proven", cause: "Photo delivery \"now\" is not proven for codex on darwin" } }
+      : { outcome: "ok", result: { accepted: true } };
+    return { kind: "dispatched", settled: Promise.resolve({ settlement: refusal }) };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue this", admission, undefined, undefined, { composerGuard: false, delivery: "queue" });
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "send now", admission, undefined, undefined, { composerGuard: false, delivery: "now" });
+  await assert.rejects(
+    remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "photo", admission, undefined, undefined, { composerGuard: false, delivery: "now" }),
+    (failure: Error & { nothingTyped?: boolean }) => failure.nothingTyped === true && /not proven/u.test(failure.message),
+  );
+
+  assert.equal(sent[0]?.delivery, "queue");
+  assert.equal(sent[0]?.verifySubmission, undefined);
+  assert.equal(sent[1]?.delivery, "now");
+  assert.equal(sent[1]?.verifySubmission, true);
+});
+
+void test("submitPrompt treats submission held and unconfirmed on delivery prompts without nothingTyped", async () => {
+  for (const [submission, expectedMessage] of [
+    ["held", "Prompt not submitted"],
+    ["unconfirmed", "Prompt submission unconfirmed"],
+  ] as const) {
+    for (const delivery of ["now", "queue"] as const) {
+      const authority = { dispatch: () => ({
+        kind: "dispatched",
+        settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, submission } } }),
+      }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+      const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+        capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
+      const admission: InputAdmissionValidator = {
+        inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+        admit: () => ({ kind: "ok" }),
+      };
+
+      await assert.rejects(
+        remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "prompt text", admission, undefined, undefined, { composerGuard: false, delivery }),
+        (failure: Error & { nothingTyped?: boolean; routerCode?: string }) =>
+          failure.routerCode === "delivery-unconfirmed" && failure.nothingTyped !== true && failure.message === expectedMessage,
+      );
+    }
+  }
+});
+
+void test("submitPrompt requests inputLineCheck with delivery even without clearLine and forwards non-clearable rows", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const inputLine = { rows: ["first line draft"], clearable: false as const };
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3] as Record<string, unknown>);
+    return {
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "refused", reason: { code: "prompt-draft-present", inputLine } } }),
+    };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => false });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+
+  await assert.rejects(
+    remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue this", admission, undefined, undefined, { composerGuard: false, delivery: "queue" }),
+    (failure: Error & { inputLine?: unknown; nothingTyped?: boolean }) =>
+      failure.nothingTyped === true && JSON.stringify(failure.inputLine) === JSON.stringify(inputLine),
+  );
+  assert.equal(sent[0]?.inputLineCheck, true);
+});
+
+void test("submitPrompt gives text-only delivery prompts the dedicated delivery deadline instead of callDeadlineMs", async () => {
+  const remainingBudgets: number[] = [];
+  const authority = { dispatch: (_nodeId: unknown, _caller: unknown, _action: unknown, _payload: unknown, options: { deadline: Deadline }) => {
+    remainingBudgets.push(options.deadline.remainingMs());
+    return {
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, submission: "confirmed" } } }),
+    };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({
+    authority,
+    isConnectedFor: () => true,
+    callDeadlineMs: 2_000,
+    transitAllowanceFor: () => 500,
+    clock: () => 10_000,
+    capabilitiesFor: () => ["agent.prompt"],
+    clearLineFor: () => true,
+  });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "a".repeat(5_000), admission, undefined, undefined, { delivery: "queue" });
+  assert.equal(remainingBudgets[0], PROMPT_DELIVERY_DEADLINE_MILLISECONDS + 500);
+});
+
+void test("submitPrompt formats delivery composer-unconfirmed and setting-changed refusals across agents", async () => {
+  for (const [code, expectedSubstring] of [
+    ["prompt-composer-unconfirmed", "no ready composer was recognised"],
+    ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
+  ] as const) {
+    const authority = { dispatch: () => ({
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "refused", reason: { code } } }),
+    }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const remote = new RemoteInputPort({
+      authority,
+      isConnectedFor: () => true,
+      callDeadlineMs: 2_000,
+      capabilitiesFor: () => ["agent.prompt"],
+      clearLineFor: () => true,
+    });
+    const admission: InputAdmissionValidator = {
+      inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+      admit: () => ({ kind: "ok" }),
+    };
+
+    await assert.rejects(
+      remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "hello", admission, undefined, undefined, { delivery: "now" }),
+      (failure: Error & { nothingTyped?: boolean }) =>
+        failure.nothingTyped === true && failure.message.includes(expectedSubstring),
+    );
+  }
+});

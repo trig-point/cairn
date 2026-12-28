@@ -123,6 +123,8 @@ export type RestartHandlerOptions = Readonly<{
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Asked before the stop, so an agent is never stopped for a start that would be refused. */
+  gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
@@ -427,7 +429,8 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = this.#routeRefusal(message.nodeId, snapshot, kind);
+    const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
+    const routeRefusal = this.#options.gatewayStartRefusal?.(message.nodeId, kind, paid) ?? this.#routeRefusal(message.nodeId, snapshot, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",
@@ -487,6 +490,9 @@ export class AgentRestartHandler {
         // Asked again after the wrap-up: a row removed meanwhile would stop an agent that cannot come back.
         const removed = await this.#paidRowRefusal(target);
         if (removed !== undefined) return this.#unavailable(message, removed);
+        // A move can open during the wrap-up, and this agent could not be started again.
+        const moving = this.#options.gatewayStartRefusal?.(message.nodeId, target.kind, target.snapshot.paid_key !== undefined);
+        if (moving !== undefined) return this.#unavailable(message, moving);
         releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
         const stopped = await this.#stop(target, watch, admission, prior, progress);
         if (stopped.kind === "reply") return stopped.reply;

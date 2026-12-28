@@ -1,3 +1,4 @@
+import type { CancelReply } from "../cancelWaiting.ts";
 import {
   createContext,
   createElement,
@@ -40,6 +41,8 @@ export type TerminalDataSource = "user" | "reply";
 export type ClearLineReply = InputLineRows | Readonly<{ failed: string }>;
 
 export interface SendTransportContextValue {
+  /** Takes waiting messages back at the agent; absent when no connection can. */
+  readonly cancelWaiting?: (key: SendKey, epoch: number, sendIds: readonly string[]) => Promise<CancelReply>;
   /** Clears exactly these rows from the agent's input line; absent when no connection can clear it. */
   readonly clearInputLine?: (key: SendKey, epoch: number, rows: readonly string[]) => Promise<ClearLineReply>;
   readonly store: SendStateStore;

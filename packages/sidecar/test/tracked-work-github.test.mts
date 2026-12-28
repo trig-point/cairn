@@ -75,6 +75,22 @@ const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>,
   return { terminal, result };
 };
 
+void test("an open pull request of an archived repository is marked by both reads", async () => {
+  const target = cairn(2710);
+  const read = async (isArchived: boolean) => {
+    const { reader, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(body.data.pr0!, { isArchived });
+      Object.assign(pull(body), { state: "OPEN", merged: false, isDraft: false, headRefOid: "a".repeat(40), commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: null } }] } });
+      return body;
+    })) });
+    const [status, merge] = [await reader.readPrStatuses([target], new AbortController().signal), await reader.readMerges([target], new AbortController().signal)];
+    // The fake answers the field whatever is asked, so the queries are checked themselves.
+    for (const { query } of calls) assert.match(query, /isArchived/u);
+    return [status, merge].map(({ reads }) => { const { result } = reads.get(refKey(target))!; return result.outcome === "read" && "archived" in result.snapshot; });
+  };
+  assert.deepEqual([await read(true), await read(false)], [[true, true], [false, false]]);
+});
+
 void test("the PR status query separates rollup errors and unusable heads from malformed pulls", async () => {
   const oid = "a".repeat(40);
   // Test contract corrected because: CAI-7366 reads the checks themselves, so a rollup carries them.
@@ -478,8 +494,9 @@ void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the def
   const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
   const { result, record } = await readKeelFile(reader);
   assert.equal(calls.length, 1);
-  assert.deepEqual([calls[0]!.url, calls[0]!.authorization, calls[0]!.variables], [GITHUB_GRAPHQL_ENDPOINT, `Bearer ${TOKEN}`, { owner: "trig-point", name: "cairn", expression: KEEL_EXPRESSION }]);
+  assert.deepEqual([calls[0]!.url, calls[0]!.authorization, calls[0]!.variables], [GITHUB_GRAPHQL_ENDPOINT, `Bearer ${TOKEN}`, { owner: "trig-point", name: "cairn", expression: KEEL_EXPRESSION, revision: "HEAD" }]);
   assert.match(calls[0]!.query, /\.\.\. on Blob \{ text isTruncated \}/u);
+  assert.match(calls[0]!.query, /revision: object\(expression: \$revision\) \{ oid \}/u);
   assert.deepEqual([record, result], [true, { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: KEEL_SNAPSHOT }]);
 });
 
@@ -505,6 +522,9 @@ void test("CAI-5729: a keel source pinned to a branch or commit reads that ref, 
 const unusableKeel: readonly (readonly [string, unknown, string])[] = [
   ["no such file", keelReply(null), "keel-not-found"],
   ["a directory in its place", keelReply({}), "keel-not-found"],
+  ["a ref that does not exist", keelReply(null, "trig-point/cairn", null), "keel-ref-not-found"],
+  // GitHub sends no error for a missing file or ref: the object, or the revision, is null.
+  ["no file in a reply with an error", { ...keelReply(null), errors: [{ type: "SERVICE_UNAVAILABLE", path: ["repository", "object"], message: "Something went wrong" }] }, "read-error"],
   ["a truncated blob", keelReply(blob("# Tasks", true)), "keel-truncated"],
   ["a blob with no text", keelReply(blob(null)), "keel-truncated"],
   ["a file with no keel block", keelReply(blob("# Tasks\n")), "keel-unavailable"],

@@ -1153,7 +1153,7 @@ void test("the page and each board turn query a role only once", async (context)
   assert.equal(code(page), "tracked-work.page.snapshot");
   assert.deepEqual(membershipQueries, [1], "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
-  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+  const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
     diagnostics: (message) => diagnostics.push(message) });
   membershipQueries.length = 0;
@@ -1165,7 +1165,7 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
   const database = new DatabaseSync(":memory:");
   const host: { waits?: ReadyWaits } = {};
   const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database, readyWaits: { answer: (...asked) => host.waits!.answer(...asked) } });
-  host.waits = new ReadyWaits({ store, now: () => Date.parse(at(0)) });
+  host.waits = new ReadyWaits({ hasTeam: () => true, store, now: () => Date.parse(at(0)) });
   const prepare = database.prepare.bind(database);
   let outsideReads = 0;
   database.prepare = (sql) => {
@@ -1182,7 +1182,7 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
   assert.equal(code(call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }))), "tracked-work.page.snapshot");
   assert.equal(outsideReads, 1, "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
-  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+  const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
     diagnostics: (message) => diagnostics.push(message) });
   outsideReads = 0;
@@ -1271,17 +1271,19 @@ void test("a ready may-start answer names the ticket the page's next step puts f
   const plain = { kind: "ready" };
   const rows = [
     { name: "another ticket comes first", key: "CAI-2", expected: ahead },
-    { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-2", "OLD-2")], expected: ahead },
+    { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-1"), waiting("CAI-2", "OLD-2")], expected: ahead },
     { name: "the asked ticket is first", key: "CAI-1", expected: plain },
+    { name: "one ahead of the next step could not be judged", key: "CAI-3", waits: [waiting("CAI-2"), waiting("CAI-3")], unjudged: "CAI-1", expected: plain },
     { name: "lanes were never set up", key: "CAI-2", fleet: neverSetUp, expected: plain },
     { name: "the asked ticket is not among the ready ones", key: "CAI-2", waits: [waiting("CAI-1")], expected: plain },
     { name: "the next step reads not read", key: "CAI-2", keelSource: source, expected: plain },
     { name: "the extra step throws", key: "CAI-2", throws: true, expected: plain, logged: ["Tracked work next step before CAI-2 could not be read: broken"] },
   ];
-  for (const { name, key, waits = both, fleet = lanes, keelSource, throws, expected, logged = [] } of rows) {
+  for (const { name, key, waits = both, unjudged, fleet = lanes, keelSource, throws, expected, logged = [] } of rows) {
     const { register, store, mayStart, diagnostics } = harness(context, { ...SEEDED, fleet: () => fleet, readyWaits: { answer: () => {
       if (throws) throw new Error("broken");
-      return { waits, cannotTell: [], switchedOff: [], judged: "yes" };
+      const cannotTell = unjudged === undefined ? [] : [{ issueRef: waiting(unjudged).issueRef, planKey: unjudged, reason: "lanes-not-read" as const }];
+      return { waits, cannotTell, switchedOff: [], judged: "yes" };
     } } });
     assert.equal(register(registration(keelSource === undefined ? {} : { keelSource })).type, "tracked-work.registered");
     seed(store, [{ id: "CAI-1", title: "Store it", open: true, minute: 1 }, { id: "CAI-2", title: "Show it", open: true, minute: 2 }]);

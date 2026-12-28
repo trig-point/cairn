@@ -34,7 +34,7 @@ import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig, installLockDiagnosticPaths } from "@cairn/contract/install-config";
-import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, recordMoveOutcome, recordOpenMove, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -399,7 +399,7 @@ async function withComposedGateway(run: (config: ReturnType<typeof configSchema.
   process.env.XDG_STATE_HOME = directory;
   try {
     const cairnState = dirname(resolveFleetStatePath(undefined));
-    await mkdir(cairnState, { recursive: true });
+    await mkdir(cairnState, { recursive: true, mode: 0o700 });
     await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
     const credentialPath = join(directory, "gateway-credential.json");
     const clientPath = join(directory, "client-credential.json");
@@ -613,4 +613,41 @@ void test("a member's Gemini none report stays visible under a fleet gateway", (
   }, async server => {
     await waitForUplinkCondition(() => server.hasControlLeg(CLIENT.nodeId), "the member takes control");
     assert.deepEqual(server.launchRoutesFor(CLIENT.nodeId)?.gemini, { route: "none" });
+  }));
+
+void test("a gateways move is said on every acknowledgment, and a connected machine counts until it says it heard", () =>
+  withComposedGateway(async config => {
+    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
+    try {
+      const server = composed.connectorUplink!;
+      const port = server.address().port;
+      const before = await openRawLeg(port, GATEWAY, baseHello);
+      assert.equal(before.received.some((frame) => "gatewaysMoving" in frame), false, "no move, no field");
+      const entry = await recordOpenMove({ role: "gateways", machine: "new-node", previousMachine: GATEWAY.nodeId, by: "operator", how: "button" }, process.env);
+      let client = await openRawLeg(port, CLIENT, baseHello);
+      assert.equal(client.received.find((frame) => frame.type === "connector.hello.ack")?.gatewaysMoving, true);
+      const feed = { type: ["connector", "feed", "status"].join("."), status: "feed-available" };
+      const heartbeat = async (leg: RawLeg, nonce: string, extra: object = {}) => {
+        await leg.exchange({ type: "connector.heartbeat", nonce, sentAtMilliseconds: 1, ...extra },
+          (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
+        return leg.received.find((frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
+      };
+      assert.deepEqual(server.machinesNotHeard().sort(), [CLIENT.nodeId, GATEWAY.nodeId], "before any feed frame");
+      for (const [leg, nodeId] of [[before, GATEWAY.nodeId], [client, CLIENT.nodeId]] as const) await leg.exchange(feed, () => server.hasControlLeg(nodeId));
+      assert.deepEqual(server.machinesNotHeard().sort(), [CLIENT.nodeId, GATEWAY.nodeId]);
+      assert.equal((await heartbeat(before, "told")) && "gatewaysMoving" in (await heartbeat(before, "again"))!, true);
+      await heartbeat(before, "heard", { gatewaysMovingHeard: true });
+      assert.deepEqual(server.machinesNotHeard(), [CLIENT.nodeId]);
+      client.socket.close();
+      await waitForUplinkCondition(() => !server.hasControlLeg(CLIENT.nodeId), "the dropped machine");
+      assert.deepEqual(server.machinesNotHeard(), [], "a dropped machine leaves the list");
+      client = await openRawLeg(port, CLIENT, baseHello);
+      assert.equal(client.received.find((frame) => frame.type === "connector.hello.ack")?.gatewaysMoving, true, "told before it can start anything");
+      await client.exchange(feed, () => server.hasControlLeg(CLIENT.nodeId));
+      assert.deepEqual(server.machinesNotHeard(), [CLIENT.nodeId]);
+      await recordMoveOutcome(entry, "went-back", process.env);
+      assert.equal("gatewaysMoving" in (await heartbeat(before, "over", { gatewaysMovingHeard: true }))!, false, "a late echo of the ended move");
+      await recordOpenMove({ role: "gateways", machine: "new-node", previousMachine: GATEWAY.nodeId, by: "operator", how: "button" }, process.env);
+      assert.ok(server.machinesNotHeard().includes(GATEWAY.nodeId), "heard the last move, not this one");
+    } finally { await composed.close(); }
   }));
