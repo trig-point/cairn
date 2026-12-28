@@ -330,7 +330,7 @@ function actionWorld(
     claudeResume?: ActionExecutorOptions["claudeResume"];
     records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     commands?: Pick<ActionExecutorOptions, "commandProof">;
-    workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
+    workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust" | "laneCopies">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
     observesProfileEpoch?: ActionExecutorOptions["observesProfileEpoch"];
@@ -6880,4 +6880,34 @@ void test("the old gateway machine refuses every change by its own record, howev
   moving = false;
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("a lane copy goes only from a folder no terminal stands in, and a Codex copy needs its trust entry", async () => {
+  const copy = { root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a" };
+  const laneCopies = {
+    make: () => Promise.resolve({ kind: "copy", copy }),
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      const kept = await inUse(copy.root);
+      return kept === undefined ? { removed: true } : { removed: false, kept };
+    },
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const trusted: string[] = [];
+  const ask = async (payload: unknown, panes: unknown) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.list", { result: { panes } });
+    const world = actionWorld(client, { workspaceTrust: { laneCopies, seedTrust: request => {
+      trusted.push(request.workingDirectory);
+      return Promise.resolve("failed");
+    } } });
+    world.executor.receive(actionRequest("lane.copy", payload, "copy-1"), world.link);
+    await flushActionWork();
+    return successfulResult(world.link);
+  };
+  const remove = { op: "remove", attemptId: "start-1" };
+  assert.deepEqual(await ask(remove, []), { kind: "removed" });
+  assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
+    { kind: "kept", line: "A terminal is still open there." });
+  const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
+  assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
+  assert.deepEqual(trusted, [copy.startFolder]);
 });

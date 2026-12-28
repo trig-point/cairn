@@ -56,6 +56,8 @@ import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
+import { runLaneCopyAction } from "../lane-copies/action.ts";
+import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
 import { noHookTrustBypass, type checkCodexHookTrust, type CodexHookLaunchContext } from "./codex-hook-trust.ts";
 import {
@@ -66,7 +68,7 @@ import {
   monotonicNowMs,
   readCodexStopScreen,
   type DaemonRequestOptions,
-  type MonotonicClock,
+  type MonotonicClock, isInsideRoot,
 } from "@cairn/herdr-client";
 import {
   attachmentPromptText,
@@ -159,6 +161,8 @@ import {
   type UplinkRefusalReason,
   type WorkspaceCreateActionResult,
   type StartAttemptActionResult,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -416,6 +420,7 @@ export type ActionExecutorOptions = Readonly<{
   corpusApprovalVerifier?: AccessTokenVerifier;
   supportedActions?: readonly UplinkActionName[];
   startAttempts?: StartAttempts;
+  laneCopies?: LaneCopies;
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
@@ -624,6 +629,7 @@ type ActionResult =
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
+  | LaneCopyActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -856,6 +862,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
+  "lane.copy": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1030,6 +1037,7 @@ function resumedPaidKey({ target, ranHere, settings }: LocalResumeAttempt): stri
 
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly laneCopies: LaneCopies | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
   private readonly claimedStartAttempts = new Set<string>();
   private readonly managedLaunchLegs = new WeakMap<ActionControlLink, string>();
@@ -1221,11 +1229,13 @@ export class ActionExecutor {
     this.supportsStartLaunchProof = options.supportsStartLaunchProof;
     this.fence = options.fence;
     this.startAttempts = options.startAttempts;
+    this.laneCopies = options.laneCopies;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
+        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1651,6 +1661,8 @@ export class ActionExecutor {
         return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
+      case "lane.copy":
+        return await this.executeLaneCopy(entry, entry.request.payload);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -3739,6 +3751,28 @@ export class ActionExecutor {
     if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
+  }
+
+  private async executeLaneCopy(entry: PendingAction, payload: LaneCopyActionPayload): Promise<LaneCopyActionResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copy is not served here");
+    return await runLaneCopyAction(this.laneCopies, payload, {
+      signal: entry.abort.signal,
+      inUse: async root => {
+        if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
+        const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+        if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+        const standing = listed.panes.some(value => {
+          const pane = requireRecord(value, "pane.list");
+          return [pane.cwd, pane.foreground_cwd].some(folder => typeof folder === "string" && isInsideRoot(root, folder));
+        });
+        return standing ? "A terminal is still open there." : undefined;
+      },
+      trustCodex: async folder => {
+        const outcome = await this.seedTrust?.({ kind: "codex", workingDirectory: folder });
+        return outcome === "seeded" || outcome === "already-trusted";
+      },
+      onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
+    });
   }
 
   private observeManagedStarts(generation: number | undefined, agents: readonly RawAgentSnapshot[]): void {

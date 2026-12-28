@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { GITHUB_HOST } from "@cairn/contract/config";
 
 type GitSetting = readonly [key: string, value: string];
 
@@ -21,3 +22,21 @@ export function invokeRelayGit(program: string, args: readonly string[], env: No
   const closed = once(child, "close").then(([status]) => typeof status === "number" ? status : 1);
   return { stdout: child.stdout, stderr: child.stderr, closed };
 }
+
+/** For a fetch of one checked relay URL out of a checkout that is not trusted. */
+export function relayFetchSettings(relay: string, destination: string): GitSetting[] {
+  return [
+    [`url.${relay}.insteadOf`, `https://${GITHUB_HOST}/`],
+    [`url.${destination}.insteadOf`, destination],
+    ["credential.helper", ""], ["credential.interactive", "false"],
+    [`http.${destination}.proxy`, ""], [`http.${destination}.followRedirects`, "false"],
+    [`http.${destination}.extraHeader`, ""],
+    ["protocol.allow", "never"], ["protocol.http.allow", "always"],
+    ["core.hooksPath", process.platform === "win32" ? "NUL" : "/dev/null"], ["core.fsmonitor", "false"],
+  ];
+}
+
+export const RELAY_FETCH_ARGUMENTS = [
+  "-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=",
+  "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance",
+] as const;

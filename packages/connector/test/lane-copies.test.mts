@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { inspect } from "node:util";
+import { GITHUB_HOST } from "@cairn/contract/config";
+import { startGitHubGitRelay } from "../src/github-git-relay.ts";
+import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
+import { copyGit, runGit } from "../src/lane-copies/git.ts";
+import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
+import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
+
+const environment = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "cairn-no-such-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync("git", args, { cwd, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+
+async function fixture(context: { after(run: () => Promise<void>): void }) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "cairn-copies-test-")));
+  const main = join(base, "main");
+  const spawnRoot = join(base, "spawn");
+  await mkdir(join(main, "sub"), { recursive: true });
+  await mkdir(spawnRoot);
+  git(base, "init", "-q", "-b", "trunk", main);
+  for (const [key, value] of [["user.name", "t"], ["user.email", "t@example.invalid"], ["core.longpaths", "true"]]) git(main, "config", key!, value!);
+  await writeFile(join(main, ".gitignore"), "*.env\n");
+  await writeFile(join(main, "sub", "file.txt"), "one\n");
+  git(main, "add", ".");
+  git(main, "commit", "-qm", "one");
+  git(main, "remote", "add", "origin", `https://${GITHUB_HOST}/Owner/Repo.git`);
+  const commit = git(main, "rev-parse", "HEAD");
+  const store = new LaneCopyStore(join(base, "copies.sqlite"));
+  context.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
+  const copies = (fetch: FetchBase = () => Promise.resolve({ base: "trunk", commit }), root = spawnRoot) =>
+    new LaneCopies({ git: copyGit("git", environment), store, spawnRoot: root, windows: process.platform === "win32", fetchBase: fetch });
+  return { base, main, commit, store, copies };
+}
+
+const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
+const running = () => new AbortController().signal;
+
+async function made(copies: LaneCopies, folder: string, attemptId?: string) {
+  const result = await copies.make(request1(folder, attemptId), running());
+  assert.equal(result.kind, "copy");
+  return (result as { copy: LaneCopy }).copy;
+}
+
+void describe("a lane's own copy", () => {
+  void test("is a new branch at the fetched commit, in the same subfolder, and a repeat gives it again", async context => {
+    const { main, commit, copies } = await fixture(context);
+    const copy = await made(copies(), join(main, "sub"));
+    assert.equal(git(copy.startFolder, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"), `${commit}\n${copy.branch}`);
+    assert.equal(copy.startFolder, join(copy.root, "sub"));
+    assert.match(copy.branch, /^agent\/lane-abc-12-[0-9a-f]{6}$/u);
+    assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
+    assert.deepEqual(await made(copies(), join(main, "sub")), copy);
+  });
+
+  void test("is not made outside a main checkout of GitHub, or under a checkout", async context => {
+    const { base, main, copies } = await fixture(context);
+    assert.equal((await copies().make(request1(base), running())).kind, "as-today");
+    git(main, "worktree", "add", "-q", join(base, "linked"));
+    assert.equal((await copies().make(request1(join(base, "linked")), running())).kind, "as-today");
+    const nested = join(main, "sub");
+    await assert.rejects(copies(undefined, nested).make(request1(main), running()), /paths\.spawnRoot/u);
+    await assert.rejects(copies().make(request1(main), AbortSignal.abort()), { name: "AbortError" });
+    git(main, "remote", "set-url", "origin", join(base, "elsewhere"));
+    assert.equal((await copies().make(request1(main), running())).kind, "as-today");
+  });
+
+  void test("is taken away after a failed start only while it holds nothing", async context => {
+    const { main, commit, copies } = await fixture(context);
+    const kept = async (change: (root: string) => Promise<unknown>, attemptId: string, written = false) => {
+      const copy = await made(copies(), main, attemptId);
+      await change(copy.root);
+      const result = await copies().remove(attemptId, () => Promise.resolve(written ? "An agent may have started there." : undefined));
+      assert.equal(existsSync(copy.root), !result.removed);
+      return result.removed ? git(main, "branch", "--list", copy.branch) : "kept";
+    };
+    assert.equal(await kept(() => Promise.resolve(), "untouched"), "");
+    assert.equal(await kept(root => writeFile(join(root, "local.env"), "x"), "ignored"), "kept");
+    assert.equal(await kept(async root => {
+      git(root, "update-index", "--assume-unchanged", "sub/file.txt");
+      await appendFile(join(root, "sub", "file.txt"), "two\n");
+    }, "assumed"), "kept");
+    assert.equal(await kept(root => Promise.resolve(git(root, "commit", "-qm", "two", "--allow-empty")), "committed"), "kept");
+    assert.equal(await kept(() => Promise.resolve(), "launched", true), "kept");
+    assert.ok(commit);
+  });
+
+  void test("half made is taken away and made new, unless it holds a file", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await rm(join(copy.root, "sub", "file.txt"));
+    await made(copies(), main);
+    assert.equal(await readFile(join(copy.root, "sub", "file.txt"), "utf8"), "one\n");
+    store.write({ ...copy, phase: "adding" });
+    await writeFile(join(copy.root, "note"), "x");
+    await assert.rejects(copies().make(request1(main), running()), /half-made copy holds files/u);
+    assert.ok(existsSync(join(copy.root, "note")));
+  });
+
+  void test("whose fetch runs past its time refuses and lets the repository's next start run", async context => {
+    const { main, commit, copies } = await fixture(context);
+    const limit = new AbortController();
+    const one = copies(() => {
+      if (limit.signal.aborted) return Promise.resolve({ base: "trunk", commit });
+      limit.abort();
+      return Promise.reject(limit.signal.reason as Error);
+    });
+    await assert.rejects(one.make(request1(main), limit.signal), /Run git fetch there, then repeat/u);
+    await made(one, main, "attempt-2");
+  });
+
+  void test("leaves no branch when a checkout filter fails", async context => {
+    const { main, copies } = await fixture(context);
+    await writeFile(join(main, ".git", "info", "attributes"), "*.txt filter=broken\n");
+    git(main, "config", "filter.broken.smudge", "exit 1");
+    git(main, "config", "filter.broken.required", "true");
+    await assert.rejects(copies().make(request1(main), running()), /could not check out/u);
+    assert.equal(git(main, "branch", "--list", "agent/*"), "");
+  });
+
+  void test("ends a Git process past its limit before it settles", async context => {
+    const { base } = await fixture(context);
+    const pidFile = join(base, "pid");
+    const limit = new AbortController();
+    const run = runGit(process.execPath, ["-e", "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)", pidFile],
+      base, environment, limit.signal);
+    const ended = assert.rejects(run);
+    while (!existsSync(pidFile) || await readFile(pidFile, "utf8") === "") await new Promise(resolve => setImmediate(resolve));
+    const pid = Number(await readFile(pidFile, "utf8"));
+    limit.abort();
+    await ended;
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  });
+});
+
+void describe("the fetch for a copy", () => {
+  void test("goes through the relay when the owner has a token, and the access stays out of filters and errors", async context => {
+    const { base, main, commit, copies } = await fixture(context);
+    const served = join(base, "served");
+    git(base, "clone", "-q", "--bare", main, join(served, "Owner", "Repo.git"));
+    let broken = false;
+    const upstream = createServer((input, response) => {
+      const url = new URL(input.url!, "http://upstream");
+      if (broken) { response.writeHead(500).end(); return; }
+      const backend = spawn("git", ["http-backend"], { windowsHide: true, env: { ...environment, GIT_PROJECT_ROOT: served, GIT_HTTP_EXPORT_ALL: "1",
+        PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: input.method, CONTENT_TYPE: input.headers["content-type"] ?? "",
+        ...(input.headers["content-encoding"] === undefined ? {} : { HTTP_CONTENT_ENCODING: input.headers["content-encoding"] }) } });
+      input.pipe(backend.stdin).on("error", () => response.destroy());
+      const chunks: Buffer[] = [];
+      backend.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+      backend.on("close", () => {
+        const output = Buffer.concat(chunks);
+        const split = output.indexOf("\r\n\r\n");
+        const type = /Content-Type: (\S+)/u.exec(output.subarray(0, split).toString())?.[1] ?? "text/plain";
+        response.writeHead(200, { "content-type": type }).end(output.subarray(split + 4));
+      });
+    });
+    await once(upstream.listen(0, "127.0.0.1"), "listening");
+    const { port } = upstream.address() as { port: number };
+    const access = "a".repeat(64);
+    const relay = await startGitHubGitRelay(0, () => Promise.resolve({ kind: "available", token: "fake-token" }), { lane: access, scheduler: "b".repeat(64) },
+      (options, receive) => request({ ...options, protocol: "http:", hostname: "127.0.0.1", port }, receive));
+    context.after(async () => { await relay.close(); upstream.close(); });
+    const seen = join(base, "filter-environment");
+    await writeFile(join(main, ".git", "info", "attributes"), "*.txt filter=spy\n");
+    git(main, "config", "filter.spy.smudge", `env > '${seen.replaceAll("\\", "/")}'; cat`);
+    const through = fetchBase(copyGit("git", environment), "git", environment, {
+      tokenFor: () => Promise.resolve({ kind: "available", token: "fake-token" }),
+      route: () => Promise.resolve({ port: relay.port, access }),
+    });
+    const copy = await made(copies(through), main);
+    assert.equal(copy.commit, commit);
+    assert.doesNotMatch(await readFile(seen, "utf8"), new RegExp(access, "u"));
+    assert.equal(existsSync(join(main, ".git", "FETCH_HEAD")), false);
+    assert.equal(git(main, "for-each-ref", "refs/remotes", "refs/cairn-copies"), "");
+    broken = true;
+    const refused = await copies(through).make(request1(main, "attempt-2"), running()).catch((error: unknown) => error);
+    assert.doesNotMatch(inspect(refused, { depth: 6 }), new RegExp(access, "u"));
+    assert.match(String(refused), /Could not fetch/u);
+  });
+
+  void test("keeps the access out of the error when Git fails quoting its config", { skip: process.platform === "win32" }, async context => {
+    const { base, main, copies } = await fixture(context);
+    const quoting = join(base, "quoting-git");
+    await writeFile(quoting, "#!/bin/sh\ncase \"$*\" in *--symref*) env | grep GIT_CONFIG_VALUE >&2; exit 1;; esac\nexec git \"$@\"\n", { mode: 0o755 });
+    const access = "c".repeat(64);
+    const through = fetchBase(copyGit("git", environment), quoting, environment, {
+      tokenFor: () => Promise.resolve({ kind: "available", token: "fake-token" }),
+      route: () => Promise.resolve({ port: 1, access }),
+    });
+    const refused = await copies(through).make(request1(main), running()).catch((error: unknown) => error);
+    assert.match(String(refused), /Could not fetch/u);
+    assert.doesNotMatch(inspect(refused, { depth: 8 }), new RegExp(access, "u"));
+  });
+});

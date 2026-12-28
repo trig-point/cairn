@@ -1,5 +1,6 @@
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
+import type { LaneCopies } from "./lane-copies/lane-copies.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
@@ -330,6 +331,7 @@ export type FleetConnectorOptions = Readonly<{
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
+  laneCopies?: LaneCopies;
   verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
   claudeResume?: ActionExecutorOptions["claudeResume"];
   codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -513,9 +515,10 @@ function promptAttachmentOptions(
   return options.promptAttachments === undefined ? {} : { promptAttachments: options.promptAttachments };
 }
 
-function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
+function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts" | "laneCopies"> {
   const root = options.startAttemptStateRoot;
-  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
+  const copies = options.laneCopies === undefined ? {} : { laneCopies: options.laneCopies };
+  return root === undefined ? copies : { ...copies, startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
     (message, error) => options.onDiagnostic?.(message, error)) };
 }
 
