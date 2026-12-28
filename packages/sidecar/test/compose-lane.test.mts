@@ -144,7 +144,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function saveStores(root: string, statePath: string, lanes: readonly (object | undefined)[] = [], messages?: readonly NewAgentMessage[]): Promise<void> {
   const savedLanes = lanes.filter(row => row !== undefined);
   if (savedLanes.length > 0) {
-    await mkdir(join(root, "state"));
+    await mkdir(join(root, "state"), { recursive: true });
     const database = new DatabaseSync(`${statePath}.lane-attempts.sqlite`);
     try {
       database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
@@ -1322,13 +1322,22 @@ void test("a lane's message to its parent goes through the composed host and is 
 });
 
 void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
-  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, terminalPane: true });
-  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "to-terminal", parent: true, question: false,
-    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
-  await waitFor(() => replyTo(rig.lane.messages, "to-terminal", "agent.message.result") !== undefined, "the host answers");
-  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "to-terminal", "agent.message.result"),
-    { outcome: "refused", reason: "your parent can't be reached" });
-  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
+  const host = await autoCloseHost(context, { terminalPane: true });
+  host.world.control.send(agentList("idle", [completingLane]));
+  const answers = () => host.lane.messages.filter((message) => message.type === "agent.message.result");
+  let asked = 0;
+  // The list arrives on its own; until it has, the host knows no agent in the sender's pane.
+  await waitFor(() => {
+    const last = answers().at(-1);
+    if (last !== undefined && last.reason !== "your pane does not hold exactly one agent") return true;
+    if (answers().length === asked) {
+      host.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
+        question: false, text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    }
+    return false;
+  }, "the host knows the sender");
+  assert.partialDeepStrictEqual(answers().at(-1), { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(host.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
 });
 
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {

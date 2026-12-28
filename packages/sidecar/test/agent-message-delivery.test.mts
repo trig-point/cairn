@@ -533,6 +533,20 @@ void test("the right to write is asked at the write itself", async (context) => 
   agent(lane);
   const { delivery } = start();
   world.beforeWrite = () => { world.may = { refused: "your parent changed" }; };
-  assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+  // The next pass may already have given it up, so only what was typed counts.
+  assert.notEqual((await delivery.submit(message("a"))).state, "delivered");
   assert.deepEqual(world.events.filter((event) => event.startsWith("written")), []);
+});
+
+void test("the right is asked while the target is busy, not only when it can be typed to", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  agent();
+  agent(lane);
+  const { delivery, store } = start();
+  world.answers = ["hangs"];
+  void delivery.submit(message("a"));
+  assert.deepEqual(await delivery.submit(message("b")), { state: "pending" });
+  world.may = { refused: "your parent is now other. Send it again" };
+  await tick();
+  assert.partialDeepStrictEqual(store.hear(message("b")), { state: "given-up" });
 });

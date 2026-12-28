@@ -10,7 +10,9 @@ import { agentMessageDisposition, mayStillWrite } from "../src/agent-message.ts"
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import type { DirectorInboxMessage } from "../src/director-inbox.ts";
 
-type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean };
+type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
+  /** The parent link names the parent's conversation, not its Cairn ID. */
+  sessionLink?: boolean };
 
 const MACHINES = ["m5", "jetragon", "m1", "um870"];
 
@@ -30,24 +32,29 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>() };
+  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), director: true, unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, agentName: agent.name, paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: "idle",
     cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: "bound", ...(agent.role === undefined ? {} : { role: agent.role }),
     ...(agent.unreadable ? { parentLinksUnavailable: true } : {}),
-    ...(agent.parent === undefined ? {} : { parentRef: { kind: "cairn", node: listed(agent.parent).node, value: `c-${agent.parent}` } }),
+    ...(agent.parent === undefined ? {} : { parentRef: agent.sessionLink
+      ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
+      : { kind: "cairn", node: world.agents.find((other) => other.name === agent.parent)?.node ?? "m5", value: `c-${agent.parent}` } }),
   } }) as never);
-  const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) },
-    director: () => ({ ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" }),
+  const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) && !world.unproven.has(node) },
+    director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
+    machines: () => MACHINES,
     hidden: (_node: string, pane: string) => world.hidden.has(pane) };
-  const handler = agentMessageDisposition({ ...fleet, machines: () => MACHINES, diagnostics: (error) => { throw error; },
+  const handler = agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined) throw error; },
     messages: { store, delivery: { submit: (message) => {
+      if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
       if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
       world.sent.push(message);
       store.toldPending(message.id);
+      if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
       return Promise.resolve({ state: "pending" });
     } } },
     inbox: { postMessage: (message) => { world.posted.push(message); return { kind: "entry" } as never; } },
@@ -66,7 +73,7 @@ function host(context: TestContext) {
   /** Rule 4 as delivery asks it right before typing the last saved message. */
   const recheck = () => {
     const message = world.sent.at(-1)!;
-    const target = world.agents.find((agent) => `s-${agent.name}` === (message.target as { sessionId: string }).sessionId);
+    const target = world.agents.find((agent) => `c-${agent.name}` === (message.target as { cairnAgentId: string }).cairnAgentId);
     return mayStillWrite(fleet, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
@@ -92,6 +99,7 @@ void test("who may write to whom follows the place in the fleet", async (context
     ["helper", "a-orch", LANE],
     ["boss", "lane-b", undefined],
     ["boss", "helper", undefined],
+    ["helper", "helper", "you can't send to yourself"],
     ["lane-a", "boss", "boss is the named director; use cairn director post"],
     ["b-orch", "boss", "boss is the named director; use cairn director post"],
   ];
@@ -116,7 +124,7 @@ void test("an answer names the target's machine and the machines that were not s
   const { world, send } = host(context);
   world.away.add("um870");
   assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-a" }), { target: { name: "lane-a", machine: "m1" }, unsearched: ["um870"] });
-  assert.equal((await send("a-orch", { agent: "lane-b" })).reason, "lane-b was not found; not searched: um870");
+  assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-b" }), { reason: "lane-b was not found; not searched: um870", unsearched: ["um870"] });
   assert.equal((await send("a-orch", { agent: "lane-b", machine: "um870" })).reason, "lane-b was not found; not searched: um870");
   assert.equal((await send("a-orch", { agent: "nobody", machine: "m1" })).reason, "no agent named nobody on m1");
   assert.deepEqual(world.sent.length, 1);
@@ -210,4 +218,96 @@ void test("an agent in a pane the terminal protection hides is not reached", asy
   world.hidden.delete("pane-lane-a");
   assert.equal((await send("lane-a", { parent: true })).reason, "your parent can't be reached");
   assert.equal(world.sent.length, 1);
+});
+
+void test("a sender that was cleared is still itself before typing", async (context) => {
+  const cases: [label: string, from: string, more: Partial<AgentMessageRequestMessage>][] = [
+    ["an orchestrator", "a-orch", { agent: "lane-a" }],
+    ["the director", "boss", { agent: "lane-b" }],
+  ];
+  for (const [label, from, more] of cases) {
+    await context.test(label, async (cut) => {
+      const { listed, send, recheck } = host(cut);
+      await send(from, more);
+      listed(from).session = "after-clear";
+      assert.equal(recheck(), "yes");
+    });
+  }
+  await context.test("a lane given a new parent", async (cut) => {
+    const { listed, send, recheck } = host(cut);
+    await send("lane-a", { parent: true });
+    Object.assign(listed("lane-a"), { session: "after-clear", parent: "b-orch" });
+    assert.deepEqual(recheck(), { refused: "your parent is now b-orch on um870. Send it again" });
+  });
+});
+
+void test("a director that left has the director's right only while it is still named", async (context) => {
+  const { world, listed, send, recheck } = host(context);
+  await send("boss", { agent: "lane-b" });
+  // With nobody under it, only the saved role says what it was.
+  listed("a-orch").parent = undefined;
+  world.agents = world.agents.filter((agent) => agent.name !== "boss");
+  assert.equal(recheck(), "yes");
+  world.director = false;
+  assert.deepEqual(recheck(), { refused: ORCHESTRATOR });
+});
+
+void test("a parent that is away is compared like with like, else the message waits", async (context) => {
+  const { world, listed, send, recheck } = host(context);
+  await send("lane-a", { parent: true });
+  listed("lane-a").sessionLink = true;
+  world.agents = world.agents.filter((agent) => agent.name !== "a-orch");
+  assert.equal(recheck(), "wait");
+  listed("lane-a").parent = "gone";
+  assert.deepEqual(recheck(), { refused: "your parent changed. Send it again" });
+});
+
+void test("a no before typing waits while any machine is unread", async (context) => {
+  const { world, listed, send, recheck } = host(context);
+  await send("a-orch", { agent: "lane-a" });
+  listed("lane-a").parent = "b-orch";
+  world.away.add("jetragon");
+  assert.equal(recheck(), "wait");
+});
+
+void test("a refusal names the machines that were not read", async (context) => {
+  const { world, send, listed } = host(context);
+  world.away.add("um870");
+  assert.partialDeepStrictEqual(await send("lane-a", { agent: "lead" }), { reason: `${LANE}; not searched: um870`, unsearched: ["um870"] });
+  listed("lane-a").parent = undefined;
+  assert.deepEqual((await send("lane-a", { parent: true })).unsearched, ["um870"]);
+});
+
+void test("a circle of parent links is a no", async (context) => {
+  const { listed, send } = host(context);
+  listed("lead").parent = "helper";
+  assert.equal((await send("helper", { parent: true })).reason, "the parent links form a circle");
+  assert.equal((await send("helper", { agent: "lead" })).reason, "the parent links form a circle");
+  listed("lane-a").parent = "lane-a";
+  assert.equal((await send("lane-a", { parent: true })).reason, "the parent links form a circle");
+});
+
+void test("a name shows every listed agent, also on an unread machine and beside the director", async (context) => {
+  const { world, send } = host(context);
+  world.agents.push({ name: "boss", node: "um870", parent: "a-orch" });
+  assert.equal((await send("a-orch", { agent: "boss" })).reason, "more than one agent is named boss: boss on m5, boss on um870");
+  assert.equal((await send("a-orch", { agent: "boss", machine: "m5" })).reason, "boss is the named director; use cairn director post");
+  // Its rows are listed, but the machine's list is not proven whole.
+  world.unproven.add("m1");
+  assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-a" }), { outcome: "pending", unsearched: ["m1"] });
+});
+
+void test("only a message that was never saved is refused when saving fails", async (context) => {
+  const { world, send } = host(context);
+  world.fail = "before";
+  assert.equal((await send("a-orch", { agent: "lane-a" })).outcome, "refused");
+  world.fail = "after";
+  assert.equal((await send("a-orch", { agent: "lane-a" })).outcome, "not-confirmed");
+});
+
+void test("a parent is the sender's own, also while it is away", async (context) => {
+  const { world, send } = host(context);
+  world.away.add("jetragon");
+  await send("lane-a", { parent: true });
+  assert.partialDeepStrictEqual(world.sent[0]!.sender, { relation: "your" });
 });

@@ -1864,7 +1864,7 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(),
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
     hidden: (nodeId: string, paneId: string, agentId: string) => paneProtection.hidesPane(nodeId, paneId, agentId) };
   const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
@@ -2088,8 +2088,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages,
-        machines: agentMessageMachines, inbox, diagnostics }),
+      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],

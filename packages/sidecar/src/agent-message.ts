@@ -1,7 +1,7 @@
 import { checkAgentMessageText, fleetParentRefFromWire, fleetParentRefToWire, resolveFleetParentRef, stableAgentRef,
   type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 
-import { listedAgents, parentChain, roleOf, type ListedAgent } from "./agent-chain.ts";
+import { listedAgents, mayBeAgent, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import type { directorInboxDisposition } from "./director-inbox.ts";
@@ -18,12 +18,12 @@ type Fleet = Readonly<{
   director: () => DirectorDesignation | null;
   /** A plain terminal and what runs in it are the operator's: an agent never reaches one. */
   hidden: (nodeId: string, paneId: string, agentId: string) => boolean;
+  machines: () => readonly string[];
 }>;
 
 type AgentMessageOptions = Fleet & Readonly<{
   /** Undefined when the host could not open its saved messages. */
   messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
-  machines: () => readonly string[];
   inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage">;
   diagnostics: (error: unknown) => void;
 }>;
@@ -31,8 +31,16 @@ type AgentMessageOptions = Fleet & Readonly<{
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the fleet's parent links can't be read";
+const YOURSELF = "you can't send to yourself";
+const CIRCLE = "the parent links form a circle";
 
 const nameOf = (agent: ListedAgent): string => agent.herdrName ?? agent.name;
+
+const unread = (fleet: Fleet, machine?: string): string[] =>
+  (machine === undefined ? fleet.machines() : [machine]).filter((node) => !fleet.feed.absenceProvenFor(node));
+
+const withUnread = (reason: string, unsearched: readonly string[]): string =>
+  unsearched.length === 0 ? reason : `${reason}; not searched: ${unsearched.join(", ")}`;
 
 const hiddenEntry = (fleet: Fleet, entry: ReturnType<FeedConsumer["getRoster"]>[number]): boolean =>
   fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
@@ -52,11 +60,12 @@ function isOrchestrator(agents: readonly ListedAgent[], at: number): boolean {
 
 /** Who may write to whom: a lane up its chain; an orchestrator down it and to other orchestrators; the director to anyone. */
 function mayWriteTo(fleet: Fleet, agents: readonly ListedAgent[], from: number, to: number): MayWrite {
-  if (from === to) return { refused: "you can't send to yourself" };
+  if (from === to) return { refused: YOURSELF };
   if (from === directorAt(fleet, agents)) return "yes";
+  const orchestrator = isOrchestrator(agents, from);
+  if (parentWalk(agents, orchestrator ? to : from).circle) return { refused: CIRCLE };
   const above = parentChain(agents, from);
   const below = parentChain(agents, to);
-  const orchestrator = isOrchestrator(agents, from);
   if (orchestrator ? below.includes(from) || isOrchestrator(agents, to) : above.includes(to)) return "yes";
   if ((orchestrator ? below : above).some((index) => agents[index]!.linksUnreadable)) return "wait";
   return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
@@ -70,38 +79,49 @@ function sameParent(agents: readonly ListedAgent[], from: number, saved: Message
   const agent = agents[from]!;
   if (agent.linksUnreadable) return "wait";
   if (agent.parentRef === undefined) return { refused: "you have no parent now. Nothing was sent" };
-  const at = parentChain(agents, from)[1];
-  if (at === undefined) {
-    const named = unlistedParent(fleetParentRefToWire(agent.parentRef));
-    // A parent that is away may still be the one the message is for.
-    return named === undefined || agentMessageTargetKey(named) === agentMessageTargetKey(saved) ? "wait"
-      : { refused: "your parent changed. Send it again" };
-  }
+  const { chain, circle } = parentWalk(agents, from);
+  if (circle) return { refused: CIRCLE };
+  const at = chain[1];
+  if (at === undefined) return sameLink(fleetParentRefToWire(agent.parentRef), saved);
   const parent = agents[at]!;
-  const same = saved.cairnAgentId === undefined ? parent.nodeId === saved.node && parent.sessionId === saved.sessionId
-    : parent.cairnAgentId === saved.cairnAgentId;
-  return same ? "yes" : { refused: `your parent is now ${nameOf(parent)} on ${parent.nodeId}. Send it again` };
+  if (sameAgent(saved, parent)) return "yes";
+  return mayBeAgent(saved, parent) ? "wait" : { refused: `your parent is now ${nameOf(parent)} on ${parent.nodeId}. Send it again` };
 }
 
-/** Rule 4 again, right before typing. The sender's present parent counts while it is still listed. */
-export function mayStillWrite(fleet: Fleet, message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>): MayWrite {
+/** A parent that is away is judged by its link, like with like: where that can't be done, the message waits. */
+function sameLink(link: WireRef, saved: MessageAgent): MayWrite {
+  const named = unlistedParent(link);
+  if (named === undefined) return "wait";
+  if (link.kind === "cairn" ? saved.cairnAgentId === undefined : saved.sessionId === "") return "wait";
+  const same = link.kind === "cairn" ? named.cairnAgentId === saved.cairnAgentId : named.node === saved.node && named.sessionId === saved.sessionId;
+  return same ? "wait" : { refused: "your parent changed. Send it again" };
+}
+
+/** A sender that left is judged by what was saved of it. */
+const departed = (sender: MessageAgent): ListedAgent => ({ nodeId: sender.node, agentId: "", name: sender.name ?? "", herdrName: sender.name,
+  agentKind: sender.agentKind, sessionId: sender.sessionId, cairnAgentId: sender.cairnAgentId,
+  cairnAgentIdStatus: sender.cairnAgentId === undefined ? undefined : "bound",
+  ...(sender.role === "lane" || sender.role === "orchestrator" || sender.role === "director" ? { role: sender.role } : {}),
+  ...(sender.parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(sender.parentRef) }) });
+
+function judge(fleet: Fleet, message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>): MayWrite {
   const sender = message.sender as unknown as MessageAgent;
   const saved = message.target as unknown as MessageAgent;
   const roster = fleet.feed.getRoster({ completedOnly: true });
   const agents = listedAgents(roster);
-  let from = roster.findIndex((entry) => entry.nodeId === sender.node && entry.message.sessionId === sender.sessionId);
-  if (from < 0) {
-    // A sender that left is judged by what was saved of it.
-    from = agents.length;
-    agents.push({ nodeId: sender.node, agentId: "", name: sender.name ?? "", herdrName: sender.name, agentKind: sender.agentKind,
-      sessionId: sender.sessionId, cairnAgentId: sender.cairnAgentId, cairnAgentIdStatus: sender.cairnAgentId === undefined ? undefined : "bound",
-      ...(sender.role === "lane" || sender.role === "orchestrator" ? { role: sender.role } : {}),
-      ...(sender.parentRef === undefined ? {} : { parentRef: fleetParentRefFromWire(sender.parentRef) }) });
-  }
+  const [found, another] = agents.flatMap((agent, index) => (sameAgent(sender, agent) ? [index] : []));
+  if (another !== undefined || (found === undefined && agents.some((agent) => mayBeAgent(sender, agent)))) return "wait";
+  const from = found ?? agents.push(departed(sender)) - 1;
   const to = roster.findIndex((entry) => entry.nodeId === target?.nodeId && entry.message.occurrenceId === target.occurrenceId);
   if (to >= 0 && hiddenEntry(fleet, roster[to]!)) return { refused: "that agent can't be reached" };
   if (saved.byParent === true) return sameParent(agents, from, saved);
   return to < 0 ? "wait" : mayWriteTo(fleet, agents, from, to);
+}
+
+/** Rule 4 again, right before typing. A "no" ends the message only when every machine that could decide it was read. */
+export function mayStillWrite(fleet: Fleet, message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>): MayWrite {
+  const answer = judge(fleet, message, target);
+  return typeof answer === "object" && answer.refused !== YOURSELF && unread(fleet).length > 0 ? "wait" : answer;
 }
 
 type Send = Readonly<{
@@ -115,9 +135,9 @@ type Send = Readonly<{
 }>;
 
 /** The sender as the host proved it, never a name in the text. */
-function senderOf({ options, agents, from }: Send, to: number | undefined): MessageAgent {
+function senderOf({ options, agents, from }: Send, to: number | undefined, byParent = false): MessageAgent {
   const agent = agents[from]!;
-  const related = to !== undefined && (parentChain(agents, from).includes(to) || parentChain(agents, to).includes(from));
+  const related = byParent || (to !== undefined && (parentChain(agents, from).includes(to) || parentChain(agents, to).includes(from)));
   const role = from === directorAt(options, agents) ? "director" : isOrchestrator(agents, from) ? "orchestrator" : "lane";
   return { node: agent.nodeId, agentKind: agent.agentKind!, sessionId: agent.sessionId!, name: nameOf(agent), role,
     relation: related ? "your" : "other",
@@ -127,13 +147,15 @@ function senderOf({ options, agents, from }: Send, to: number | undefined): Mess
 
 async function deliver(send: Send, target: MessageAgent, to: number | undefined): Promise<Answer> {
   const { options, request, unsearched } = send;
-  const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to) };
+  const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to, target.byParent) };
   let outcome: Awaited<ReturnType<AgentMessageDelivery["submit"]>>;
   try {
     outcome = await options.messages!.delivery.submit(message);
   } catch (error: unknown) {
     options.diagnostics(error);
-    return refused("the message could not be recorded");
+    // "refused" promises that nothing was typed, so only a message that was never saved gets it.
+    return options.messages!.store.answered(request) === undefined ? refused("the message could not be recorded")
+      : { outcome: "not-confirmed", reason: "the host failed while sending" };
   }
   const named = { target: { name: target.name!, machine: target.node }, unsearched };
   if (outcome.state === "differs") return refused("this ID was used for something else");
@@ -180,12 +202,14 @@ async function toParent(send: Send): Promise<Answer> {
   const ref = agents[from]!.parentRef;
   if (ref === undefined) return refused("you have no parent");
   const wire = fleetParentRefToWire(ref);
-  const to = parentChain(agents, from)[1] ?? -1;
+  const { chain, circle } = parentWalk(agents, from);
+  if (circle) return refused(CIRCLE);
+  const to = chain[1] ?? -1;
   const director = options.director();
   if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
   if (to < 0) {
     const parent = unlistedParent(wire);
-    return parent === undefined ? refused("your parent isn't listed") : await deliver(send, parent, undefined);
+    return parent === undefined ? refused(withUnread("your parent isn't listed", send.unsearched)) : await deliver(send, parent, undefined);
   }
   const parent = agents[to]!;
   if (hiddenEntry(options, send.roster[to]!)) return refused("your parent can't be reached");
@@ -198,24 +222,27 @@ async function byName(send: Send, name: string): Promise<Answer> {
   const { options, message, agents, from, unsearched } = send;
   const director = options.director();
   const directorIndex = directorAt(options, agents);
-  const searched = (node: string) => (message.machine === undefined || node === message.machine) && !unsearched.includes(node);
+  const searched = (node: string) => message.machine === undefined || node === message.machine;
   const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && !hiddenEntry(options, send.roster[index]!) ? [index] : []));
-  if (found.includes(directorIndex) || (director !== null && director.label === name
-    && found.length === 0 && (message.machine ?? director.ref.node) === director.ref.node)) {
+  const onlyDirector = found.length === 1 && found[0] === directorIndex;
+  if (onlyDirector || (found.length === 0 && director !== null && director.label === name && searched(director.ref.node))) {
     return refused(`${name} is the named director; use cairn director post`);
   }
   const [to, another] = found;
   if (to === undefined) {
-    if (unsearched.length === 0) return { ...refused(`no agent named ${name}${message.machine === undefined ? "" : ` on ${message.machine}`}`), unsearched };
-    return { ...refused(`${name} was not found; not searched: ${unsearched.join(", ")}`), unsearched };
+    const missing = unsearched.length === 0 ? `no agent named ${name}${message.machine === undefined ? "" : ` on ${message.machine}`}` : `${name} was not found`;
+    return refused(withUnread(missing, unsearched));
   }
   if (another !== undefined) {
-    return { ...refused(`more than one agent is named ${name}: ${found.map((index) => `${name} on ${agents[index]!.nodeId}`).join(", ")}`), unsearched };
+    return refused(`more than one agent is named ${name}: ${found.map((index) => `${name} on ${agents[index]!.nodeId}`).join(", ")}`);
   }
   const target = agents[to]!;
   if (!target.sessionId || !target.agentKind) return refused(`${name} is still starting`);
   const may = mayWriteTo(options, agents, from, to);
-  if (may !== "yes") return refused(may === "wait" ? UNREADABLE : may.refused);
+  if (may !== "yes") {
+    const reason = may === "wait" ? UNREADABLE : may.refused;
+    return refused(reason.includes("writes only") ? withUnread(reason, unsearched) : reason);
+  }
   return await deliver(send, { node: target.nodeId, agentKind: target.agentKind, sessionId: target.sessionId, name,
     ...(target.cairnAgentIdStatus === "bound" && target.cairnAgentId ? { cairnAgentId: target.cairnAgentId } : {}) }, to);
 }
@@ -250,9 +277,8 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
   const agents = listedAgents(roster);
   if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");
-  const asked = machine === undefined ? options.machines() : [machine];
   if (machine !== undefined && !options.machines().includes(machine)) return refused(`no machine named ${machine}`);
-  const unsearched = asked.filter((listed) => !options.feed.absenceProvenFor(listed));
+  const unsearched = unread(options, machine);
   const send: Send = { options, message, request, agents, roster, from, unsearched };
   return parent === true ? await toParent(send) : await byName(send, agent!);
 }
@@ -266,6 +292,7 @@ export function agentMessageDisposition(options: AgentMessageOptions): RouterDis
       options.diagnostics(error);
       answer = { outcome: "not-confirmed", reason: "the host failed while sending" };
     }
+    if (answer.outcome === "refused") answer = { ...answer, unsearched: unread(options, message.machine) };
     context.send({ type: "agent.message.result", requestId: message.requestId, ...answer } satisfies AgentMessageResultMessage);
   } };
 }
