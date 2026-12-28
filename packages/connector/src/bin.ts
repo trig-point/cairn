@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
@@ -129,6 +128,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
   clearDispatchRosterParent,

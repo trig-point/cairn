@@ -39,6 +39,8 @@ export interface GeminiSessionSyncOptions {
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
+  /** A listed agent that is read at every list; one that arrives during a pass asks for another list. */
+  readonly readAgain?: (agent: GeminiListedAgent) => boolean;
   /** Changes whenever agy writes its conversation database. */
   readonly summariesStamp?: () => string;
   readonly onDiagnostic: (message: string, error?: unknown) => void;
@@ -109,6 +111,7 @@ export class GeminiSessionSync {
   private folder: string | undefined;
   private summaries: string | undefined;
   private running: Promise<void> | undefined;
+  private missed = false;
   private readonly diagnosed = new Set<string>();
   private readonly remembered = new Set<string>();
   private epoch = 0;
@@ -166,6 +169,7 @@ export class GeminiSessionSync {
     this.diagnosed.clear();
     this.remembered.clear();
     this.folder = undefined;
+    this.missed = false;
     this.summaries = undefined;
   }
 
@@ -175,10 +179,21 @@ export class GeminiSessionSync {
 
   /** One pass at a time; a list that arrives during one is covered by the next. */
   public observe(agents: readonly GeminiListedAgent[]): Promise<void> {
+    if (this.running !== undefined) this.missed ||= this.wantsAnotherList(agents);
     this.running ??= this.pass(agents)
       .catch((error: unknown) => this.onDiagnosticOnce(`${this.label} conversations were not checked.`, error))
-      .finally(() => { this.running = undefined; });
+      .finally(() => {
+        this.running = undefined;
+        if (!this.missed) return;
+        this.missed = false;
+        this.options.refresh();
+      });
     return this.running;
+  }
+
+  private wantsAnotherList(agents: readonly GeminiListedAgent[]): boolean {
+    const { readAgain, folderStamp } = this.options;
+    return readAgain !== undefined && (agents.some(readAgain) || folderStamp?.() !== this.folder);
   }
 
   private async pass(agents: readonly GeminiListedAgent[]): Promise<void> {
@@ -212,7 +227,7 @@ export class GeminiSessionSync {
     const summaries = this.options.summariesStamp?.();
     const written = summaries !== this.summaries;
     this.summaries = summaries;
-    return agents.filter((agent) => folderChanged || this.paneDue(agent, written));
+    return agents.filter((agent) => folderChanged || this.options.readAgain?.(agent) === true || this.paneDue(agent, written));
   }
 
   private paneDue(agent: GeminiListedAgent, written: boolean): boolean {

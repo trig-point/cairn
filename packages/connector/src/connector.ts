@@ -2448,7 +2448,8 @@ export class FleetConnector {
     await parentLinks.set(target, parent, check);
     // Publish the committed parent before returning success, preserving any roster observed during the write.
     if (this.controlLink !== undefined) {
-      const decorated = this.decorateFeedEvent(this.latestAgentList ?? event);
+      // Before the first list of the feed, this one of the client's becomes the host's, so by the feed's rule.
+      const decorated = this.decorateFeedEvent(this.latestAgentList ?? this.options.museSessions?.shown(event) ?? event);
       this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
     }
     this.options.feedSource.refresh();

@@ -51,7 +51,7 @@ export async function readHeldConversations(
   const open = platform === "linux" ? await openFilesFromProc(pids, options) : await openFilesFromLsof(pids, options);
   return new Map(pids.map((pid) => {
     const files = open.get(pid);
-    return [pid, files === undefined ? "unknown" : heldIn(files, real, ending)];
+    return [pid, files === undefined ? "unknown" : heldIn(files, real, ending, options.conversations !== undefined)];
   }));
 }
 
@@ -131,11 +131,12 @@ async function processHolds(folder: string, file: string): Promise<boolean> {
   return false;
 }
 
-function heldIn(files: readonly string[], folder: string, ending: string): HeldConversation {
+/** Muse keeps one folder for all of them, so another file it holds there is no conversation. */
+function heldIn(files: readonly string[], folder: string, ending: string, idsOnly: boolean): HeldConversation {
   const held = new Set<string>();
   for (const file of files) {
-    if (dirname(file) !== folder || !file.endsWith(ending)) continue;
-    held.add(basename(file, ending));
+    const name = basename(file, ending);
+    if (dirname(file) === folder && file.endsWith(ending) && (!idsOnly || isResumeSessionId(name))) held.add(name);
   }
   const [conversation, second] = held;
   if (conversation === undefined) return "none";

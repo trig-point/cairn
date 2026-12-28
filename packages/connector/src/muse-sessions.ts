@@ -1,34 +1,34 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { DaemonFeedSource } from "@cairn/contract/fleet";
+import type { DaemonFeedSource, RawFeedEvent } from "@cairn/contract/fleet";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
-import { readHeldConversations, type GeminiLockOptions, type HeldConversation } from "./gemini-lock.ts";
+import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
 import { withMuseSession } from "./muse-session-stamp.ts";
+
+const MUSE_PROGRAM = /^muse-bin-/u;
 
 /** Where Muse keeps one registry file per conversation, held open by the muse-bin that is in it. */
 export function museConversations(dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")):
   NonNullable<GeminiLockOptions["conversations"]> {
-  return { folder: join(dataHome, "muse", "runtime", "muse", "sessions"), ending: ".json", program: /^muse-bin-/u };
+  return { folder: join(dataHome, "muse", "runtime", "muse", "sessions"), ending: ".json", program: MUSE_PROGRAM };
 }
 
 type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: number }>;
 
 /**
  * Which conversation each terminal's Muse holds. Herdr ignores a Muse report, so the connector keeps
- * it and adds it to Herdr's answers. A row carries one only while the last finished reading proves it
- * for the Muse in front. Every new Muse and every swap moves the sessions folder's time, so an entry
- * read under an older time waits for the next reading.
+ * it and adds it to Herdr's answers. What the connector asks for itself is the truth of now, what the
+ * host is shown is the last proven one, so a swap is never an agent that left.
  */
 export class MuseSessions {
-  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string; readAt: string }>>();
+  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string }>>();
   private readonly fronts = new Map<string, MuseProcess>();
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
-  private readAt = "";
   private socket: string | undefined;
 
   public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string) {
@@ -51,23 +51,9 @@ export class MuseSessions {
     return true;
   }
 
-  /** Before the held files are read, so a change during the reading makes its answer old. */
-  public reading(): void {
-    this.readAt = this.folderStamp();
-  }
-
-  /** A finished reading ends whatever it does not prove. */
-  public read(pid: number, held: HeldConversation): void {
-    for (const [terminalId, entry] of this.entries) {
-      if (entry.pid === pid && (typeof held === "string" || held.conversation !== entry.conversation)) {
-        this.entries.delete(terminalId);
-      }
-    }
-  }
-
   public report(paneId: string, conversation: string): void {
     const front = this.fronts.get(paneId);
-    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation, readAt: this.readAt });
+    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation });
   }
 
   /** A terminal that lists no Muse has none left in front. */
@@ -76,30 +62,51 @@ export class MuseSessions {
     for (const [paneId, front] of this.fronts) if (!terminals.has(front.terminalId)) this.fronts.delete(paneId);
   }
 
+  /** The last proven conversation, for the host. */
   public conversation(terminalId: string): string | undefined {
     const entry = this.entries.get(terminalId);
-    if (entry === undefined || entry.readAt !== this.folderStamp() || !this.isAlive(entry.pid)) return undefined;
-    return entry.conversation;
+    return entry === undefined || !this.isAlive(entry.pid) ? undefined : entry.conversation;
+  }
+
+  /** The conversation while Muse's file for it still names this process; a swap removes the file. */
+  private current(terminalId: string): string | undefined {
+    const conversation = this.conversation(terminalId);
+    if (conversation === undefined) return undefined;
+    try {
+      const file = JSON.parse(readFileSync(join(this.folder, `${conversation}.json`), "utf8")) as { process_generation_hint?: unknown };
+      return file.process_generation_hint === `pid=${this.entries.get(terminalId)!.pid}` ? conversation : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Another Herdr, known by its socket, numbers its terminals afresh. An unread socket changes nothing. */
   public herdr(socket: string | undefined): void {
     if (socket === undefined) return;
-    if (this.socket !== undefined && this.socket !== socket) this.entries.clear();
+    if (this.socket !== undefined && this.socket !== socket) {
+      this.entries.clear();
+      this.fronts.clear();
+    }
     this.socket = socket;
   }
 
-  private stamp<Row>(row: Row): Row {
-    return withMuseSession(row as never, (terminalId) => this.conversation(terminalId)) as Row;
+  private stamp<Row>(row: Row, proven = (terminalId: string) => this.conversation(terminalId)): Row {
+    return withMuseSession(row as never, proven) as Row;
   }
 
   /** The one place an answer of Herdr's gains the conversation. */
   public answer<Result>(method: string, result: Result): Result {
     const body = result as Record<string, unknown>;
-    if (method === "agent.list" && Array.isArray(body.agents)) return { ...body, agents: (body.agents as unknown[]).map((row) => this.stamp(row)) } as Result;
-    if (method === "agent.get" && body.agent !== undefined) return { ...body, agent: this.stamp(body.agent) } as Result;
-    if (method === "pane.get" && body.pane !== undefined) return { ...body, pane: this.stamp(body.pane) } as Result;
+    const now = (terminalId: string) => this.current(terminalId);
+    if (method === "agent.list" && Array.isArray(body.agents)) return { ...body, agents: (body.agents as unknown[]).map((row) => this.stamp(row, now)) } as Result;
+    if (method === "agent.get" && body.agent !== undefined) return { ...body, agent: this.stamp(body.agent, now) } as Result;
+    if (method === "pane.get" && body.pane !== undefined) return { ...body, pane: this.stamp(body.pane, now) } as Result;
     return result;
+  }
+
+  /** A list the host is shown: a row without a conversation gets the last proven one. */
+  public shown(event: RawFeedEvent): RawFeedEvent {
+    return event.event === "agent.list" ? { ...event, agents: event.agents.map((row) => this.stamp(row)) } : event;
   }
 
   public tapFeed(source: DaemonFeedSource): DaemonFeedSource {
@@ -107,9 +114,7 @@ export class MuseSessions {
       nodeId: source.nodeId,
       ...(source.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: source.heartbeatIntervalMs }),
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
-      subscribe: (listener, lifecycle) => source.subscribe((event) => {
-        listener(event.event === "agent.list" ? { ...event, agents: event.agents.map((row) => this.stamp(row)) } : event);
-      }, lifecycle),
+      subscribe: (listener, lifecycle) => source.subscribe((event) => { listener(this.shown(event)); }, lifecycle),
     };
   }
 }
@@ -120,7 +125,7 @@ function museInFront(processInfo: unknown): number | undefined {
   if (!Array.isArray(processes)) throw new Error("Unreadable pane processes");
   const [pid, second] = processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
     const program: unknown = Array.isArray(entry?.argv) ? entry.argv[0] : undefined;
-    return typeof program === "string" && museConversations("").program.test(basename(program)) && typeof entry.pid === "number"
+    return typeof program === "string" && MUSE_PROGRAM.test(basename(program)) && typeof entry.pid === "number"
       ? [entry.pid] : [];
   });
   if (second !== undefined) throw new Error("Two Muse processes are in front");
@@ -157,13 +162,9 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
       return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: muse.conversation(pane.terminal_id),
         pid, startedAtMs, info };
     },
-    readHeld: async (pids, onDiagnostic) => {
-      muse.reading();
-      const held = await readHeldConversations(pids, { conversations, onDiagnostic,
-        ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) });
-      for (const [pid, conversation] of held) muse.read(pid, conversation);
-      return held;
-    },
+    readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { conversations, onDiagnostic,
+      ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) }),
+    readAgain: (agent) => agent.session === undefined,
     // Muse has no list of saved conversations, no route to record and no name that a report drops.
     saved: () => ({ has: () => true }),
     record: () => Promise.resolve(true),

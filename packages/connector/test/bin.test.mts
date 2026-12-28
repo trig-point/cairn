@@ -1496,6 +1496,10 @@ void test("buildConnector adds a Muse row's conversation to the feed and to the 
   let herdr = await fakeHerdr(address.socketPath);
   const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
   const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "muse-wiring", stateFeedUrl: address.socketUrl } });
+  // The connector's map is made with the data folder of this process.
+  const dataHome = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = join(root, "data");
+  context.after(() => { if (dataHome === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = dataHome; });
   const connector = await buildConnector(config, () => undefined,
     () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
     undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
@@ -1503,7 +1507,6 @@ void test("buildConnector adds a Muse row's conversation to the feed and to the 
   const row = museRow();
   const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
   options.museSessions.front(row.pane_id, row.terminal_id, process.pid, 1);
-  options.museSessions.reading();
   options.museSessions.report(row.pane_id, conversation);
   let listed: (value: string | undefined) => void = () => undefined;
   const fed = new Promise<string | undefined>((resolve) => { listed = resolve; });
@@ -1520,6 +1523,10 @@ void test("buildConnector adds a Muse row's conversation to the feed and to the 
   assert.equal(await fed, conversation, "through the feed");
   const answer = async () => ((await options.daemonClient.request("muse-wiring", "agent.list", {}, "agent_list")).agents as
     { agent_session?: { value: string } }[])[0]?.agent_session?.value;
+  assert.equal(await answer(), undefined, "the client is not told what Muse's file does not say now");
+  const folder = join(root, "data", "muse", "runtime", "muse", "sessions");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${conversation}.json`), JSON.stringify({ process_generation_hint: `pid=${process.pid}` }));
   assert.equal(await answer(), conversation, "through the client");
   connector.daemonGenerationChanged(undefined);
   connector.daemonGenerationChanged(2);
