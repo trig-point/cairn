@@ -12,15 +12,10 @@ import {
 } from "@cairn/contract";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, ManagedRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
-import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import { type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
-import {
-  geminiTaskStripShowing, recognizeEmptyPrompt,
-  recognizeGeminiDraft, recognizeGeminiIdleDraft, recognizeGeminiWorkingEmptyPrompt, recognizeTurnInProgress,
-} from "../answer/index.ts";
-import { monotonicNowMs } from "@cairn/herdr-client";
 import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
-import { agentKindForSnapshot, usableSessionId } from "../feed/index.ts";
+import { agentKindForSnapshot } from "../feed/index.ts";
 import type {
   AgentLaunchRecord,
   FeedSubscription,
@@ -33,7 +28,7 @@ import type { LeaseRegistry } from "../lease/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
-import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
+import { type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
 export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
@@ -46,9 +41,6 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
   conversation?: GeminiConversationRoute;
 }>;
 
-const EXIT_COMMAND = "/exit";
-const GEMINI_GATEWAY_REFUSAL = "Gemini gateway cannot switch permissions";
-const RELAUNCH_ATTEMPTS = 3;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
@@ -141,80 +133,7 @@ export type RestartHandlerOptions = Readonly<{
   inAgentOrder?: AgentInputOrder;
 }>;
 
-type WatchEvent = "record" | "roster" | "expired";
 
-/** One agent's feed records and roster ticks as a queue the sequence awaits, with one phase timer. */
-class AgentWatch {
-  readonly #events: WatchEvent[] = [];
-  readonly #unsubscribe: readonly FeedSubscription[];
-  #wake: (() => void) | undefined;
-  #cancelTimer: (() => void) | undefined;
-  public latest: RawAgentSnapshot | undefined;
-
-  public constructor(feed: RestartFeedView, nodeId: string, matches: (snapshot: RawAgentSnapshot) => boolean) {
-    this.#unsubscribe = [
-      feed.observeRawRecords(nodeId, ({ record }) => {
-        if (matches(record)) {
-          this.latest = record;
-          this.#push("record");
-        }
-      }),
-      feed.onRosterComplete((rosterNodeId) => {
-        if (rosterNodeId === nodeId) {
-          this.#push("roster");
-        }
-      }),
-    ];
-  }
-
-  public arm(schedule: RestartTimer, delayMs: number): void {
-    this.#cancelTimer?.();
-    this.#events.length = 0;
-    this.#cancelTimer = schedule(() => this.#push("expired"), delayMs);
-  }
-
-  public async next(): Promise<WatchEvent> {
-    const queued = this.#events.shift();
-    if (queued !== undefined) {
-      return queued;
-    }
-    await new Promise<void>((resolve) => {
-      this.#wake = resolve;
-    });
-    return this.#events.shift() ?? "expired";
-  }
-
-  public get expired(): boolean {
-    return this.#events.includes("expired");
-  }
-
-  public coalesceGeminiEvent(event: WatchEvent): WatchEvent {
-    const current = event === "expired" || this.expired ? "expired"
-      : this.#events.includes("roster") ? "roster" : event;
-    this.#events.length = 0;
-    return current;
-  }
-
-  public discardGeminiBacklog(): void {
-    const expired = this.expired;
-    this.#events.length = 0;
-    if (expired) this.#events.push("expired");
-  }
-
-  public close(): void {
-    this.#cancelTimer?.();
-    for (const unsubscribe of this.#unsubscribe) {
-      unsubscribe();
-    }
-  }
-
-  #push(event: WatchEvent): void {
-    this.#events.push(event);
-    const wake = this.#wake;
-    this.#wake = undefined;
-    wake?.();
-  }
-}
 
 type Switch = Readonly<{
   message: AgentRestartMessage;
@@ -229,36 +148,20 @@ type Switch = Readonly<{
   launch: AgentLaunchRecord | undefined;
 }>;
 
-/** How far a switch got: once Enter is sent, its reply is all that is left to name the session. */
-type Progress = { enterSent: boolean; stopSeen: boolean; relaunchSent: boolean };
 
 type PhaseEnd =
   | Readonly<{ kind: "continue" }>
   | Readonly<{ kind: "reply"; reply: ServerMessage }>;
 
-const CONTINUE: PhaseEnd = { kind: "continue" };
 
-type WrapUpProgress = { wrapUpSent: boolean; backgroundSeen: boolean; restingRosters: number; escapedAt: number | undefined };
-type GeminiWrapUpProgress = WrapUpProgress & { screenWorkingSeen: boolean; failedReads: number; failedThisRoster: boolean };
 
-const DEFER = { kind: "defer" } as const;
 
 function errorMessage(requestId: string, code: ErrorMessage["code"], message: string): ErrorMessage {
   return { type: "error", requestId, code, message };
 }
 
 // A background shell outlives the turn, and /exit would ask to stop it, so it is still work.
-function isResting(snapshot: RawAgentSnapshot): boolean {
-  return (snapshot.agent_status === "idle" || snapshot.agent_status === "done") && snapshot.claude_session_status !== "shell";
-}
 
-function geminiWrapUpScreen(text: string, latest: RawAgentSnapshot): "working" | "background" | "idle" | "draft" | "unknown" {
-  if (recognizeTurnInProgress(text, "gemini")) return recognizeGeminiWorkingEmptyPrompt(text) ? "working" : "draft";
-  if (geminiTaskStripShowing(text)) return "background";
-  if (!isResting(latest)) return "unknown";
-  if (recognizeEmptyPrompt(text, "gemini")) return "idle";
-  return recognizeGeminiIdleDraft(text) ? "draft" : "unknown";
-}
 
 function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
   return (snapshot.live_permission_mode ?? snapshot.permission_mode) === "bypass" ? "bypass" : "default";
@@ -281,7 +184,6 @@ function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefine
 export class AgentRestartHandler {
   readonly #options: RestartHandlerOptions;
   readonly #schedule: RestartTimer;
-  readonly #mintAgentId: () => string;
   readonly #inAgentOrder: AgentInputOrder;
   readonly #inFlight = new Set<string>();
 
@@ -300,7 +202,6 @@ export class AgentRestartHandler {
       const handle = setTimeout(callback, delayMs);
       return () => clearTimeout(handle);
     });
-    this.#mintAgentId = options.mintAgentId ?? randomUUID;
     this.#inAgentOrder = options.inAgentOrder ?? (async (_nodeId, _sessionId, _occurrenceId, operation) => await operation());
   }
 
@@ -492,17 +393,7 @@ export class AgentRestartHandler {
     return errorMessage(message.requestId, "spawn-failed", reason);
   }
 
-  #inOrder<Result>(target: Switch, operation: () => Promise<Result>): Promise<Result> {
-    return this.#inAgentOrder(target.message.nodeId, target.sessionId, target.message.occurrenceId, operation);
-  }
 
-  #stillTheAgent(target: Switch): RawAgentSnapshot | undefined {
-    const record = this.#options.feed.lookupKillTarget(target.message.nodeId, target.message.agentId);
-    if (record?.sessionId !== target.sessionId || record.occurrenceId !== target.record.occurrenceId) {
-      return undefined;
-    }
-    return this.#snapshotOf(target.message.nodeId, target.message.agentId);
-  }
 
   #snapshotOf(nodeId: string, agentId: string): RawAgentSnapshot | undefined {
     let found: RawAgentSnapshot | undefined;
