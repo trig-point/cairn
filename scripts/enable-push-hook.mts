@@ -27,17 +27,24 @@ export function enablePushHook(root: string, report: (line: string) => void): vo
     const ownFullPath = (value: string) => isAbsolute(value) && existsSync(value) && git("worktree", "list", "--porcelain").split(/\r?\n/u)
       .some((line) => line.startsWith("worktree ") && existsSync(resolve(line.slice(9), ".githooks")) && real(resolve(line.slice(9), ".githooks")) === real(value));
     const shared = read("--local", "--no-includes", "--get", "core.hooksPath");
-    const chosen = shared || read("--get", "core.hooksPath");
+    const full = ownFullPath(shared);
+    // Under a full path that Claude Code wrote, a person's own global or system folder still counts.
+    const outside = full ? read("--show-scope", "--get-all", "core.hooksPath").split(/\r?\n/u)
+      .filter((line) => /^(global|system)\t/u.test(line)).at(-1)?.split("\t")[1] ?? "" : "";
+    const chosen = outside || shared || read("--get", "core.hooksPath");
     const file = resolve(root, git("rev-parse", "--git-common-dir"), includeName);
     const ours = !existsSync(file) || readFileSync(file, "utf8").startsWith(includeMark);
     // Git lists the shared file in its own order and takes the last value.
-    const order = read("--local", "--no-includes", "--get-regexp", "^(core\\.hookspath|include\\.path)$").split(/\r?\n/u);
-    const at = order.lastIndexOf(`include.path ${includeName}`);
-    const included = at >= 0;
-    const wins = included && at > order.findLastIndex((line) => line.startsWith("core.hookspath "));
+    const position = () => {
+      const order = read("--local", "--no-includes", "--get-regexp", "^(core\\.hookspath|include\\.path)$").split(/\r?\n/u);
+      const at = order.lastIndexOf(`include.path ${includeName}`);
+      return { included: at >= 0, wins: at >= 0 && at > order.findLastIndex((line) => line.startsWith("core.hookspath ")) };
+    };
+    const { included, wins } = position();
     const drop = () => git("config", "--local", "--unset-all", "include.path", `^${includeName.replaceAll(".", "\\.")}$`);
 
     if (chosen !== "" && chosen !== ".githooks" && !ownFullPath(chosen)) {
+      if (outside) git("config", "--local", "--unset-all", "core.hooksPath");
       if (ours && included) drop();
       if (ours) rmSync(file, { force: true });
       report("Push checks are off: core.hooksPath is already set to something else.");
@@ -50,11 +57,14 @@ export function enablePushHook(root: string, report: (line: string) => void): vo
       return;
     }
     // An include after [core] beats a full path written there later, in every worktree.
-    writeFileSync(file, `${includeMark}\n[core]\n\thooksPath = .githooks\n`);
+    const content = `${includeMark}\n[core]\n\thooksPath = .githooks\n`;
+    if (!existsSync(file) || readFileSync(file, "utf8") !== content) writeFileSync(file, content);
     if (included && !wins) drop();
     if (!wins) git("config", "--local", "--add", "include.path", includeName);
     if (read("--get", "core.hooksPath") !== ".githooks") report("Push checks are off: core.hooksPath is already set to something else.");
+    else if (!position().wins) report("Push checks can be switched off by a new worktree: an [include] section above [core] takes ours in.");
   } catch (error) {
-    report(`Push checks are off: ${(error as Error).message.split("\n")[0]}`);
+    const { stderr, message } = error as Error & { stderr?: string };
+    report(`Push checks are off: ${(stderr?.trim() || message).split("\n")[0]}`);
   }
 }
