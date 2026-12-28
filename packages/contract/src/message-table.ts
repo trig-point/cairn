@@ -444,6 +444,8 @@ const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.sour
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
 // The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
 const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
+/** The ticket a web start names, which becomes the lane's ticket. The host drops one `lane start --ticket` would not take. */
+const startTicketField = { kind: "string", optional: true } as const;
 const managedOfferField = {
   kind: "object",
   fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField, paidKey: paidKeyField },
@@ -2581,6 +2583,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
       paidKey: paidKeyField,
+      ticket: startTicketField,
     },
   },
   "agent.spawn.managed": {
@@ -2589,6 +2592,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawn.managed" },
       requestId: requestIdField,
       ...spawnLaunchFields,
+      ticket: startTicketField,
       placement: managedPlacementField,
       paidKey: paidKeyField,
     },

@@ -3,6 +3,7 @@ import { REVIEWS_SUBJECT, type Observation, type RepositoryLink } from "@cairn/c
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 export type RepositoryNames = Readonly<{
+  links: readonly RepositoryLink[];
   linkOf: (repository: string) => RepositoryLink | undefined;
   /** The name the host files under: the first linked one, or the given one for a repository with no link. */
   first: (repository: string) => string;
@@ -13,7 +14,7 @@ export type RepositoryNames = Readonly<{
 export function repositoryNames(links: readonly RepositoryLink[] = []): RepositoryNames {
   const byName = new Map(links.flatMap((link) => link.names.map((name) => [name.toLowerCase(), link] as const)));
   const linkOf = (repository: string) => byName.get(repository.toLowerCase());
-  return { linkOf, first: (repository) => linkOf(repository)?.first.toLowerCase() ?? repository,
+  return { links, linkOf, first: (repository) => linkOf(repository)?.first.toLowerCase() ?? repository,
     present: (repository) => linkOf(repository)?.present.toLowerCase() ?? repository };
 }
 

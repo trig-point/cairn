@@ -50,6 +50,7 @@ import { DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS } from "@cairn/contract/config
 import { isLiveAutomation, isLiveOperator } from "../access/index.ts";
 import type { TerminalProtection } from "../terminal-record.ts";
 import type { LaneReservations } from "../spawn/reservations.ts";
+import { ticketTeamRefusal } from "../spawn/ticket-team.ts";
 import type { QuestionAnswerHandler } from "../answer/index.ts";
 import {
   attachPane,
@@ -89,7 +90,7 @@ import {
   type OwnerIdentity,
   type OwnerIdentityScheduler,
 } from "../handshake/owner-identity.ts";
-import { isSessionCommandText } from "@cairn/contract/fleet";
+import { isLaneTicketKey, isSessionCommandText } from "@cairn/contract/fleet";
 import type { SessionInputHandler, TakeoverStep } from "../input/index.ts";
 import type { SenderIdentityStore } from "../sender-identity.ts";
 import type { DirectoryListingPort } from "../directory/index.ts";
@@ -118,7 +119,7 @@ import type {
 } from "@cairn/contract";
 import type { SessionKillHandler } from "../kill/index.ts";
 import type { GlossaryDefiner } from "../glossary/index.ts";
-import type { SpawnHandler, SpawnRequester } from "../spawn/index.ts";
+import type { SpawnHandler, SpawnRequester, StartSource } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
 import type {
   RouterDispositionTable,
@@ -153,6 +154,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   corpusApprovalHandler?: CorpusApprovalHandler;
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
+  lacksTeam?: (teamKey: string) => Promise<boolean>;
   killHandler?: SessionKillHandler;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
@@ -260,6 +262,7 @@ export class FeedLeaseRouterController {
   private readonly corpusApprovalHandler: CorpusApprovalHandler | undefined;
   private readonly spawnHandler: SpawnHandler | undefined;
   private readonly readSpawnProfile: ReadSpawnProfile | undefined;
+  private readonly lacksTeam: ((teamKey: string) => Promise<boolean>) | undefined;
   private readonly killHandler: SessionKillHandler | undefined;
   private readonly startRelease: FeedLeaseRouterControllerOptions["startRelease"];
   private readonly listStuckStarts: FeedLeaseRouterControllerOptions["listStuckStarts"];
@@ -317,6 +320,7 @@ export class FeedLeaseRouterController {
     this.corpusApprovalHandler = options.corpusApprovalHandler;
     this.spawnHandler = options.spawnHandler;
     this.readSpawnProfile = options.readSpawnProfile;
+    this.lacksTeam = options.lacksTeam;
     this.killHandler = options.killHandler;
     this.startRelease = options.startRelease;
     this.listStuckStarts = options.listStuckStarts;
@@ -1457,6 +1461,8 @@ export class FeedLeaseRouterController {
     onRefusal?: (code: ErrorMessage["code"]) => void,
   ): Promise<ServerMessage> {
     const setup = message.type === "agent.spawn" && message.setupCheck === true;
+    // Kept out of the message from here on: a named ticket must not change the start's digest or who may make it.
+    const { ticket, ...start } = message;
     if (setup && (context.setupHostCurrent?.() !== true || !isSetupSpawn(message) || this.setupTargets.has(context))) {
       return { type: "error", requestId: message.requestId, code: "unauthorized", message: "Setup requires the authenticated host" };
     }
@@ -1468,13 +1474,15 @@ export class FeedLeaseRouterController {
         fieldPath: oneShotRefusalField(message) };
     }
     if (setup) this.setupTargets.set(context, null);
-    const profileException = spawnProfileException(message, setup);
+    const profileException = spawnProfileException(start, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
     const principal = setup ? `setup:${context.ownerId}` : this.spawnPrincipal(context);
     const requester: SpawnRequester = {
       ownerId: context.ownerId,
+      source: startSource(context, setup, ticket),
       ...(principal === undefined ? {} : { admissionOwner: principal }),
       ...(message.oneShot === true ? { oneShot: true } : {}),
+      ...this.spawnTicket(message),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       // A live operator, not only the right to write: a host without Access lets any page write.
@@ -1486,15 +1494,23 @@ export class FeedLeaseRouterController {
     };
     const progress: Parameters<SpawnHandler["handleClientMessage"]>[2] = (delivered) =>
       this.sendSpawnReply(context, message.requestId, delivered);
-    const response = message.type === "agent.spawn.managed"
-      ? await this.spawnHandler!.handleManagedMessage(message, requester, progress, undefined, principal !== undefined, onRefusal)
-      : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(message, context), requester, progress);
+    const response = start.type === "agent.spawn.managed"
+      ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, principal !== undefined, onRefusal)
+      : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(start, context), requester, progress);
     if (setup && response.type === "agent.spawned") this.setupTargets.set(context, response);
     return response;
   }
 
   private sendSpawnReply(context: RouterHandlerContext, requestId: string, reply: ServerMessage): void {
     if (this.isLiveConnection(context)) context.send("requestId" in reply ? { ...reply, requestId } : reply);
+  }
+
+  private spawnTicket({ ticket: named, resumeSessionId }: AgentSpawnMessage | AgentSpawnManagedMessage): Pick<SpawnRequester, "ticket" | "ticketRefusal"> {
+    const ticket = laneTicket(named);
+    if (ticket === undefined) return {};
+    const lacksTeam = this.lacksTeam;
+    if (lacksTeam === undefined) return { ticket };
+    return { ticket, ticketRefusal: () => ticketTeamRefusal(ticket, resumeSessionId, lacksTeam) };
   }
 
   private spawnPrincipal(context: RouterHandlerContext): string | undefined {
@@ -2229,6 +2245,16 @@ function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMes
   if (message.type === "agent.spawn" && message.kind === "codex") return "unmanaged";
   return undefined;
 }
+
+// The access service has no lane socket either, so it is named before the web.
+function startSource(context: RouterHandlerContext, setup: boolean, ticket: string | undefined): StartSource {
+  if (setup) return { via: "setup" };
+  if (context.laneNodeId !== undefined) return { via: "command", machine: context.laneNodeId, ticket: laneTicket(ticket) };
+  return { via: context.automationExpiresAt === undefined ? "web" : "service", ticket: laneTicket(ticket) };
+}
+
+/** An unusable ticket is dropped, never refused, as on a command line start. */
+const laneTicket = (ticket: string | undefined) => ticket !== undefined && isLaneTicketKey(ticket) ? ticket : undefined;
 
 // The legacy lane-start helper reuses one wire ID. Scope its reservation to this connection and target.
 function legacySpawnReservation(message: AgentSpawnMessage, context: RouterHandlerContext): AgentSpawnMessage {

@@ -143,7 +143,8 @@ export function readBackgroundWorkQuestion(screen: string): "marked" | "open" | 
   return question.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
 }
 
-const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
+export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
+const QUEUED_MESSAGES = new RegExp(`^${QUEUED_MESSAGES_TEXT}$`, "u");
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
 const TURN_FOOTER = /esc to interrupt/iu;

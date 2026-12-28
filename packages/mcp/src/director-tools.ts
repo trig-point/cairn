@@ -3,16 +3,77 @@
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
+import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorPaneSizeToolInputSchema, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput, githubPullRequestRequestSchema, pullRequestAgentLines, pullRequestAgentToolInputSchema, type PullRequestAgentToolInput} from "@cairn/contract";
+import {
+	AGENT_COMMANDS,
+	AGENT_COMMAND_NOT_LISTED,
+	AGENT_COMMAND_REQUEST_MILLISECONDS,
+	AGENT_RESTARTS_REQUEST_MILLISECONDS,
+	type ClientMessage,
+	MAX_USAGE_REPLY_BYTES,
+	MAY_START_DEADLINE_MS,
+	MAY_START_UNREACHABLE,
+	type MayStartAnswer,
+	PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS,
+	PROVIDER_ENDPOINTS_REASON_TEXT,
+	type ProviderEndpointChange,
+	type ProviderEndpointsWrite,
+	type PullRequestAgentToolInput,
+	ROLE_TOOLS_NOTE,
+	type ServerMessage,
+	type TrackedWorkDirectorRequestMessage,
+	type TrackedWorkDirectorResultMessage,
+	USAGE_REQUEST_DEADLINE_MS,
+	type WorkflowChangeRequestMessage,
+	type WorkflowChangeToolInput,
+	agentCommandToolInputSchema,
+	agentRestartsRequestSchema,
+	askMayStart,
+	directorCrewToolInputSchema,
+	directorPaneSizeToolInputSchema,
+	directorRoleToolInputSchema,
+	githubPullRequestRequestSchema,
+	githubRepositoryNameSchema,
+	mayStartNotRead,
+	providerEndpointChangeSchema,
+	providerEndpointsResultSchema,
+	pullRequestAgentLines,
+	pullRequestAgentToolInputSchema,
+	trackedWorkDirectorRequestSchema,
+	trackedWorkMayStartGetSchema,
+	workflowChangeToolInputSchema,
+} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {
+	BOARD_RECORD_LIMITS_TEXT,
+	NUMBERS_WINDOW_DAYS,
+	READY_DOUBT_TEXT,
+	REVIEW_TOKENS_MAX_ROWS,
+	type RailEntry,
+	type SummaryDetail,
+	TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
+	TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+	type TrackedWorkSummary,
+	boardListRequestSchema,
+	decodeBoardListTolerant,
+	decodeReadinessStartsTolerant,
+	decodeReviewTokensListTolerant,
+	decodeTrackedWorkSummaryTolerant,
+	encodeTrackedWorkPageRequest,
+	encodeTrackedWorkSliceRequest,
+	failedReadText,
+	railEntrySchema,
+	readinessStartsRequestSchema,
+	readyWaitsLines,
+	reviewTokensListRequestSchema,
+} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -955,6 +1016,27 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"and ticket notices about its projects. You can take off only a crew that the director added.",
 		inputSchema: directorCrewToolInputSchema,
 	}, input => changeCrew(options, input));
+	registrar.registerTool("tracked_work_starts_read", {
+		roles: LANE_STARTERS,
+		title: "Read the recorded agent starts",
+		description: "Returns as JSON the agent starts the host recorded, newest first, the same answer as cairn tracked-work starts --json: " +
+			"the ticket, who started it, how it ended and what the readiness answer was. Filter by startId, which also takes the request ID of a pending start, " +
+			"by ticket, or by wouldRefuse. state not-read means the record can't be read, and then an empty list says nothing; leftOut counts rows that did not fit. Times are in UTC.",
+		inputSchema: readinessStartsRequestSchema.omit({list: true}),
+		annotations: {readOnlyHint: true},
+	}, filter => {
+		// A key typed in small letters finds its rows, as on the command line.
+		const ticket = filter.ticket === undefined ? undefined : normalizeTicketKey(filter.ticket) ?? filter.ticket;
+		const request = encodeTrackedWorkSliceRequest({list: "starts", ...filter, ...(ticket === undefined ? {} : {ticket})});
+		if (!request.ok) throw new Error("the list request does not fit the contract");
+		const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
+		return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
+			if (reply.type === "error") return failure(boardError(reply));
+			if (reply.type !== "tracked-work.slice.snapshot") return failure("invalid-reply");
+			const read = decodeReadinessStartsTolerant(reply.slice);
+			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
+		});
+	});
 	registrar.registerTool("tracked_work_may_start", {
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
