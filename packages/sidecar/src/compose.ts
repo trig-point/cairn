@@ -1752,7 +1752,8 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    ...bulkMoves?.restartAdmission(),
+    ...bulkMoves?.restartAdmission({ deadlineMs: config.input.deliveryTimeoutMilliseconds,
+      timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock }),
     feed: consumer,
     leases,
     port: restartPort,
