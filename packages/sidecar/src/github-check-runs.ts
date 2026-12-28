@@ -14,7 +14,7 @@ export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount chec
 
 export type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
-  | Readonly<{ state: "passed" | "failed" | "running"; counts?: Readonly<Record<Verdict, number>> }>;
+  | Readonly<{ state: "passed" | "failed" | "running"; counts?: Readonly<Record<Verdict, number>>; runsUnread?: string }>;
 
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined =>
@@ -24,7 +24,7 @@ const verdictOf = (state: unknown): Verdict | undefined =>
   typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
 
 /** Which check a run belongs to and how new it is, or undefined for a context that cannot be sorted. */
-function runOf(context: Fields): Readonly<{ check: string; id: number; attempt: number }> | undefined {
+function runOf(context: Fields): Readonly<{ workflow: string; check: string; id: number; attempt: number }> | undefined {
   const suite = fields(context.checkSuite);
   const slug = fields(suite?.app)?.slug;
   const run = fields(suite?.workflowRun);
@@ -33,24 +33,30 @@ function runOf(context: Fields): Readonly<{ check: string; id: number; attempt: 
   const { databaseId: id, runAttempt: attempt, event } = run ?? {};
   if (typeof slug !== "string" || typeof workflow !== "string" || typeof event !== "string" || typeof name !== "string" ||
       typeof id !== "number" || typeof attempt !== "number") return undefined;
-  return { check: JSON.stringify([slug, workflow, event, name]), id, attempt };
+  return { workflow: JSON.stringify([slug, workflow, event]), check: JSON.stringify([id, name]), id, attempt };
 }
 
-/** A re-run leaves the replaced run on the commit. Jobs of one name within the newest attempt all stay. */
+/** The newest run of each workflow and event. A replaced run's jobs may not exist yet in its successor, so names cannot decide. */
+function newestRunIds(runs: readonly (Readonly<{ workflow: string; id: number }> | undefined)[]): ReadonlySet<number> {
+  const newest = new Map<string, number>();
+  for (const run of runs) if (run !== undefined) newest.set(run.workflow, Math.max(run.id, newest.get(run.workflow) ?? 0));
+  return new Set(newest.values());
+}
+
+/** A re-run leaves the replaced attempt on the commit. Jobs of one name within the newest attempt all stay. */
 function newestContexts(contexts: readonly Fields[]): Fields[] {
   const sorted = contexts.map((context) => ({ context, run: runOf(context) }));
-  const newest = new Map<string, Readonly<{ id: number; attempt: number }>>();
+  const ids = newestRunIds(sorted.map(({ run }) => run));
+  const attempts = new Map<string, number>();
   for (const { run } of sorted) {
-    if (run === undefined) continue;
-    const seen = newest.get(run.check);
-    if (seen === undefined || run.id > seen.id || (run.id === seen.id && run.attempt > seen.attempt)) newest.set(run.check, run);
+    if (run !== undefined) attempts.set(run.check, Math.max(run.attempt, attempts.get(run.check) ?? 0));
   }
-  return sorted.filter(({ run }) => run === undefined || (newest.get(run.check)?.id === run.id && newest.get(run.check)?.attempt === run.attempt))
+  return sorted.filter(({ run }) => run === undefined || (ids.has(run.id) && attempts.get(run.check) === run.attempt))
     .map(({ context }) => context);
 }
 
 /** GitHub refuses a fine-grained key each single check of a private repository, and still gives the state and the counts. */
-const isRefusedCheck = ({ type, path }: Fields): boolean =>
+export const isRefusedCheck = ({ type, path }: Fields): boolean =>
   type === "FORBIDDEN" && Array.isArray(path) && path[6] === "statusCheckRollup" && path[7] === "contexts" && path[8] === "nodes";
 
 /** GitHub's combined state, and its counts when they add up to every check and status. Replaced runs are in both. */
@@ -73,6 +79,57 @@ function combinedChecks(statusCheckRollup: unknown): HeadChecks {
   return lists.every(Array.isArray) && total === contexts?.totalCount ? { state, counts } : { state };
 }
 
+const countsFailure = (checks: HeadChecks): boolean =>
+  checks.state === "failed" || ("counts" in checks && (checks.counts?.failed ?? 0) > 0);
+
+/** True where only the workflow runs can say whether the failure GitHub counts is a replaced run's. */
+export const needsWorkflowRuns = (statusCheckRollup: unknown): boolean => countsFailure(combinedChecks(statusCheckRollup));
+
+function verdictsIn(list: unknown): ReadonlySet<Verdict | undefined> {
+  return new Set((Array.isArray(list) ? list : []).map(fields).filter((item) => item?.count !== 0).map((item) => verdictOf(item?.state)));
+}
+
+/**
+ * Decides a failure GitHub counts from the commit's workflow runs and statuses. It passes only when a replaced run accounts
+ * for that failure, so a failing check from outside Actions stays failed.
+ */
+function refusedChecks(statusCheckRollup: unknown): HeadChecks {
+  const combined = combinedChecks(statusCheckRollup);
+  if (!countsFailure(combined)) return combined;
+  const rollup = fields(statusCheckRollup);
+  const contexts = fields(rollup?.contexts);
+  const statuses = verdictsIn(contexts?.statusContextCountsByState);
+  if (statuses.has("failed")) return { state: "failed" };
+  const counted = statuses.has("running") || verdictsIn(contexts?.checkRunCountsByState).has("running");
+  const runs = workflowRunsOf(rollup?.workflowRuns);
+  const stillFailed: HeadChecks = combined.state === "failed" ? combined : { state: "failed" };
+  if (typeof runs === "string") return { ...counted ? { state: "running" as const } : stillFailed, runsUnread: runs };
+  const ids = newestRunIds(runs);
+  const newest = new Set(runs.filter(({ id }) => ids.has(id)).map(({ verdict }) => verdict));
+  // A later attempt replaced an earlier one, whose conclusion this answer does not carry.
+  const explained = runs.some(({ id, attempt, verdict }) => (ids.has(id) ? attempt > 1 : verdict === "failed"));
+  if (newest.has("failed") || !explained) return stillFailed;
+  return { state: counted || newest.has("running") ? "running" : "passed" };
+}
+
+type WorkflowRun = Readonly<{ workflow: string; id: number; attempt: number; verdict: Verdict }>;
+
+/** GitHub's REST answer for one commit's workflow runs, or why it is not every run of that commit. */
+function workflowRunsOf(answer: unknown): readonly WorkflowRun[] | string {
+  const { total_count: total, workflow_runs: list, failure } = fields(answer) ?? {};
+  if (typeof failure === "string") return failure;
+  if (!Array.isArray(list) || typeof total !== "number") return "malformed-response";
+  if (total !== list.length) return "too-many-runs";
+  const runs: WorkflowRun[] = [];
+  for (const item of list) {
+    const { id, workflow_id: workflow, event, run_attempt: attempt, status, conclusion } = fields(item) ?? {};
+    const verdict = verdictOf(String(status === "completed" ? conclusion : status).toUpperCase());
+    if (typeof id !== "number" || typeof workflow !== "number" || typeof event !== "string" || typeof attempt !== "number" || verdict === undefined) return "malformed-response";
+    runs.push({ workflow: JSON.stringify([workflow, event]), id, attempt, verdict });
+  }
+  return runs;
+}
+
 function countedChecks(contexts: readonly Fields[]): HeadChecks {
   const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
   for (const context of contexts) {
@@ -84,9 +141,9 @@ function countedChecks(contexts: readonly Fields[]): HeadChecks {
   return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts };
 }
 
-/** A commit's checks from the newest run of each, since GitHub's combined state also counts the replaced ones. */
+/** A commit's checks from the newest run of each workflow, since GitHub's combined state also counts the replaced ones. */
 export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks {
-  if (errors.length > 0) return errors.every(isRefusedCheck) ? combinedChecks(statusCheckRollup) : { state: "unknown" };
+  if (errors.length > 0) return errors.every(isRefusedCheck) ? refusedChecks(statusCheckRollup) : { state: "unknown" };
   if (statusCheckRollup === null) return { state: "none" };
   const rollup = fields(statusCheckRollup);
   const contexts = fields(rollup?.contexts);

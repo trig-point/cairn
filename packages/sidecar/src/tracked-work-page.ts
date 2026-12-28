@@ -867,8 +867,13 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
-function failedReadsOf({ item, byRef }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
+function failedReadsOf({ item, byRef, startedPrRows }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
+  const pulls = new Map([...startedPrRows.values()].flat().map(({ prRef }) => [refKey(prRef), prRef]));
+  const unreadChecks = [...pulls.values()].flatMap((subject) => {
+    const failure = input.prStatusOf === undefined ? undefined : confirmedPrStatus(input.prStatusOf(subject))?.snapshot.checksUnread;
+    return failure === undefined ? [] : [{ role: "checks" as const, subject, failure }];
+  });
+  const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecks];
   if (reads.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {

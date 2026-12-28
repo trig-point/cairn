@@ -1,9 +1,9 @@
 import { normalizeRepositoryKey } from "@cairn/contract";
-import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import { GITHUB_API_ORIGIN, GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
-import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
+import { CHECK_ROLLUP_FIELDS, headChecksOf, isRefusedCheck, needsWorkflowRuns } from "./github-check-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
@@ -96,6 +96,9 @@ export class GitHubMergeReader {
   #refreshIntervalMs: () => number;
   readonly #gates = new Map<string, SendGate>();
   readonly #deniedGeneration = new Map<string, string>();
+  readonly #runsPausedUntil = new Map<string, number>();
+  /** Workflow runs by `owner/name@head`, so that a page read sends nothing for a commit whose counts stand. */
+  readonly #workflowRuns = new Map<string, Readonly<{ counts: string; answer: unknown }>>();
   readonly #readableRepositories = new Map<string, Readonly<{ generation: string; repositories: Set<string> }>>();
   /** `origin/repository` to the owner whose token read it, for that token's credential generation. */
   readonly #moves = new Map<string, Readonly<{ owner: string; generation: string }>>();
@@ -498,7 +501,49 @@ export class GitHubMergeReader {
     if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
       gate.coolDown(gated, report.resetsAt);
     }
+    await this.#addWorkflowRuns(owner, access.token, data, errors, signal);
     return { data, errors, report, readAt };
+  }
+
+  /**
+   * Where the key is refused each check and GitHub counts a failure, puts the commit's workflow runs, or why they were not
+   * read, on that rollup as `workflowRuns`. An answer is kept until the commit's counts change.
+   */
+  async #addWorkflowRuns(owner: string, token: string, data: Fields, errors: readonly Fields[], signal: AbortSignal): Promise<void> {
+    const paths = new Map(errors.filter(isRefusedCheck).map(({ path }) => [String((path as unknown[])[0]), path as unknown[]]));
+    for (const path of paths.values()) {
+      const at = (length: number) => path.slice(0, length).reduce<unknown>((value, key) => (value as Fields | null | undefined)?.[String(key)], data);
+      const name = record(at(1))?.nameWithOwner;
+      const commit = record(at(6));
+      const rollup = record(commit?.statusCheckRollup);
+      if (typeof name !== "string" || typeof commit?.oid !== "string" || rollup === undefined || !needsWorkflowRuns(rollup)) continue;
+      const head = `${name}@${commit.oid}`;
+      const counts = JSON.stringify(rollup.contexts, ["totalCount", "checkRunCountsByState", "statusContextCountsByState", "state", "count"]);
+      const kept = this.#workflowRuns.get(head);
+      rollup.workflowRuns = kept?.counts === counts ? kept.answer : await this.#readWorkflowRuns(owner, token, name, commit.oid, signal);
+      const { failure } = record(rollup.workflowRuns) ?? {};
+      if (failure !== undefined) continue;
+      if (this.#workflowRuns.size >= KEPT_WORKFLOW_RUNS) this.#workflowRuns.clear();
+      this.#workflowRuns.set(head, { counts, answer: rollup.workflowRuns });
+    }
+  }
+
+  async #readWorkflowRuns(owner: string, token: string, repository: string, head: string, signal: AbortSignal): Promise<unknown> {
+    if ((this.#runsPausedUntil.get(owner) ?? 0) > this.#now().getTime()) return { failure: "rate-limited" };
+    try {
+      const response = await this.#fetch(`${GITHUB_API_ORIGIN}/repos/${repository}/actions/runs?head_sha=${head}&per_page=100`, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      });
+      const retryAfter = Number(response.headers.get("retry-after"));
+      // REST requests are a quota apart from GraphQL points, so their limit stops only these reads.
+      if (retryAfter > 0) this.#runsPausedUntil.set(owner, this.#now().getTime() + retryAfter * 1000);
+      else if (response.headers.get("x-ratelimit-remaining") === "0") this.#runsPausedUntil.set(owner, Number(response.headers.get("x-ratelimit-reset")) * 1000);
+      return response.ok ? await response.json() as unknown : { failure: `http-${response.status}` };
+    } catch (error) {
+      return { failure: "unreachable", error };
+    }
   }
 }
 
@@ -569,6 +614,8 @@ function queryFor(count: number, role: PrRole): string {
     ${aliases.join("\n    ")}
   }`;
 }
+
+const KEPT_WORKFLOW_RUNS = 500;
 
 const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
     rateLimit { cost limit remaining resetAt }
@@ -651,6 +698,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks,
+    ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
 }

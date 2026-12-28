@@ -135,7 +135,7 @@ type FailedRead = NonNullable<ProjectDetail["failedReads"]>[number];
 type ProjectNote = ProjectDetail["notes"][number] | SummaryDetail["notes"][number];
 type KeelCheckNote = Extract<ProjectNote, { code: "keel-check-unavailable" }>;
 
-const READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel" } as const satisfies Readonly<Record<FailedRead["read"], string>>;
+const READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel", checks: "Checks for" } as const satisfies Readonly<Record<FailedRead["read"], string>>;
 const KEEL_CHECK_READS = { keel: "keel", membership: "issue list" } as const satisfies Readonly<Record<KeelCheckNote["read"], string>>;
 const KEEL_CHECK_REASONS = {
   unread: "not read yet", absent: "not found", failed: "not read", stale: "out of date", "behind-membership": "older than the issue list",

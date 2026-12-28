@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, type GitHubPullRequestResponse } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { CHECK_VERDICTS, headChecksOf } from "../src/github-check-runs.ts";
 import { createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
@@ -27,6 +27,9 @@ const commitOf = (reply: Reply) => (pullOf(reply).commits as { nodes: { commit: 
 const rollupOf = (reply: Reply) => commitOf(reply).statusCheckRollup as { state: string; contexts: Fields };
 /** The combined result GitHub gave for #1110 at 71a94eba: three guardrails runs failed there before a newer one passed. */
 const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
+type WorkflowRuns = { total_count: number; workflow_runs: Fields[] };
+/** GitHub's REST answer for the same commit's workflow runs, with repository and people's names replaced. */
+const replacedRuns = JSON.parse(readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8")) as WorkflowRuns;
 const nodesOf = (reply: Reply) => rollupOf(reply).contexts.nodes as Fields[];
 const changed = (change: (reply: Reply) => void, from: Reply = captured.merged): Reply => {
   const reply = structuredClone(from);
@@ -44,6 +47,7 @@ function setup(options: {
   const calls: string[] = [];
   const asked: string[] = [];
   const owners: string[] = [];
+  const urls: string[] = [];
   const stopping = new AbortController();
   const clock = options.clock ?? { now: Date.parse(READ_AT) };
   const reader = new GitHubMergeReader({
@@ -51,7 +55,8 @@ function setup(options: {
     readyOwners: () => Promise.resolve(["trig-point", "second-owner"]),
     now: () => new Date(READ_AT),
     refreshIntervalMs: 3_600_000,
-    fetchRequest: async (_input, init) => {
+    fetchRequest: async (input, init) => {
+      urls.push(input instanceof URL ? input.href : typeof input === "string" ? input : input.url);
       calls.push(typeof init?.body === "string" ? init.body : "");
       owners.push(new Headers(init?.headers).get("authorization") ?? "");
       return options.respond?.(calls.length) ?? Response.json(captured.merged);
@@ -62,7 +67,7 @@ function setup(options: {
     allows: options.allows ?? (() => true), stopping: stopping.signal, diagnostics: () => {}, now: () => clock.now,
   });
   const answer = async (request = MERGED) => githubPullRequestResponseSchema.parse((await lookUp(request))());
-  return { reader, lookUp, answer, calls, asked, owners, stopping };
+  return { reader, lookUp, answer, calls, urls, asked, owners, stopping };
 }
 
 const replying = (reply: Reply) => () => Response.json(reply);
@@ -149,7 +154,10 @@ void test("only the newest run of each check decides the state and the counts", 
     ["a later attempt of one run", [run("FAILURE", 1), run("SUCCESS", 1, { attempt: 2 })], ["passed", 1, 0, 0]],
     ["red in another workflow of the same name", [run("FAILURE", 1, { workflow: "W2" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
     ["only the event differs", [run("FAILURE", 1, { event: "push" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
-    ["only the name differs", [run("FAILURE", 1, { name: "lint" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    // Test contract corrected because: CAI-7633 lets the newest run of a workflow decide, so an older run's other job no longer counts.
+    ["a job only the replaced run has", [run("FAILURE", 1, { name: "lint" }), run("SUCCESS", 2)], ["passed", 1, 0, 0]],
+    ["two names in one run", [run("FAILURE", 2, { name: "lint" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["a job the later attempt left alone", [run("FAILURE", 1, { name: "lint" }), run("SUCCESS", 1, { attempt: 2 })], ["failed", 1, 1, 0]],
     ["only the app differs", [run("FAILURE", 1, { app: "other" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
     ["two jobs of one name in one attempt", [run("FAILURE", 2), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
     ["the newest still running", [run("FAILURE", 1), run(null, 2)], ["running", 0, 0, 1]],
@@ -189,6 +197,64 @@ void test("the hover card shows the combined state and counts where GitHub refus
     got.push([name, typeof facts === "string" ? facts : facts.checks]);
   }
   assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks]));
+});
+
+void test("where GitHub refuses each check, the newest run of each workflow decides a counted failure", async () => {
+  // Built from GitHub's words for a private repository: the counts still hold the three replaced guardrails runs.
+  const refused = (statuses: readonly Fields[] = [], running = 0) => changed((reply) => {
+    commitOf(reply).statusCheckRollup = { state: "FAILURE", contexts: { totalCount: 28 + running, nodes: [null],
+      checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }, { state: "IN_PROGRESS", count: running }], statusContextCountsByState: statuses } };
+    reply.errors = [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
+  });
+  const answeredWith = (change: (runs: WorkflowRuns) => void = () => {}) => () => {
+    const runs = structuredClone(replacedRuns);
+    change(runs);
+    return Response.json(runs);
+  };
+  const newest = (over: Fields) => answeredWith((runs) => { Object.assign(runs.workflow_runs[0]!, over); });
+  const answered = answeredWith();
+  const passedOnly = (change: (runs: WorkflowRuns) => void = () => {}) => answeredWith((runs) => {
+    runs.workflow_runs = runs.workflow_runs.filter((run) => run.conclusion === "success");
+    runs.total_count = runs.workflow_runs.length;
+    change(runs);
+  });
+  const forbidden = () => new Response("{}", { status: 403 });
+  const failed = { state: "failed", counts: { passed: 25, failed: 3, skipped: 0, running: 0 } };
+  const rows: readonly (readonly [string, () => Response, unknown, Reply?])[] = [
+    ["every newest run passed", answered, { state: "passed" }],
+    ["a newer run is going", newest({ status: "in_progress", conclusion: null }), { state: "running" }],
+    ["a newer run is waiting to start", newest({ status: "pending", conclusion: null }), { state: "running" }],
+    ["the newest run failed", newest({ conclusion: "failure" }), failed],
+    ["a later attempt passed", passedOnly((runs) => { runs.workflow_runs[0]!.run_attempt = 2; }), { state: "passed" }],
+    ["no replaced run explains the failures", passedOnly(), failed],
+    ["no Actions run on the commit", () => Response.json({ total_count: 0, workflow_runs: [] }), failed],
+    ["a failing commit status", answered, { state: "failed" }, refused([{ state: "ERROR", count: 1 }])],
+    ["the key may not read runs", forbidden, failed],
+    ["the key may not read runs while a check runs", forbidden, { state: "running" }, refused([], 2)],
+    ["runs beyond the page", answeredWith((runs) => { runs.total_count = 101; }), failed],
+    ["an answer that is not JSON", () => new Response("<html>"), failed],
+  ];
+  const got = [];
+  for (const [name, runs, , reply = refused()] of rows) {
+    const lookup = setup({ respond: (count) => (count === 1 ? Response.json(reply) : runs()) });
+    const response = await lookup.answer();
+    got.push([name, response.outcome === "read" ? response.pullRequest.checks : response.reason]);
+  }
+  assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks]));
+  const lookup = setup({ respond: (count) => (count === 1 ? Response.json(refused()) : answered()) });
+  await lookup.answer();
+  const head = commitOf(captured.merged).oid as string;
+  assert.deepEqual(lookup.urls.slice(1), [`${GITHUB_API_ORIGIN}/repos/trig-point/cairn/actions/runs?head_sha=${head}&per_page=100`]);
+});
+
+void test("a job the newer run has not created yet does not leave the replaced run's failure", () => {
+  const run = (name: string, id: number, conclusion: string | null) => ({
+    __typename: "CheckRun", name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
+    checkSuite: { app: { slug: "github-actions" }, workflowRun: { databaseId: id, runAttempt: 1, event: "pull_request", workflow: { id: "W1" } } },
+  });
+  const nodes = [run("route", 1, "CANCELLED"), run("ci-result", 1, "FAILURE"), run("route", 2, null)];
+  assert.deepEqual(headChecksOf({ state: "FAILURE", contexts: { totalCount: nodes.length, nodes } }),
+    { state: "running", counts: { passed: 0, failed: 0, skipped: 0, running: 1 } });
 });
 
 void test("each way GitHub or the vault can refuse has its own reason", async () => {
