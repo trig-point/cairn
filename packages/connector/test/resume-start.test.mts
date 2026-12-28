@@ -2020,18 +2020,18 @@ void test("a fresh muse start saves its model and effort, and its resume starts 
     githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
-  harness.receive(startPayload("muse", { name: "saved-muse", model: "muse-spark-1.3", effort: "xhigh" }));
+  harness.receive(startPayload("muse", { name: "saved-muse", workingDirectory: harness.directory, model: "muse-spark-1.3", effort: "xhigh" }));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
   const [record] = await harness.records();
   assert.deepEqual(record?.launchSettings, { permissionMode: "default", model: "muse-spark-1.3", effort: "xhigh", startedRole: "lane" });
 
-  harness.receive(resumePayload("muse"), "resume-2");
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }), "resume-2");
   await harness.replied(2);
   assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
   assert.equal(harness.daemon.starts.length, 2);
   assert.deepEqual(harness.daemon.starts.at(-1)?.args,
-    ["resume", SESSION, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh"]);
+    ["resume", SESSION, ...MUSE_LAUNCH.flags, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh"]);
 });
 
 void test("a muse resume takes the model and effort changed inside Muse over the saved pair", async (t) => {
@@ -2044,7 +2044,7 @@ void test("a muse resume takes the model and effort changed inside Muse over the
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
     sessionSettings: createSessionSettingsReader({ claudeHome: museHome, codexHome: museHome, codexServer: undefined, museHome }),
   });
-  harness.receive(startPayload("muse", { name: "changed-muse", model: "muse-spark-1.3", effort: "xhigh" }));
+  harness.receive(startPayload("muse", { name: "changed-muse", workingDirectory: harness.directory, model: "muse-spark-1.3", effort: "xhigh" }));
   await harness.replied();
   // Muse stamps each record in microseconds; these are after the launch above.
   const recordedAt = (Date.now() + 60_000) * 1_000;
@@ -2053,12 +2053,12 @@ void test("a muse resume takes the model and effort changed inside Muse over the
     { payload_type: "runtime.reasoning_effort_reconfigure", recorded_at: recordedAt, payload: { record: { effective: "low" } } },
   ].map((record) => `${JSON.stringify(record)}\n`).join(""));
 
-  harness.receive(resumePayload("muse"), "resume-2");
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }), "resume-2");
   await harness.replied(2);
   assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
   assert.equal(harness.daemon.starts.length, 2);
   assert.deepEqual(harness.daemon.starts.at(-1)?.args,
-    ["resume", SESSION, "--model", "muse-wonder-full-1.0", "--reasoning-effort", "low"]);
+    ["resume", SESSION, ...MUSE_LAUNCH.flags, "--model", "muse-wonder-full-1.0", "--reasoning-effort", "low"]);
 });
 
 void test("muse fresh and resumed launches pass --trust-workspace only when trustSeeded is seeded", async (context) => {
