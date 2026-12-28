@@ -1023,6 +1023,8 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
   const failedRows = (rows: ItemEvidence): ItemEvidence => ({ ...rows, membership: rows.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed", failure: "linear: 502" } })) });
   const pullRequest = (state: "open" | "closed-unmerged") => (rows: ItemEvidence): ItemEvidence =>
     ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state })] })) });
+  const archivedPr = (rows: ItemEvidence): ItemEvidence =>
+    ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state: "open", archived: true })] })) });
   const linksFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: [], links: rows.links.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "linear: 502")] })) });
   const prFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "github: 502")] })) });
   /** One minute after the links' read and eleven after the finish; `sequence` 2 means a later read than the one that found the link. */
@@ -1039,6 +1041,7 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
     ["the plan's latest read was dropped", [[member("CAI-3", "todo")], { ...event, ...lost("keel") }], "in-progress"],
     ["a finished ticket's pull request is open", [[waiting], { change: pullRequest("open") }], "in-progress"],
     ["it is closed", [[waiting], { change: pullRequest("closed-unmerged") }], "Waits for CAI-50"],
+    ["it is open in an archived repository", [[waiting], { change: archivedPr }], "Waits for CAI-50"],
     ["a finished ticket's links were never read", [[waiting], { change: (rows) => ({ ...rows, links: [] }) }], "in-progress"],
     ["their first read failed", [[waiting], { change: linksFailed }], "Waits for CAI-50"],
     ["a linked pull request was never read, one interval after its link", [[waiting], unreadPr(1, 60_000)], "in-progress"],
