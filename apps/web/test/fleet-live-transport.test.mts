@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { emptyInboxText, waitingDocumentsText, waitingListing } from "../src/features/corpus/approval-texts.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 
 import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
@@ -1761,6 +1762,65 @@ function approvalHarness() {
   acknowledgeFleetHello(harness, "host-a");
   return { harness, publishApproval, offer, requests, reply };
 }
+
+void test("publish approval keeps why a setting could not be proved, and why a save was refused", (context) => {
+  const { harness, publishApproval, offer, requests } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  const answer = (result: object) => {
+    const request = requests().at(-1)!;
+    harness.bridge.callbacks.onMessage({ data: JSON.stringify({ type: "corpus.approval.result", requestId: request.requestId,
+      nodeId: request.nodeId, controlEpoch: request.controlEpoch, result }) } as MessageEvent);
+  };
+  const rootId = "a".repeat(64);
+  answer({ outcome: "state", rootId, approvalRequired: false, unproved: "rights unproven" });
+  assert.deepEqual(publishApproval.read(), { kind: "ready", rootId, approvalRequired: false, unproved: "rights unproven" });
+  publishApproval.save(true);
+  assert.deepEqual(publishApproval.read(), { kind: "saving", rootId, approvalRequired: false, unproved: "rights unproven" });
+  answer({ outcome: "refused", reason: "The policy directory is unsafe" });
+  assert.deepEqual(publishApproval.read(), { kind: "failed", approvalRequired: true, reason: "The policy directory is unsafe" });
+});
+
+void test("Settings counts every waiting document and never reads an unread inbox as none", () => {
+  assert.equal(waitingDocumentsText("listed", 0), undefined);
+  assert.equal(waitingDocumentsText("listed", 1), "1 document still waits in the inbox");
+  assert.equal(waitingDocumentsText("listed", 3), "3 documents still wait in the inbox");
+  assert.equal(waitingDocumentsText("pending", 0), undefined);
+  for (const unread of ["refused", "unknown", "unsent"] as const) assert.equal(waitingDocumentsText(unread, 0), "Could not list the inbox");
+});
+
+void test("Settings says nothing about the inbox until the machines are known", () => {
+  assert.equal(waitingDocumentsText(waitingListing(false, undefined, undefined, "idle"), 0), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, undefined, undefined, "idle"), 0), "Could not list the inbox");
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", undefined, "refused"), 0), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-b", { nodeId: "host-a", sent: true }, "listed"), 2), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", { nodeId: "host-a", sent: true }, "listed"), 2), "2 documents still wait in the inbox");
+});
+
+void test("the empty inbox says where agent documents go only when the setting is known", () => {
+  const ready = { kind: "ready", rootId: "root" } as const;
+  assert.equal(emptyInboxText({ ...ready, approvalRequired: true }), "Nothing waits. Agent documents land here for your approval.");
+  assert.equal(emptyInboxText({ ...ready, approvalRequired: false }), "Nothing waits. Agent documents are published at once.");
+  assert.equal(emptyInboxText({ ...ready, approvalRequired: false, unproved: "x" }), "Nothing waits. Agent documents land here for your approval.");
+  assert.equal(emptyInboxText({ kind: "loading", approvalRequired: true }), "Nothing waits.");
+});
+
+void test("publish approval keeps why documents still wait while a save runs", (context) => {
+  const { harness, publishApproval, offer, requests } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  const { requestId, nodeId, controlEpoch } = requests()[0]!;
+  harness.bridge.callbacks.onMessage({ data: JSON.stringify({ type: "corpus.approval.result", requestId, nodeId, controlEpoch,
+    result: { outcome: "state", rootId: "a".repeat(64), approvalRequired: false, unproved: "rights unproven" } }) } as MessageEvent);
+
+  publishApproval.save(true);
+
+  const saving = publishApproval.read();
+  assert.equal(saving.kind, "saving");
+  assert.equal(emptyInboxText(saving), "Nothing waits. Agent documents land here for your approval.");
+});
 
 void test("publish approval waits for current state and disables across both disconnects", (context) => {
   const { harness, publishApproval, offer, requests, reply } = approvalHarness();

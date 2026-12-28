@@ -256,7 +256,7 @@ describe("write tools and the host's forwarder", () => {
 
 	it.each([
 		["live", "_topics/macro.md", "A proposal for this topic still waits.\n\nPublished topic to _topics/macro.md"],
-		["staged", "_inbox/_topics/macro.md", "Staged new-topic proposal to _inbox/_topics/macro.md"],
+		["staged", "_inbox/_topics/macro.md", "A proposal for this topic still waits.\n\nStaged new-topic proposal to _inbox/_topics/macro.md"],
 	])("a member words a topic answer from the host's reply alone: %s", async (_name, stagedRelativePath, opening) => {
 		const written = {stagedRelativePath, promotesTo: "_topics/macro.md", bytesWritten: 42, contentSha256: "c".repeat(64), topicWarning: "A proposal for this topic still waits."};
 		const connected = await connect({outcome: "written", reply: {...WRITTEN_REPLY, kind: "topic-proposal"}, written});
@@ -282,6 +282,59 @@ describe("write tools and the host's forwarder", () => {
 		const result = await host.callTool({name: "aidb_propose_topic", arguments: {slug: "macro", title: "Macro", seed_docs: ["_global/personal/cairn/notes.md"]}});
 
 		expect(getResponseText(result)).toContain("Published topic to _topics/macro.md");
+		await host.close();
+	});
+
+	it.each([
+		["aidb_write", {relative_path: "waits.md", content: "# Waits\n"}, "Staged "],
+		["aidb_propose_topic", {slug: "waits", title: "Waits"}, "Staged "],
+		["aidb_update", {relative_path: "live.md", mode: "replace", content: "# Live\n\nsecond\n"}, "Staged update "],
+		["aidb_update", {relative_path: "_inbox/queued.md", mode: "replace", content: "# Queued\n\nsecond\n"}, "Edited staged doc "],
+	])("%s says in its staged answer why approval was not off", async (name, args, staged) => {
+		writeFileSync(join(aidbRoot, "live.md"), "# Live\n\nfirst\n");
+		mkdirSync(join(aidbRoot, "_inbox"), {recursive: true});
+		writeFileSync(join(aidbRoot, "_inbox", "queued.md"), "# Queued\n\nfirst\n");
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		vi.stubEnv("AIDB_ROOT", realpathSync.native(aidbRoot));
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test",
+			resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+			admitDirectPublish: (refused) => { refused("rights unproven"); return Promise.resolve(undefined); }});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+
+		const result = await host.callTool({name, arguments: args});
+
+		expect(getResponseText(result)).toContain("could not confirm that approval is off: rights unproven");
+		expect(getResponseText(result)).toContain(staged);
+		await host.close();
+	});
+
+	it.each([
+		["a Windows path", String.raw`Another account can change D:\homes\ann smith`, "Another account can change [path redacted]"],
+		["a macOS path", "The policy directory is not private: /Volumes/Ann Smith", "The policy directory is not private: [path redacted]"],
+		["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
+		["very long", "x".repeat(900), "x".repeat(200)],
+		["empty", "", "No reason was given"],
+	])("a staged answer carries no host details for %s", async (_name, raw, shown) => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		vi.stubEnv("AIDB_ROOT", realpathSync.native(aidbRoot));
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test",
+			resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+			admitDirectPublish: (refused) => { refused(raw); return Promise.resolve(undefined); }});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+
+		const text = getResponseText(await host.callTool({name: "aidb_write", arguments: {relative_path: "shown.md", content: "# Shown\n"}}));
+
+		expect(text.split("\n")[0]).toBe(`Waiting for approval, because Cairn could not confirm that approval is off: ${shown}`);
 		await host.close();
 	});
 

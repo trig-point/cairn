@@ -52,7 +52,7 @@ const END_REASONS = ["another-answer", "no-answer", "ticket-ended", "ticket-left
 type EndReason = (typeof END_REASONS)[number];
 export type BoardEnd = Readonly<{ subject: BoardSubject; reason: Exclude<EndReason, "another-answer"> }>;
 /** A project's ready tickets, the first to start first. `issue` is null for a ticket that could not be judged. */
-export type ReadyOrder = readonly Readonly<{ task: string; ticket: string; issue: ExternalRef | null }>[] | "not-judged" | "no-plan";
+export type ReadyOrder = readonly Readonly<{ task: string | null; ticket: string; issue: ExternalRef | null }>[] | "not-judged" | "no-plan";
 /** The last commit of an open pull request, with the time of the read that showed it. */
 type ShownCommit = Readonly<{ pullRequest: string; head: string; readMs: number }>;
 /**
@@ -131,7 +131,7 @@ function checkedOrder(value: unknown): ReadyOrder {
   if (value === "not-judged" || value === "no-plan") return value;
   return list(value, "order").map((ready) => {
     const { task, ticket, issue } = fields(ready, "order");
-    return { task: text(task, "task"), ticket: text(ticket, "ticket of a task"), issue: issue === null ? null : checkedRef(issue, "issue of a task") };
+    return { task: task === null ? null : text(task, "task"), ticket: text(ticket, "ticket of a task"), issue: issue === null ? null : checkedRef(issue, "issue of a task") };
   });
 }
 

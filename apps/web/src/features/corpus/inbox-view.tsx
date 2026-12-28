@@ -1,7 +1,9 @@
 // The desktop tokens are scoped to .corpus-desktop, which this component's root
 // carries. Importing here means no consumer, route or story, can forget them.
 import "./ui/corpus-desktop.css";
-import {useCallback, useEffect, useMemo, useState} from "react";
+import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from "react";
+import {unavailablePublishApproval, type PublishApprovalControl} from "../transport/index.ts";
+import {emptyInboxText} from "./approval-texts.ts";
 import {toast} from "sonner";
 import {Check, RefreshCcw, Trash2} from "lucide-react";
 import {useReaderFontSize} from "./adapters/use-reader-font-size.ts";
@@ -307,6 +309,7 @@ function InboxHeader({
 }
 
 function InboxEntries({
+	emptyText,
 	entries,
 	selected,
 	busy,
@@ -320,13 +323,14 @@ function InboxEntries({
 	onSelect: (entry: CorpusInboxEntry) => void;
 	onPromote: (entry: CorpusInboxEntry) => void;
 	onDiscardClick: (entry: CorpusInboxEntry) => void;
+	emptyText: string;
 }) {
 	if (entries.length === 0) {
 		return (
 			<EmptyState
 				variant="panel"
 				className="flex-1"
-				message="Nothing staged. The MCP server lands entries under _inbox/ for review here: aidb_write stages a new doc (promote moves it in); aidb_update stages a revision (promote overwrites the live doc after a diff)."
+				message={emptyText}
 			/>
 		);
 	}
@@ -388,7 +392,12 @@ function unavailableMessage(
 	return null;
 }
 
-export function InboxView({nodeId}: {nodeId: string | undefined}) {
+const readNoApproval = () => unavailablePublishApproval;
+const subscribeNoApproval = () => () => undefined;
+
+export function InboxView({nodeId, publishApproval}: {nodeId: string | undefined; publishApproval?: PublishApprovalControl | undefined}) {
+	const approval = useSyncExternalStore(publishApproval?.subscribe ?? subscribeNoApproval, publishApproval?.read ?? readNoApproval);
+	useEffect(() => publishApproval?.activate(), [publishApproval]);
 	const transport = useCorpusInboxTransport();
 	const {session, listing, entries: inboxEntries} = useCorpusInbox();
 	// A staged body renders through the reader's MarkdownView, which sizes itself based on this preference.
@@ -509,6 +518,7 @@ export function InboxView({nodeId}: {nodeId: string | undefined}) {
 				<div className="text-sm text-muted-foreground">Loading…</div>
 			) : (
 				<InboxEntries
+					emptyText={emptyInboxText(approval)}
 					entries={inboxEntries}
 					selected={selected}
 					busy={busy}

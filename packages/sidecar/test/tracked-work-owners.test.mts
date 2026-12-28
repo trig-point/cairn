@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { claimsFromRoster, findOrchestrator, fleetReader, readFleet, stampCheck, ticketIndex } from "../src/tracked-work-owners.ts";
+import type { TrackedItem } from "@cairn/contract/tracked-work";
 import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
 import type { ItemEvidence } from "../src/tracked-work-state.ts";
 import { agent, DEFAULT_NODE, restoredAgent } from "./tracked-work-fleet-fixture.mts";
@@ -8,6 +9,7 @@ import { agent, DEFAULT_NODE, restoredAgent } from "./tracked-work-fleet-fixture
 const m5: ReadonlySet<string> = new Set(["m5"]);
 const issue = (identifier: string, connectionId = "linear") => ({ issueRef: { connectionId, externalId: `${connectionId}-${identifier}` }, presence: "present", identifier });
 const project = (...members: ReturnType<typeof issue>[]) => ({
+  item: { itemId: "item", abandonment: null } as TrackedItem,
   evidence: { project: [], membership: [{ confirmed: { sequence: 1, outcome: "read", snapshot: { members } } }], links: [], merges: [] } as unknown as ItemEvidence,
 });
 
@@ -184,4 +186,14 @@ void test("CAI-5428: a lane's orchestrator that a restart left unnamed is labell
   const restored = { ...boss, message: { ...boss.message, restoredName: "providers-orch" } };
   const [claim] = claimsFromRoster([restored, lane], new Set([DEFAULT_NODE]), ticketIndex([project(issue("CAI-1"))]));
   assert.equal(claim?.orchestrator?.name, "providers-orch");
+});
+
+void test("a ticket's key is the newest counted read's, also when a project given up is listed after it", () => {
+  const listed = (itemId: string, identifier: string, startedAt: string, abandonment: object | null) => ({
+    item: { itemId, abandonment } as TrackedItem,
+    evidence: { project: [], membership: [{ latest: { outcome: "read" }, confirmed: { sequence: 1, outcome: "read", startedAt, readAt: startedAt,
+      snapshot: { members: [{ ...issue("CAI-1"), identifier }] } } }], links: [], merges: [] } as unknown as ItemEvidence,
+  });
+  const issueOf = ticketIndex([listed("board", "WEB-1", "2026-12-02T00:00:00.000Z", null), listed("dropped", "CAI-1", "2026-12-01T00:00:00.000Z", { at: "2026-12-03T00:00:00.000Z" })]);
+  assert.equal(issueOf.keyOf!(issue("CAI-1").issueRef), "WEB-1");
 });
