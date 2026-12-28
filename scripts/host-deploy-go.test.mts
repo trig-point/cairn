@@ -324,7 +324,8 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["a changed runner", { runnerSha256: "e".repeat(64) }, /installed runner differs/u],
     ["a hand-edited task action", { runnerAction: { ...facts().runnerAction, arguments: '--headless "E:\\x\\node.exe" "D:\\op\\other.mts"' } }, /task action/u],
     ["no task that ends a cut-off restore", { resumeState: "" }, /Cairn-deploy-resume is missing; run the runner's register/u],
-    ["that task switched off", { resumeState: "Disabled" }, /Cairn-deploy-resume is Disabled/u],
+    ["that task switched off", { resumeState: "Disabled" }, /Cairn-deploy-resume is Disabled; run the runner's register/u],
+    ["a restore that goes on right now", { resumeState: "Running" }, /Cairn-deploy-resume is Running$/u],
     ["a runner already running", { runnerState: "Running" }, /runner task is Running/u],
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
@@ -593,7 +594,7 @@ void test("a held outcome records no deploy in run mode and never publishes", as
   }
 });
 
-void test("a held restore with stopped tasks names the recovery steps", (context) => {
+void test("a held restore that left Cairn off sends a person to the page, never to the tasks", (context) => {
   const folder = mkdtempSync(join(tmpdir(), "deploy-restore-hold-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const statePath = join(folder, "state.json");
@@ -603,7 +604,7 @@ void test("a held restore with stopped tasks names the recovery steps", (context
     receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
   hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
   const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog", machineFile(folder)];
-  const recovery = `Verify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${digest}.`;
+  const recovery = `Cairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${digest} only once the new release serves, or the old one came back by itself.`;
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
     assert.match(error.message, new RegExp(`${recovery}$`, "u"));
     return true;
@@ -639,12 +640,18 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
   const reading = { served: target, claimed: true, taskState: "Ready", receipt };
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
-  for (const wrong of [{ ...reading, served: live }, { ...reading, receipt: { ...receipt, digest } },
+  const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
+  for (const wrong of [{ ...reading, served: live }, { ...back, served: target }, { ...back, receipt: { ...back.receipt, earlier: undefined } }, { ...reading, receipt: { ...receipt, digest } },
     { ...reading, receipt: { ...receipt, outcome: "DONE" } }, { ...reading, taskState: "Running" }]) {
     assert.throws(() => hostDeploy.adoptHeld(statePath, held, goDigest, () => wrong), /matching held receipt/u);
     assert.deepEqual(readFileSync(statePath), held);
     assert.equal(existsSync(`${statePath}.held.json`), true);
   }
+  const hold = readFileSync(`${statePath}.held.json`);
+  hostDeploy.adoptHeld(statePath, held, goDigest, () => back);
+  assert.deepEqual([readFileSync(statePath), existsSync(`${statePath}.held.json`)], [originalState, false], "the old release is the live one again");
+  writeFileSync(statePath, held);
+  writeFileSync(`${statePath}.held.json`, hold);
   hostDeploy.adoptHeld(statePath, held, goDigest, () => reading);
   const adopted = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
   assert.deepEqual([adopted.expected, adopted.deploy?.previous, adopted.deploy?.mode], [target, live, "live"]);

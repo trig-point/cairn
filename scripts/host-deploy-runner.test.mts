@@ -420,7 +420,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
   const neighbour = join(root, "stage", "cairn-rollback-release");
   mkdirSync(neighbour, { recursive: true });
   const steps: Steps = {
-    preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", rollbackDir: neighbour, archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
+    preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
       readHerdr: () => Promise.resolve(run.go.track === "herdr" ? resumeSnapshot(false) : herdrSnapshot()), pauseForResume: () => Promise.resolve() }),
     unpack: () => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
@@ -725,7 +725,7 @@ void test("a run whose time runs out while it reads the host refuses with every 
 });
 
 void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
-  const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
+  const busy = { managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
   const cases: [string, Partial<Steps>, number, boolean][] = [
     ["an agent starts working after the unpack", { preflight: () => Promise.resolve(busy) }, 2, false],
     ["the store backup fails and the tasks come back", { saveStores: () => Promise.reject(new Refused("host-state save exited 1")) }, 2, false],
@@ -839,7 +839,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       if (env.CAIRN_RUNNER_STOP !== undefined) {
         events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
         if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : "Ready"])) });
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready"])) });
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
       if (script.includes("update=")) return Promise.resolve({ update: options.updateState ?? "Ready", tasks: options.tasks ?? {} });
@@ -898,7 +898,7 @@ const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) 
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
   installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; tasks?: Record<string, string>; served?: unknown; olderSetsLeft?: string[]; earlier?: { outcome: string }; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
@@ -1205,11 +1205,28 @@ void test("after a passed update only its own saved set stays, and after a faile
     await runGo(paths, steps);
     assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, "another-folder"] : [own, older, "another-folder"]).sort());
   }
+  const { paths, steps } = harness(context, trackGo("cairn"), { canary: () => {
+    writeFileSync(join(paths.receipts.run, `${sha256(readFileSync(paths.go))}.json.${String(process.pid)}.tmp`), "in the way");
+    return Promise.resolve();
+  } });
+  const older = join(paths.owned, `${"0".repeat(64)}.stores`);
+  mkdirSync(older, { recursive: true });
+  await assert.rejects(runGo(paths, steps), /EEXIST/u);
+  assert.equal(existsSync(older), true, "no set goes before DONE is written");
+  // A folder that cannot be read afterwards.
+  const unread = harness(context, trackGo("cairn"), { canary: () => {
+    rmSync(unread.paths.owned, { recursive: true, force: true });
+    writeFileSync(unread.paths.owned, "no folder");
+    return Promise.resolve();
+  } });
+  assert.equal(await runGo(unread.paths, unread.steps), 0);
+  const { outcome, olderSetsLeft } = receiptOf(unread.paths);
+  assert.deepEqual([outcome, olderSetsLeft?.length], ["DONE", 1]);
 });
 
 const planOf = (paths: Paths): string => join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`, runner.RESTORE_PLAN_FILE);
 /** An update whose way back is cut off inside the restore, as a restart of Windows does it. */
-async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "files" | undefined) {
+async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "files" | undefined, receiptStays = false) {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
   const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
     if (args[2] !== "restore") return undefined;
@@ -1219,7 +1236,7 @@ async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "f
   wire(steps, releaseDir, fake.io);
   await runGo(paths, steps);
   // The restart takes the receipt's writer with it.
-  for (const name of readdirSync(paths.receipts.run)) rmSync(join(paths.receipts.run, name));
+  for (const name of readdirSync(paths.receipts.run)) if (!receiptStays) rmSync(join(paths.receipts.run, name));
   const recordPath = join(paths.root, "state", "install-record.json");
   return { paths, steps, recordPath, resume: async (options: FakeOptions = {}) => {
     const after = fakeIo({ code: 0 }, options);
@@ -1234,14 +1251,18 @@ const reasonsIn = (paths: Paths): string[] => readdirSync(paths.receipts.run).fi
 
 void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
   assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);
-  for (const step of [undefined, "begun", "files"] as const) {
-    const { paths, resume } = await cutOff(context, step);
-    const after = await resume({ child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
+  // While the restore switches the tasks off, some still run and some are off already.
+  const halfOff = { "cairn.sidecar": "Running", "cairn.connector": "Disabled", "cairn.herdr": "Running" };
+  for (const [step, receiptStays] of [[undefined, false], ["begun", true], ["files", false]] as const) {
+    const { paths, resume } = await cutOff(context, step, receiptStays);
+    const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
     assert.equal(after.code, 0, step);
     assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
-    assert.deepEqual(after.events, [...step === undefined ? [`stop ${cairnOnly}`] : [], "host-state restore", `start ${allTasks}`], step);
+    assert.deepEqual(after.events, [...step === undefined ? ["stop cairn.sidecar"] : [], "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
+    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
+    assert.equal(receipt.earlier?.outcome, receiptStays ? "ROLLBACK-UNSAFE" : undefined, "the first run's result stays readable");
     assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
   }
 });
@@ -1279,6 +1300,16 @@ void test("a resumed restore that fails starts nothing, writes no receipt, and i
   }
   assert.deepEqual(receiptsIn(paths.receipts.run), []);
   assert.equal(reasonsIn(paths).filter((reason) => reason.includes("Changed since this restore stopped: config.")).length, 2);
+});
+void test("a resumed restore that is refused before its first store keeps the new release, and is not tried again once that serves", async (context) => {
+  for (const serves of [true, false]) {
+    const blocked = { child: () => ({ code: 2, stdout: "", timedOut: false as const, stderr: `${serves ? "" : "cairn: "}Restore blocked by changes in operator-asks.\n` }) };
+    const { paths, resume } = await cutOff(context, undefined);
+    const after = await resume({ ...blocked, served: target, ...serves ? {} : { notStarted: "cairn.sidecar" } });
+    assert.deepEqual([after.code, after.events], [1, ["host-state restore", `start ${cairnOnly}`]]);
+    assert.equal(existsSync(planOf(paths)), !serves);
+    assert.match(reasonsIn(paths).at(-1) ?? "", /Restore blocked by changes in operator-asks/u);
+  }
 });
 
 void test("an update refuses while an earlier restore is unfinished, and saves nothing over it", async (context) => {
@@ -1330,7 +1361,7 @@ void test("a refused restore leaves the candidate installed and restarts only th
     else queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true));
     const fake = fakeIo({ code: 0 }, {
       child: (args) => args[2] === "restore"
-        ? { code: 2, stdout: "", timedOut: false, stderr: "Restore blocked by changes in director-inbox.entries.\n" } : undefined,
+        ? { code: 2, stdout: "", timedOut: false, stderr: ["cairn: putting the host's state back", "Restore blocked by changes in director-inbox.entries.", "Nothing was changed.", "cairn: putting the host's state back: done", ""].join("\n") } : undefined,
     });
     const read = fake.io.loopbackRead;
     fake.io.loopbackRead = async (configPath) => {
@@ -1342,7 +1373,7 @@ void test("a refused restore leaves the candidate installed and restarts only th
     const receipt = receiptOf(paths);
     assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", failure);
     assert.match(receipt.reason ?? "", failure === "review history" ? /review history/u : /Herdr PID changed/u);
-    assert.match(receipt.reason ?? "", /Restore blocked by changes in director-inbox\.entries/u);
+    assert.match(receipt.reason ?? "", /host-state restore exited 2: Restore blocked by changes in director-inbox\.entries\. Nothing was changed\.$/u);
     const tasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
     assert.deepEqual(fake.events.slice(fake.events.indexOf("host-state restore") - 1), [`stop ${tasks}`, "host-state restore", `start ${tasks}`]);
     assert.equal(receipt.rollbackRestart?.healthy, !restartFails);
@@ -1355,7 +1386,6 @@ void test("after a failed restore the new release starts again only when nothing
     ["a store that cannot be compared", { code: 1, link: "new" }, true],
     ["out of time before the first change", { code: null, timedOut: true, link: "new" }, true],
     ["the first change was made", { code: 1, plan: true, link: "new" }, false],
-    ["a refusal over an earlier unfinished run", { code: 2, plan: true, link: "new" }, false],
     ["everything is back, and only the end failed", { code: 1, link: "old" }, false],
     ["the link cannot be read", { code: 1, link: "none" }, false],
   ];

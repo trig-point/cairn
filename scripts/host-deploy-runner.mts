@@ -695,8 +695,9 @@ try {
 const RELEASE_USERS_SCRIPT = String.raw`$release=$env:CAIRN_RUNNER_RELEASE.ToLowerInvariant()
 [pscustomobject]@{count=@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($release) }).Count} | ConvertTo-Json -Compress`;
 
-const RESUME_FACTS_SCRIPT = String.raw`$tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' -ErrorAction SilentlyContinue | ForEach-Object { $tasks[$_.TaskName]=$_.State.ToString() }
-[pscustomobject]@{update=(Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK).State.ToString();tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+const RESUME_FACTS_SCRIPT = String.raw`$all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
+$tasks=@{}; foreach($name in @($all.Keys)){ if($name -like 'cairn.*'){ $tasks[$name]=$all[$name] } }
+[pscustomobject]@{update=[string]$all[$env:CAIRN_RUNNER_TASK];tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
 const START_TASKS_SCRIPT = String.raw`$names=$env:CAIRN_RUNNER_TASKS -split ','; $start=$env:CAIRN_RUNNER_START -split ','
 foreach($name in $names){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($start -contains $name -and $task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
@@ -707,7 +708,7 @@ foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskNa
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
 // Stopped, never disabled: install treats a disabled task as changed and refuses it. The copy is guarded by the sidecar
-// locks `tracked-work backup` and `restore` hold, so if a task restarts this release's sidecar, they refuse rather than copy a live store.
+// locks that `host-state save` and `restore` hold, so if a task restarts this release's sidecar, they refuse rather than copy a live store.
 const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerTaskJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
 $names=$env:CAIRN_RUNNER_STOP -split ','
 foreach($name in $names){ Stop-ScheduledTask -TaskPath '\' -TaskName $name }
@@ -730,6 +731,13 @@ export function writeOnce(path: string, body: string): boolean {
   } finally { unlinkSync(temporary); }
 }
 
+/** Whole under its name at every moment, for a reader at any time. */
+function replaceReceipt(path: string, body: string): void {
+  const temporary = `${path}.${String(process.pid)}.tmp`;
+  writeFileSync(temporary, body);
+  renameSync(temporary, path);
+}
+
 async function loopbackRead(configPath: string): Promise<{ served: string | undefined; health: string | undefined }> {
   const sidecar = readJson(configPath).sidecar as { bindHost?: unknown; port?: unknown };
   if (sidecar.bindHost !== "127.0.0.1" || !Number.isInteger(sidecar.port)) throw new Refused("sidecar is not on loopback");
@@ -744,7 +752,7 @@ async function loopbackRead(configPath: string): Promise<{ served: string | unde
 
 type Run = { go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>; left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void };
 type Checked = {
-  managedHerdr: string; configPath: string; rollbackDir: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
+  managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
   readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
   pauseForResume?: (milliseconds: number) => Promise<unknown>;
   waitForJudge?: () => Promise<void>;
@@ -963,7 +971,7 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   }
   if (problems.length > 0) throw new Refused(problems.join("; "));
   const reviewDataHost = config.reviewHistory?.dataHostNodeId === go.nodeId && config.reviewHistory.serveOnDataHost === true;
-  return { managedHerdr, configPath, rollbackDir, archiveBytes, ...herdrReads,
+  return { managedHerdr, configPath, archiveBytes, ...herdrReads,
     ...(databasePath === undefined || typeof bootIdentity !== "string" ? {} : {
       waitForJudge: async () => {
         const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 });
@@ -1192,7 +1200,9 @@ class RollbackUnsafe extends Error {}
 /** Saves or restores the host's state with the target's command, which runs no installer. */
 async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number): Promise<string[]> {
   const result = await io.runChild(process.execPath, [bin, "host-state", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
-  const said = result.stderr?.trim().split(/\r?\n/u).at(-1);
+  const lines = (result.stderr ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
+  // Its progress lines frame the cause. An error outside the command carries the same prefix.
+  const cause = lines.filter((line) => !line.startsWith("cairn: ")), said = (cause.length > 0 ? cause : lines).join(" ");
   if (result.timedOut || result.code !== 0) {
     throw new HostStateFailure(`host-state ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`,
       result.timedOut ? null : result.code);
@@ -1276,7 +1286,9 @@ type WayBack = Pick<Run, "paths" | "step" | "receipt"> & { go: UpdateFacts["go"]
  */
 function changedNothing({ paths, receipt }: WayBack, error: unknown, releaseDir: string, backup: string, io: DeployIo): boolean {
   try {
-    if (lstatSync(join(backup, RESTORE_PLAN_FILE), { throwIfNoEntry: false }) !== undefined) return false;
+    const planPath = join(backup, RESTORE_PLAN_FILE);
+    // Exit 2 over a plan without a step: an earlier run at most switched tasks off, and somebody wrote since.
+    if (lstatSync(planPath, { throwIfNoEntry: false }) !== undefined) return error instanceof HostStateFailure && error.exitCode === 2 && readJson(planPath).step === undefined;
     return error instanceof HostStateFailure && error.exitCode === 2
       || realpathSync.native(join(releasePaths(io, paths).releases, "current")) === realpathSync.native(releaseDir);
   } catch (unread) {
@@ -1297,6 +1309,8 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
       try {
         const started = await startAndCheck(io, go, checked, stopped, go.target.sha, budget(120_000));
         receipt.rollbackRestart = { ...started, healthy: started.problem === undefined };
+        // The new release stays, so no sign-in may try that restore again.
+        if (started.problem === undefined) rmSync(join(backup, RESTORE_PLAN_FILE), { force: true });
       } catch (failure) { receipt.rollbackRestart = { healthy: false, problem: message(failure) }; }
     }
     throw new RollbackUnsafe(message(error), { cause: error });
@@ -1326,7 +1340,8 @@ async function startRestored({ go, step, receipt }: WayBack, checked: Pick<Check
     await stopCairnTasks(io, ["cairn.herdr"], budget(90_000));
   }
   step("rollback-start");
-  const { problem } = await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : start, go.rollback.sha, budget(120_000));
+  const { problem, tasks, served } = await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : start, go.rollback.sha, budget(120_000));
+  Object.assign(receipt, { tasks, served });
   if (problem !== undefined) throw new Error(problem);
   // The restore ends with how a person starts Cairn, which is done now.
   receipt.restored = [...said, "Cairn was started again."];
@@ -1618,12 +1633,17 @@ function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknow
   return { outcome: "FAILED", reason: `rollback failed at ${String(receipt.step)}: ${reason}` };
 }
 
-/** A saved set holds keys, so after a passed update only its own stays. A set that will not go away never fails the update. */
-function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string, unknown>): void {
+/** A saved set holds keys, so after a passed update only its own stays. DONE is written by then, and nothing here changes it. */
+function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string, unknown>, writeAgain: () => unknown): void {
   if (!existsSync(owned)) return;
-  const older = readdirSync(owned).filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
-  const left = older.map((name) => removeUnpacked(join(owned, name))).filter((problem) => problem !== undefined);
-  if (left.length > 0) receipt.olderSetsLeft = left;
+  const left: string[] = [];
+  try {
+    const older = readdirSync(owned).filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
+    left.push(...older.map((name) => removeUnpacked(join(owned, name))).filter((problem) => problem !== undefined));
+  } catch (error) { left.push(message(error)); }
+  if (left.length === 0) return;
+  receipt.olderSetsLeft = left;
+  try { writeAgain(); } catch (error) { left.push(message(error)); }
 }
 
 /** A dry run changes nothing, so the staging must be reusable by the real run that follows it. */
@@ -1640,7 +1660,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     receipt.step = name;
     for (const folder of folders) appendFileSync(join(folder, `${digest}.steps.jsonl`), `${JSON.stringify({ step: name, at: new Date().toISOString(), ...fields })}\n`);
   };
-  const finish = (outcome: ReceiptOutcome, reason?: string): number => {
+  const finish = (outcome: ReceiptOutcome, reason?: string, over = false): number => {
     if (outcome === "FAILED") {
       receipt.watchdogHerdr = "Unverified after FAILED (CAI-6258)";
       if (receipt.rollBackSkipped === undefined && receipt.rollbackFailure === undefined) {
@@ -1648,7 +1668,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
       }
     }
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
-    for (const folder of folders) writeOnce(join(folder, `${digest}.json`), body);
+    for (const folder of folders) (over ? replaceReceipt : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];
   };
   return { step, finish };
@@ -1750,8 +1770,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       if (problems.length > 0) return finish("RESUME-UNCONFIRMED", problems.join("; "));
     }
     if (resumeWarning !== undefined) return finish("RESUME-UNCONFIRMED", resumeWarning);
-    dropOlderSets(paths, digest, receipt);
-    return finish("DONE");
+    const done = finish("DONE");
+    dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
+    return done;
   } catch (error) { return finishFailure(error); }
 }
 
@@ -1783,7 +1804,7 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
   mkdirSync(paths.receipts.run, { recursive: true });
   const { step, finish } = receiptWriter(paths, digest, "run", receipt);
   try {
-    const { update, tasks } = await io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(60_000)) as { update: string; tasks: Record<string, string> };
+    const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(60_000))) as { update: string; tasks: Record<string, string> };
     if (update === "Running") return 0;
     step("resume");
     const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
@@ -1791,13 +1812,17 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, stopped = cairnTasks(go), byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, stopped);
     if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
-    if (readJson(planPath).step === undefined) {
+    // The restore may have switched some off already, and one that is off or gone is stopped.
+    const running = stopped.filter((name) => tasks[name] === "Running");
+    if (readJson(planPath).step === undefined && running.length > 0) {
       step("rollback-stop");
-      await stopCairnTasks(io, stopped, budget(90_000));
+      await stopCairnTasks(io, running, budget(90_000));
     }
     await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
     step("resumed");
-    finish("ROLLED-BACK", "The restore went on after a restart of Windows");
+    const first = join(paths.receipts.run, `${digest}.json`);
+    if (existsSync(first)) receipt.earlier = readJson(first);
+    finish("ROLLED-BACK", "The restore went on after a restart of Windows", true);
     return 0;
   } catch (error) {
     receipt.reason = message(error);

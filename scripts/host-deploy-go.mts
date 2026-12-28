@@ -169,7 +169,8 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
   // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
-  if (!["Ready", "Running"].includes(facts.resumeState)) problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
+  if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
+  else if (facts.resumeState !== "Ready") problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
@@ -615,7 +616,7 @@ function requireLiveDeploy(statePath: string, watchdog: WatchdogState): Watchdog
   const hold = readHeldDeploy(statePath, watchdog.expected);
   if (hold === undefined) throw new Error("Watchdog has no live deploy");
   const recovery = hold.restartRequired
-    ? `\nVerify the tracked-work stores and start the stopped Cairn tasks before running --adopt-held ${hold.digest}.` : "";
+    ? `\nCairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${hold.digest} only once the new release serves, or the old one came back by itself.` : "";
   throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}${recovery}`);
 }
 
@@ -692,7 +693,7 @@ function readDigestArgs(args: string[], command: "publish-only" | "adopt-held") 
 
 export const readPublishOnlyArgs = (args: string[]) => readDigestArgs(args, "publish-only");
 
-type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
+type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; earlier?: { outcome?: unknown }; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
 
 export function adoptHeld(statePath: string, originalState: Buffer, digest: string, readHost: () => Record<string, unknown>): void {
   const state = JSON.parse(originalState.toString("utf8")) as WatchdogState;
@@ -708,12 +709,14 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
     || before.expected !== previous.release || basename(previous.stage) !== go.rollback.stage) throw new Error("Held deployment records do not match");
   const reading = readHost();
   const receipt = reading.receipt as PublicationReceipt | undefined;
-  if (reading.served !== hold.target || reading.claimed !== true || !isStopped(reading.taskState)
-    || receipt?.digest !== digest || receipt.mode !== "run" || receipt.outcome !== hold.outcome
+  // The restore at sign-in brought the old release back since, and kept the held receipt in its own.
+  const wentBack = receipt?.outcome === "ROLLED-BACK" && receipt.earlier?.outcome === hold.outcome;
+  if (reading.served !== (wentBack ? go.rollback.sha : hold.target) || reading.claimed !== true || !isStopped(reading.taskState)
+    || receipt?.digest !== digest || receipt.mode !== "run" || !wentBack && receipt.outcome !== hold.outcome
     || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
     || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
-  replaceFile(statePath, watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
+  replaceFile(statePath, wentBack ? readFileSync(hold.beforePath) : watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
   rmSync(heldPath(statePath), { force: true });
 }
 

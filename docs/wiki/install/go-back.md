@@ -18,7 +18,14 @@ Good is: `ok`, the release you updated to (the alert names it), and every task `
 alert that says `FAILED`, `REFUSED` or `ROLLED-BACK`, the release you had before is good too. (8420 is
 the sidecar's port unless you changed it.)
 
-If a task is not `Running`, or there is no `ok`, first start each stopped task with
+If a task is not `Running`, or there is no `ok`, first look for a restore that did not finish:
+
+```powershell
+Get-ChildItem "$env:USERPROFILE\.local\cairn-deploy-runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue
+```
+
+If this prints a file, start no task: go on with [If the restore fails](#if-the-restore-fails). If it prints
+nothing, start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, stop here.
 
@@ -46,7 +53,8 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted while the update was going back, sign in and wait 15 minutes: Cairn goes on with it by itself.
+If Windows restarted during the restore of the way back, sign in and wait 15 minutes: Cairn goes on with it by
+itself. After a restart before the restore had begun, nothing goes on by itself: follow this page.
 
 No update task may be `Running`:
 
@@ -101,6 +109,8 @@ Use the same window.
    $tasks | ForEach-Object { Stop-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
+   If the restore names another program that still runs, stop that one too.
+
    Wait until this prints nothing (8420 is the sidecar's port unless you changed it):
 
    ```powershell
@@ -143,16 +153,18 @@ Use the same window.
 
 ## If the restore fails
 
-Cairn is still stopped. Do not start its tasks: its files may be half old and half new. Do what the restore's
-last lines say. Usually that is the same command again, and it goes on where it stopped.
+If the restore says `Nothing was changed.`, do what its last lines say.
+
+If it stopped halfway, Cairn is still stopped. Do not start its tasks: its files may be half old and half new. Do what
+the restore's last lines say. Usually that is the same command again, and it goes on where it stopped.
 
 If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
-Delete neither. The restore is tried again each time you sign in, unless you started or installed Cairn since. For
-help, open an issue in Cairn's GitHub repository with the lines that the restore printed, and never attach files from
-those folders.
+Delete neither. A restore that stopped halfway is tried again each time you sign in, until it is finished or you install
+Cairn again. While its files are half back, it is not tried again if one of Cairn's tasks runs. For help, open an issue
+in Cairn's GitHub repository with the lines that the restore printed, and never attach files from those folders.
 
-The next update refuses with `an earlier restore is unfinished` and names a `restore-plan.json`. If you repaired Cairn
-by hand and it works, delete that one file.
+While a restore is unfinished, the next update refuses with `an earlier restore is unfinished` and names a
+`restore-plan.json`. If you repaired Cairn by hand and it works, delete that one file.
 
 ## What the watchdog says afterwards
 
