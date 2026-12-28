@@ -207,3 +207,81 @@ void test("Muse full output pages a clipped result to its last line, masked, and
   await writeFile(session.file, (await readFile(session.file, "utf8")).replace("line 5000", "LINE 5000"));
   await assert.rejects(readItem(long.itemId, 0), { code: "output-unavailable" });
 });
+
+const HEADER = (path: string) => `<persisted-output>\nOutput too large (1.2MB). Full output saved to: ${path}\n\nPreview (first 26.1KB):\n1\n2\n\n...\n</persisted-output>`;
+
+/** A session whose one call Muse cut, naming the stored file that `place` chooses. */
+async function cutResult(context: test.TestContext, place: (folder: string, museHome: string) => Promise<string | undefined>) {
+  const session = await home(context, []);
+  const path = await place(session.folder, session.museHome);
+  const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
+  const output = path === undefined ? "cut, with no header" : HEADER(path);
+  await session.append([
+    run({ kind: "assistant_tool_calls_committed", tool_calls: [{ call_id: "cut", name: "bash", args: '{"command":"seq"}' }] }),
+    run({ kind: "tool_result_batch_committed", results: [{ tool_call_id: "cut",
+      text: JSON.stringify({ chunk_id: "exec", exit_code: 2, terminal_status: "completed", truncated: true, output }) }] }),
+  ]);
+  const reader = new MuseTranscriptReader({ museHome: session.museHome, inlineClipBytes: 64, onDiagnostic: () => {}, openMask: transcriptMask([]) });
+  const signal = new AbortController().signal;
+  const item = (await reader.read({ sessionId: SESSION, direction: "after", limit: 10, signal })).entries[0]?.item;
+  assert.ok(item?.kind === "tool");
+  return { item, readItem: (offset: number) => reader.readItem({ sessionId: SESSION, itemId: item.itemId, offset, maxBytes: 4_096, signal }) };
+}
+
+async function stored(directory: string, text: string): Promise<string> {
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "call-bash.txt"), text);
+  return join(directory, "call-bash.txt");
+}
+
+void test("a Muse output cut in the record pages from its stored file to the last line, masked, below the exit line", { timeout }, async (context) => {
+  const key = `ghp_${"b".repeat(36)}`;
+  const whole = Array.from({ length: 5_000 }, (_line, index) => `line ${String(index + 1)}`).join("\n");
+  const { item, readItem } = await cutResult(context, (folder) => stored(join(folder, "tool-outputs", "one"), `${key}\n${whole}`));
+  assert.match(String(item.text), /^Exit code 2\n<persisted-output>/u);
+  const parts: Buffer[] = [];
+  let offset = 0;
+  let totalBytes = 1;
+  while (offset < totalBytes) {
+    const part = await readItem(offset);
+    assert.ok(part.bytes.length > 0);
+    parts.push(part.bytes);
+    offset += part.bytes.length;
+    totalBytes = part.totalBytes;
+  }
+  assert.equal(Buffer.concat(parts).toString("utf8"), `Exit code 2\n‹redacted›\n${whole}`);
+});
+
+void test("a cut Muse output is refused, never shown as whole, when its stored file is missing or out of place", { timeout }, async (context) => {
+  const places: Record<string, (folder: string, museHome: string) => Promise<string | undefined>> = {
+    "no header": async () => undefined,
+    "missing file": async (folder) => join(folder, "tool-outputs", "one", "call-bash.txt"),
+    "another session": (folder) => stored(join(folder, "..", "00000000-0000-7000-8000-000000000099", "tool-outputs", "one"), "outside"),
+    "spool": (folder) => stored(join(folder, "tool-outputs", ".spool"), "partial"),
+    "too shallow": (folder) => stored(join(folder, "tool-outputs"), "shallow"),
+    "link out": async (folder, museHome) => {
+      await stored(join(museHome, "elsewhere"), "outside");
+      await mkdir(join(folder, "tool-outputs"), { recursive: true });
+      await linkDirectory(join(museHome, "elsewhere"), join(folder, "tool-outputs", "one"));
+      return join(folder, "tool-outputs", "one", "call-bash.txt");
+    },
+  };
+  for (const [name, place] of Object.entries(places)) {
+    const { readItem } = await cutResult(context, place);
+    await assert.rejects(readItem(0), { code: "output-unavailable" }, name);
+  }
+});
+
+void test("a cut Muse ! command, which has no stored file, pages its recorded text and is not refused", { timeout }, async (context) => {
+  const recorded = `<truncated-output>\nOutput too large (1.2MB). It was not saved.\n${"kept line\n".repeat(20)}</truncated-output>`;
+  const shell = (payload_type: string, record: object) => museRecord(payload_type, { record: { command_id: "command-1", ...record } });
+  const session = await home(context, [
+    shell("user_shell.command", { command_text: "seq" }),
+    shell("user_shell.result", { exit_code: 0, visible_output: recorded, truncated: true }),
+  ]);
+  const { reader, read } = opened(session.museHome);
+  const item = (await read()).entries[0]?.item;
+  assert.ok(item !== undefined);
+  const full = await reader.readItem({ sessionId: SESSION, itemId: item.itemId, offset: 0, maxBytes: 4_096, signal: new AbortController().signal });
+  assert.equal(Buffer.from(full.bytes).toString("utf8"), recorded);
+});
