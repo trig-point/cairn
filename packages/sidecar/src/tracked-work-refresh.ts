@@ -21,7 +21,8 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, encodeOutsideEntries, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
@@ -44,7 +45,7 @@ import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision" | "sendCall">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -180,6 +181,8 @@ export class TrackedWorkRefresher {
   readonly #merges: MergePhase | undefined;
   /** Consecutive failed GitHub reads of each PR, which stretch the wait before its next read. */
   readonly #mergeFailures = new Map<string, number>();
+  /** When each repository was last asked what its branches require. */
+  readonly #requiredChecksAt = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #waits: ReadyWaits | undefined;
   /** The items whose plan is being read after a read of their tickets alone. */
@@ -477,6 +480,7 @@ export class TrackedWorkRefresher {
       // Still marked as passing, so no poll, follow-up or sweep staging overlaps the mirror's writes.
       for (const connectionId of connectionIds) await this.#drain(connectionId);
       for (const connectionId of connectionIds) await this.#readPlanFacts(connectionId);
+      await this.#readRequiredChecks().catch(this.#diagnostics);
       this.#logHourlyUse(connectionIds);
     } finally {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
@@ -1541,6 +1545,32 @@ export class TrackedWorkRefresher {
       // A reopened pull request joins the grid, so the next tick reads it.
       const reopened = read.result.outcome === "read" && read.result.snapshot.state === "open";
       this.#storeStatus(ref, read, { startedAt, itemId: item.itemId, tickAt: reopened ? this.#latestTick() : passAt });
+    }
+  }
+
+  /** Asks each repository with an open pull request on the board, hourly, what those pull requests' target branches require. */
+  async #readRequiredChecks(): Promise<void> {
+    const reader = this.#merges;
+    if (reader === undefined) return;
+    const signal = this.#shutdown.signal;
+    const open = new Map<string, number[]>();
+    for (const { ref } of this.#linkedPrs(this.#store.listItems().filter((item) => this.#isActive(item))).values()) {
+      const parsed = PULL_REQUEST_REF.exec(ref.externalId);
+      if (parsed === null || confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state !== "open") continue;
+      const repository = `${parsed[1]}/${parsed[2]}`.toLowerCase();
+      open.set(repository, [...open.get(repository) ?? [], Number(parsed[3])]);
+    }
+    for (const [repository, numbers] of open) {
+      if (signal.aborted) return;
+      const now = this.#now().getTime();
+      if (!dueOnTick(now, this.#requiredChecksAt.get(repository), REQUIRED_CHECKS_INTERVAL_MS)) continue;
+      // Set before the read, so another connection's pass does not ask meanwhile.
+      this.#requiredChecksAt.set(repository, now);
+      const read = await readRequiredChecks(reader, repository, numbers, signal);
+      if (signal.aborted) return;
+      const saved = read === null ? null : this.#store.saveRequiredChecks(repository, read, this.#now().toISOString());
+      if (saved === null || saved.kind === "busy") this.#requiredChecksAt.delete(repository);
+      else for (const change of saved.changes) this.#diagnostics(`Tracked work: required checks of ${repository}${change}.`);
     }
   }
 

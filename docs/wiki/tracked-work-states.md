@@ -156,6 +156,15 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
+## Which checks a branch requires
+
+GitHub shows a required check on a commit only once the check exists there. So the host reads, about once an hour, what the target branch of each open pull request on the board requires.
+
+- **The list.** Each check's name, the app it must come from (the app's number) or any app, and whether a branch rule, the older branch protection or both named it.
+- **Three answers.** A list, nothing required, or not read with the reason. A failed read keeps the last list and the time it was read.
+- **Earlier lists.** When a branch's list changes, the one before it stays stored with its times.
+- **Where to see it.** The host's `sidecar.log` gets a line starting `Tracked work: required checks of` for each branch when its list is first read or changes, and when a read starts failing or fails for a new reason.
+
 ## Tasks whose ticket is in another project
 
 A keel task can name a ticket that another project holds. Its row, its panel and its Map card show the ticket's key, that project and the ticket's Linear status (`OtherProjectTicket.tsx`, `mapInputOf` in `map/mapInput.ts`).

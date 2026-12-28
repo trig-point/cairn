@@ -26,6 +26,8 @@ export const BOARD_PASS_INTERVAL_MS = 60_000;
 export const BOARD_PASS_MISSED_AFTER_MS = 2 * BOARD_PASS_INTERVAL_MS;
 /** How long a stop is the answer without a break before it counts; a step and a stop of normal work count on their second pass. */
 export const BOARD_STOP_COUNTS_AFTER_MS = 5 * BOARD_PASS_INTERVAL_MS;
+/** How often a repository with an open pull request is asked what its target branches require. */
+export const REQUIRED_CHECKS_INTERVAL_MS = 60 * 60_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */

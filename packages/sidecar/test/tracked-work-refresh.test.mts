@@ -588,7 +588,7 @@ const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...cl
   blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -661,7 +661,8 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
+    fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("query RequiredChecks") && options.required !== undefined ? options.required(url, init)
+      : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
@@ -3927,5 +3928,24 @@ void test("one failed description read leaves the other answers and is asked aga
   assert.deepEqual([...run.store.ticketRequirements("linear-work")].map(([id, { answer, failure }]) => [id, answer?.verdict.outcome ?? null, failure?.reason ?? null]), [["1", "not-in-ticket", null], ["2", null, "unreachable"]]);
   run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
   assert.equal(run.store.ticketRequirements("linear-work").size, 0, "a removed connection's answers go");
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a pass reads what an open pull request's target branch requires, once an hour", async () => {
+  let asked = 0;
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] }, branchProtectionRule: null, refUpdateRule: null } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: () => { asked++; return Promise.resolve(Response.json({ data: required })); } });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  await run.pass(3);
+  await run.pass(62);
+  assert.equal(asked, 1);
+  await run.pass(63);
+  assert.equal(asked, 2);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.deepEqual(run.diagnostics.filter((line) => String(line).includes("required checks")), ["Tracked work: required checks of trig-point/cairn at main: nothing is required."]);
   await run.refresher.stop();
 });
