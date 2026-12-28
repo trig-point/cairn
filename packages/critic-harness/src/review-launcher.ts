@@ -45,7 +45,7 @@ export function resolveReviewExecutable(repo: string, directories: string[], nam
   }
   for (const directory of directories) {
     try {
-      const path = qualifyReviewExecutable(repo, join(directory, process.platform === "win32" && name === "git" ? "git.exe" : name), excluded);
+      const path = qualifyReviewExecutable(repo, join(directory, process.platform === "win32" && (name === "git" || name === "agy") ? `${name}.exe` : name), excluded);
       if (path === undefined || !statSync(path).isFile()) continue;
       accessSync(path, constants.X_OK);
       return path;
