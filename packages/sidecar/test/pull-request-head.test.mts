@@ -75,8 +75,8 @@ const nobody: PullRequestAgentResultMessage["result"] = { kind: "answer", reposi
 const lane = (name: string, ticket: string | undefined, more: object = {}) => ({ nodeId: "m1", message: { name, agentName: name, role: "lane",
   ...ticket === undefined ? {} : { ticket: { status: "known", key: ticket } }, ...more } });
 
-async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5],
-  answers = {} as Record<number, PullRequestAgentResultMessage["result"]> } = {}) {
+async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5], answers = {} }:
+  { openedAt?: string; numbers?: number[]; answers?: Record<number, PullRequestAgentResultMessage["result"]> } = {}) {
   const result = await findPullRequestAgent({ tracked: () => tracked,
     fleet: () => ({ roster: lanes as unknown as FleetReading["roster"], stamping: new Set(["m1"]), notReporting: new Map() }),
     find: () => Promise.resolve({ kind: "found", pulls: numbers.map((number) => ({ number, headOid: HEAD, openedAt })) }),
