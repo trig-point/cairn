@@ -80,11 +80,18 @@ void test("Mac Antigravity that is the shell's child is the agent, started by it
 });
 
 void test("a Mac Antigravity name outside the pane or beside another is not the agent", () => {
-  const info = { shellPid: 100, foreground: [] };
+  const info = { shellPid: 100, foreground: [101, 102].map((pid) => ({ pid, name: "agy", argv: ["agy"] })) };
   const outside = capture(info, table(valid(100, 500, "zsh"), valid(101, 900, "agy")), "gemini", "mac");
   assert.deepEqual(outside.status === "observed" ? outside.agent : undefined, { kind: "unknown", reason: "no-match" });
   const twice = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "agy"), valid(102, 100, "agy")), "gemini", "mac");
   assert.deepEqual(twice.status === "observed" ? twice.agent : undefined, { kind: "unknown", reason: "several-matches" });
+});
+
+void test("a Mac Antigravity shell child with no foreground entry stays unknown", () => {
+  // A suspended gateway agy leaves the shell in front, so nothing shows how it was started.
+  const info = { shellPid: 100, foreground: [{ pid: 100, name: "zsh", argv: ["-zsh"] }] };
+  const result = capture(info, table(valid(100, 500, "zsh"), valid(101, 100, "agy", "T")), "gemini", "mac");
+  assert.deepEqual(result.status === "observed" ? result.agent : undefined, { kind: "unknown", reason: "no-match" });
 });
 
 void test("Windows Antigravity requires the installed agy.exe path", () => {

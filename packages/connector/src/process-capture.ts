@@ -404,10 +404,15 @@ function identifyAgent(
   }
   // Herdr's foreground entry may carry no executable path (Claude, or agy started by name); ps still names the shell's child.
   const childName = platform === "mac" ? { claude: "claude", gemini: "agy" }[kind as string] : undefined;
+  // A gateway agy counts only by its launch proof, and a suspended one has no foreground entry to tell it apart,
+  // so an agy child counts only when its own entry shows another program path.
+  const showsOwnStart = (pid: number | undefined): boolean => {
+    const argv0 = foreground.find((process) => process.pid === pid)?.argv[0];
+    return argv0 !== undefined && !isGeminiMarkerLink(argv0);
+  };
   const namedChildren = [...rowsByPid.values()]
     .filter((row) => row.kind === "valid" && row.parentPid === shellPid && row.basename === childName
-      // A gateway agy counts only by its launch proof, so a failed proof still reads as unknown.
-      && !foreground.some((process) => process.pid === row.pid && isGeminiMarkerLink(process.argv[0])));
+      && (kind !== "gemini" || showsOwnStart(row.pid)));
   const matches = [...new Set([...foreground
     .filter((process) => (kind === "gemini" && process.pid === verifiedGeminiPid) || isAgentEntry(process, kind, platform))
     .map((process) => process.pid), ...namedChildren.map((row) => row.pid as number)])];
