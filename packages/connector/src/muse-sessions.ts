@@ -5,7 +5,7 @@ import type { DaemonFeedSource } from "@cairn/contract/fleet";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
-import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
+import { readHeldConversations, type GeminiLockOptions, type HeldConversation } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
 import { withMuseSession } from "./muse-session-stamp.ts";
 
@@ -15,42 +15,71 @@ export function museConversations(dataHome = process.env.XDG_DATA_HOME || join(h
   return { folder: join(dataHome, "muse", "runtime", "muse", "sessions"), ending: ".json", program: /^muse-bin-/u };
 }
 
+type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: number }>;
+
 /**
  * Which conversation each terminal's Muse holds. Herdr ignores a Muse report, so the connector keeps
- * it and adds it to Herdr's answers. Herdr never clears what it never took, so an entry ends with its
- * process.
+ * it and adds it to Herdr's answers. A row carries one only while the last finished reading proves it
+ * for the Muse in front. Every new Muse and every swap moves the sessions folder's time, so an entry
+ * read under an older time waits for the next reading.
  */
 export class MuseSessions {
-  private readonly entries = new Map<string, Readonly<{ conversation: string; pid: number; startedAtMs: number }>>();
-  private socket: string | undefined;
+  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string; readAt: string }>>();
+  private readonly fronts = new Map<string, MuseProcess>();
+  private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
-  /** What the terminal's Muse was last read holding; null is a reading of none. */
-  public lastHeld: (terminalId: string) => string | null | undefined = () => undefined;
+  private readAt = "";
+  private socket: string | undefined;
 
-  public constructor(isAlive: (pid: number) => boolean = isProcessAlive) {
+  public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string) {
     this.isAlive = isAlive;
+    this.folder = museConversations(dataHome).folder;
   }
 
-  public report(terminalId: string, conversation: string, pid: number, startedAtMs: number): void {
-    this.entries.set(terminalId, { conversation, pid, startedAtMs });
+  public folderStamp(): string {
+    return String(statSync(this.folder, { throwIfNoEntry: false })?.mtimeMs ?? 0);
   }
 
-  /** The process the terminal's conversation belongs to. */
-  public owner(terminalId: string): Readonly<{ pid: number; startedAtMs: number }> | undefined {
-    return this.entries.get(terminalId);
-  }
-
-  public forget(terminalId: string): void {
+  /** The Muse in front of the pane. Any other pair for that terminal is over. True when one ended. */
+  public front(paneId: string, terminalId: string, pid: number | undefined, startedAtMs: number | undefined): boolean {
+    if (pid === undefined || startedAtMs === undefined) this.fronts.delete(paneId);
+    else this.fronts.set(paneId, { terminalId, pid, startedAtMs });
+    const entry = this.entries.get(terminalId);
+    // Another process number is proof enough; a start time that cannot be read ends nothing by itself.
+    if (entry === undefined || (entry.pid === pid && (startedAtMs === undefined || entry.startedAtMs === startedAtMs))) return false;
     this.entries.delete(terminalId);
+    return true;
   }
 
-  /** A suspended Muse is not read, and keeps its entry as Herdr keeps a reported session. */
+  /** Before the held files are read, so a change during the reading makes its answer old. */
+  public reading(): void {
+    this.readAt = this.folderStamp();
+  }
+
+  /** A finished reading ends whatever it does not prove. */
+  public read(pid: number, held: HeldConversation): void {
+    for (const [terminalId, entry] of this.entries) {
+      if (entry.pid === pid && (typeof held === "string" || held.conversation !== entry.conversation)) {
+        this.entries.delete(terminalId);
+      }
+    }
+  }
+
+  public report(paneId: string, conversation: string): void {
+    const front = this.fronts.get(paneId);
+    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation, readAt: this.readAt });
+  }
+
+  /** A terminal that lists no Muse has none left in front. */
+  public listed(terminals: ReadonlySet<string>): void {
+    for (const terminalId of this.entries.keys()) if (!terminals.has(terminalId)) this.entries.delete(terminalId);
+    for (const [paneId, front] of this.fronts) if (!terminals.has(front.terminalId)) this.fronts.delete(paneId);
+  }
+
   public conversation(terminalId: string): string | undefined {
     const entry = this.entries.get(terminalId);
-    if (entry === undefined) return undefined;
-    if (this.isAlive(entry.pid) && this.lastHeld(terminalId) !== null) return entry.conversation;
-    this.entries.delete(terminalId);
-    return undefined;
+    if (entry === undefined || entry.readAt !== this.folderStamp() || !this.isAlive(entry.pid)) return undefined;
+    return entry.conversation;
   }
 
   /** Another Herdr, known by its socket, numbers its terminals afresh. An unread socket changes nothing. */
@@ -111,7 +140,6 @@ export interface MuseSessionSyncOptions {
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
 export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSyncOptions): GeminiSessionSync {
   const conversations = museConversations(options.dataHome);
-  const panes = new Map<string, Readonly<{ terminalId: string; pid: number; startedAtMs: number }>>();
   const sync = new GeminiSessionSync({
     label: "Muse",
     foreground: async (paneId) => {
@@ -122,38 +150,33 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
         if (pid === undefined) return undefined;
         throw new Error("Unreadable pane");
       }
-      const terminalId = pane.terminal_id;
-      const owner = muse.owner(terminalId);
-      // A suspended Muse is not in front, so only another start time under its number ends its pair there.
-      const asked = pid ?? owner?.pid;
-      if (asked === undefined) return undefined;
-      const startedAtMs = await options.startedAt(asked);
-      if (owner !== undefined && startedAtMs !== undefined && (owner.pid !== asked || owner.startedAtMs !== startedAtMs)) {
-        muse.forget(terminalId);
-        options.refresh();
-      }
+      const startedAtMs = pid === undefined ? undefined : await options.startedAt(pid);
+      if (muse.front(paneId, pane.terminal_id, pid, startedAtMs)) options.refresh();
       if (pid === undefined) return undefined;
       if (startedAtMs === undefined) throw new Error("Unreadable Muse process start");
-      panes.set(paneId, { terminalId, pid, startedAtMs });
-      return { terminalId, workspaceId: pane.workspace_id, session: muse.conversation(terminalId), pid, startedAtMs, info };
+      return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: muse.conversation(pane.terminal_id),
+        pid, startedAtMs, info };
     },
-    readHeld: async (pids, onDiagnostic) => await readHeldConversations(pids, { conversations, onDiagnostic,
-      ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) }),
+    readHeld: async (pids, onDiagnostic) => {
+      muse.reading();
+      const held = await readHeldConversations(pids, { conversations, onDiagnostic,
+        ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) });
+      for (const [pid, conversation] of held) muse.read(pid, conversation);
+      return held;
+    },
     // Muse has no list of saved conversations, no route to record and no name that a report drops.
     saved: () => ({ has: () => true }),
     record: () => Promise.resolve(true),
     report: (paneId, conversation) => {
-      const at = panes.get(paneId);
-      if (at !== undefined) muse.report(at.terminalId, conversation, at.pid, at.startedAtMs);
+      muse.report(paneId, conversation);
       return Promise.resolve();
     },
     listedName: () => Promise.resolve(undefined),
     rename: () => Promise.resolve(),
     refresh: options.refresh,
-    folderStamp: () => String(statSync(conversations.folder, { throwIfNoEntry: false })?.mtimeMs ?? 0),
+    folderStamp: () => muse.folderStamp(),
     onDiagnostic: options.onDiagnostic,
   });
-  muse.lastHeld = (terminalId) => sync.lastHeld(terminalId);
   return sync;
 }
 

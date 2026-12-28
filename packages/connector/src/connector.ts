@@ -2032,7 +2032,9 @@ export class FleetConnector {
   private checkMuseSessions(event: RawFeedEvent): void {
     if (event.event === "pane.agent_status_changed") this.museSync?.statusChanged(event.data.pane_id);
     if (event.event !== "agent.list") return;
-    void this.museSync?.observe(event.agents.filter((agent) => agent.agent === "muse").map((agent) => ({
+    const muses = event.agents.filter((agent) => agent.agent === "muse");
+    this.options.museSessions?.listed(new Set(muses.map((agent) => agent.terminal_id)));
+    void this.museSync?.observe(muses.map((agent) => ({
       paneId: agent.pane_id, terminalId: agent.terminal_id, session: agent.agent_session?.value })));
   }
 

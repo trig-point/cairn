@@ -1498,7 +1498,9 @@ void test("buildConnector adds a Muse row's conversation to the feed and to the 
   const { options } = connector as unknown as { options: { feedSource: DaemonFeedSource; daemonClient: HerdrDaemonClient; museSessions: MuseSessions } };
   const row = museRow();
   const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
-  options.museSessions.report(row.terminal_id, conversation, process.pid, 1);
+  options.museSessions.front(row.pane_id, row.terminal_id, process.pid, 1);
+  options.museSessions.reading();
+  options.museSessions.report(row.pane_id, conversation);
   let listed: (value: string | undefined) => void = () => undefined;
   const fed = new Promise<string | undefined>((resolve) => { listed = resolve; });
   const unsubscribe = options.feedSource.subscribe((event) => {
