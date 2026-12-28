@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
+import { admissionClock } from "../src/admission-probe.ts";
 import { waitForHistory } from "../src/review-busy.ts";
-import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine, companiesAnswer, addReviewerFrom } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -645,8 +646,24 @@ void test("only the store's confirmation of that run counts, and only a named re
 
 void test("the line about one company links to Providers, says when it was not read and is silent otherwise", () => {
   const one = { state: "one", line: "Reduced: only Codex reviews.", settings: "/settings#providers" } as const;
-  assert.equal(companiesLine(one, "https://cairn.example.test"), "Reduced: only Codex reviews.: https://cairn.example.test/settings#providers");
-  assert.equal(companiesLine(one, undefined), "Reduced: only Codex reviews.: Settings on the host, under Providers");
-  assert.equal(companiesLine({ state: "not-read" }, undefined), "Reviewer companies: not read");
-  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }, undefined), undefined, state);
+  const config = (fleet: object | undefined, modelGateway: object | undefined) => ({ sidecar: { fleet, allowedOrigins: ["https://web-host"] },
+    tunnel: { browserHostname: "web-host" }, connector: { uplink: { browserOrigin: fleet ? undefined : "https://web-member" }, modelGateway } }) as unknown as Parameters<typeof addReviewerFrom>[0];
+  const line = (of: Parameters<typeof addReviewerFrom>[0]) => companiesLine(one, addReviewerFrom(of));
+  assert.equal(line(config({}, {})), "Reduced: only Codex reviews.: https://web-host/settings#providers", "a host serves its own address");
+  assert.equal(line(config(undefined, {})), "Reduced: only Codex reviews.: https://web-member/settings#providers");
+  assert.equal(line(config({}, undefined)), "Reduced: only Codex reviews.: sign in to it on this computer");
+  assert.equal(companiesLine(one, { gateway: true }), "Reduced: only Codex reviews.: Settings on the host, under Providers");
+  assert.equal(companiesLine({ state: "not-read" }, { gateway: true }), "Reviewer companies: not read");
+  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }, { gateway: true }), undefined, state);
+});
+
+void test("a busy host is asked again about the companies, and a refusal is not read without a dump", async context => {
+  const reply = (text: string, isError: boolean) => ({ kind: "fleet", result: { outcome: "tool-result", result: { isError, content: [{ type: "text", text }] } } }) as never;
+  const replies = [reply('{"message":"Review history lock is busy"}', true), reply('{"companies":{"state":"several"}}', false)];
+  const clock = { ...admissionClock, now: () => 0, wait: () => Promise.resolve() };
+  const signal = new AbortController().signal;
+  const logged = context.mock.method(console, "error", () => undefined);
+  assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(replies.shift()!), signal, clock), { state: "several" });
+  assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"code":"BAD_INPUT"}', true)), signal, clock), { state: "not-read" });
+  assert.equal(logged.mock.callCount(), 0);
 });

@@ -2336,6 +2336,8 @@ void test("a company whose reviewer has no vote is not offered", () => {
   const silenced = reviewPanelRoster.map((seat) => seat.kind === "neon" ? { ...seat, voteWeight: 0 as const } : seat);
   assert.deepEqual(offeredCompanies(silenced), ["openai", "anthropic"]);
   assert.deepEqual(offeredCompanies(), ["openai", "anthropic", "google"]);
+  const google = reviewPanelRoster.filter((seat) => seat.kind === "neon" || seat.kind === "direct").map((seat) => seat.callerId);
+  assert.deepEqual(offeredCompanies(reviewPanelRoster, google), ["openai", "anthropic"], "a paused reviewer is not offered");
 });
 
 void test("a second company removes the notice from a stored run's read, also beside an older result", (context) => {
@@ -2362,7 +2364,7 @@ void test("a second company removes the notice from a stored run's read, also be
   assert.equal(call("review_run_read", { machine: "one", runId: "panel-run-1" }).companies?.state, "unknown");
   call("review_run_record", run);
   assert.deepEqual(states(), ["one", "one"]);
-  const own = { runId: "setup-1", setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }] };
+  const own = { runId: "setup-1", at: new Date().toISOString(), setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }] };
   assert.equal(call("review_set_up_record", own).companies?.state, "several");
   assert.equal(call("review_set_up_record", own).companies?.state, "several", "a repeat stores no second row");
   assert.deepEqual(states(), ["several", "several"]);
@@ -2373,6 +2375,30 @@ void test("a second company removes the notice from a stored run's read, also be
   assert.equal(call("review_run_read", { ...older, commit }).count?.oneCompany, false);
   sql.exec("UPDATE review_panel_set_up SET set_up_json = 'broken'");
   assert.equal(states()[1], "not-read");
+});
+
+void test("a setup of a computer whose clock runs ahead replaces what its own review said", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_run_record" | "review_set_up_record", sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, operationId },
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { companies?: { state: string } };
+    } finally {
+      reader.close();
+    }
+  };
+  const ahead = (seconds: number) => new Date(Date.now() + 300_000 + seconds * 1000).toISOString();
+  call("review_run_record", panelRun({ seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: ahead(0) })], setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "not-set-up" }] }));
+  const added = call("review_set_up_record", { runId: "setup-1", at: ahead(60),
+    setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }] });
+  assert.equal(added.companies?.state, "several");
 });
 
 void test("a computer that could tell about no reviewer leaves the state unknown, never one company", () => {

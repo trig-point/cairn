@@ -2219,7 +2219,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run",
+      "label": "Stores panel runs and setup's report, reads who reviews",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

@@ -240,7 +240,8 @@ export const companiesNowSchema = z.discriminatedUnion("state", [
 export type CompaniesNow = z.output<typeof companiesNowSchema>;
 
 /** What setup says about its own computer, so that the answer counts before that computer's next review. */
-export const panelSetUpInput = z.strictObject({ runId: storedRunId, setUp: setUpReviewers });
+/** `at` is the computer's own time, like a run's. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 export const panelRunReadInput = z.union([

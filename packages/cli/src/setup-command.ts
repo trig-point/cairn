@@ -611,9 +611,11 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
 }
 
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
-async function printSetupComplete(answers: SetupAnswers, { environment, platform, print, recordSetUp }: SetupCommandOptions): Promise<void> {
+async function printSetupComplete(answers: SetupAnswers, { environment, platform, print, recordSetUp }: SetupCommandOptions,
+  signal: AbortSignal): Promise<void> {
   const reviews = await reviewsNotActiveLine({ answers, environment, platform });
-  const alone = await oneCompanyAtSetupEnd({ environment, platform }, answers.destination.browserOrigin, recordSetUp);
+  const add = { browserOrigin: answers.destination.browserOrigin, gateway: answers.destination.modelGatewayMachine !== null };
+  const alone = await oneCompanyAtSetupEnd({ environment, platform }, add, signal, recordSetUp);
   print("Setup complete.");
   if (reviews !== undefined) print(reviews);
   if (alone !== undefined) print(alone);
@@ -685,7 +687,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) await printSetupComplete(answers, options);
+    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) await printSetupComplete(answers, options, signal);
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     return exitCode;

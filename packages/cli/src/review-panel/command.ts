@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
+import { BACKUP_GITHUB_SSH_HOST, ConfigResolutionError, loadConfigSync } from "@cairn/contract/config";
+import type { CompaniesNow } from "@cairn/contract/review-history-tools";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
@@ -14,7 +15,7 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { companiesLine, readCompaniesNow, storeApproachCheck, type CompaniesRead } from "../review-request.ts";
+import { addReviewerFrom, companiesLine, readCompaniesNow, storeApproachCheck, type AddReviewer, type CompaniesRead } from "../review-request.ts";
 import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
@@ -846,12 +847,22 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
-async function printCompanies(runId: string, { sendPanelRun, readCompanies }: ReviewExecution) {
+function addReviewerHere(): AddReviewer {
+  try { return addReviewerFrom(loadConfigSync()); }
+  catch (error) {
+    // Without a readable config the line names Settings in words.
+    console.error(`The web address could not be read: ${error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable"}`);
+    return { gateway: true };
+  }
+}
+
+async function printCompanies(runId: string, reached: boolean, { sendPanelRun, readCompanies }: ReviewExecution) {
   // A caller with its own way to the store has its own way to read it.
   const read = readCompanies ?? (sendPanelRun ? undefined : readCompaniesNow);
-  if (!read) return;
-  const companies = await read(runId, AbortSignal.timeout(20_000));
-  const line = companiesLine(companies, readReviewConfig().connector?.uplink.browserOrigin);
+  if (reached && !read) return;
+  // A host that was just not reached is not asked again.
+  const companies: CompaniesNow = reached && read ? await read(runId, AbortSignal.timeout(20_000)) : { state: "not-read" };
+  const line = companiesLine(companies, companies.state === "one" ? addReviewerHere() : { gateway: true });
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
 }
 
@@ -875,9 +886,9 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       // Only after the result is out, this command's or its caller's.
       if (execution.artifactRoot === undefined) {
         execution.beforeDelivery?.(exitCode);
-        const answered = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        const reached = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
         // After delivery, so that this run's own report counts.
-        if (answered) await printCompanies(options.requestId, execution);
+        await printCompanies(options.requestId, reached, execution);
       }
     }
   } catch (error: unknown) {

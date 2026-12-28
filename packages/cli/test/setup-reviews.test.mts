@@ -8,7 +8,7 @@ import { installedAdmissionDirectory, provisionReviewAdmission, ReviewAdmission 
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
-import { reviewsNotActiveLine, setupReviewStep } from "../src/setup-reviews.ts";
+import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewStep } from "../src/setup-reviews.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
 
 const answers: SetupAnswers = { version: 1, role: "host", nodeId: "home", agents: ["claude"], gatewayKinds: [],
@@ -90,4 +90,13 @@ void test("setup finishes and says in one line why reviews are not active", asyn
     assert.deepEqual(await current.setup(), { exitCode: 0, lines: [line, "review-activation: Checked"] });
     if (reason.includes("node other")) assert.equal(await current.atTheEnd(), line);
   }
+});
+
+void test("Ctrl+C ends setup's question about the reviewers", async context => {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-alone-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const cancel = new AbortController();
+  const asked = oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, { gateway: true }, cancel.signal,
+    () => { cancel.abort(new Error("cancelled")); return new Promise<never>(() => undefined); });
+  await assert.rejects(asked, /cancelled/u);
 });

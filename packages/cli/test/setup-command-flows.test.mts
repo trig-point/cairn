@@ -197,8 +197,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     const told: number[] = [], alone = "Reduced: only Codex reviews.";
     const recordSetUp: SetUpRecord = reviewers => { told.push(reviewers.length); return Promise.resolve({ state: "one", line: alone, settings: "/settings#providers" }); };
     assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp }), 0, lines.join("\n"));
-    assert.equal(lines[lines.indexOf("Setup complete.") + 2],
-      role === "host" ? `${alone}: https://${recorded.dns.name}/settings#providers` : `${alone}: Settings on the host, under Providers`);
+    assert.equal(lines[lines.indexOf("Setup complete.") + 2], `${alone}: sign in to it on this computer`, "these answers have no model gateway");
     assert.ok(told.length === 1 && told[0]! > 0, "setup tells the host what is set up here");
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
     assert.equal(reviewsLine(), notActive);

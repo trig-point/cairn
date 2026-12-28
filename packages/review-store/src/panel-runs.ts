@@ -130,11 +130,11 @@ function insertSetUp(database: DatabaseSync, nodeId: string, runId: string, at: 
 
 export type PanelSetUpWriteResult = { readonly ok: true; readonly companies: CompaniesNow };
 
-export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, setUp }: PanelSetUpRecord,
+export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, at, setUp }: PanelSetUpRecord,
   receivedAt: string): PanelSetUpWriteResult {
   const stored = setUpExists(database)
     && database.prepare(`SELECT 1 FROM main.${setUpTable} WHERE node_id = ? AND run_id = ?`).get(nodeId, runId) !== undefined;
-  if (!stored) insertSetUp(database, nodeId, runId, receivedAt, receivedAt, setUp);
+  if (!stored) insertSetUp(database, nodeId, runId, new Date(at).toISOString(), receivedAt, setUp);
   return { ok: true, companies: companiesNow(database) };
 }
 

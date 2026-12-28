@@ -8,7 +8,7 @@ import { installHome } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
 import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
-import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
+import { companiesLine, recordSetUp, type AddReviewer, type SetUpRecord } from "./review-request.ts";
 import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
@@ -36,13 +36,20 @@ export async function reviewsNotActiveLine(context: ReviewContext, progress = bi
 
 /** Tells the host what is set up here; the line only when one company reviews, and nothing when the host can't be asked. */
 export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
-  browserOrigin: string | undefined, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
+  add: AddReviewer, signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
   try {
-    const companies = await installWait({ progress }, "checking reviewers", admissionClock, () => record(
+    const ended = AbortSignal.any([signal, AbortSignal.timeout(SET_UP_LIMIT_MILLISECONDS)]);
+    const stopped = new Promise<never>((_resolve, reject) => {
+      const stop = () => { reject(ended.reason as Error); };
+      ended.addEventListener("abort", stop, { once: true });
+      if (ended.aborted) stop();
+    });
+    const companies = await installWait({ progress }, "checking reviewers", admissionClock, () => Promise.race([stopped, record(
       reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
-      AbortSignal.timeout(SET_UP_LIMIT_MILLISECONDS), environment));
-    return companies.state === "not-read" ? undefined : companiesLine(companies, browserOrigin);
+      ended, environment)]));
+    return companies.state === "not-read" ? undefined : companiesLine(companies, add);
   } catch (error) {
+    signal.throwIfAborted();
     // Setup has finished; a notice never fails it.
     console.error(`Reviewers could not be checked: ${firstLine(error)}`);
     return undefined;

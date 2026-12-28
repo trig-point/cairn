@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
-import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
+import { canonicalBrowserOrigin, configuredPublicBrowserOrigin, ConfigResolutionError, loadConfig, type CairnConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
@@ -354,13 +354,12 @@ export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<Return
   return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
 }
 
-async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSignal,
-  environment?: NodeJS.ProcessEnv): Promise<CompaniesNow> {
+/** The host's answer to a question about the companies. A busy host is asked again; a refusal or no answer is `not-read`. */
+export async function companiesAnswer(name: string, ask: () => Promise<LocalReviewHistoryResult>, signal: AbortSignal,
+  clock?: Parameters<typeof waitForHistory>[3]): Promise<CompaniesNow> {
   try {
-    const local = await loadInstalledReviewRoute(environment);
-    if ("kind" in local) return { state: "not-read" };
-    const reply = await requestLocalReviewHistory(local, operation, signal);
-    if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return { state: "not-read" };
+    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, bindInstallProgress(), clock);
+    if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError) return { state: "not-read" };
     const body = reply.result.result.content[0]?.text;
     const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };
     return companiesNowSchema.parse(answer.companies);
@@ -369,6 +368,13 @@ async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSign
     console.error(`Reviewer companies could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return { state: "not-read" };
   }
+}
+
+async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSignal,
+  environment?: NodeJS.ProcessEnv): Promise<CompaniesNow> {
+  const local = await loadInstalledReviewRoute(environment);
+  if ("kind" in local) return { state: "not-read" };
+  return companiesAnswer(operation.name, () => requestLocalReviewHistory(local, operation, signal), signal);
 }
 
 export type CompaniesRead = (runId: string, signal: AbortSignal) => Promise<CompaniesNow>;
@@ -383,13 +389,30 @@ export type SetUpRecord = (reviewers: NonNullable<PanelRunWrite["setUp"]>, signa
 
 export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
   const runId = `setup-${randomUUID()}`;
-  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, setUp: reviewers } }, signal, environment);
+  // This computer's time, as its reviews report theirs: the newest answer wins.
+  const at = new Date().toISOString();
+  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, at, setUp: reviewers } }, signal, environment);
 };
 
+/** Where this computer's person adds a reviewer: the web app's address, and whether accounts are added there at all. */
+export type AddReviewer = Readonly<{ browserOrigin?: string | undefined; gateway: boolean }>;
+
+/** A member's web address is its uplink's; a host's is the one it serves itself. */
+export function addReviewerFrom(config: CairnConfig): AddReviewer {
+  const member = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
+  return {
+    browserOrigin: member === undefined ? configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname)
+      : canonicalBrowserOrigin(member),
+    gateway: config.connector?.modelGateway !== undefined,
+  };
+}
+
 /** What a person reads about it: nothing unless one company reviews alone or the host could not say. */
-export function companiesLine(companies: CompaniesNow, browserOrigin: string | undefined): string | undefined {
+export function companiesLine(companies: CompaniesNow, { browserOrigin, gateway }: AddReviewer): string | undefined {
   if (companies.state === "not-read") return "Reviewer companies: not read";
   if (companies.state !== "one") return undefined;
+  // Without a model gateway Settings cannot add an account.
+  if (!gateway) return `${companies.line}: sign in to it on this computer`;
   const link = browserOrigin === undefined ? "Settings on the host, under Providers" : `${browserOrigin}${companies.settings}`;
   return `${companies.line}: ${link}`;
 }

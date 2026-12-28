@@ -2937,6 +2937,20 @@ void test("a review's result says on stderr that one company reviews, and its JS
   assert.ok(!output.join("").includes("Reduced:"), output.join(""));
 });
 
+void test("after a review the person hears about the companies, also on a replay and when the host is away", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let asked = 0;
+  Object.assign(fixture.execution, { readCompanies: () => { asked += 1; return Promise.resolve({ state: "not-read" as const }); } });
+  await fixture.run("heard-run-1");
+  await fixture.run("heard-run-1");
+  assert.equal(asked, 2, "a replay sends nothing and still asks");
+  fixture.errors.length = 0;
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("heard-run-2");
+  assert.equal(asked, 2);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];
