@@ -104,7 +104,7 @@ function installFinder(sources: ProofSources, files: readonly ReleaseFile[]): (c
 
 /** The CI run that passed for a build, or why the build cannot be proven. */
 async function passedCi(github: GitHub, files: readonly ReleaseFile[], commit: string) {
-  if (buildsToDelete(files, new Set(), PROVABLE_BUILDS, github.author).some(build => build.commit === commit)) return `${PROVABLE_BUILDS} newer builds are published, so it may be deleted`;
+  if (buildsToDelete(files, new Set(), PROVABLE_BUILDS, github.author).some(build => build.commit === commit)) return `${PROVABLE_BUILDS} or more newer builds are published, too old to prove`;
   return (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success") ?? "CI has not passed";
 }
 

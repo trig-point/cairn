@@ -202,8 +202,8 @@ void test("a build is proven while fewer than 150 newer ones are published, 30 b
   }
   assert.equal(await newest.prove(), commit(2));
   assert.equal(await old.prove(), undefined);
-  assert.deepEqual(old.lines, [`Nothing to prove. ${commit(2).slice(0, 9)}: 150 newer builds are published, so it may be deleted.`]);
-  await assert.rejects(old.prove(commit(2)), /150 newer builds are published/u);
+  assert.deepEqual(old.lines, [`Nothing to prove. ${commit(2).slice(0, 9)}: 150 or more newer builds are published, too old to prove.`]);
+  await assert.rejects(old.prove(commit(2)), /150 or more newer builds are published/u);
   assert.deepEqual([old.published(), KEEP_BUILDS], [[], 180]);
 });
 

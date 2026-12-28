@@ -98,6 +98,13 @@ export async function readBuildFiles(github: GitHub): Promise<ReleaseFile[]> {
   return release === undefined ? [] : readFiles(github, release);
 }
 
+/** A deletion between two pages can hide a file, so one counts as missing only when a second full reading misses it too. */
+async function readAgainFor(github: GitHub, files: readonly ReleaseFile[], names: readonly string[]): Promise<readonly ReleaseFile[]> {
+  if (names.every(name => files.some(file => file.name === name))) return files;
+  const again = await readBuildFiles(github);
+  return [...again, ...files.filter(file => !again.some(found => found.name === file.name))];
+}
+
 /** Finds or creates the shared pre-release. GitHub lets exactly one of several creators win while the tag is missing. */
 async function openBuildsRelease(github: GitHub): Promise<Release> {
   for (let attempt = 1; ; attempt += 1) {
@@ -187,14 +194,15 @@ async function upload(github: GitHub, release: Release, name: string, bytes: Buf
 async function downloadPublic(github: GitHub, name: string): Promise<Buffer> {
   const url = `${GITHUB_WEB_ORIGIN}/${github.repository}/releases/download/${BUILDS_TAG}/${name}`;
   for (let attempt = 1; ; attempt += 1) {
-    let problem: string;
+    let problem: string, status: number | undefined;
     try {
       const response = await (github.request ?? fetch)(url, { signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) });
       if (response.ok) return Buffer.from(await response.arrayBuffer());
       await response.body?.cancel();
-      problem = `HTTP ${response.status}`;
+      status = response.status;
+      problem = `HTTP ${status}`;
     } catch (error) { problem = (error as Error).message; }
-    if (attempt === ATTEMPTS) throw new Error(`Public download failed after ${ATTEMPTS} tries: ${url}: ${problem}`);
+    if (attempt === ATTEMPTS) throw new Error(`Public download failed after ${ATTEMPTS} tries: ${url}: ${problem}`, { cause: status });
     await pause(github);
   }
 }
@@ -236,10 +244,16 @@ export async function readProofs(github: GitHub, files: readonly ReleaseFile[]):
   for (const file of uploaded) {
     const commit = buildProofCommit(file.name);
     if (commit === undefined || isOrphanProof(file, files)) continue;
-    const absent = absentBuildFiles(files, commit);
+    const listed = await readAgainFor(github, files, buildFileNames(commit));
+    const bytes = await downloadPublic(github, file.name).catch((error: Error) => {
+      // A clean-up deleted the proof after it was listed.
+      if (error.cause === 404) return undefined;
+      throw error;
+    });
+    if (bytes === undefined) continue;
+    const absent = absentBuildFiles(listed, commit);
     if (absent.length > 0) throw new Error(`Cannot check ${file.name}: not in the list: ${absent.join(", ")}`);
-    const bytes = await downloadPublic(github, file.name);
-    proven.push({ commit, proof: checkedProof(file, uploaded, bytes.toString("utf8"), sha256(bytes)), file });
+    proven.push({ commit, proof: checkedProof(file, uploadedBy(listed, github.author ?? WORKFLOW_AUTHOR), bytes.toString("utf8"), sha256(bytes)), file });
   }
   return proven.toSorted((left, right) => right.proof.commitCount - left.proof.commitCount);
 }
@@ -271,7 +285,7 @@ export async function publishProof(github: GitHub, proof: BuildProof): Promise<v
   const problem = await upload(github, release, name, Buffer.from(`${JSON.stringify(proof, null, 2)}\n`));
   if (problem !== "") throw new Error(`Upload failed: ${problem}`);
   try {
-    const files = await readFiles(github, release);
+    const files = await readAgainFor(github, await readFiles(github, release), [name, ...buildFileNames(proof.commit)]);
     requireBuild(files);
     if ((await readProofs(github, files.filter(file => file.name === name || buildFileNames(proof.commit).includes(file.name)))).length !== 1) throw new Error(`${name} was not published by the workflow`);
   } catch (error) {
