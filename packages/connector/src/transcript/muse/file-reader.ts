@@ -1,0 +1,59 @@
+/**
+ * File reader for Muse sessions at `<museHome>/sessions/YYYY/MM/DD/<id>/session.jsonl`. The date
+ * folders are the local day the session began, so the ID is looked up under them, newest first.
+ * Refuses any symlinked directory or file.
+ */
+import { join } from "node:path";
+import {
+  isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
+  type JsonlFileReaderErrorCode, type JsonlFileSystem, type OpenedJsonlSessionFile,
+} from "../jsonl-file-reader.ts";
+
+export const MUSE_VENDOR_LABEL = "Muse";
+const makeError = (code: JsonlFileReaderErrorCode, message: string): JsonlFileReaderError => new JsonlFileReaderError(code, message);
+
+/** `found` keeps each session's folder: a session never moves. */
+export async function openMuseSessionFile(
+  museHome: string,
+  sessionId: string,
+  found: Map<string, string>,
+  fileSystem: JsonlFileSystem,
+  missingCode: "not-found" | "cursor-stale",
+): Promise<OpenedJsonlSessionFile> {
+  const folder = found.get(sessionId) ?? await findSessionFolder(join(museHome, "sessions"), sessionId, 3, fileSystem);
+  if (folder === undefined) throw missingJsonlFileError(missingCode, MUSE_VENDOR_LABEL, makeError);
+  found.set(sessionId, folder);
+  const path = join(folder, "session.jsonl");
+  let stats;
+  try { stats = await fileSystem.lstat(path); } catch (error: unknown) {
+    if (isMissingFileError(error)) throw missingJsonlFileError(missingCode, MUSE_VENDOR_LABEL, makeError);
+    throw new JsonlFileReaderError("reader-unavailable", "Muse session file could not be inspected");
+  }
+  if (!stats.isFile()) throw missingJsonlFileError("not-found", MUSE_VENDOR_LABEL, makeError);
+  return await openRegularJsonlFile(path, fileSystem, MUSE_VENDOR_LABEL, makeError);
+}
+
+async function findSessionFolder(
+  parent: string,
+  sessionId: string,
+  dateLevels: number,
+  fileSystem: JsonlFileSystem,
+): Promise<string | undefined> {
+  let names: string[];
+  try {
+    if (!(await fileSystem.lstat(parent)).isDirectory()) return undefined;
+    if (dateLevels === 0) return parent;
+    names = (await fileSystem.readdir(parent)).filter((name) => /^\d+$/u.test(name)).sort().reverse();
+  } catch (error: unknown) {
+    if (isMissingFileError(error)) return undefined;
+    throw new JsonlFileReaderError("reader-unavailable", "Muse session directory could not be inspected");
+  }
+  for (const name of names) {
+    const child = join(parent, name);
+    const match = dateLevels === 1
+      ? await findSessionFolder(join(child, sessionId), sessionId, 0, fileSystem)
+      : await findSessionFolder(child, sessionId, dateLevels - 1, fileSystem);
+    if (match !== undefined) return match;
+  }
+  return undefined;
+}

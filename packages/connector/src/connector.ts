@@ -403,8 +403,6 @@ export type FleetConnectorOptions = Readonly<{
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
   stopLaunchModels?: () => void;
-  /** Ends a child a transcript reader holds open. */
-  stopTranscriptReaders?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
   probeAgentSignedOut?: ActionExecutorOptions["probeAgentSignedOut"];
@@ -1015,7 +1013,6 @@ export class FleetConnector {
     void harnessStop.catch(() => undefined);
     for (const stop of [() => this.dispatchRoster?.stop(), () => this.laneTickets?.close(),
       () => this.options.slashCommands?.stop(), () => this.options.environmentProbe?.stop(), () => this.options.stopLaunchModels?.(),
-      () => this.options.stopTranscriptReaders?.(),
       () => this.options.fleetSettings?.stop(), () => this.options.corpusPublication?.stop()]) budget.attempt(stop);
     const corpusReaderStop = Promise.resolve().then(() => this.options.corpusReader?.stop());
     void corpusReaderStop.catch(() => undefined);

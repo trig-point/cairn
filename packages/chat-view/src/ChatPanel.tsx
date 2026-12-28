@@ -159,10 +159,10 @@ function describeChatReadFailure(failure: ChatReadFailure, machine: string): str
   }
 }
 
-/** A Muse that can't be read says only that, with the reason in the tooltip. */
+/** A Muse conversation that can't be read says only that, with the reason in the tooltip. */
 function ChatReadFailureText({ failure, machine, lead }: Readonly<{ failure: ChatReadFailure; machine: string; lead: string }>): React.JSX.Element {
   return failure.museDown === true
-    ? <span title={`muse serve on ${machine} didn't answer`}>Muse can&apos;t be read right now</span>
+    ? <span title={`the Muse conversation file on ${machine} couldn't be read`}>Muse can&apos;t be read right now</span>
     : <>{lead} {machine}: {describeChatReadFailure(failure, machine)}.</>;
 }
 

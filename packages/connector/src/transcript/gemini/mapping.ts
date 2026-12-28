@@ -11,35 +11,26 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
-import { DEFAULT_GEMINI_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
+import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, changedBetween, clipOf, clipText, countDrop, describeDrops, evictIdleSessions,
-  firstIndexAtOrAfter, inputSummaryOf, isRecord, itemIdFor, itemRoom, kindName, makeCursorCodec,
-  outputSliceOf, pageAfter, pageBefore, RecordChain, recordedAtOf, rereadIndexedRecord, SentIdCounts, sentIdProblems, SessionLocks,
-  stringField, touchLruSession,
-  type ClippedText, type Position,
+  boundedLine, clipText, inputSummaryOf, isRecord, kindName, outputSliceOf, recordedAtOf, rereadIndexedRecord,
+  sentIdProblems, stringField, type ClippedText,
 } from "../indexed-paging.ts";
-import type { MaskedItem, MaskedText, OpenMask, TextMask } from "../mask.ts";
+import type { MaskedText, TextMask } from "../mask.ts";
 import {
-  TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptItemReadRequest,
-  type TranscriptReader, type TranscriptReaderPage, type TranscriptReadRequest,
-} from "../registry.ts";
+  JsonlSessionIndex, JsonlTranscriptReader, refusalFor, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
+} from "../jsonl-transcript-reader.ts";
+import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptItemReadRequest } from "../registry.ts";
+import type { ReadJsonlBackwardsResult } from "../jsonl-file-reader.ts";
 import {
-  GEMINI_VENDOR_LABEL, GeminiFileReaderError, readGeminiSessionAfter, readGeminiSessionBackwards,
+  GEMINI_VENDOR_LABEL, readGeminiSessionAfter, readGeminiSessionBackwards,
   type GeminiFileSystem, type GeminiRawRecord, type ReadGeminiSessionAfterResult,
 } from "./file-reader.ts";
 
-const DEFAULT_SESSIONS = 8;
-const DEFAULT_IDLE_MS = 10 * 60_000;
-const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
-const BUILD_ATTEMPTS = 3;
-const CURSOR_CODEC = makeCursorCodec("g1", GEMINI_VENDOR_LABEL);
 const INPUT_SUMMARY_FIELDS = ["CommandLine", "Path", "query", "Prompt", "ToolName", "Action"] as const;
 // The lines agy puts before a result's own text.
 const RESULT_HEADER_PATTERN = /^Created At: [^\n]*(?:\n|$)(?:Completed At: [^\n]*(?:\n|$))?/u;
-
-const NO_TEXT = "" as MaskedText;
 
 type ToolCall = Readonly<{ callNumber: number; toolName: MaskedText; inputSummary: MaskedText }>;
 type ParsedBody =
@@ -48,44 +39,11 @@ type ParsedBody =
   | Readonly<{ kind: "result"; text: ClippedText }>
   | Readonly<{ kind: "compaction" }>
   | Readonly<{ kind: "none" }>;
-type ParsedRecord = Readonly<{
-  startOffset: number; digest: string; stepKey: string; stepIndex: number | undefined;
-  recordedAt: string | null; body: ParsedBody; drops: readonly string[]; sentIdProblems: readonly string[];
-}>;
-type IndexedItem = {
-  readonly itemId: string; readonly position: Position; readonly kind: "you" | "agent" | "tool" | "divider";
-  readonly recordedAt: string | null; readonly toolName: MaskedText; readonly inputSummary: MaskedText;
-  text: ClippedText | null;
-  sentIds: readonly SentId[];
-  /** Where a tool call's result record starts, once it is there. */
-  resultOffset: number | undefined;
-  changedAt: number;
-};
-type FollowCursor = ReadGeminiSessionAfterResult["cursor"];
-type SessionState = { index: GeminiSessionIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number };
-
-class GeminiSessionIndex {
-  public readonly items: IndexedItem[] = [];
-  public readonly drops = new Map<string, number>();
-  public readonly sentIdCounts = new SentIdCounts();
-  private readonly records = new RecordChain();
-  private readonly itemsById = new Map<string, IndexedItem>();
+type ParsedRecord = ParsedJsonlRecord & Readonly<{ stepKey: string; stepIndex: number | undefined; body: ParsedBody }>;
+class GeminiSessionIndex extends JsonlSessionIndex<ParsedRecord> {
   private readonly toolByResultStep = new Map<number, IndexedItem>();
 
-  public get endOffset(): number { return this.records.endOffset; }
-  public get end(): Position { return this.records.end; }
-  public isBoundary(offset: number): boolean { return this.records.isBoundary(offset); }
-  public checkAt(offset: number): string | undefined { return this.records.checkAt(offset); }
-  public recordEndAt(offset: number): number | undefined { return this.records.recordEndAt(offset); }
-  public isIndexedRecord(offset: number, raw: string): boolean { return this.records.isIndexedRecord(offset, raw); }
-  public itemById(itemId: string): IndexedItem | undefined { return this.itemsById.get(itemId); }
-  public firstIndexAtOrAfter(position: Position): number { return firstIndexAtOrAfter(this.items, position); }
-  public changedBetween(from: Position, before: number, watermark: number): number[] { return changedBetween(this.items, from, before, watermark); }
-
-  public apply(record: ParsedRecord, nextOffset: number): void {
-    this.records.append(record.startOffset, record.digest, nextOffset);
-    for (const kind of record.drops) countDrop(this.drops, kind);
-    this.sentIdCounts.add(record.sentIdProblems);
+  protected applyBody(record: ParsedRecord): void {
     const { body, stepKey, stepIndex } = record;
     switch (body.kind) {
       case "you": {
@@ -105,76 +63,26 @@ class GeminiSessionIndex {
         break;
       }
       case "result":
-        this.applyResult(record, body.text);
+        this.setResult(record, record.stepIndex === undefined ? undefined : this.toolByResultStep.get(record.stepIndex), body.text);
         break;
       case "none":
         break;
     }
   }
-
-  private applyResult(record: ParsedRecord, text: ClippedText): void {
-    const item = record.stepIndex === undefined ? undefined : this.toolByResultStep.get(record.stepIndex);
-    if (item === undefined || item.resultOffset !== undefined) {
-      countDrop(this.drops, item === undefined ? "orphan-tool-result" : "duplicate-tool-result");
-      return;
-    }
-    item.text = text;
-    item.resultOffset = record.startOffset;
-    item.changedAt = record.startOffset;
-  }
-
-  private addItem(
-    record: ParsedRecord, sub: number, kind: IndexedItem["kind"], key: string, text: ClippedText | null, call?: ToolCall,
-  ): IndexedItem | undefined {
-    const itemId = itemIdFor(key);
-    if (this.itemsById.has(itemId)) { countDrop(this.drops, `duplicate-${kind}`); return undefined; }
-    const item: IndexedItem = {
-      itemId, position: { offset: record.startOffset, sub }, kind, recordedAt: record.recordedAt,
-      toolName: call?.toolName ?? NO_TEXT, inputSummary: call?.inputSummary ?? NO_TEXT, text, sentIds: [],
-      resultOffset: undefined, changedAt: record.startOffset,
-    };
-    this.itemsById.set(itemId, item);
-    this.items.push(item);
-    return item;
-  }
 }
 
-type GeminiTranscriptReaderOptions = Readonly<{
-  geminiHome: string; inlineClipBytes: number; onDiagnostic: (message: string) => void; openMask: OpenMask;
-  maxSessions?: number; idleMilliseconds?: number; replyFrameBytes?: number; recordPageLimit?: number;
-  now?: () => number; fileSystem?: GeminiFileSystem;
-}>;
+type GeminiTranscriptReaderOptions = JsonlTranscriptReaderOptions & Readonly<{ geminiHome: string; fileSystem?: GeminiFileSystem }>;
 
-export class GeminiTranscriptReader implements TranscriptReader {
+export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, GeminiSessionIndex> {
   private readonly options: GeminiTranscriptReaderOptions;
-  private readonly sessions = new Map<string, SessionState>();
-  private readonly locks = new SessionLocks();
 
-  public constructor(options: GeminiTranscriptReaderOptions) { this.options = options; }
-
-  public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
-    const cursor = CURSOR_CODEC.decode(request.cursor);
-    return await this.locks.run(request.sessionId, async () => {
-      evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_IDLE_MS);
-      const state = await this.refresh(request.sessionId, this.options.openMask());
-      request.signal.throwIfAborted();
-      if (state === undefined) {
-        if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", "the Gemini session file is gone");
-        return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
-      }
-      if (request.direction === "before") return pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
-      const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
-      const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
-      if (skipped > 0) this.options.onDiagnostic(`gemini transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
-      return page;
-    });
+  public constructor(options: GeminiTranscriptReaderOptions) {
+    super(options, { label: GEMINI_VENDOR_LABEL, cursorPrefix: "g1" });
+    this.options = options;
   }
 
   public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
-    return await this.locks.run(request.sessionId, async () => {
-      evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_IDLE_MS);
-      const mask = this.options.openMask();
-      const state = await this.refresh(request.sessionId, mask);
+    return await this.withSession(request.sessionId, async (state, mask) => {
       request.signal.throwIfAborted();
       const item = state?.index.itemById(request.itemId);
       if (state === undefined || item === undefined) {
@@ -200,77 +108,25 @@ export class GeminiTranscriptReader implements TranscriptReader {
     });
   }
 
-  public droppedKinds(sessionId: string): ReadonlyMap<string, number> | undefined {
-    return this.sessions.get(sessionId)?.index.drops;
+  protected createIndex(): GeminiSessionIndex { return new GeminiSessionIndex(); }
+
+  protected parse(record: GeminiRawRecord, mask: TextMask): ParsedRecord {
+    return parseGeminiRecord(record, this.options.inlineClipBytes, mask);
   }
 
-  private now(): number { return this.options.now?.() ?? Date.now(); }
-
-  private async refresh(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
-    const held = this.sessions.get(sessionId);
-    const state = held === undefined ? await this.build(sessionId, mask) : await this.follow(sessionId, held, mask);
-    touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_SESSIONS);
-    return state;
+  protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {
+    return await readGeminiSessionBackwards({
+      geminiHome: this.options.geminiHome, sessionId, limit,
+      ...(cursor === undefined ? {} : { cursor }),
+      ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+    });
   }
 
-  private async build(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
-    for (let attempt = 1; ; attempt += 1) {
-      try { return await this.buildOnce(sessionId, mask); } catch (error: unknown) {
-        if (error instanceof GeminiFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) continue;
-        throw refusalFor(error);
-      }
-    }
-  }
-
-  private async buildOnce(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
-    const parsed: ParsedRecord[] = [];
-    let followCursor: FollowCursor | undefined;
-    let beforeCursor: Awaited<ReturnType<typeof readGeminiSessionBackwards>>["beforeCursor"] | undefined;
-    for (;;) {
-      let page;
-      try {
-        page = await readGeminiSessionBackwards({
-          geminiHome: this.options.geminiHome, sessionId,
-          ...(beforeCursor === undefined ? {} : { cursor: beforeCursor }),
-          limit: this.options.recordPageLimit ?? DEFAULT_RECORD_PAGE_LIMIT,
-          ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
-        });
-      } catch (error: unknown) {
-        if (followCursor === undefined && error instanceof GeminiFileReaderError && error.code === "not-found") return undefined;
-        throw error;
-      }
-      followCursor ??= page.followCursor;
-      parsed.push(...page.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes, mask)));
-      if (page.reachedStart) break;
-      beforeCursor = page.beforeCursor;
-    }
-    const index = new GeminiSessionIndex();
-    applyAll(index, parsed.reverse(), followCursor.offset);
-    this.options.onDiagnostic(`gemini transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
-    index.sentIdCounts.report(this.options.onDiagnostic, `gemini transcript ${sessionId}`);
-    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now() };
-  }
-
-  private async follow(sessionId: string, state: SessionState, mask: TextMask): Promise<SessionState | undefined> {
-    let result: ReadGeminiSessionAfterResult;
-    try {
-      result = await readGeminiSessionAfter({
-        geminiHome: this.options.geminiHome, sessionId, cursor: state.followCursor,
-        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
-      });
-    } catch (error: unknown) {
-      if (error instanceof GeminiFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
-        return await this.build(sessionId, mask);
-      }
-      throw refusalFor(error);
-    }
-    const kindsBefore = new Set(state.index.drops.keys());
-    applyAll(state.index, result.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes, mask)), result.cursor.offset);
-    state.followCursor = result.cursor;
-    const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
-    if (newKinds.size > 0) this.options.onDiagnostic(`gemini transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
-    state.index.sentIdCounts.report(this.options.onDiagnostic, `gemini transcript ${sessionId}`);
-    return state;
+  protected async readAfter(sessionId: string, cursor: ReadGeminiSessionAfterResult["cursor"]): Promise<ReadGeminiSessionAfterResult> {
+    return await readGeminiSessionAfter({
+      geminiHome: this.options.geminiHome, sessionId, cursor,
+      ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
+    });
   }
 }
 
@@ -287,34 +143,6 @@ export function geminiTranscriptReaderFromConfig(
     onDiagnostic,
     openMask,
   });
-}
-
-function applyAll(index: GeminiSessionIndex, records: readonly ParsedRecord[], endOffset: number): void {
-  records.forEach((record, i) => index.apply(record, records[i + 1]?.startOffset ?? endOffset));
-}
-
-function refusalFor(error: unknown): unknown {
-  if (error instanceof GeminiFileReaderError) {
-    return error.code === "cursor-stale" || error.code === "reader-unavailable"
-      ? new TranscriptReadRefusal(error.code, error.message)
-      : new Error(error.message);
-  }
-  return error;
-}
-
-function toTranscriptItem(item: IndexedItem): MaskedItem {
-  const base = { itemId: item.itemId, recordedAt: item.recordedAt, revision: 0 };
-  if (item.kind === "divider") return { ...base, kind: "divider", reason: "compaction" };
-  if (item.kind === "tool") {
-    return {
-      ...base, revision: item.resultOffset === undefined ? 0 : 1, kind: "tool", toolName: item.toolName,
-      inputSummary: item.inputSummary, text: item.text?.text ?? null, clip: clipOf(item.text), abandoned: false,
-    };
-  }
-  return {
-    ...base, kind: item.kind, text: item.text?.text ?? NO_TEXT, clip: clipOf(item.text), abandoned: false,
-    ...(item.sentIds.length === 0 ? {} : { sentIds: item.sentIds }),
-  };
 }
 
 function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number, mask: TextMask): ParsedRecord {

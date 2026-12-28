@@ -97,10 +97,6 @@ export class MuseServeClient {
     if (this.#stopped) {
       throw new MuseServeError("stopped", `${label} ${request.method} refused: the client is stopped`);
     }
-    // An exit seen between calls fails no pending call, so a later one would wait out its deadline.
-    if (this.#gone) {
-      throw new MuseServeError("eof", `${label} had already exited before ${request.method}`);
-    }
     if (request.signal.aborted) {
       throw new MuseServeError("cancelled", `${label} ${request.method} was cancelled`);
     }
