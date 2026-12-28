@@ -46,7 +46,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
   async function read(): Promise<void> {
     try {
       const result = await dispatch(REQUEST);
-      notInstalled = result.status === "unavailable" && result.reason === "not-configured";
+      notInstalled = result.status === "unavailable" && (result.reason === "not-configured" || result.reason === "not-in-gateway");
       if (notInstalled) {
         for (const half of [accounts, keys]) Object.assign(half, { last: undefined, failure: undefined });
       } else if (result.status === "usage") {

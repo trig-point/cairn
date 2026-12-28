@@ -254,6 +254,9 @@ hostname flags. If the gateway is a member, rerun its install with `--model-gate
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
 
+The steps for each way of installing are in
+[Include another agent kind in the gateway](day-two.md#include-another-agent-kind-in-the-gateway).
+
 To take a kind out, leave it out at setup's gateway question, or rerun the host install with
 `--overwrite` and the kinds that stay. The installer leaves that kind's balancer container as it is
 and names each one it left. A running container keeps running, and keeps its volume. For `gemini`,

@@ -30,6 +30,7 @@ import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
+import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
@@ -2106,4 +2107,43 @@ void test("a person's Start types nothing after a reading that failed and then s
   prompt = "busy";
   await made.list([shellPane()]);
   assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
+});
+
+void test("a saved switch that needs a gateway isn't tried while the gateways move, and its Start stays good", async (context) => {
+  let moving = true;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => moving });
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0], (await made.stored()).switch?.byPerson], [0, "waiting", true]);
+  assert.equal(made.state.lines.some((line) => line.includes("switch")), false);
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a move that begins while the prompt is read leaves a person's Start unused", async (context) => {
+  let asked = 0;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => asked++ > 0 });
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.stored()).switch?.byPerson], [0, true]);
+});
+
+void test("a saved switch on its own sign-in goes on while the gateways move", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { gatewaysMoving: () => true });
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a restore the move refuses is tried again until it works", async (context) => {
+  const made = await rig(context, [record(1)]);
+  // The connector's own refusal, so the retry rests on what the move refuses with.
+  const follower = new FleetGatewayFollower({ route: undefined, recordPath: join(tmpdir(), "cairn-no-fleet-mode"), onDiagnostic: () => undefined });
+  follower.hostMove(true);
+  const refused = follower.launchRoute(() => assert.fail("launched during a move"))(null, "gemini", "w1:p1", 1, undefined, undefined, true);
+  assert.ok(!(refused instanceof Promise) && !refused.accepted);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal(refused.reason, refused.code!, true, refused.gatewayFailure === "configuration", false, false, false, refused.startCause));
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 3_600_000) await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 8);
+  made.state.answer = () => Promise.resolve(undefined);
+  await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 9);
 });
