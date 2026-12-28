@@ -11,7 +11,7 @@ import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "./access/index.ts";
-import { readCredentialVault, type CredentialVault, type VaultRowsSchema } from "./credential-vault.ts";
+import { mayHoldEntry, readCredentialVault, type CredentialVault, type VaultRowsSchema } from "./credential-vault.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
 
 const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
@@ -124,8 +124,9 @@ async function appSignature(row: GitHubAppVaultRow, now: number): Promise<string
 async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<Saved[]>): Promise<Saved[]> {
   const reading = await readCredentialVault(vault, schema);
   if (reading.kind === "rows") return reading.rows;
-  if (reading.kind === "missing") return [];
-  throw new Error(reading.reason);
+  if (reading.kind !== "missing") throw new Error(reading.reason);
+  if (await mayHoldEntry(vault)) throw new Error(`${vault.label} credential store unreadable`);
+  return [];
 }
 
 export type RepositoryToken =
@@ -230,8 +231,13 @@ export class GitHubAppRoutes {
     const kinds = ["checks", "workflow-push"] as const;
     const readings = await Promise.allSettled(kinds.map(kind => this.#rows(kind)));
     if (readings.every(reading => reading.status === "rejected")) throw readings[0]!.reason;
-    const unreadable = kinds.filter((_, index) => readings[index]!.status === "rejected");
-    for (const kind of unreadable) this.#dependencies.diagnostics(`GitHub app vault unreadable: ${kind}`);
+    const unreadable = kinds.filter((kind, index) => {
+      const reading = readings[index]!;
+      if (reading.status === "fulfilled") return false;
+      // savedRows throws only fixed strings.
+      this.#dependencies.diagnostics(`GitHub app vault unreadable: ${kind}: ${(reading.reason as Error).message}`);
+      return true;
+    });
     const rows = readings.flatMap(reading => reading.status === "fulfilled" ? reading.value : []);
     return { rows: rows.sort((first, second) => first.owner.localeCompare(second.owner)), unreadable };
   }
@@ -309,12 +315,13 @@ export class GitHubAppRoutes {
   async #finish(state: string, code: string, origin: string): Promise<Reply> {
     const pending = this.#pending.get(state);
     if (pending === undefined || pending.origin !== origin || pending.expiresAt <= this.#dependencies.now()) return START_AGAIN;
+    // Read first: an unreadable vault must not use up GitHub's code.
+    const rows = await this.#rows(pending.kind);
     if (pending.row === undefined) {
       const failed = await this.#exchange(state, pending, code);
       if (failed !== undefined) return failed;
     }
     const row = pending.row!;
-    const rows = await this.#rows(row.kind);
     if (rows.some(saved => saved.accountId === row.accountId)) {
       this.#pending.delete(state);
       return ALREADY_SAVED;

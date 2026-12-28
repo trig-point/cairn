@@ -488,3 +488,38 @@ void test("the workflow-push app's secrets appear in no answer, log or error, an
   assert.equal(kept.includes(CLIENT_SECRET), true);
   assert.equal([CODE, WEBHOOK_SECRET, "PRIVATE KEY"].some(secret => kept.includes(secret)), false);
 }));
+
+/** As a locked Keychain answers: nothing to read, while the entry is there. */
+const lock = ({ state, vault }: ReturnType<typeof memoryVault>) => {
+  state.value = undefined;
+  Object.assign(vault, { entryExists: () => Promise.resolve(true) });
+};
+
+void test("a locked Keychain is named unreadable, and begin, finish and remove refuse", () => using({}, async ({ begin, finish, send, github, saved, workflow, logged, exchanges }) => {
+  await finish(await begin());
+  const held = await begin("Trig-Point", "workflow-push");
+  lock(workflow);
+  const listed = githubAppListSchema.parse((await send(undefined)).body);
+  assert.deepEqual([listed.apps.map(app => app.kind), listed.unreadable], [["checks"], ["workflow-push"]]);
+  assert.equal(logged.at(-1), "GitHub app vault unreadable: workflow-push: GitHub app credential store unreadable");
+  const before = github.calls.length;
+  assert.equal((await send({ operation: "begin", kind: "workflow-push", owner: "trig-point" })).status, 503);
+  assert.equal((await finish(held)).status, 503);
+  assert.deepEqual([github.calls.length, exchanges()], [before, 1]);
+  const removed = await send({ operation: "remove", appId: 1 });
+  assert.deepEqual([removed.status, removed.body], [503, { error: "GitHub app credential store unavailable" }]);
+  lock(saved);
+  assert.equal((await send(undefined)).status, 503);
+}));
+
+void test("GitHub app finish with an unreadable vault asks GitHub nothing and keeps the code good", () => using({}, async ({ begin, finish, github, workflow, exchanges }) => {
+  const state = await begin("Trig-Point", "workflow-push");
+  const read = workflow.vault.read;
+  Object.assign(workflow.vault, { read: () => Promise.reject(new Error("unreadable")) });
+  const before = github.calls.length;
+  for (let attempt = 0; attempt < GITHUB_APP_EXCHANGE_ATTEMPTS; attempt++) assert.equal((await finish(state)).status, 503);
+  assert.equal(github.calls.length, before);
+  Object.assign(workflow.vault, { read });
+  assert.equal((await finish(state)).status, 200);
+  assert.equal(exchanges(), 1);
+}));

@@ -5,7 +5,7 @@ import test from "node:test";
 import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
 import { put, sandbox, uninstall } from "./support/uninstall-fixture.mts";
 
-/** The app vault's two entries. As over ssh, an entry can be erased but not read while it is there. */
+/** Both app vaults' entries and their probes', beside one older vault's. As over ssh, an entry can be erased but not read while it is there. */
 function fakeKeychain(stuck?: string, silent = false) {
   const entries = new Map([["cairn-github-apps", "saved"], ["cairn-github-apps-probe", "left by a crash"], ["cairn-github-workflow-push", "saved"], ["cairn-github-workflow-push-probe", "left"], ["cairn-github-access", "older vault"]]);
   const unused = () => Promise.reject(new Error("not used on macOS"));

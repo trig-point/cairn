@@ -281,15 +281,18 @@ export async function readCredentialVault<Rows>(vault: CredentialVault, schema: 
   return rows.success ? { kind: "rows", rows: rows.data } : corrupt;
 }
 
+/** Git's helper prints nothing for a locked Keychain, as for no entry. Whether a "missing" reading may hide an entry. */
+export async function mayHoldEntry(vault: CredentialVault): Promise<boolean> {
+  const [entry] = await Promise.allSettled([vault.entryExists?.() ?? false]);
+  return entry.status === "rejected" || entry.value;
+}
+
 type KeyPresence = "saved" | "missing" | "unreadable";
 /** Whether the host at this state folder has a GitHub token and a Linear key saved in Settings, without handing one out. */
 export async function readSettingsKeyPresence(stateDirectory: string, operations?: CredentialVaultOperations): Promise<Readonly<{ github: KeyPresence; linear: KeyPresence }>> {
   const presence = async (vault: CredentialVault | undefined, schema: VaultRowsSchema<readonly unknown[]>): Promise<KeyPresence> => {
     const reading = vault === undefined ? { kind: "missing" } as const : await readCredentialVault(vault, schema);
-    if (reading.kind === "missing") {
-      const [entry] = await Promise.allSettled([vault?.entryExists?.() ?? false]);
-      return entry.status === "fulfilled" && !entry.value ? "missing" : "unreadable";
-    }
+    if (reading.kind === "missing") return vault !== undefined && await mayHoldEntry(vault) ? "unreadable" : "missing";
     return reading.kind !== "rows" ? "unreadable" : reading.rows.length === 0 ? "missing" : "saved";
   };
   const [github, linear] = await Promise.all([presence(githubAccessVault(stateDirectory, operations), githubAccessVaultSchema),
