@@ -466,12 +466,14 @@ type SessionState = {
   heldBytes: number;
   /** The process start the queue was built for; undefined when not known, and then the queue is not either. */
   queueSince?: number | undefined;
+  /** This read could not tell the start, so what is held answers no queue for it. */
+  startUnread?: boolean;
   toolResults: ClaudeToolResults;
   lastReadAt: number;
 };
 
 const waitingPart = (state: SessionState): Readonly<{ waiting?: readonly (string | undefined)[] }> =>
-  state.queueSince === undefined ? {} : { waiting: state.index.queue.snapshot().waiting.map(({ sendId }) => sendId) };
+  state.queueSince === undefined || state.startUnread === true ? {} : { waiting: state.index.queue.snapshot().waiting.map(({ sendId }) => sendId) };
 
 function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
@@ -570,7 +572,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         let state = await this.refresh(sessionId, this.options.openMask());
         if (state !== undefined && state.heldBytes > 0) state = await this.refresh(sessionId, this.options.openMask());
         // The unfinished record may be the very queue line that decides the answer.
-        return state === undefined || state.heldBytes > 0 || state.queueSince === undefined ? undefined : state.index.queue.snapshot();
+        return state === undefined || state.heldBytes > 0 || state.queueSince === undefined || state.startUnread === true ? undefined : state.index.queue.snapshot();
       });
     } catch (error: unknown) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
@@ -659,10 +661,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   private async refresh(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
     const held = this.sessions.get(sessionId);
     const since = await this.options.processStartedAt?.(sessionId);
-    // Entries already counted for another process cannot be told apart, so the file is indexed again.
-    const state = held === undefined || held.permissionOnly || held.queueSince !== since
+    // Only another known start builds anew: entries already counted for another process cannot be told apart.
+    const state = held === undefined || held.permissionOnly || (since !== undefined && held.queueSince !== since)
       ? await this.build(sessionId, mask, since)
       : await this.follow(sessionId, held, mask);
+    if (state !== undefined) state.startUnread = since === undefined;
     touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS);
     if (state !== undefined && this.permissionSessions.has(sessionId)) {
       this.permissionSessions.set(sessionId, permissionState(state));

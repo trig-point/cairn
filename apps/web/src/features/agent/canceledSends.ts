@@ -58,8 +58,9 @@ function takeAnswer(draft: ComposerDraft, { cancel, inputLine }: Answer): void {
   const shown = hasText ? inputLine : undefined;
   draft.inputLine = shown;
   draft.box?.inputLine(shown);
-  // A refusal over an unread line has no other reason to give.
-  const outcome = cancel === "canceled" || (cancel === "refused" && unread) ? undefined
+  // A refusal over an unread line has no other reason to give, only that nothing was canceled.
+  const outcome = cancel === "canceled" ? undefined
+    : cancel === "refused" && unread ? "Not canceled"
     : cancel === "refused" && hasText ? "Input line has text" : CANCEL_NOTICES[cancel];
   const notices = [outcome, unread ? "Input line not read" : undefined].filter((notice) => notice !== undefined);
   if (notices.length > 0) say(draft, notices.join(". "));
@@ -81,7 +82,9 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
     if ("failed" in reply) {
       // Every other failure is definite, and "Not sent" beside a waiting message would read as if it never went out.
       const unconfirmed = reply.failed === CANCEL_NOTICES.unknown;
-      say(draft, unconfirmed ? reply.failed : "Not canceled");
+      if (!unconfirmed) say(draft, "Not canceled");
+      // A lost reply says nothing about the line, so what was shown of it no longer holds.
+      else takeAnswer(draft, { cancel: "unknown", inputLine: { unread: true } });
       if (unconfirmed && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
       return;
     }

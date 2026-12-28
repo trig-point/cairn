@@ -46,6 +46,7 @@ type SessionOptions = Readonly<{
   replyFrameBytes?: number;
   /** No start: the session's process is not known. */
   unknownStart?: true;
+  processStart?: () => number | undefined;
 }>;
 
 async function withSession(options: SessionOptions, run: (session: Session) => Promise<void>): Promise<void> {
@@ -61,7 +62,7 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
     claudeHome,
     inlineClipBytes: options.inlineClipBytes ?? DEFAULT_INLINE_CLIP_BYTES,
     onDiagnostic: (line) => diagnostics.push(line),
-    ...(options.unknownStart === true ? {} : { processStartedAt: () => Promise.resolve(0) }),
+    ...(options.unknownStart === true ? {} : { processStartedAt: () => Promise.resolve(options.processStart === undefined ? 0 : options.processStart()) }),
     ...(options.maxSessions === undefined ? {} : { maxSessions: options.maxSessions }),
     ...(options.idleMilliseconds === undefined ? {} : { idleMilliseconds: options.idleMilliseconds }),
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -1044,5 +1045,19 @@ void test("a session whose process start is not known offers no queue", async ()
     await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
     assert.equal(await reader.readQueue(SESSION_ID), undefined);
     assert.equal((await reader.read({ sessionId: SESSION_ID, limit: 10, signal, direction: "before" })).waiting, undefined);
+  });
+});
+
+void test("a start that cannot be read for one read builds nothing anew, and only another known start does", async () => {
+  let start: number | undefined = 1;
+  await withSession({ processStart: () => start }, async ({ reader, write, diagnostics }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    const builds = () => diagnostics.filter((line) => line.includes(": indexed ")).length;
+    const looks: unknown[] = [];
+    for (const next of [1, undefined, 1, 2]) {
+      start = next;
+      looks.push([(await reader.readQueue(SESSION_ID))?.waiting.length, builds()]);
+    }
+    assert.deepEqual(looks, [[1, 1], [undefined, 1], [1, 1], [1, 2]]);
   });
 });

@@ -122,7 +122,7 @@ void test("a picture copy belongs to its send's id and the picture's number, wha
 
 void test("a send named as waiting after its time limit comes back with its picture, though its chat was closed", () => {
   const { sends, shown, endWaits } = openChat(["held"], "look", () => [{ data: "iVBORw0KGgoA" }]);
-  sends.receive({ type: "prompt.delivered", requestId: "held", nodeId: scope.nodeId, sessionId });
+  sends.receive({ type: "prompt.delivered", requestId: "held", sessionId, epoch: 0 });
   endWaits();
   sends.receivePage({ nodeId: scope.nodeId, sessionId, items: [], waiting: ["held"] });
   assert.deepEqual(shown().map(({ images }) => images), [["data:image/png;base64,iVBORw0KGgoA"]]);

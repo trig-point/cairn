@@ -780,7 +780,7 @@ void test("a Cancel answered after another agent is opened puts the text in the 
 for (const [title, answer, notice] of [
   ["a Cancel refused over text in the input line says so", "Refuse the Cancel over line text", "Input line has text"],
   ["a Cancel that took back more than asked says where it went", "Answer the Cancel partly", "Taken back into the input line"],
-  ["a Cancel refused over a line that could not be read says that", "Refuse the Cancel over an unread line", "Input line not read"],
+  ["a Cancel refused over a line that could not be read says that", "Refuse the Cancel over an unread line", "Not canceled. Input line not read"],
   ["an unconfirmed Cancel with an unread line says both", "Lose the record, line unread", "Cancel unconfirmed. Input line not read"],
 ] as const) {
   void test(title, async () => {
@@ -843,6 +843,18 @@ void test("a Cancel refused after a switch can be pressed again on the way back"
     await page.getByText("Not canceled", { exact: true }).first().waitFor();
     await box.press("Cancel A's sends");
     assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "2");
+  });
+});
+
+void test("a lost reply to a Cancel says the line was not read and drops the one shown before", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Refuse the Cancel over line text");
+    await page.locator("[data-input-line]").waitFor();
+    await box.press("Cancel A's sends");
+    await box.press("Lose the Cancel answer");
+    await page.getByText("Cancel unconfirmed. Input line not read", { exact: true }).first().waitFor();
+    assert.equal(await page.locator("[data-input-line]").count(), 0);
   });
 });
 
