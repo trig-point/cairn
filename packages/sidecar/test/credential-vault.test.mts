@@ -54,7 +54,8 @@ const linearRows = [linearRow("personal", "lin_api_fixture")];
 const webhookRows = [{ organizationId: randomUUID(), workspace: "acme", webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: "2026-12-23T12:00:00.000Z" }];
 
 const appRows = [{ kind: "checks", appId: 1, name: "Tidewaiter acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", privateKey: "made up" }];
-const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", clientSecret: "made up", pageUrl: `${GITHUB_WEB_ORIGIN}/apps/made-up` }];
+const CLIENT_ID = "Iv1.client";
+const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: CLIENT_ID, clientSecret: "made up", pageUrl: `${GITHUB_WEB_ORIGIN}/apps/made-up` }];
 
 const VAULTS = [
   { label: "GitHub app", open: githubWorkflowAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-workflow-push.invalid\nusername=${account}\n`, file: "github-workflow-push/apps.dpapi", schema: githubWorkflowAppVaultSchema, rows: workflowRows },

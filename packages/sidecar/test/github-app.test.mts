@@ -24,10 +24,11 @@ const SHORT_KEY = "ghs_planted-short-lived-key";
 const CLIENT_SECRET = "planted-client-secret-9b2e";
 const WEBHOOK_SECRET = "planted-webhook-secret-7c3d";
 const SECRETS = [CODE, SHORT_KEY, CLIENT_SECRET, WEBHOOK_SECRET, ...pem.split("\n").filter(line => line.length > 40)];
+const CLIENT_ID = "Iv1.client";
 const ACCOUNT = 4242;
 const APP_PAGE = `${GITHUB_WEB_ORIGIN}/apps/made-up`;
 
-const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
+const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: CLIENT_ID, pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
 
 /** The fields of an answer that these tests read. */
 type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; unreadable?: string[]; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
@@ -439,7 +440,7 @@ void test("one account holds both kinds, each in its own vault, and each kind on
   await finish(await begin());
   const answer = await finish(await begin("Trig-Point", "workflow-push"));
   assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
+  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
   assert.equal((JSON.parse(saved.state.value!) as unknown[]).length, 1);
   assert.equal((await send({ operation: "begin", kind: "workflow-push", owner: "trig-point" })).status, 409);
   const before = github.calls.length;
