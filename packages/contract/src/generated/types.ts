@@ -1740,7 +1740,7 @@ export type TransportDropMessage = {
   startedAtMs: number;
   durationMs: number;
   closeCode?: 1000 | 1001 | 1002 | 1003 | 1005 | 1006 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 | 1013 | 1014 | 1015 | undefined;
-  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | undefined;
+  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | "signed-out" | undefined;
   httpStatus?: number | undefined;
 };
 
@@ -1851,6 +1851,12 @@ export type AgentCommandRequestMessage = {
     kind: "cairn" | "session" | "pane";
     value: string;
   };
+};
+
+export type LaneCopiesRequestMessage = {
+  type: "lane.copies.request";
+  requestId: string;
+  nodeId?: string | undefined;
 };
 
 export type AgentRestartsRequestMessage = {
@@ -3073,6 +3079,25 @@ export type AgentCommandResultMessage = {
   reason?: string | undefined;
 };
 
+export type LaneCopiesResultMessage = {
+  type: "lane.copies.result";
+  requestId: string;
+  fleetNotRead?: boolean | undefined;
+  machines: Array<{
+    nodeId: string;
+    state: "listed" | "no-answer";
+    reason?: string | undefined;
+    copies?: Array<{
+      folder: string;
+      agent: string;
+      ticket: string;
+      branch: string;
+      why: string;
+      push?: string | undefined;
+    }> | undefined;
+  }>;
+};
+
 export type AgentRestartsResultMessage = {
   type: "agent.restarts.result";
   requestId: string;
@@ -3835,6 +3860,7 @@ export type ClientMessage =
   | PaneDetachMessage
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
+  | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
   | TranscriptReadMessage
@@ -3928,6 +3954,7 @@ export type ServerMessage =
   | PaneDetachedMessage
   | PaneRecentMessage
   | AgentCommandResultMessage
+  | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
   | TranscriptPageMessage

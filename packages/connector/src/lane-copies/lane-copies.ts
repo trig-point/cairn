@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rmdir, writeFile } from "nod
 import { dirname, join, relative, resolve } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
-import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE } from "@cairn/contract/fleet";
+import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE, type LaneCopyListed } from "@cairn/contract/fleet";
 import { githubRepositoryOwner } from "../github-git-relay.ts";
 import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
@@ -11,6 +11,7 @@ import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
+import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
 import type { LaneCopy, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
@@ -247,6 +248,11 @@ export class LaneCopies {
       if (record === undefined || record.phase === "removed") return { removed: true };
       return await this.inTurn(record.mainCheckout, () => this.discard(record, inUse, git), git);
     });
+  }
+
+  /** Every copy this machine still has, and why each is there. Changes nothing. */
+  public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
+    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows });
   }
 
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {

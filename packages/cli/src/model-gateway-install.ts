@@ -8,6 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
+import { readGatewayMoveRefusal, readGatewayStanding } from "@cairn/contract/host-record";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
@@ -111,7 +112,7 @@ type ModelGatewayResourceInputs = Readonly<{
   receipt?: ReceiptSite;
 }>;
 type ExistingContainer = Readonly<{ exists: false }> | Readonly<{ exists: true; id: string; running: boolean; restarting: boolean }>;
-type EnsuredContainer = Readonly<{ id: string; created: boolean; needsStart?: boolean; restartPolicyChanged?: boolean }>;
+type EnsuredContainer = Readonly<{ id: string; created: boolean; needsStart?: boolean; restartWas?: string }>;
 type VolumeInventory = Readonly<{ exists: boolean }>;
 type TeamClaudeCaResult = Readonly<{ certificate: string; initializedCa: boolean }> | Readonly<{ reason: string; initializedCa: boolean }>;
 type TeamClaudeAccountPreflight = Readonly<{
@@ -500,6 +501,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   });
   if ("reason" in preflight) return preflight.reason;
   printEarlierPins(inputs, plan);
+  await printBlockedEarlierPins(inputs, plan, preflight);
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
     if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !(removing && kind === "gemini") && !balancers.includes(kind)
       && findGatewayPin(kind, resource.image) !== undefined)) inputs.print(`Left Docker container ${resource.name} unchanged.`);
@@ -531,6 +533,12 @@ export async function addGeminiPage(inputs: Readonly<{ adapter: ModelGatewayDock
   name?: string | undefined; prove?: FilterProof | undefined }>): Promise<void> {
   const { adapter, record: { modelGateway }, progress, signal, name } = inputs;
   if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return;
+  // A machine that doesn't run the gateways keeps its containers as they are.
+  const refusal = await readGatewayMoveRefusal(inputs.environment);
+  if (refusal !== undefined) {
+    if ((await readGatewayStanding(inputs.environment)).kind === "unreadable") inputs.print?.(refusal);
+    return;
+  }
   try {
     const { relayFilterProof, turnOnGeminiPage } = await import("./cliproxy-page.ts");
     await installWait({ progress, ...(signal === undefined ? {} : { signal }) }, "checking the Gemini page", admissionClock,
@@ -2009,9 +2017,9 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
   if (problem !== undefined) return { reason: problem };
   const installed = await installedProblem(inputs, container, creation, keepSettings);
   if (installed !== undefined) return { reason: installed };
-  if (creation.restartPolicyChanged) {
+  if (creation.restartWas !== undefined) {
     endLine();
-    inputs.print(`${container.name} restart policy changed from unless-stopped to always.`);
+    inputs.print(`${container.name} restart policy changed from ${creation.restartWas} to always.`);
   }
   return creation;
 }
@@ -2156,17 +2164,18 @@ async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayReso
   if (current.settings.id !== existing.id) return { reason: containerIdentityChanged(container.name) };
   const identityProblem = recordedContainerIdentityProblem(record, container.name, current.settings.id);
   if (identityProblem !== undefined) return { reason: identityProblem };
-  const restartPolicyChanged = !keepSettings && container.restartPolicy === "always" && current.settings.restart === "unless-stopped";
-  if (restartPolicyChanged) {
+  const created = containerWasCreatedByCairn(record, container.name, current.settings.id);
+  const restartWas = restartToUndo(container, current.settings.restart, created, keepSettings);
+  if (restartWas !== undefined) {
     if (await runDiscardingOutput(adapter, ["container", "update", "--restart", container.restartPolicy, current.settings.id]) !== undefined) {
       return { reason: `Docker could not change the restart policy of container ${container.name}.` };
     }
   }
-  const created = containerWasCreatedByCairn(record, container.name, current.settings.id);
-  if (current.running || container.kind === "cliproxyapi") return { created, id: current.settings.id, restartPolicyChanged, needsStart: !current.running };
+  const change = restartWas === undefined ? {} : { restartWas };
+  if (current.running || container.kind === "cliproxyapi") return { created, id: current.settings.id, ...change, needsStart: !current.running };
   const result = await runDiscardingOutput(adapter, ["container", "start", current.settings.id]);
   return result === undefined
-    ? { created, id: current.settings.id, restartPolicyChanged }
+    ? { created, id: current.settings.id, ...change }
     : { reason: `Docker could not start container ${container.name}.` };
 }
 
@@ -2388,6 +2397,19 @@ function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, pla
   for (const container of selectedContainers(plan)) {
     const line = earlierGatewayPinLine(BALANCER_OF[container.kind], container.image);
     if (line !== undefined) inputs.print(line);
+  }
+}
+
+/** An earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
+async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, { existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
+  for (const container of selectedContainers(plan)) {
+    const existing = existingContainers.get(container.name);
+    if (!existing?.exists || earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) === undefined
+      || !containerWasCreatedByCairn(inputs.record, container.name, existing.id)) continue;
+    const current = await inspectContainerById(inputs.adapter, container, existing.id);
+    if (!("reason" in current) && current.exists && current.settings.restart === "no") {
+      inputs.print(`${container.name} doesn't start with the computer. Run: cairn model-gateway start`);
+    }
   }
 }
 
@@ -2636,8 +2658,15 @@ async function compareContainer({ adapter, codexGatewayImage }: Pick<ModelGatewa
   if ("reason" in image) return image;
   if (!accepts(image.repoDigests)) return { differences: [`image ${settings.image} does not have its pinned digest`], onlyLegacyRestart: false };
   const differences = containerDifferences(plan, settings, image, origin);
-  return { differences, onlyLegacyRestart: plan.restartPolicy === "always" && settings.restart === "unless-stopped"
+  return { differences, onlyLegacyRestart: plan.restartPolicy === "always" && isLegacyRestart(settings.restart, origin.created)
     && containerDifferences(plan, { ...settings, restart: plan.restartPolicy }, image, origin).length === 0 };
+}
+
+/** `no` is what `stop` leaves on a machine the record closed, so it is undone only on a container Cairn made. */
+const isLegacyRestart = (restart: string, created: boolean) => restart === "unless-stopped" || created && restart === "no";
+
+function restartToUndo(container: ContainerPlan, restart: string, created: boolean, keepSettings: boolean): string | undefined {
+  return !keepSettings && container.restartPolicy === "always" && isLegacyRestart(restart, created) ? restart : undefined;
 }
 
 function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, defaults: ImageSettings, { created, inactiveOwned = false }: ContainerOrigin): string[] {
