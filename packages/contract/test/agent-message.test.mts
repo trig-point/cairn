@@ -15,7 +15,7 @@ void test("a sent text is typed as it is, with CRLF made LF and every sender mar
 
 void test("a text that is not safe to type is refused", () => {
   for (const [sent, reason] of [
-    ["\ud800", /UTF-8/u],
+    ["a\ud800b", /UTF-8/u], ["a\udc00b", /UTF-8/u],
     [`${"é".repeat(AGENT_MESSAGE_MAX_BYTES / 2)}x`, /80,000/u],
     ["", /empty/u], [" \r\n ", /empty/u],
     ["a\rb", /control/u], ["a\tb", /control/u], ["a\u001b[201~", /control/u], ["a\u0000", /control/u], ["a\u007f", /control/u], ["a\u009b", /control/u],
