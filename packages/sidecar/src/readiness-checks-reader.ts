@@ -64,39 +64,48 @@ function runRef(id: unknown, attempt: unknown, workflow: unknown, event: unknown
     ? { id, attempt, workflow, event } : undefined;
 }
 
-async function readWorkflowRuns(source: ReadinessSource, { owner, name, head }: CommitAddress): Promise<CommitFacts["workflowRuns"]> {
-  const runs: (WorkflowRunRef & { ended: boolean })[] = [];
+/**
+ * Every item of a paged REST list. It counts only when each id was seen once and the total stayed the same over all
+ * pages; a list that moved while it was read is read once more.
+ */
+async function readList(source: ReadinessSource, path: string, key: string, again = true): Promise<readonly Fields[] | UnreadCommit> {
+  const items = new Map<number, Fields>();
+  let total: number | undefined;
   for (let page = 1; ; page++) {
-    const reply = await source.rest(`/repos/${owner}/${name}/actions/runs?head_sha=${head}&per_page=100&page=${page}`);
-    if ("failure" in reply) return { failure: `runs:${reply.failure}` };
+    const reply = await source.rest(`${path}&per_page=100&page=${page}`);
+    if ("failure" in reply) return reply;
     const body = fields(reply.body);
-    const items = list(body?.workflow_runs);
-    if (typeof body?.total_count !== "number" || !Array.isArray(body.workflow_runs)) return { failure: "runs:malformed-response" };
-    for (const item of items) {
-      const run = fields(item);
-      const ref = runRef(run?.id, run?.run_attempt, run?.workflow_id, run?.event);
-      if (ref === undefined) return { failure: "runs:malformed-response" };
-      runs.push({ ...ref, ended: run!.status === "completed" });
+    const rows = body?.[key];
+    if (typeof body?.total_count !== "number" || !Array.isArray(rows)) return { failure: "malformed-response" };
+    let moved = total !== undefined && body.total_count !== total;
+    total = body.total_count;
+    for (const row of rows) {
+      const item = fields(row);
+      if (typeof item?.id !== "number") return { failure: "malformed-response" };
+      moved ||= items.has(item.id);
+      items.set(item.id, item);
     }
-    if (runs.length >= body.total_count) return runs;
-    if (items.length === 0) return { failure: "runs:incomplete" };
+    if (!moved && items.size === total) return [...items.values()];
+    if (moved || rows.length === 0 || items.size > total) return again ? readList(source, path, key, false) : { failure: "incomplete" };
   }
+}
+
+async function readWorkflowRuns(source: ReadinessSource, { owner, name, head }: CommitAddress): Promise<CommitFacts["workflowRuns"]> {
+  const items = await readList(source, `/repos/${owner}/${name}/actions/runs?head_sha=${head}`, "workflow_runs");
+  if ("failure" in items) return { failure: `runs:${items.failure}` };
+  const runs: (WorkflowRunRef & { ended: boolean })[] = [];
+  for (const run of items) {
+    const ref = runRef(run.id, run.run_attempt, run.workflow_id, run.event);
+    if (ref === undefined) return { failure: "runs:malformed-response" };
+    runs.push({ ...ref, ended: run.status === "completed" });
+  }
+  return runs;
 }
 
 /** The check run ids of a run's latest jobs. */
 async function readLatestJobs(source: ReadinessSource, { owner, name }: CommitAddress, run: number): Promise<ReadonlySet<number> | UnreadCommit> {
-  const jobs = new Set<number>();
-  for (let page = 1; ; page++) {
-    const reply = await source.rest(`/repos/${owner}/${name}/actions/runs/${run}/jobs?filter=latest&per_page=100&page=${page}`);
-    if ("failure" in reply) return { failure: `jobs:${reply.failure}` };
-    const body = fields(reply.body);
-    const items = list(body?.jobs);
-    const ids = items.map((item) => fields(item)?.id).filter((id) => typeof id === "number");
-    if (typeof body?.total_count !== "number" || !Array.isArray(body.jobs) || ids.length !== items.length) return { failure: "jobs:malformed-response" };
-    for (const id of ids) jobs.add(id);
-    if (jobs.size >= body.total_count) return jobs;
-    if (items.length === 0) return { failure: "jobs:incomplete" };
-  }
+  const jobs = await readList(source, `/repos/${owner}/${name}/actions/runs/${run}/jobs?filter=latest`, "jobs");
+  return "failure" in jobs ? { failure: `jobs:${jobs.failure}` } : new Set(jobs.map(({ id }) => id as number));
 }
 
 /**
@@ -126,6 +135,7 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
   let after: string | null = null;
+  const cursors = new Set<string>();
   do {
     const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
     if ("failure" in reply) return { failure: reply.failure };
@@ -141,7 +151,11 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
     const contexts = fields(fields(commit.statusCheckRollup)?.contexts);
     const info = fields(contexts?.pageInfo);
     if (!Array.isArray(contexts?.nodes) || typeof info?.hasNextPage !== "boolean" || !addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
-    after = info.hasNextPage ? String(info.endCursor) : null;
+    after = null;
+    if (info.hasNextPage) {
+      if (typeof info.endCursor !== "string" || cursors.has(info.endCursor)) return { failure: "malformed-response" };
+      cursors.add(after = info.endCursor);
+    }
   } while (after !== null);
   return { pull, runs, statuses };
 }
@@ -151,6 +165,9 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress):
   if ("failure" in read) return read;
   const { pull, runs, statuses } = read;
   const merged = fields(fields(fields(pull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
+  const mergeRuns: CommitCheckRun[] = [];
+  const mergeStatuses: CommitStatus[] = [];
+  if (!addContexts(list(merged?.nodes), mergeRuns, mergeStatuses)) return { failure: "malformed-response" };
   const workflowRuns = await readWorkflowRuns(source, address);
   const marked = await markSuperseded(source, address, runs, workflowRuns);
   if ("failure" in marked) return marked;
@@ -158,24 +175,15 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress):
     runs: marked,
     statuses,
     workflowRuns,
-    mergeCommit: {
-      names: new Set(list(merged?.nodes).flatMap((node) => {
-        const found = fields(node)?.name ?? fields(node)?.context;
-        return typeof found === "string" ? [found] : [];
-      })),
-      complete: fields(merged?.pageInfo)?.hasNextPage !== true,
-    },
+    mergeCommit: { runs: mergeRuns, statuses: mergeStatuses, complete: fields(merged?.pageInfo)?.hasNextPage !== true },
     conflict: pull.mergeable === "MERGEABLE" ? "none" : pull.mergeable === "CONFLICTING" ? "conflict" : "unknown",
     mergeQueue: pull.isMergeQueueEnabled === true,
   };
 }
 
-/** Judges one commit, and reads the newest runs once more before it says "passed". */
+/** Judges one commit. "Passed" rests on a second full read, whose answer is the answer. */
 export async function readReadinessChecks(source: ReadinessSource, address: CommitAddress, required: BranchChecks, ownApp: number | null): Promise<ReadinessChecks> {
-  const commit = await readCommitFacts(source, address);
-  const answer = judgeRequiredChecks(required, commit, ownApp);
-  if (answer.answer !== "passed" || "failure" in commit) return answer;
-  const workflowRuns = await readWorkflowRuns(source, address);
-  const marked = await markSuperseded(source, address, commit.runs, workflowRuns);
-  return judgeRequiredChecks(required, "failure" in marked ? marked : { ...commit, runs: marked, workflowRuns }, ownApp);
+  const judge = async () => judgeRequiredChecks(required, await readCommitFacts(source, address), ownApp);
+  const first = await judge();
+  return first.answer === "passed" ? judge() : first;
 }

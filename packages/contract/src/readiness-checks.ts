@@ -6,7 +6,10 @@ export const READINESS_CHECK_NAMES = [
   "Tidewaiter readiness (trial)",
 ] as const;
 
-/** In the order that decides when several apply. */
+/**
+ * In the order that decides when several apply. GitHub lets a skipped or neutral required check through; this ledger
+ * does not, on purpose.
+ */
 export const REQUIRED_CHECK_ANSWERS = [
   "failed",
   "not-read",
@@ -22,6 +25,6 @@ export type JudgedCheck = Readonly<{ name: string; app: number | null; answer: R
 
 export type ReadinessChecks =
   | Readonly<{ answer: "conflict" | "merge-queue" | "nothing-required" }>
-  /** `list-not-read`: what the branch requires is unknown. `not-read`: the commit's checks are. */
-  | Readonly<{ answer: "list-not-read" | "not-read"; reason: string }>
+  /** What the branch requires is unknown. A commit that was not read gives each required check "not-read" instead. */
+  | Readonly<{ answer: "list-not-read"; reason: string }>
   | Readonly<{ answer: RequiredCheckAnswer; checks: readonly JudgedCheck[] }>;
