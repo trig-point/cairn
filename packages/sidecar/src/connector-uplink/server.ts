@@ -1,3 +1,4 @@
+import { corpusLinkNotReadyMessage } from "@cairn/contract";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
@@ -2276,7 +2277,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return;
     }
     if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) {
-      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: "This machine's link to the host is not ready" });
+      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: corpusLinkNotReadyMessage(frame.canonicalNodeId) });
       return;
     }
     void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId), leg.knowledgeTopicList).then(answer);

@@ -1467,10 +1467,6 @@
     "count": 1,
     "reason": "applyDataLine: catch without a binding."
   },
-  "packages/critic-harness/src/core/tool-runtime.ts": {
-    "count": 1,
-    "reason": "runCairnTool: catch without a binding."
-  },
   "packages/critic-harness/src/core/usage.ts": {
     "count": 1,
     "reason": "writeQuietly: catch without a binding."

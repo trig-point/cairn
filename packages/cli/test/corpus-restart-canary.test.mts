@@ -77,6 +77,8 @@ void test("R7 a canary that reads the expected build and removes only its own ow
   const refused = await attempt(context, `${STAMP}\n[host-corpus-restarting] Corpus reader on host is restarting`, { isError: true });
   const unverified = { message: "Corpus recovery is unverified", canary: refused.result };
   assert.equal(corpusRestartReport(unverified, refused.result.refusal), "Corpus recovery is unverified. The check got: [host-corpus-restarting] Corpus reader on host is restarting");
+  const listing = await attempt(context, `${STAMP}\n[CORPUS_INCOMPLETE] read refused: _global/private/plan.md`, { isError: true });
+  assert.equal(listing.result.refusal, "[CORPUS_INCOMPLETE]");
   assert.equal(corpusRestartReport({ ...unverified, canary: passed.result }, passed.result.refusal),
     "Corpus recovery is unverified. The check found server-abc1234-20261020T100000000Z.mjs.");
 });

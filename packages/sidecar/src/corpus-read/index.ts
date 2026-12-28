@@ -1,3 +1,4 @@
+import { corpusHostSilentMessage, corpusHostUnreachableMessage, corpusReadLimitMessage } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
 import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE } from "@cairn/contract/fleet";
 import type {
@@ -65,11 +66,11 @@ export class CorpusReadRouter {
     }
     const open = this.#inFlight.get(memberNodeId) ?? 0;
     if (open >= this.#maxReadsPerMachine) {
-      return Promise.resolve({ outcome: "refused", refusal: "read-limit-reached", message: "Too many corpus reads in flight from this machine" });
+      return Promise.resolve({ outcome: "refused", refusal: "read-limit-reached", message: corpusReadLimitMessage(memberNodeId) });
     }
     const canonical = hostFor(this.#canonicalNodeId);
     // Connection loss is distinct from the connected host's reader restarting.
-    if (canonical === undefined) return Promise.resolve(this.#unreachable());
+    if (canonical === undefined) return Promise.resolve(this.#unreachable("no-connector"));
     if (frame.tool === "knowledge_read" && canonical.readsKnowledge !== true) {
       return Promise.resolve({ outcome: "refused", refusal: KNOWLEDGE_READ_UPGRADE_REQUIRED,
         message: `Upgrade the connector on corpus host ${this.#canonicalNodeId} to read knowledge. Nothing was sent.` });
@@ -86,14 +87,14 @@ export class CorpusReadRouter {
     const requestId = randomUUID();
     this.#inFlight.set(memberNodeId, open + 1);
     return new Promise((resolve) => {
-      const deadline = this.#timer.setTimeout(() => this.#settle(requestId, restarting("The corpus host did not answer in time")), this.#deadlineMs);
+      const deadline = this.#timer.setTimeout(() => this.#settle(requestId, restarting(corpusHostSilentMessage(this.#canonicalNodeId))), this.#deadlineMs);
       this.#pending.set(requestId, {
         leg: canonical.leg,
         memberNodeId,
         settle: (result) => { this.#timer.clearTimeout(deadline); resolve(result); },
       });
       if (!canonical.send({ type: "connector.corpus.serve", requestId, tool: frame.tool, arguments: frame.arguments })) {
-        this.#settle(requestId, this.#unreachable());
+        this.#settle(requestId, this.#unreachable("connection-lost"));
       }
     });
   }
@@ -110,12 +111,12 @@ export class CorpusReadRouter {
 
   public legClosed(leg: object): void {
     for (const [requestId, pending] of [...this.#pending]) {
-      if (pending.leg === leg) this.#settle(requestId, this.#unreachable());
+      if (pending.leg === leg) this.#settle(requestId, this.#unreachable("connection-lost"));
     }
   }
 
-  #unreachable(): CorpusReadResult {
-    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: this.#canonicalNodeId, message: `Corpus host ${this.#canonicalNodeId} is unreachable: its connector is not connected (stopped, or the machine is off)` };
+  #unreachable(cause: "no-connector" | "connection-lost"): CorpusReadResult {
+    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: this.#canonicalNodeId, message: corpusHostUnreachableMessage(this.#canonicalNodeId, cause) };
   }
 
   #settle(requestId: string, result: CorpusReadResult): void {

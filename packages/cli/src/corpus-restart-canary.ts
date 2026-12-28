@@ -1,3 +1,4 @@
+import { corpusAvailabilityLine } from "@cairn/contract";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,7 +57,8 @@ export async function runCorpusCanary(run: CanaryRun): Promise<CanaryResult> {
   const stamp = reply === undefined || reply.isError ? null : /^build: (\S+) @ (\S+)$/mu.exec(reply.text);
   const bundle = stamp === null ? null : stampedBundleName(stamp[1]!, stamp[2]!);
   const outcome = bundle === null ? "unavailable" : bundle === run.expectedBundle ? "passed" : "identity";
-  const refusal = reply?.isError ? reply.text.split("\n").filter(line => !line.startsWith("build: ")).join(" ").trim() : undefined;
+  // Other refusals can list document paths, so only their code is kept.
+  const refusal = reply?.isError ? corpusAvailabilityLine(reply.text) ?? /^\[[\w-]+\]/mu.exec(reply.text)?.[0] : undefined;
   return { passed: outcome === "passed" && cleanup === "absent" && id !== null, bundle, id, cleanup, outcome, ...(refusal === undefined ? {} : { refusal }) };
 }
 

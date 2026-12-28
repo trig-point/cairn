@@ -4,7 +4,7 @@
  * is never sent again under a new request ID.
  */
 import { randomUUID } from "node:crypto";
-import { wantsTypedCorpusRead } from "@cairn/contract";
+import { wantsTypedCorpusRead, corpusHostSilentMessage, corpusHostUnreachableMessage, corpusLinkNotReadyMessage } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   KNOWLEDGE_READ_UPGRADE_REQUIRED,
@@ -209,7 +209,7 @@ export class CorpusRelayRequester {
 
   public async relayRead(request: CorpusReadLocalRequest, signal?: AbortSignal): Promise<CorpusReadLocalReply> {
     const unavailable = this.#unreachable(request.canonicalNodeId);
-    const timedOut: CorpusReadResult = { outcome: "refused", refusal: "host-corpus-restarting", message: "The corpus host did not answer in time" };
+    const timedOut: CorpusReadResult = { outcome: "refused", refusal: "host-corpus-restarting", message: corpusHostSilentMessage(request.canonicalNodeId) };
     const budget = new Budget(this.#options.timer, this.#options.readinessWaitMs, signal);
     try {
       signal?.throwIfAborted();
@@ -217,7 +217,7 @@ export class CorpusRelayRequester {
       signal?.throwIfAborted();
       if (link === undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply", requestId: request.requestId,
-        result: { outcome: "refused", refusal: "host-corpus-restarting", message: "The corpus host link is not ready" } };
+        result: { outcome: "refused", refusal: "host-corpus-restarting", message: corpusLinkNotReadyMessage(request.canonicalNodeId) } };
       const upgrade = this.#readUpgradeRefusal(request, link);
       if (upgrade !== undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply", requestId: request.requestId, result: upgrade };
@@ -275,7 +275,7 @@ export class CorpusRelayRequester {
   }
 
   #unreachable(canonicalNodeId: string): CorpusReadResult {
-    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId, message: `Corpus host ${canonicalNodeId} is unreachable` };
+    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId, message: corpusHostUnreachableMessage(canonicalNodeId, "own-link-lost") };
   }
 
   #notReady(operationId: string): CorpusRelayLocalReply {

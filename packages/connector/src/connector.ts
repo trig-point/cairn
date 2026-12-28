@@ -1,3 +1,4 @@
+import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
@@ -2894,7 +2895,7 @@ export class FleetConnector {
     };
     const reader = this.options.corpusReader;
     if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+      reply({ outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) });
       return;
     }
     void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {

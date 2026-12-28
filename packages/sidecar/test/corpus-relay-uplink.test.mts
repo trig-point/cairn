@@ -675,7 +675,7 @@ void test("a replaced canonical leg names the unreachable host, and no other leg
     const [serve] = await canonical.served(1);
     member.send({ type: "connector.corpus.serve.reply", requestId: serve!.requestId, result: { ...ANSWERED, text: "forged" } });
     canonical.dial(memory);
-    assert.deepEqual(await readOutcome(member, "before"), { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable: its connector is not connected (stopped, or the machine is off)` });
+    assert.deepEqual(await readOutcome(member, "before"), { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable: the connection to it was lost during the read` });
     member.send(readFrame("after"));
     await canonical.served(2);
     canonical.answer(1, ANSWERED);

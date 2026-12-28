@@ -2,8 +2,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ContentBlock } from "@modelcontextprotocol/sdk/types.js";
-import { CORPUS_MEMBER_READ_DEADLINE_MS } from "@cairn/contract/fleet";
+import { CORPUS_MEMBER_READ_DEADLINE_MS, CORPUS_RELAY_READINESS_WAIT_MS } from "@cairn/contract/fleet";
 import { MESSAGE_LIMIT, startToolProcess } from "./seat-stdio.ts";
+
+const SEAT_REPLY_MARGIN_MS = 5_000;
+/** Outlasts the connector's wait for its link and then the host's limit, so a refusal arrives instead of a timeout. */
+export const SEAT_CORPUS_CALL_TIMEOUT_MS = CORPUS_RELAY_READINESS_WAIT_MS + CORPUS_MEMBER_READ_DEADLINE_MS + SEAT_REPLY_MARGIN_MS;
 
 export function connectCorpus(server: string, settings: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; inSeatSession?: boolean }) {
   const client = new Client({ name: "cairn-critic", version: "1" });
@@ -34,8 +38,7 @@ export function connectCorpus(server: string, settings: { cwd: string; env: Node
       });
     },
   };
-  // Outlasts the corpus host's own limit, so its refusal arrives instead of a timeout.
-  const options = { timeout: CORPUS_MEMBER_READ_DEADLINE_MS + 5_000, signal: settings.signal };
+  const options = { timeout: SEAT_CORPUS_CALL_TIMEOUT_MS, signal: settings.signal };
   const ready = client.connect(transport, options);
   void ready.catch(() => connection?.close());
   return {
