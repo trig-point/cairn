@@ -431,6 +431,31 @@ void describe("a lane's own copy", () => {
     assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
   });
 
+  void test("emptied down to empty folders is cleared by the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await mkdir(join(copy.root, "packages", "one"), { recursive: true });
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+  });
+
+  void test("emptied stays for a file or a junction deep inside", async context => {
+    const { main, store, copies } = await fixture(context);
+    for (const [attemptId, put] of [
+      ["file", (folder: string) => writeFile(join(folder, "note"), "x")],
+      ["junction", (folder: string) => symlink(main, join(folder, "link"), "junction")],
+    ] as const) {
+      const copy = await made(copies(), main, attemptId);
+      await heldFolder(store, main, copy.root).remove(attemptId, free, running());
+      const deep = join(copy.root, "packages", "one");
+      await mkdir(deep, { recursive: true });
+      await put(deep);
+      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root }, attemptId);
+    }
+  });
+
   void test("half made and emptied is listed as gone, not as half made", async context => {
     const { main, store, copies } = await fixture(context);
     const copy = await made(copies(), main);

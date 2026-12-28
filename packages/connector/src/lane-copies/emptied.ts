@@ -1,4 +1,5 @@
-import { readdir } from "node:fs/promises";
+import { readdir, rmdir } from "node:fs/promises";
+import { join } from "node:path";
 import { isSameDirectory } from "../trust/shared.ts";
 import type { CopyGit } from "./git.ts";
 import type { LaneCopy } from "./store.ts";
@@ -13,11 +14,27 @@ export async function listedByGit(copy: LaneCopy, git: CopyGit): Promise<boolean
   return listed.split("\0").some(field => field.startsWith("worktree ") && isSameDirectory(field.slice("worktree ".length), copy.root));
 }
 
-/** True only when proved: the folder holds nothing at all and Git has no entry for it. */
+/** Nothing but folders at any depth: a link or junction is not one, and a folder that cannot be read throws. */
+export async function holdsNoFile(folder: string): Promise<boolean> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !await holdsNoFile(join(folder, entry.name))) return false;
+  }
+  return true;
+}
+
+/** rmdir only, from the inside, so anything that appears meanwhile makes it fail and stay. */
+export async function removeEmptyFolders(folder: string): Promise<void> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) await removeEmptyFolders(join(folder, entry.name));
+  }
+  await rmdir(folder);
+}
+
+/** True only when proved: the folder holds no file at any depth and Git has no entry for it. */
 export async function onlyEmptied(copy: LaneCopy, git: CopyGit): Promise<boolean> {
-  const inside = await readdir(copy.root).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+  const nothing = await holdsNoFile(copy.root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
     throw error;
   });
-  return inside?.length === 0 && !await listedByGit(copy, git);
+  return nothing && !await listedByGit(copy, git);
 }

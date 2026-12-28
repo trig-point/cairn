@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
@@ -9,7 +9,7 @@ import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
 import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
-import { EMPTIED_HELD, listedByGit, onlyEmptied } from "./emptied.ts";
+import { EMPTIED_HELD, holdsNoFile, listedByGit, onlyEmptied, removeEmptyFolders } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
 import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
@@ -308,9 +308,9 @@ export class LaneCopies {
     if (!isSameDirectory(real, record.root) || !isInsideRoot(copies, real)) return "Its folder is not where it was made.";
     if (!await exists(join(real, ".git"))) {
       // Git here would answer for a repository above it, so only an empty folder goes.
-      const empty = halfMade ? (await readdir(real)).length === 0 : await onlyEmptied(record, git);
+      const empty = halfMade ? await holdsNoFile(real) : await onlyEmptied(record, git);
       if (!empty) return "Its folder is no longer a checkout.";
-      return () => rmdir(real);
+      return () => removeEmptyFolders(real);
     }
     // A cut-off add can end before the marker is written.
     if (!halfMade && await this.markedId(real, git) !== record.id) return "Its folder holds another checkout.";
