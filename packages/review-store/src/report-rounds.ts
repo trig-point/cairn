@@ -302,18 +302,29 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
   });
 }
 
-/** The round of a head commit as its stored reviews count it. Findings are the last round's where it is about that commit. */
+/**
+ * The round of a head commit as its stored reviews count it, with the findings of every recorded round of the commit.
+ * A head no run was stored for gets the count of the last reviewed commit, and the typed round where that has none either.
+ */
 function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
   required: readonly ReviewCompany[]): ReviewRound | null {
-  const { count, at, unjudged, stored } = countHead(database, asked, required);
+  let commit = asked.head;
+  let counted = countHead(database, asked, required);
+  if (!counted.stored) {
+    if (last === null) return null;
+    commit = last.commit;
+    // Merging the target branch changes the merge base, so the asked one says nothing about the older commit.
+    counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);
+    if (!counted.stored) return last;
+  }
+  const { count, at, unjudged } = counted;
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
-  // A head no run was stored for answers as without a head; runs of another branch than the asked one are not read as that.
-  if (count.result === "not-recorded" && (!stored || last === null)) return last;
-  const findings = last?.commit === asked.head ? { worst: last.worst, touches: last.touches }
-    : { worst: "not-recorded" as const, touches: ["not-recorded" as const] };
+  if (count.result === "not-recorded" && last === null) return null;
+  const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
+    counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
-  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit: asked.head,
+  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit,
     at: at ?? last!.at, ...findings, ...(lacking && { missing: lacking }) };
 }

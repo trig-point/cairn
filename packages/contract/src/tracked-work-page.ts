@@ -285,6 +285,10 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+const ROUND_RESULT_WORDS: Readonly<Record<Extract<PullRequestReview, { state: "round" }>["round"]["result"], string>> = {
+  SHIP: "SHIP", HOLD: "HOLD", "no-result": "no result", "findings-not-recorded": "findings not recorded", "not-recorded": "result not recorded",
+};
+
 /** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
 export function reviewRoundText(review: PullRequestReview): string {
   switch (review.state) {
@@ -294,7 +298,7 @@ export function reviewRoundText(review: PullRequestReview): string {
     case "round": {
       const { number, result } = review.round;
       const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
-      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+      return `Round ${number}: ${ROUND_RESULT_WORDS[result]}${judged}`;
     }
   }
 }

@@ -223,6 +223,9 @@ void test("who works on an open pull request decides where its findings go, and 
   const stopped = answer(unattended);
   assert.equal(stopped.kind === "stop" && nameOf(answer(unattended, { clearedCauses: new Set([stopped.cause]) })), "no-lane");
   assert.equal(nameOf(answer({ ...pull(round("SHIP", "A", "none")), agents: nobody })), "clear-to-merge");
+  const unanswered = pull(round("no-result", "A", "none"));
+  const waiting = answer(unanswered);
+  assert.equal(waiting.kind === "stop" && nameOf(answer(unanswered, { clearedCauses: new Set([waiting.cause]) })), "review-no-result");
   assert.equal(nameOf(answer({ ...pull(null), ...IDLE, agents: nobody })), "start-review-round");
   const two = [workers("worker", ["first"]), workers("nobody", [], "o/r#8")];
   const both = answer({ ...STARTED, ...opened("o/r#7", "o/r#8"), agents: two });

@@ -156,7 +156,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const cause = JSON.stringify([issue, type, known]);
     const { group, action, unread } = BOARD_STOPS[type];
     // "No lane" returns whenever a named agent ends, yet still counts only after its five minutes.
-    if (group !== "waits" && !unread && type !== "no-lane" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
+    if (group !== "waits" && !unread && type !== "no-lane" && type !== "review-no-result" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
       return { kind: "stop", type: "same-stop-again", ...groupAndAction("same-stop-again"), facts: { ...known, ...seen, stop: type }, cause, notJudged };
     }
     return { kind: "stop", type, group, action, facts: { ...known, ...seen }, cause, notJudged };

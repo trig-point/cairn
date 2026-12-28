@@ -139,15 +139,15 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], commit: strin
     return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
   });
   const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
+  const rounds = roundsOf(database, commit);
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false };
+  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const { at } = ordered.at(-1)!;
   const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
-  const rounds = roundsOf(database, commit);
   const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
-  return { at, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
+  return { at, rounds, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
     count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
       setUp: setUpReports(database, at), required, at }) };
 }

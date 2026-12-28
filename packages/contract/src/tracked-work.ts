@@ -356,7 +356,8 @@ export const REVIEW_MISSING_LIMITS = { entries: 20, characters: 200 } as const;
 /**
  * `at` is when the round's first seat started, or when the round was recorded if no start is known; a correction without
  * a start takes it from the rounds it replaced. `worst` and `touches` describe the open findings of this one round at its
- * commit and clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
+ * commit. A round counted from stored reviews carries its newest run's time and the findings of every round of its commit.
+ * They clear nothing by themselves: "none" and an empty list mean checked and nothing found, and a round without a
  * recorded result never clears an earlier one.
  */
 const reviewRoundSchema = zod.object({
