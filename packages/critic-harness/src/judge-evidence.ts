@@ -129,10 +129,10 @@ function pathChunks(paths: Iterable<string>): string[][] {
   return chunks;
 }
 
-/** A row that cannot be read is returned as unreadable for its own path and leaves the others usable. */
-function treeRows(listing: Buffer, wanted: ReadonlySet<string>, revision: string): Map<string, TreeEntry | null> {
+/** A row that cannot be read is returned as its own path's error and leaves the others usable. */
+function treeRows(listing: Buffer, wanted: ReadonlySet<string>, revision: string): Map<string, TreeEntry | Error> {
   if (listing.length && listing.at(-1) !== 0) throw new Error("Invalid recorded Git tree entry");
-  const rows = new Map<string, TreeEntry | null>();
+  const rows = new Map<string, TreeEntry | Error>();
   for (let start = 0; start < listing.length;) {
     const end = listing.indexOf(0, start) + 1;
     const row = listing.subarray(start, end);
@@ -140,7 +140,7 @@ function treeRows(listing: Buffer, wanted: ReadonlySet<string>, revision: string
     const path = row.toString("utf8", row.indexOf(9) + 1, row.length - 1);
     if (!wanted.has(path)) continue;
     try { rows.set(path, treeEntry(row, path, revision)!); }
-    catch { rows.set(path, null); }
+    catch (error) { rows.set(path, new Error("Unreadable tree row", { cause: error })); }
   }
   return rows;
 }
@@ -170,7 +170,7 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     return entries.get(path);
   }
   async function lookupAll(paths: ReadonlySet<string>) {
-    const rows = new Map<string, TreeEntry | null>();
+    const rows = new Map<string, TreeEntry | Error>();
     for (const chunk of pathChunks(paths)) {
       checkout.signal.throwIfAborted();
       const listing = await checkout.git(["ls-tree", "--full-tree", "-t", "-l", "-z", "--end-of-options", revision, "--", ...chunk], maxListingBytes);
@@ -178,7 +178,7 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     }
     for (const path of paths) {
       const entry = rows.get(path);
-      if (entry !== null) entries.set(path, entry);
+      if (!(entry instanceof Error)) entries.set(path, entry);
     }
   }
   async function readAll(cited: Iterable<string>) {
@@ -206,8 +206,10 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     try {
       await lookupAll(paths);
       await readAll(anchors.flatMap(anchor => anchor.line === null ? [] : [anchor.file]));
-    } catch {
+    } catch (error) {
       checkout.signal.throwIfAborted();
+      // The single reads that follow report each path's own failure.
+      return error;
     }
   }
   async function inspect(path: string): Promise<PathEvidence> {
@@ -300,17 +302,21 @@ export async function collectEvidence(
   try {
     await checkout.verify();
     const acquiredAt = new Date().toISOString();
-    await reader.prefetch(findings.flatMap(finding => {
-      // A refused finding cites nothing here; its own turn below reports why.
-      try { return normalizeAnchors(finding); }
-      catch { return []; }
-    }));
-    for (const finding of findings) {
+    const cited = findings.map(finding => {
+      try { return { finding, anchors: normalizeAnchors(finding) }; }
+      catch (error) { return { finding, anchors: [], refusal: errorMessage(error) }; }
+    });
+    await reader.prefetch(cited.flatMap(({ anchors }) => anchors));
+    for (const { finding, anchors, refusal } of cited) {
       checkout.signal.throwIfAborted();
       const checks: EvidenceCheck[] = [];
       retained.push(checks);
+      if (refusal !== undefined) {
+        results.push(failed(refusal, checks));
+        continue;
+      }
       try {
-        await collectFindingChecks(normalizeAnchors(finding), reader, checkout.signal, checks);
+        await collectFindingChecks(anchors, reader, checkout.signal, checks);
       } catch (error) {
         checkout.signal.throwIfAborted();
         results.push(failed(errorMessage(error), checks));
