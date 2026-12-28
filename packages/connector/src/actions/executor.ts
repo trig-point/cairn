@@ -45,7 +45,7 @@ import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
-import { agentProcessId, argvNamesSession, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
+import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
@@ -5074,7 +5074,6 @@ export class ActionExecutor {
     if (expectedRoute === undefined ? now !== undefined : !sameWayIn(now, expectedRoute)) throw switchRefusal("routeChanged");
   }
 
-  /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
   /** The start would wait or refuse over another agy, so nothing is ended while one may hold the conversation. */
   private async refuseOtherAgy(entry: PendingAction, { home, sessionId, process: target }: SavedSwitch): Promise<void> {
     if (this.platform !== "win32") return;
@@ -5100,6 +5099,7 @@ export class ActionExecutor {
     if (holder === "another") throw switchRefusal("geminiElsewhere");
   }
 
+  /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
   private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
     const { home: { paneId }, sessionId, permissionMode } = saved;
     await this.refuseOtherAgy(entry, saved);
