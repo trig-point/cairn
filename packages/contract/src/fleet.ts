@@ -373,7 +373,6 @@ export {
   type AgentProfileRequestFrame,
   type AgentProfileResult,
 } from "./fleet/agent-profile-wire.ts";
-export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
   REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,

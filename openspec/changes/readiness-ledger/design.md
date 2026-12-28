@@ -25,7 +25,7 @@ Decided by the operator on Dec 27, 2026:
 
 **Non-Goals:**
 
-- Judging whether a change is good, covers its ticket or has the right tests. A model's opinion may be shown and stops nothing by itself.
+- Judging whether a change is good, covers its ticket or has the right tests. A model's opinion may be shown and stops nothing by itself, with one exception: work that goes against a design decision of the operator (decision 13).
 - Saving review rounds. Certain facts would have stopped 1 of our 57 written postmortems; the ledger stops a wrong yes.
 - Written, wired and proven levels for a ticket. They come after this change.
 - Comparing a ticket with the text that was approved. That waits.
@@ -36,7 +36,7 @@ Decided by the operator on Dec 27, 2026:
 
 **2. The ledger reads required checks by name.** GitHub's combined result would contain the ledger's own check, which would then wait for itself. It also stays red after a failed check was replaced by a green one. Rejected: reading the combined result and subtracting our own. The required checks come from two places Cairn's key can read: the branch's active rules, and the summary in GitHub's plain answer about the branch. The full page of the older branch protection needs an administrator's key, which lanes don't have on purpose.
 
-**3. The stop is a required check on GitHub, not a script.** Agents run a merge script or command themselves, and nothing makes them use it. A required check from Cairn's own app holds for every way to merge, and GitHub ties it to the exact commit, so a new push clears it. "Could not read" is sent as a failure, since GitHub counts "skipped" and "neutral" as passed. For the same reason the trial's check has a name of its own: on the day the real one becomes required, no old neutral result can count for it. The host uses the real name as soon as GitHub's rule asks for it, so that rule is the only switch for merges wherever GitHub offers it. The app and both checks carry the product's new name, Tidewaiter, from the start, because GitHub's rule holds on to the exact name. While another required check still runs, the ledger's stays open, so nobody chases a failure that isn't one. Rejected: a commit status from the host's token. It needs no app, but GitHub can't pin a required status to that sender as it does with an app.
+**3. The stop is a required check on GitHub, not a script.** Agents run a merge script or command themselves, and nothing makes them use it. A required check from Cairn's own app holds for every way to merge, and GitHub ties it to the exact commit, so a new push clears it. "Could not read" is sent as a failure, since GitHub counts "skipped" and "neutral" as passed. For the same reason the trial's check has a name of its own: on the day the real one becomes required, no old neutral result can count for it. The host uses the real name as soon as GitHub's rule asks for it, so that rule is the only switch for merges wherever GitHub offers it. The app and both checks carry the product's new name, Tidewaiter, from the start, because GitHub's rule holds on to the exact name: `Tidewaiter readiness`, and `Tidewaiter readiness (trial)` while the ledger only watches. Both names are constants in the contract, and only Cairn's own app writes them. While another required check still runs, the ledger's stays open, so nobody chases a failure that isn't one. Rejected: a commit status from the host's token. It needs no app, but GitHub can't pin a required status to that sender as it does with an app.
 
 **4. The answer belongs to one repository, pull request, base branch, commit and rule version.** A yes can get old without a new commit: somebody objects later, or a required check runs again and fails. So the host asks again when a fact changes and takes the yes back. GitHub ties a check to the commit only. A pull request that moves to another base branch keeps its old green check until the host has asked again, so a changed base is a changed fact.
 
@@ -54,7 +54,14 @@ Decided by the operator on Dec 27, 2026:
 
 **11. One model reads a repair, and the host keeps one receipt.** Until now nothing shows that anyone other than the repairing agent has read the repair. The check is stateless and binary, as the operator asked: the findings and the difference go in, pass or fail comes out. Rejected: a record of each finding's repair, which would be a second small tracker inside the review store; the quick panel on the changes, which costs three models for what one can answer; and a whole new review, which would find new things forever. The review service's own part of the ledger stays within four pull requests: 1.1, 1.2, 1.3 and 1.5.
 
-**12. The ledger earns the right to stop.** 200 merges in a row, at most two wrong stops, every planted mistake caught, and then the operator's yes. At today's pace the merges take about 40 hours. Rejected: a fixed day, which says nothing about wrong stops.
+**12. The ledger earns the right to stop.** 200 merges in a row, at most two wrong stops, every planted mistake caught, and then the operator's yes. At today's pace the merges take about 40 hours. One reason to stop doesn't wait for this: decision 13. Rejected: a fixed day, which says nothing about wrong stops.
+
+**13. A design decision of the operator is an entry of its own, and work against it stops from the first day.** On Dec 26 the operator decided that Muse runs through CPAMC. A day later the opposite was ordered without asking them: two tickets were canceled, three were filed the other way, and all of it was undone the same night. Their words on Dec 27: "when a design decision is made, if you're going to pivot from it (if it doesn't work out or something), it needs to be brought to the operator".
+
+- **The entry.** The agent that hears a decision writes it into the ledger: the words, the date, what it covers, the tickets that build it, and what proves that it was built this way. The operator accepts nothing. On the card for a ruling about the Muse decision they said: "I don't understand why you need a ruling for this. It's just a design decision". Only their answer ends or changes an entry. Rejected: a marked ruling in the rulings store. Any admitted agent can end a ruling there, and it has no field for the proof.
+- **The stop.** Certain facts can't show that a ticket goes against a sentence, so a model has to read both. Five things keep that narrow. The model isn't the author. It has to quote the line that goes against the decision, and the host checks that the line is there. A second model has to agree. The answer it leads to is a question to the operator, never a verdict about the work. And a failed reading lets a start go on. Before a merge it waits, because a merge is harder to take back.
+- **From day one.** Asked whether this stop first only watches, like the rest, the operator chose "Stop from day one" (Dec 27). Before it goes live it is tried on the Muse case: the three tickets that went the other way come out "against", the two that built the decision "follows", and twenty other tickets pass.
+- **What it can't do.** An order in the chat is no record that Cairn could check. It is caught at the first ticket that starts because of it. Until GitHub requires the ledger's check, GitHub's own button goes past the stop before a merge.
 
 ## Risks / Trade-offs
 
@@ -67,15 +74,16 @@ Decided by the operator on Dec 27, 2026:
 - **[Private repositories]** → GitHub refuses single checks there to the kind of key Cairn holds today. They read "not read" until Cairn's app is connected.
 - **[A repository with a merge queue]** → GitHub then checks a commit of its own that no reviewer has seen. The first version says "merge queue, not supported" there and can't be made required.
 - **[GitHub skips a required check]** → GitHub lets it pass, also when the job was skipped because an earlier one failed. The ledger waits and says "skipped". The trial counts these apart, without drafts, and the operator decides with those numbers.
-- **[Too many wrong stops]** → Nothing stops before the trial. A stop that nearly always gets lifted is removed.
+- **[Two models are wrong together about a design decision]** → The operator gets a question they didn't need, sees their words beside the quoted line, and lifts the stop. Each of these stops is recorded like the others.
+- **[Too many wrong stops]** → Nothing stops before the trial, except work against a design decision. A stop that nearly always gets lifted is removed.
 
 ## Migration Plan
 
-1. Record and read (tasks 1.1 to 1.3, 2.1 to 2.3, 3.1, 3.2). Nothing changes for anybody who merges.
-2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing.
+1. Record and read (tasks 1.1 to 1.3, 2.1 to 2.4, 3.1). Nothing changes for anybody who merges.
+2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing. The one exception is work against a design decision, which stops as soon as 9.2 and 9.4 are live.
 3. The last 200 merges run through the part about required checks. They have no stored reviews, so for that part the count starts with the first stored one. Then it only watches, with one planted mistake every day.
 4. Once the condition of decision 12 is met, the operator makes the check required, one repository at a time, a private one only once its checks can be read by name, and switches on the refusal at a start.
 
-Way back: until step 4 nothing stops, so there is nothing to undo. After it, the host goes back to the version before. The records stay.
+Way back: until step 4 only work against a design decision stops, and the operator can lift each of those stops. After it, the host goes back to the version before. The records stay.
 
-A person who installs Cairn gets step 2. They switch the stops on themselves.
+A person who installs Cairn gets step 2. They switch the stops on themselves. Work against a design decision stops only once they have such a decision in the ledger.
