@@ -13,7 +13,7 @@ import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
 import { isMainModule } from "./main-module.mts";
-import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readPushRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
+import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
 const CI_WORKFLOW = "ci.yml";
@@ -121,7 +121,7 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   const installOf = installFinder(sources, files);
   const reasons: [commit: string, reason: string][] = [];
   for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
-    const ci = (await readPushRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
+    const ci = (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
     if (ci === undefined) { reasons.push([commit, "CI has not passed"]); continue; }
     const install = await installOf(commit);
     if (install === undefined) { reasons.push([commit, "no install run of this build passed on both Windows and macOS"]); continue; }
