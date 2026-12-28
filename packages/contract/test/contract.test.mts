@@ -72,6 +72,8 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "hello",
   "transport.drop",
   "agent.feed.subscribe",
+  // The host searches the fleet for the target and takes the sender from the lane's machine.
+  "agent.message.request",
   "agent.feed.unsubscribe",
   // Answered by the one sidecar the canonical connector reports to, whichever node asks (CAI-2069).
   "corpus.publication",
