@@ -945,7 +945,7 @@
       "name": "Model gateway bridge",
       "technology": "HTTP proxy, ws client",
       "description": "Proxies model traffic from lanes and from programs started by hand through the relay to the gateway machine's balancer.",
-      "details": "Lanes send model requests to a local port (Muse: Gemini's), where the bridge drops their credential headers and adds the connector's key. A paid Claude lane has its own port, which names the key; paid Codex lanes share one that checks it and lists its models. A resume bills only the key it names. cairn-move reads paid-sessions. WebSocket streams carry traffic through the relay to the gateway machine's balancer, unless the record names another; gateway-fault.json keeps that stop. A hand-started Claude has its own port; a member's own Codex uses the lane port, named in its config.",
+      "details": "Lanes send model requests to a local port (Muse: Gemini's), where the bridge drops their credential headers and adds the connector's key. A paid Claude lane has its own port, which names the key; paid Codex lanes share one that checks it and lists its models. A resume bills only the key it names. cairn-move reads paid-sessions. WebSocket streams carry traffic through the relay to the gateway machine's balancer, unless the record names another; gateway-fault.json keeps that stop. It reports old running gateways. A hand-started Claude has its own port; a member's own Codex uses the lane port.",
       "parent": "connector",
       "pointers": [
         {
@@ -2011,6 +2011,19 @@
         {
           "path": "packages/cli/src/member-yo-adapter.ts",
           "symbol": "export async function reconcileYoAdapter("
+        }
+      ]
+    },
+    {
+      "id": "connector-lists-gateway-containers",
+      "from": "connector-gateway",
+      "to": "model-gateway",
+      "kind": "process",
+      "label": "Lists containers to find old gateways",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-gateway/leftover-look.ts",
+          "symbol": "export class GatewayLeftoverLook {"
         }
       ]
     },
