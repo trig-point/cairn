@@ -108,8 +108,8 @@ the model gateways' sign-ins. Lines that start with `Could not check` name what 
 such as those sign-ins while Docker is stopped.
 
 If you put your review history or fleet state file at a custom path inside one of Cairn's own folders,
-uninstall leaves a small file, `~/.cache/cairn/kept-by-uninstall.json`. It records those paths, so a
-later uninstall keeps the data too.
+uninstall leaves a small file, `kept-by-uninstall.json`, in the cache folder. It records those
+paths, so a later uninstall keeps the data too.
 
 Look for `Delete this yourself:` in the preview and after completion. These lines name what to
 delete in Cloudflare. The output also names supplied credentials files, shared folders and OS
