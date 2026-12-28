@@ -94,7 +94,7 @@ async function ask({ operation, json }: Awaited<ReturnType<typeof operationOf>>,
   const request = designDecisionRequestSchema.safeParse({ type: "design-decision.request", requestId: randomUUID(), paneId, ...operation });
   if (!request.success) throw new Refused("Give the decision's ID as cairn decision list shows it");
   // A second add with --different would make a second entry that nobody can remove.
-  const unconfirmed = operation.different === true ? "The host did not confirm; look at cairn decision list before you run it again"
+  const unconfirmed = operation.different === true ? "The host did not confirm; wait ten seconds, then read cairn decision list before you add it again"
     : "The host did not confirm; the same command is safe to run again";
   const signal = AbortSignal.timeout(HOST_MILLISECONDS + PANE_CHECK_MILLISECONDS);
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, MAX_REPLY_BYTES);
@@ -112,7 +112,7 @@ async function ask({ operation, json }: Awaited<ReturnType<typeof operationOf>>,
     if (reply.type !== "design-decision.result") throw new Refused("Unexpected reply from the host");
     const { result } = reply;
     if (result.kind === "error") throw new Refused(result.detail);
-    if (json && result.kind === "list") io.print(JSON.stringify({ decisions: result.decisions, nextOffset: result.nextOffset ?? null }));
+    if (json && result.kind === "list") io.print(JSON.stringify({ decisions: result.decisions, total: result.total, nextOffset: result.nextOffset ?? null }));
     else for (const line of designDecisionResultLines(result)) io.print(line);
   } finally { connection.close("terminate"); }
 }

@@ -28,6 +28,18 @@ type Options = Readonly<{
 /** `refusal` says why a key cannot be taken; a key with none is stored even when Linear cannot be read. */
 type Ticket = Readonly<{ state: DesignDecisionTicketState; refusal?: string }>;
 
+const EVERY_ACTION_FIELDS = ["type", "requestId", "action", "paneId"];
+const ACTION_FIELDS: Readonly<Record<DesignDecisionRequestMessage["action"], readonly string[]>> = {
+  list: ["offset"],
+  build: ["id", "tickets"],
+  add: ["words", "saidAt", "covers", "proof", "message", "machine", "ask", "noMessageReason", "conversation", "tickets", "different"],
+};
+
+/** A field an action would drop looks like a change that was made. */
+function extraField(request: DesignDecisionRequestMessage): string | undefined {
+  const taken = [...EVERY_ACTION_FIELDS, ...ACTION_FIELDS[request.action]];
+  return Object.entries(request).find(([name, value]) => value !== undefined && !taken.includes(name))?.[0];
+}
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 const UNREADABLE = refuse("unreadable", "The design decisions could not be read");
 
@@ -39,7 +51,7 @@ export function designDecisionDisposition(options: Options): Handler {
     return () => clearTimeout(timer);
   });
 
-  async function ticket(key: string): Promise<Ticket> {
+  async function ticket(key: string, timeIsUp: () => boolean, again = false): Promise<Ticket> {
     try {
       const answer = (await options.lookUp(key))();
       if (answer.outcome === "read") {
@@ -47,9 +59,10 @@ export function designDecisionDisposition(options: Options): Handler {
         return { state: category === "completed" ? "done" : category === "canceled" ? "canceled" : "open" };
       }
       if (answer.reason === "not-found") return { state: "not-found", refusal: `Linear has no ticket ${key}` };
-      return answer.reason === "not-connected" && await options.lacksTeam(key.slice(0, key.lastIndexOf("-")))
-        ? { state: "unread", refusal: `No connected workspace has the team of ${key}` }
-        : { state: "unread" };
+      if (answer.reason !== "not-connected") return { state: "unread" };
+      if (await options.lacksTeam(key.slice(0, key.lastIndexOf("-")))) return { state: "unread", refusal: `No connected workspace has the team of ${key}` };
+      // The check read the teams again, so a new team's ticket can be looked up now.
+      return again || timeIsUp() ? { state: "unread" } : await ticket(key, timeIsUp, true);
     } catch (error) {
       options.onError(error);
       return { state: "unread" };
@@ -59,10 +72,14 @@ export function designDecisionDisposition(options: Options): Handler {
   /** One limit for a whole request; a ticket is asked once and is "unread" if Linear has not answered by then. */
   function ticketReader() {
     const limit = Promise.withResolvers<Ticket>();
-    const cancel = schedule(DESIGN_DECISION_TICKET_LIMIT_MS, () => limit.resolve({ state: "unread" }));
+    let over = false;
+    const cancel = schedule(DESIGN_DECISION_TICKET_LIMIT_MS, () => {
+      over = true;
+      limit.resolve({ state: "unread" });
+    });
     const asked = new Map<string, Promise<Ticket>>();
     const read = async (keys: readonly string[]) => new Map(await Promise.all(keys.map(async (key) => {
-      const answer = asked.get(key) ?? Promise.race([ticket(key), limit.promise]);
+      const answer = asked.get(key) ?? (over ? limit.promise : Promise.race([ticket(key, () => over), limit.promise]));
       asked.set(key, answer);
       return [key, await answer] as const;
     })));
@@ -107,10 +124,8 @@ export function designDecisionDisposition(options: Options): Handler {
     if (request.action === "build") {
       const asked = designDecisionTickets(request.tickets ?? []);
       if ("problem" in asked) return refuse("invalid", asked.problem);
-      const { type: _type, requestId: _requestId, action: _action, paneId: _paneId, id, tickets: _tickets, ...others } = request;
-      if (id === undefined || asked.keys.length === 0 || Object.values(others).some((value) => value !== undefined)) {
-        return refuse("invalid", "build takes only the decision's ID and its tickets");
-      }
+      const { id } = request;
+      if (id === undefined || asked.keys.length === 0) return refuse("invalid", "Give the decision's ID and its tickets");
       const read = await readChecked(asked.keys);
       if ("kind" in read) return read;
       const db = options.database();
@@ -137,8 +152,10 @@ export function designDecisionDisposition(options: Options): Handler {
     async handle(request, context: RouterHandlerContext) {
       let result: Result;
       const tickets = ticketReader();
+      const extra = extraField(request);
       try {
         result = context.laneNodeId === undefined || !isCurrentLane(context) ? refuse("unauthenticated", "Current lane credential required")
+          : extra !== undefined ? refuse("invalid", `${request.action} does not take ${extra}`)
           : request.action === "list" ? await list(request.offset ?? 0, tickets.read)
           : await write(request, context.laneNodeId, context, tickets.read);
       } catch (error) {

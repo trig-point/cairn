@@ -41,14 +41,17 @@ async function fixture(context: TestContext) {
   const path = join(directory, "asks");
   let db = openAsks(path);
   const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
-    silent: false, newTeams: [] as string[], asked: Promise.withResolvers<void>(), timeUp: undefined as (() => void) | undefined };
+    silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(), timeUp: undefined as (() => void) | undefined };
   const errors: unknown[] = [];
   const handler = designDecisionDisposition({
     database: () => {
       if (world.unreadable) throw new Error("broken store");
       return db;
     },
-    feed, identities, lacksTeam: (team) => Promise.resolve(world.teams.length > 0 && ![...world.teams, ...world.newTeams].includes(team)),
+    feed, identities, lacksTeam: (team) => {
+      for (const [key, answer] of world.afterTeamRead) world.tickets.set(key, answer);
+      return Promise.resolve(world.teams.length > 0 && ![...world.teams, ...world.newTeams].includes(team));
+    },
     onError: (error) => { errors.push(error); },
     schedule: (delayMs, callback) => {
       assert.equal(delayMs, DESIGN_DECISION_TICKET_LIMIT_MS);
@@ -239,11 +242,15 @@ void test("a ticket lookup that never answers leaves a saved entry with the tick
   assert.deepEqual((await timeUpAfterAsked(listed())).map(ticketStates), [["CAI-1 unread"]]);
 });
 
-void test("a key of a team that the teams' next read finds is taken", { timeout }, async (context) => {
-  const { world, add } = await fixture(context);
-  world.tickets.set("NEW-1", refused("not-connected"));
+void test("a key of a team that the teams' next read finds is looked up again", { timeout }, async (context) => {
+  const { world, add, refusal } = await fixture(context);
   world.newTeams = ["NEW"];
-  assert.deepEqual(ticketStates(await add({ tickets: ["NEW-1"] })), ["NEW-1 unread"]);
+  for (const key of ["NEW-1", "NEW-2", "NEW-3"]) world.tickets.set(key, refused("not-connected"));
+  world.afterTeamRead.set("NEW-1", read("started"));
+  assert.deepEqual(ticketStates(await add({ tickets: ["NEW-1"] })), ["NEW-1 open"]);
+  world.afterTeamRead.set("NEW-2", refused("not-found"));
+  assert.match(await refusal({ ...MUSE, words: "Other", tickets: ["NEW-2"] }), /Linear has no ticket NEW-2/u);
+  assert.deepEqual(ticketStates(await add({ words: "Third", tickets: ["NEW-3"] })), ["NEW-3 unread"]);
 });
 
 void test("a line break in a one-line field is refused, and the words stay on their own quoted line", { timeout }, async (context) => {
@@ -264,9 +271,15 @@ void test("a list from past the end says how many there are", { timeout }, async
   assert.deepEqual(designDecisionResultLines(await ask({ action: "list", offset: 20 }, "list")), ["No design decisions from that offset on; there are 1."]);
 });
 
-void test("build with other fields is refused and adds nothing", { timeout }, async (context) => {
+void test("a field that the action does not take is refused and changes nothing", { timeout }, async (context) => {
   const { add, refusal, listed } = await fixture(context);
   const before = await add();
-  assert.match(await refusal({ action: "build", paneId: "pane-owner", id: before.id, tickets: ["CAI-2"], words: "New words" }), /only the decision's ID/u);
+  const cases: [Request, string][] = [
+    [{ ...MUSE, id: before.id, words: "Changed words" }, "add does not take id"],
+    [{ ...MUSE, offset: 1, words: "Changed words" }, "add does not take offset"],
+    [{ action: "build", paneId: "pane-owner", id: before.id, tickets: ["CAI-2"], words: "New words" }, "build does not take words"],
+    [{ action: "list", id: before.id }, "list does not take id"],
+  ];
+  for (const [request, said] of cases) assert.equal(await refusal(request), said);
   assert.deepEqual(await listed(), [before]);
 });

@@ -19,13 +19,14 @@ const words = entry.words;
 const receipt = ["--ask", entry.receipt.id];
 const add = ["add", "--words-file", "-", "--said", "2027-01-15T13:30:00-05:00", "--covers", "Covers it", "--proof", "Proves it"];
 
-async function member(context: TestContext, result: DesignDecisionResultMessage["result"]) {
+async function member(context: TestContext, result: DesignDecisionResultMessage["result"], failure?: ServerMessage) {
   const home = await mkdtemp(join(tmpdir(), "decision-command-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const environment: NodeJS.ProcessEnv = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state"), HERDR_PANE_ID: "pane-lane" };
   const requests: DesignDecisionRequestMessage[] = [];
   const plane = await startFakePlane({ statuses: [], path: "/lane", decisionReplies: message => {
     requests.push(message);
+    if (failure !== undefined) return [failure];
     const { requestId } = message;
     const type = ["design-decision", "result"].join(".") as DesignDecisionResultMessage["type"];
     return [{ type, requestId, result } satisfies ServerMessage];
@@ -70,7 +71,7 @@ void test("list reads without a pane and prints a page as JSON, and build names 
   const { run, requests, environment } = await member(context, { kind: "list", decisions: [entry], total: 1 });
   const listed = await run(["list", "--json"], { ...environment, HERDR_PANE_ID: undefined });
   assert.equal(listed.code, 0, listed.warned);
-  assert.deepEqual(JSON.parse(listed.printed), { decisions: [entry], nextOffset: null });
+  assert.deepEqual(JSON.parse(listed.printed), { decisions: [entry], total: 1, nextOffset: null });
   await run(["build", entry.id.toUpperCase(), "cai-2"]);
   assert.partialDeepStrictEqual(requests, [{ action: "list", offset: 0 }, { action: "build", id: entry.id, tickets: ["CAI-2"] }]);
 });
@@ -82,4 +83,11 @@ void test("help says that no agent can change an entry, and no command removes o
     assert.equal((await run([action, entry.id])).warned, `cairn decision: usage:\n${DECISION_USAGE}`);
   }
   assert.equal(requests.length, 0);
+});
+
+void test("a lost answer says to run the same add again, and for a different entry to wait and read the list", { timeout }, async context => {
+  const { run } = await member(context, { kind: "saved", decision: entry }, { type: "error", code: "internal", message: "broke" });
+  assert.equal((await run([...add, ...receipt])).warned, "cairn decision: The host did not confirm; the same command is safe to run again");
+  assert.equal((await run([...add, ...receipt, "--different"])).warned,
+    "cairn decision: The host did not confirm; wait ten seconds, then read cairn decision list before you add it again");
 });

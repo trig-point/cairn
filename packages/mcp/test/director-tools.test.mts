@@ -815,7 +815,7 @@ void test("design_decision lowers a build's ID, and a lost answer to a different
 	assert.match((await call({name: "design_decision", arguments: {action: "build", id}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", id: id.toLowerCase()});
 	const different = await call({name: "design_decision", arguments: JSON.parse('{"action":"add","different":true}') as Record<string, string>});
-	assert.match(different.text, /^\[change-unconfirmed\]/u);
+	assert.match(different.text, /^\[decision-unconfirmed\] .*wait ten seconds/u);
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { ASK_ID_PATTERN } from "./ask-id.ts";
 import { PROMPT_SENDER_ID_PATTERN } from "./prompt-sender.ts";
 import { normalizeTicketKey } from "./tracked-work.ts";
 
@@ -69,7 +70,7 @@ function receiptOf({ message, machine, ask, noMessageReason, conversation }: Des
   }
   if (machine !== undefined) return "Only a message ID takes a machine";
   if (ask !== undefined) {
-    if (!z.uuid().safeParse(ask).success) return "Give the ask's whole ID";
+    if (!new RegExp(ASK_ID_PATTERN, "u").test(ask.toLowerCase())) return "Give the ask's whole ID";
     return conversation === undefined ? { kind: "ask", id: ask.toLowerCase() } : "Only a receipt without an ID names a conversation";
   }
   if (missing(noMessageReason, DESIGN_DECISION_MAX_NAME_CHARS)) return "Say why there is no message ID, in few words";

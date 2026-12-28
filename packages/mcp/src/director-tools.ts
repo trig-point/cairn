@@ -22,7 +22,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -53,6 +53,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"asks-unavailable": "The host could not read its asks.",
 	"machines-unavailable": "The host could not read its machines.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
+	"decision-unconfirmed": "Not confirmed; wait ten seconds, then read the list before adding it again.",
 	"command-unconfirmed": "Not confirmed; do not send it again.",
 	"invalid-change": "Give a name and revision from the list, and newName for a rename only.",
 	"machine-not-found": "No machine has that ID.",
@@ -613,7 +614,7 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
 }
 
-function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfirmed" | "change-unconfirmed") {
+function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfirmed" | "decision-unconfirmed") {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
 		return failure(reply.code === "internal" ? lost : "refused");
@@ -625,19 +626,19 @@ function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfi
 }
 
 /** A read names no pane, so a Mac host's shared server may send it. */
-const listDesignDecisions = (options: DirectorToolOptions, offset: number) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
-	{type: "design-decision.request", requestId: randomUUID(), action: "list", offset}, reply => designDecisionAnswer(reply, "no-answer"));
+const listDesignDecisions = (options: DirectorToolOptions, fields: Omit<DesignDecisionRequestMessage, "type" | "requestId">) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
+	{type: "design-decision.request", requestId: randomUUID(), ...fields}, reply => designDecisionAnswer(reply, "no-answer"));
 
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
-	if (action === "list") return listDesignDecisions(options, offset ?? 0);
+	if (action === "list") return listDesignDecisions(options, {...fields, action, offset: offset ?? 0});
 	// The shared server of a Mac host cannot prove which agent heard the decision.
 	if (options.environment.MCPMUX_ENGINE === "1") {
 		return {...line(`[pane-proof-needed] Run \`cairn decision ${action}\` instead.`), isError: true as const};
 	}
 	// A repeat with different would store a second entry that nobody can remove.
-	const lost = fields.different === true ? "change-unconfirmed" : "unconfirmed";
+	const lost = fields.different === true ? "decision-unconfirmed" : "unconfirmed";
 	const request = (paneId: string): DesignDecisionRequestMessage => ({type: "design-decision.request", requestId: randomUUID(), paneId, action, ...fields,
-		...(fields.id === undefined ? {} : {id: fields.id.toLowerCase()})});
+		...(offset === undefined ? {} : {offset}), ...(fields.id === undefined ? {} : {id: fields.id.toLowerCase()})});
 	return askAsSession(request, reply => designDecisionAnswer(reply, lost), lost, {undoable: false}, options);
 }
 
