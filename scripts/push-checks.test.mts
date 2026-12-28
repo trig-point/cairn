@@ -202,7 +202,7 @@ function installed(context: TestContext) {
   const install = () => enablePushHook(work, (line) => said.push(line));
   const linked = join(dirname(work), "linked");
   git("worktree", "add", "--quiet", "-b", "linked", linked);
-  const effective = () => execFileSync("git", ["config", "--get", "core.hooksPath"], { cwd: linked, encoding: "utf8", windowsHide: true }).trim();
+  const effective = () => git("-C", linked, "config", "--get", "core.hooksPath").trim();
   const config = () => readFileSync(join(work, ".git/config"), "utf8");
   return { work, linked, git, said, install, effective, config, file: join(work, ".git/cairn-push-hook.gitconfig") };
 }
