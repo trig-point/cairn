@@ -14,7 +14,7 @@ import { KeptReads } from "../src/operator-lookup.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
-import { createMayStart } from "../src/tracked-work-may-start.ts";
+import { createMayStart, withLifts } from "../src/tracked-work-may-start.ts";
 import { NO_PLAN, ownName } from "../src/tracked-work-plan-reading.ts";
 import { outsideBlockerSnapshots, type ReadinessVerdict } from "../src/tracked-work-readiness.ts";
 import { ticketVerdicts } from "../src/tracked-work-ready-verdict.ts";
@@ -352,4 +352,18 @@ void test("a slow read ends as not read at the limit and frees its slot, and a q
   // The four reads have still not ended: the slots come free with their answers.
   assert.deepEqual(await run.ask("CAI-3"), notRead("Linear has no such ticket"));
   never.resolve();
+});
+
+void test("may-start is ready only when lifts cover all that holds and everything was read", async () => {
+  const blocked = (issueId: string) => ({ kind: "blocker" as const, connectionId: "work", issueId, ticket: issueId, holds: true });
+  const lift = { id: "lift-1", by: "operator@cairn.invalid", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid" }, ticket: "CAI-1",
+    why: "x", at: NOW.toISOString(), reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "A" }, text: "" }] };
+  const held = { kind: "waits-for-blocker" as const, blockers: ["A"] };
+  const ask = (reasons: ReturnType<typeof blocked>[], unread: { kind: string }[] = [], lifts = [lift]) => withLifts("CAI-1", held,
+    () => Promise.resolve({ issue: { connectionId: "work", issueId: "uuid" }, keys: ["CAI-1"], factsAt: 0, reasons, unread }),
+    { list: () => lifts }, () => undefined, () => new AbortController().signal);
+  assert.deepEqual(await ask([blocked("A")]), { kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } });
+  assert.deepEqual(await ask([blocked("A"), blocked("B")]), { kind: "waits-for-blocker", blockers: ["B"] });
+  assert.deepEqual(await ask([blocked("A")], [{ kind: "plan" }]), notRead("Lifted, but not everything could be read: plan"));
+  assert.equal(await ask([blocked("A")], [], []), held, "a ticket without a lift keeps its answer");
 });
