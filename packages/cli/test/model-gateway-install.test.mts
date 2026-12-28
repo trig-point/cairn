@@ -6248,7 +6248,7 @@ const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable
 const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
 
 /** An installed, running Gemini without the page file. `prove` stands for the running connector. */
-async function geminiWithoutPage() {
+async function geminiWithoutPage(home = join(geminiStateDirectory, "home-without-record")) {
   const gateway = fakeGemini("darwin");
   const record = emptyRecord();
   const { adapter, docker, state } = gateway;
@@ -6264,14 +6264,16 @@ async function geminiWithoutPage() {
   };
   const output: string[] = [];
   const prove = () => { state.steps.push("proof"); return Promise.resolve(); };
-  // Its own home, so the step never reads this computer's host record.
-  const environment = { HOME: await mkdtemp(join(tmpdir(), "cairn-gemini-page-")) };
+  // Never this computer's home, whose host record the step would read.
+  const environment = { HOME: home };
   const pageStep = (proof: () => Promise<void> = prove) => addGeminiPage({ adapter, record, environment, print: line => output.push(line), progress: undefined, signal: undefined, prove: proof });
   return { ...gateway, record, environment, settings, output, prove, pageStep };
 }
 
-void test("the page step leaves Gemini alone on a machine that doesn't run the gateways", async () => {
-  const { docker, state, environment, pageStep } = await geminiWithoutPage();
+void test("the page step leaves Gemini alone on a machine that doesn't run the gateways", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-gemini-page-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { docker, state, environment, pageStep } = await geminiWithoutPage(home);
   await recordMovedGateways(environment, "old");
   await pageStep();
   assert.deepEqual([docker.calls, state.steps], [[], []]);
