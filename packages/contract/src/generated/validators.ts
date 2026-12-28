@@ -130,6 +130,7 @@ import type {
   AgentKillMessage,
   AgentParentSetMessage,
   AgentTicketSetMessage,
+  AgentPaneSizeSetMessage,
   FleetMachineNameSavedMessage,
   FleetMachineNameSetMessage,
   AgentRenameMessage,
@@ -187,6 +188,7 @@ import type {
   AgentKillReportMessage,
   AgentForgetResultMessage,
   AgentParentSetResultMessage,
+  AgentPaneSizeSetResultMessage,
   AgentTicketSetResultMessage,
   AgentRenameResultMessage,
   AgentRestartResultMessage,
@@ -2405,6 +2407,14 @@ export const agentTicketSetSchema = zod.object({
   "occurrenceId": zod.string().min(1),
   "ticket": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
 }).strip();
+export const agentPaneSizeSetSchema = zod.object({
+  "type": zod.literal("agent.pane-size.set"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+  "cairnAgentId": zod.string().min(1),
+  "keep": zod.boolean(),
+}).strip();
 export const fleetMachineNameSavedSchema = zod.object({
   "type": zod.literal("fleet.machine.name.saved"),
   "requestId": zod.string().min(1),
@@ -3095,6 +3105,7 @@ export const agentStateSchema = zod.object({
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),
   "nativeColumns": zod.number().int().min(1).optional(),
+  "paneSize": zod.enum(["off", "kept", "setting", "cannot-keep", "unavailable"]).optional(),
   "inputReady": zod.boolean().optional(),
   "hasWorked": zod.boolean().optional(),
   "cairnAgentId": zod.string().min(1).nullable().optional(),
@@ -4230,6 +4241,11 @@ export const agentParentSetResultSchema = zod.object({
   "feedDueMs": zod.number().int().min(1),
   "outcome": zod.enum(["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"]),
 }).strip();
+export const agentPaneSizeSetResultSchema = zod.object({
+  "type": zod.literal("agent.pane-size.set.result"),
+  "requestId": zod.string().min(1),
+  "outcome": zod.enum(["done", "unavailable"]),
+}).strip();
 export const agentTicketSetResultSchema = zod.object({
   "type": zod.literal("agent.ticket.set.result"),
   "requestId": zod.string().min(1),
@@ -4383,6 +4399,7 @@ export const wireMessageSchemas = {
   "agent.kill": agentKillSchema,
   "agent.parent.set": agentParentSetSchema,
   "agent.ticket.set": agentTicketSetSchema,
+  "agent.pane-size.set": agentPaneSizeSetSchema,
   "fleet.machine.name.saved": fleetMachineNameSavedSchema,
   "fleet.machine.name.set": fleetMachineNameSetSchema,
   "agent.rename": agentRenameSchema,
@@ -4440,6 +4457,7 @@ export const wireMessageSchemas = {
   "agent.kill.report": agentKillReportSchema,
   "agent.forget.result": agentForgetResultSchema,
   "agent.parent.set.result": agentParentSetResultSchema,
+  "agent.pane-size.set.result": agentPaneSizeSetResultSchema,
   "agent.ticket.set.result": agentTicketSetResultSchema,
   "agent.rename.result": agentRenameResultSchema,
   "agent.restart.result": agentRestartResultSchema,
@@ -4529,6 +4547,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   agentKillSchema,
   agentParentSetSchema,
   agentTicketSetSchema,
+  agentPaneSizeSetSchema,
   fleetMachineNameSetSchema,
   agentRenameSchema,
   agentRestartSchema,
@@ -4627,6 +4646,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   agentKillReportSchema,
   agentForgetResultSchema,
   agentParentSetResultSchema,
+  agentPaneSizeSetResultSchema,
   agentTicketSetResultSchema,
   agentRenameResultSchema,
   agentRestartResultSchema,
@@ -4715,6 +4735,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentKillSchema,
   agentParentSetSchema,
   agentTicketSetSchema,
+  agentPaneSizeSetSchema,
   fleetMachineNameSetSchema,
   agentRenameSchema,
   agentRestartSchema,
@@ -4811,6 +4832,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentKillReportSchema,
   agentForgetResultSchema,
   agentParentSetResultSchema,
+  agentPaneSizeSetResultSchema,
   agentTicketSetResultSchema,
   agentRenameResultSchema,
   agentRestartResultSchema,
@@ -5067,6 +5089,8 @@ type AgentParentSetMessageConformance = AssertMutuallyAssignable<AgentParentSetM
 void (true satisfies AgentParentSetMessageConformance);
 type AgentTicketSetMessageConformance = AssertMutuallyAssignable<AgentTicketSetMessage, zod.infer<typeof agentTicketSetSchema>>;
 void (true satisfies AgentTicketSetMessageConformance);
+type AgentPaneSizeSetMessageConformance = AssertMutuallyAssignable<AgentPaneSizeSetMessage, zod.infer<typeof agentPaneSizeSetSchema>>;
+void (true satisfies AgentPaneSizeSetMessageConformance);
 type FleetMachineNameSavedMessageConformance = AssertMutuallyAssignable<FleetMachineNameSavedMessage, zod.infer<typeof fleetMachineNameSavedSchema>>;
 void (true satisfies FleetMachineNameSavedMessageConformance);
 type FleetMachineNameSetMessageConformance = AssertMutuallyAssignable<FleetMachineNameSetMessage, zod.infer<typeof fleetMachineNameSetSchema>>;
@@ -5181,6 +5205,8 @@ type AgentForgetResultMessageConformance = AssertMutuallyAssignable<AgentForgetR
 void (true satisfies AgentForgetResultMessageConformance);
 type AgentParentSetResultMessageConformance = AssertMutuallyAssignable<AgentParentSetResultMessage, zod.infer<typeof agentParentSetResultSchema>>;
 void (true satisfies AgentParentSetResultMessageConformance);
+type AgentPaneSizeSetResultMessageConformance = AssertMutuallyAssignable<AgentPaneSizeSetResultMessage, zod.infer<typeof agentPaneSizeSetResultSchema>>;
+void (true satisfies AgentPaneSizeSetResultMessageConformance);
 type AgentTicketSetResultMessageConformance = AssertMutuallyAssignable<AgentTicketSetResultMessage, zod.infer<typeof agentTicketSetResultSchema>>;
 void (true satisfies AgentTicketSetResultMessageConformance);
 type AgentRenameResultMessageConformance = AssertMutuallyAssignable<AgentRenameResultMessage, zod.infer<typeof agentRenameResultSchema>>;

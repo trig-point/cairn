@@ -108,7 +108,8 @@ export function useAgentRename(subject: RenameSubject | undefined): AgentRenameC
     if (current?.status !== "claiming") {
       return;
     }
-    const step = renameLeaseStep(leaseTransport.store.get(leaseKey), claimSent.current);
+    const step = renameLeaseStep(leaseTransport.store.get(leaseKey), claimSent.current,
+      leaseTransport.takeoverAvailable?.() === true);
     switch (step.kind) {
       case "send":
         renameTransport.sendRename(target, step.epoch, current.name);
