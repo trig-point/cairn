@@ -203,7 +203,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   });
   const printed: string[] = [];
   for (const stage of ["preflight", "inventory", "save"]) {
-    const result = run(stage, receiptEnv);
+    const result = run(stage, { ...receiptEnv, GH_TOKEN: "fixture" });
     printed.push(result.stdout);
     assert.equal(result.status, 0, `${stage}: ${result.stderr}`);
   }
