@@ -5,6 +5,7 @@ import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/conf
 
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { listed } from "./support/architecture-repositories-page.mts";
 import {
   askSentinel, atSearch, capture, fitMarks, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, openPrograms, panel, search, SENTINEL, serveHost, settled, WINDOW,
 } from "./support/architecture-page.mts";
@@ -25,7 +26,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await serveHost(page, { rows: [], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } });
+    await serveHost(page, { rows: [listed(CAIRN_SOURCE_REPOSITORY, { state: "onboarded" }, { state: "accepted" }, null)], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } });
     await page.goto(`${sharedWebTestServerUrl()}/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, { waitUntil: "load" });
     await mount(page);
     const details = page.getByRole("complementary", { name: "Details" });
@@ -73,7 +74,7 @@ void test("the layout select saves a repository's choice, and a save that fails 
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   try {
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    const host: Host = { rows: [], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY }, layouts: {} };
+    const host: Host = { rows: [listed(CAIRN_SOURCE_REPOSITORY, { state: "onboarded" }, { state: "accepted" }, null)], maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY }, layouts: {} };
     await serveHost(page, host);
     const open = async () => {
       await mount(page);
