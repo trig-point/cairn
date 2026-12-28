@@ -37,6 +37,8 @@ import type {
   WorkflowChangeRequestMessage,
   WorkflowChangeResultMessage,
   DesignDecisionRequestMessage,
+  ReceiptCheckRequestMessage,
+  ReceiptCheckResultMessage,
   DesignDecisionResultMessage,
   PullRequestAgentRequestMessage,
   PullRequestAgentResultMessage,
@@ -667,6 +669,32 @@ export const designDecisionRequestSchema = zod.object({
   "instead": zod.string().optional(),
   "end": zod.boolean().optional(),
 }).strict();
+export const receiptCheckRequestSchema = zod.object({
+  "type": zod.literal("receipt-check.request"),
+  "requestId": zod.string().min(1),
+  "words": zod.string(),
+  "message": zod.string().optional(),
+  "ask": zod.string().optional(),
+}).strict();
+export const receiptCheckResultSchema = zod.object({
+  "type": zod.literal("receipt-check.result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("checked"),
+    "check": zod.object({
+      "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+      "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+      "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+      "text": zod.string().min(1).optional(),
+      "textLength": zod.number().int().min(1).optional(),
+      "question": zod.string().min(1).optional(),
+    }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["unauthenticated", "invalid", "refused", "unavailable"]),
+    "detail": zod.string().min(1),
+  }).strict()]),
+}).strip();
 export const designDecisionResultSchema = zod.object({
   "type": zod.literal("design-decision.result"),
   "requestId": zod.string().min(1),
@@ -700,6 +728,11 @@ export const designDecisionResultSchema = zod.object({
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
@@ -737,6 +770,11 @@ export const designDecisionResultSchema = zod.object({
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
@@ -778,6 +816,11 @@ export const designDecisionResultSchema = zod.object({
       }).strip()),
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
       "nobodyBuilds": zod.boolean(),
@@ -4312,6 +4355,8 @@ export const wireMessageSchemas = {
   "workflow-change.request": workflowChangeRequestSchema,
   "workflow-change.result": workflowChangeResultSchema,
   "design-decision.request": designDecisionRequestSchema,
+  "receipt-check.request": receiptCheckRequestSchema,
+  "receipt-check.result": receiptCheckResultSchema,
   "design-decision.result": designDecisionResultSchema,
   "pull-request-agent.request": pullRequestAgentRequestSchema,
   "pull-request-agent.result": pullRequestAgentResultSchema,
@@ -4481,6 +4526,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
+  receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
@@ -4569,6 +4615,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  receiptCheckResultSchema,
   designDecisionResultSchema,
   pullRequestAgentResultSchema,
   operatorRulingResultSchema,
@@ -4665,6 +4712,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
+  receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
@@ -4751,6 +4799,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   repositoryRenameResultSchema,
   directorInboxResultSchema,
   workflowChangeResultSchema,
+  receiptCheckResultSchema,
   designDecisionResultSchema,
   pullRequestAgentResultSchema,
   operatorRulingResultSchema,
@@ -4897,6 +4946,10 @@ type WorkflowChangeResultMessageConformance = AssertMutuallyAssignable<WorkflowC
 void (true satisfies WorkflowChangeResultMessageConformance);
 type DesignDecisionRequestMessageConformance = AssertMutuallyAssignable<DesignDecisionRequestMessage, zod.infer<typeof designDecisionRequestSchema>>;
 void (true satisfies DesignDecisionRequestMessageConformance);
+type ReceiptCheckRequestMessageConformance = AssertMutuallyAssignable<ReceiptCheckRequestMessage, zod.infer<typeof receiptCheckRequestSchema>>;
+void (true satisfies ReceiptCheckRequestMessageConformance);
+type ReceiptCheckResultMessageConformance = AssertMutuallyAssignable<ReceiptCheckResultMessage, zod.infer<typeof receiptCheckResultSchema>>;
+void (true satisfies ReceiptCheckResultMessageConformance);
 type DesignDecisionResultMessageConformance = AssertMutuallyAssignable<DesignDecisionResultMessage, zod.infer<typeof designDecisionResultSchema>>;
 void (true satisfies DesignDecisionResultMessageConformance);
 type PullRequestAgentRequestMessageConformance = AssertMutuallyAssignable<PullRequestAgentRequestMessage, zod.infer<typeof pullRequestAgentRequestSchema>>;

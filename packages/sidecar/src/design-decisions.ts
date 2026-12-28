@@ -7,13 +7,16 @@ import {
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { pivotStanding, tiePivot, type PivotStanding } from "./design-decision-pivot-store.ts";
-import { addDesignDecision, addDesignDecisionTickets, readDesignDecisionsInForce, type CheckedDesignDecision } from "./design-decision-store.ts";
+import {
+  addDesignDecision, addDesignDecisionTickets, checkedWords, replaceReceipt, sameWords, type CheckedDesignDecision,
+} from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane, UNNAMED_CREW } from "./operator-asks.ts";
+import { checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { displayNameOf, type SenderIdentityStore } from "./sender-identity.ts";
+import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
 
 type Result = DesignDecisionResultMessage["result"];
 type Refusal = Extract<Result, { kind: "error" }>;
@@ -51,6 +54,12 @@ function extraField(request: DesignDecisionRequestMessage): string | undefined {
 }
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 const UNREADABLE = refuse("unreadable", "The design decisions could not be read");
+
+/** Every one of these is stored and shown. Says which one holds a key. */
+function keyProblem(texts: Readonly<Record<string, string | undefined>>): string | undefined {
+  const keyed = Object.entries(texts).find(([, text]) => text !== undefined && holdsKey(text));
+  return keyed === undefined ? undefined : `The ${keyed[0]} text holds a key, so it is not taken`;
+}
 
 const link = (askId: string) => `${OPERATOR_ASKS_PATH}/${askId}`;
 
@@ -104,6 +113,10 @@ export function designDecisionDisposition(options: Options): Handler {
     return () => clearTimeout(timer);
   });
 
+  const receipts: ReceiptCheckOptions = { database: options.database, identities: options.identities, onError: options.onError, now };
+  // At each host start, for results that can still change.
+  recheckReceipts(receipts);
+
   async function ticket(key: string, timeIsUp: () => boolean, again = false): Promise<Ticket> {
     try {
       const answer = (await options.lookUp(key))();
@@ -140,13 +153,14 @@ export function designDecisionDisposition(options: Options): Handler {
   }
   type ReadTickets = ReturnType<typeof ticketReader>["read"];
 
-  function view({ entry, check, links }: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
+  function view(decision: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
+    const { entry, check, links } = withSource(receipts, decision);
     const tickets = entry.tickets.map((key) => ({ key, state: read.get(key)?.state ?? "unread" }));
     return { ...entry, ...links, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
-    const inForce = readDesignDecisionsInForce(options.database, options.onError);
+    const inForce = recheckReceipts(receipts);
     if (inForce.kind === "unreadable") return UNREADABLE;
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
@@ -196,24 +210,49 @@ export function designDecisionDisposition(options: Options): Handler {
 
     if (request.action === "pivot") return pivot(request, { ...writer, paneId }, context, readChecked);
 
+    return add(request, writer, readChecked, readTickets);
+  }
+
+  /** Asks for the receipt before anything is saved. Words that are not the operator's there are refused. */
+  async function add(request: DesignDecisionRequestMessage, writer: Parameters<typeof addDesignDecision>[2],
+    readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>, readTickets: ReadTickets): Promise<Result> {
     const given = readDesignDecisionDraft(request);
     if ("problem" in given) return refuse("invalid", given.problem);
-    const read = await readChecked(given.draft.tickets);
+    const { draft } = given;
+    // The words are looked at with their receipt.
+    const keyed = keyProblem({ covers: draft.covers, proof: draft.proof, machine: request.machine,
+      noMessageReason: request.noMessageReason, conversation: request.conversation });
+    if (keyed !== undefined) return refuse("invalid", keyed);
+    const check = checkReceipt(receipts, draft.receipt, draft.words);
+    if ("refused" in check) return refuse("invalid", check.refused);
+    if (check.result === "not-in-words") return refuse("invalid", "The words are not in that message");
+    if (check.result === "not-from-operator") return refuse("invalid", "The operator did not send that message");
+    const read = await readChecked(draft.tickets);
     if ("kind" in read) return read;
     const db = options.database();
     if (db === undefined) return UNREADABLE;
-    const added = addDesignDecision(db, given.draft, writer, request.different === true, now());
+    const added = addDesignDecision(db, draft, writer, request.different === true, check, now());
     if (added.kind === "ended") return refuse("invalid", `That decision ended on ${added.at}. Only words said after that are a new decision.`);
     if (added.kind === "replaced") {
       return refuse("invalid", `${added.id} said this and was replaced by ${added.by}. To change that one, use cairn decision pivot ${added.by}.`);
     }
-    return { kind: added.kind, decision: view(added.decision, added.kind === "saved" ? read : await readTickets(added.decision.entry.tickets)) };
+    if (added.kind === "saved") return { kind: "saved", decision: view(added.decision, read) };
+    const repeat = added.decision;
+    // The same words about another thing are no receipt for this entry.
+    const readable = repeat.check.result !== "found" && check.result === "found" && sameWords(repeat.entry.covers) === sameWords(draft.covers)
+      ? checkReceipt(receipts, draft.receipt, checkedWords(repeat.entry)) : undefined;
+    const kept = readable === undefined || "refused" in readable || readable.result !== "found"
+      ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
+    return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };
   }
 
   async function pivot(request: DesignDecisionRequestMessage, { paneId, ...writer }: Readonly<{ paneId: string; node: string; writtenBy: string | undefined }>,
     context: RouterHandlerContext, readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>): Promise<Result> {
     const given = readDesignDecisionPivot(request);
     if ("problem" in given) return refuse("invalid", given.problem);
+    const { words, tried, showed, evidence, instead, covers, proof, machine, noMessageReason, conversation } = request;
+    const keyed = keyProblem({ words, tried, showed, evidence, instead, covers, proof, machine, noMessageReason, conversation });
+    if (keyed !== undefined) return refuse("invalid", keyed);
     // A repeat is answered before Linear is asked, so a ticket deleted since cannot hide it.
     const earlier = options.database();
     if (earlier === undefined) return UNREADABLE;

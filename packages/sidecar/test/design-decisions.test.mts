@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-  DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionRequestSchema, designDecisionResultLines, operatorAskRequestSchema, type AskOperation,
+  ASK_TEXT_MAX_CHARS, DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionRequestSchema, designDecisionResultLines, operatorAskRequestSchema, type AskOperation,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type ErrorMessage, type LinearTicketResponse, type OperatorAsk,
   type OperatorAskResultMessage,
 } from "@cairn/contract";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
-import { readDesignDecisionsInForce } from "../src/design-decision-store.ts";
+import { readDesignDecisionsInForce, replaceReceipt } from "../src/design-decision-store.ts";
 import { designDecisionDisposition } from "../src/design-decisions.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
@@ -40,6 +40,8 @@ async function fixture(context: TestContext, imageLimit?: number) {
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("owner")]));
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null });
+  // Web-page words the host never confirmed: the receipt is known and could not be read, so any words are taken.
+  identities.recordDelivery({ deliveryId: MUSE.message!, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
   const path = join(directory, "asks");
   const delivered: string[] = [];
   const delivery = {
@@ -59,7 +61,7 @@ async function fixture(context: TestContext, imageLimit?: number) {
   const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
     silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(), timeUp: undefined as (() => void) | undefined };
   const errors: unknown[] = [];
-  const handler = designDecisionDisposition({
+  const start = () => designDecisionDisposition({
     database: () => {
       if (world.unreadable) throw new Error("broken store");
       return database();
@@ -82,6 +84,7 @@ async function fixture(context: TestContext, imageLimit?: number) {
       return () => world.tickets.get(key) ?? refused("failed");
     },
   });
+  const handler = start();
   context.after(async () => {
     asks.close();
     feed.close();
@@ -121,28 +124,30 @@ async function fixture(context: TestContext, imageLimit?: number) {
   const rows = () => Object.fromEntries(["asks", "design_decisions", "design_decision_pivots", "design_decision_endings"]
     .map((table) => [table, database().prepare(`SELECT count(*) AS total FROM ${table}`).get()!.total]));
   const postInbox = (operation: Extract<AskOperation, { action: "post" }>) => asks.postInboxAsk(host, "owner", "pane-owner", operation);
-  return { world, errors, ask, add, listed, refusal, database, browser, question, answer, rows, delivered, postInbox,
+  return { world, errors, identities, start, ask, add, listed, refusal, database, browser, question, answer, rows, delivered, postInbox,
     restart: () => { asks.close(); asks = open(); } };
 }
 
 const ticketStates = (entry: Entry) => entry.tickets.map(({ key, state }) => `${key} ${state}`);
 
-void test("an agent's entry is kept with its writer and every kind of receipt, not checked, and nobody is asked", { timeout }, async (context) => {
+void test("an agent's entry is kept with its writer and every kind of receipt, its check, and nobody is asked", { timeout }, async (context) => {
   const { add, listed, restart, database } = await fixture(context);
   const askId = randomUUID();
+  database().prepare("INSERT INTO asks (id, position, record) VALUES (?, 1, ?)")
+    .run(askId, JSON.stringify({ title: "Which?", body: "Pick one", status: "answered", answer: "Second", answeredOption: null }));
   const byMessage = await add();
   await add({ ...NO_RECEIPT, words: "Second", ask: askId });
   await add({ ...NO_RECEIPT, words: "Third", noMessageReason: "typed at a terminal", conversation: "lane on m1" });
   restart();
   const kept = await listed();
   assert.deepEqual(kept[0], byMessage);
-  assert.deepEqual(kept.map(({ receipt, check }) => [receipt, check]), [
-    [{ kind: "message", id: MUSE.message, machine: "jetragon" }, { result: "not-checked" }],
-    [{ kind: "ask", id: askId }, { result: "not-checked" }],
-    [{ kind: "none", reason: "typed at a terminal", conversation: "lane on m1" }, { result: "not-checked" }],
+  assert.deepEqual(kept.map(({ receipt, check }) => [receipt, check.result, check.reason ?? check.how]), [
+    [{ kind: "message", id: MUSE.message, machine: "jetragon" }, "unreadable", "sender-not-confirmed"],
+    [{ kind: "ask", id: askId }, "found", "said"],
+    [{ kind: "none", reason: "typed at a terminal", conversation: "lane on m1" }, "unreadable", "no-message-id"],
   ]);
   assert.deepEqual([byMessage.node, byMessage.writtenBy, byMessage.saidAt], [host, "agent-owner", "2027-01-16T02:13:00.000Z"]);
-  assert.equal(database().prepare("SELECT count(*) AS total FROM asks").get()?.total, 0);
+  assert.equal(database().prepare("SELECT count(*) AS total FROM asks").get()?.total, 1);
 });
 
 void test("an add without one whole receipt is refused with what is missing and stores nothing", { timeout }, async (context) => {
@@ -161,6 +166,71 @@ void test("an add without one whole receipt is refused with what is missing and 
   assert.deepEqual(await listed(), []);
 });
 
+void test("add refuses words that are not the operator's in that message, and saves the found ones with their result", { timeout }, async (context) => {
+  const { add, refusal, listed, identities } = await fixture(context);
+  const sent = (deliveryId: string, sender: "operator" | "agent") => identities.recordDelivery({ deliveryId, nodeId: host, sessionId: "session",
+    sender: sender === "operator" ? { kind: "operator", via: "web" } : { kind: "agent", name: "director" },
+    ...(sender === "operator" ? { operatorText: MUSE.words } : {}) });
+  const message = "b".repeat(32);
+  sent(message, "operator");
+  sent("c".repeat(32), "agent");
+  assert.match(await refusal({ ...MUSE, message, words: "Muse runs directly" }), /not in that message/u);
+  assert.match(await refusal({ ...MUSE, message: "c".repeat(32) }), /operator did not send/u);
+  assert.match(await refusal({ ...MUSE, message: "d".repeat(32) }), /no message with that ID/u);
+  assert.deepEqual(await listed(), []);
+  const saved = await add({ message });
+  assert.deepEqual([saved.check.result, saved.check.how, saved.check.text], ["found", "said", MUSE.words]);
+});
+
+void test("the same decision added again with a readable source gives the old entry its receipt and keeps its words", { timeout }, async (context) => {
+  const { add, ask, listed, identities } = await fixture(context);
+  const first = await add();
+  const message = "b".repeat(32);
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: MUSE.words });
+  const other = (await ask({ ...MUSE, message, covers: "Something else" }, "same")).decision;
+  assert.deepEqual(other.receipt, first.receipt);
+  const again = (await ask({ ...MUSE, message, words: MUSE.words!.toUpperCase() }, "same")).decision;
+  assert.deepEqual([again.id, again.words, again.check.result, again.receipt], [first.id, first.words, "found", { kind: "message", id: message, machine: "jetragon" }]);
+  assert.equal((await listed()).length, 1);
+});
+
+void test("an entry that is still not checked takes the receipt of the same decision added again", { timeout }, async (context) => {
+  const { add, ask, identities, database } = await fixture(context);
+  const first = await add();
+  database().prepare("UPDATE design_decision_checks SET result = ? WHERE id = ?").run(JSON.stringify({ result: "not-checked" }), first.id);
+  const message = "b".repeat(32);
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: MUSE.words });
+  const again = (await ask({ ...MUSE, message }, "same")).decision;
+  assert.deepEqual([again.check.result, again.receipt], ["found", { kind: "message", id: message, machine: "jetragon" }]);
+});
+
+void test("the list still answers when a check cannot be saved", { timeout }, async (context) => {
+  const { add, listed, database, errors } = await fixture(context);
+  await add();
+  database().exec("DELETE FROM design_decision_checks");
+  database().exec("CREATE TRIGGER no_checks BEFORE INSERT ON design_decision_checks BEGIN SELECT RAISE(ABORT, 'full'); END");
+  assert.deepEqual((await listed()).map(({ check }) => check.result), ["not-checked"]);
+  assert.equal(errors.length, 1);
+});
+
+void test("the host reads a result that can still change again when it starts", { timeout }, async (context) => {
+  const { add, database, start } = await fixture(context);
+  await add();
+  database().exec("DELETE FROM design_decision_checks");
+  start();
+  const inForce = readDesignDecisionsInForce(database, () => undefined);
+  assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ check }) => check.result), ["unreadable"]);
+});
+
+void test("add refuses a key in every text of an entry", { timeout }, async (context) => {
+  const { refusal, listed } = await fixture(context);
+  const key = ["ghp", "a".repeat(36)].join("_");
+  const typed = { ...NO_RECEIPT, noMessageReason: "typed", conversation: "m1" };
+  for (const request of [{ ...MUSE, covers: key }, { ...MUSE, proof: key }, { ...MUSE, machine: key },
+    { ...typed, noMessageReason: key }, { ...typed, conversation: key }]) assert.match(await refusal(request), /text holds a key/u);
+  assert.deepEqual(await listed(), []);
+});
+
 void test("an agent that sends a check's result along is refused", () => {
   for (const extra of [{ check: { result: "found" } }, { result: "found" }]) {
     const sent = { type: "design-decision.request", requestId: "one", ...MUSE, ...extra };
@@ -169,11 +239,12 @@ void test("an agent that sends a check's result along is refused", () => {
 });
 
 void test("the same words within a day give the stored entry back, and a different decision gets its own", { timeout }, async (context) => {
-  const { add, ask, listed } = await fixture(context);
+  const { add, ask, listed, identities } = await fixture(context);
   const first = await add();
   const repeat = await ask({ ...MUSE, words: "  muse goes through the\nGATEWAY, the way Gemini does ", saidAt: "2027-01-16T20:00:00-05:00" }, "same");
   assert.deepEqual(repeat.decision, first);
   assert.equal((await ask({ ...MUSE, saidAt: "2027-01-17T21:14:00-05:00", machine: "m1" }, "same")).decision.id, first.id);
+  identities.recordDelivery({ deliveryId: "b".repeat(32), nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
   await add({ saidAt: "2027-01-17T21:14:00-05:00", message: "b".repeat(32) });
   await add({ different: true, covers: "How Muse reviews reach their model" });
   assert.equal((await listed()).length, 3);
@@ -244,7 +315,7 @@ void test("an empty list and a store that cannot be read are different answers",
 void test("the entries in force carry the check the host wrote, without asking Linear", { timeout }, async (context) => {
   const { world, add, database } = await fixture(context);
   const { id } = await add({ tickets: ["CAI-1"] });
-  database().prepare("INSERT INTO design_decision_checks VALUES (?, 'found', '2027-01-16T00:00:00.000Z')").run(id);
+  database().prepare("INSERT OR REPLACE INTO design_decision_checks VALUES (?, ?, '2027-01-16T00:00:00.000Z')").run(id, JSON.stringify({ result: "found" }));
   world.lookups.length = 0;
   const inForce = readDesignDecisionsInForce(database, () => undefined);
   assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry, check }) => [entry.id, check]),
@@ -492,7 +563,7 @@ void test("a database from before pivots opens and keeps its entries with their 
 
 void test("a pivot on a very long entry is cut to fit, and the asks stay readable", { timeout }, async (context) => {
   const { askId, answer, ask, listed, browser, question, refusal, rows } = await asked(context);
-  assert.equal(await answer(askId, "Change it", "x".repeat(19_980)), undefined);
+  assert.equal(await answer(askId, "Change it", "x".repeat(ASK_TEXT_MAX_CHARS - 20)), undefined);
   const [entry] = await listed();
   const before = rows();
   const stars = "*".repeat(1_992);
@@ -503,7 +574,7 @@ void test("a pivot on a very long entry is cut to fit, and the asks stay readabl
   assert.equal((await browser({ action: "list", offset: 0 })).type, "operator.ask.result");
   assert.ok((await question(next.askId)).body.includes("cut, the whole text is in the list of design decisions"));
   assert.equal(await answer(next.askId, "Keep it"), undefined);
-  assert.equal((await listed())[0]!.words.length, 19_980);
+  assert.equal((await listed())[0]!.words.length, ASK_TEXT_MAX_CHARS - 20);
 });
 
 void test("a question shows the choice and proposal in force beside the typed words, as plain paragraphs", { timeout }, async (context) => {
@@ -538,4 +609,39 @@ void test("an earlier pivot is given back without Linear, and says that the deci
   const again = await pivot();
   assert.equal(again.askId, askId);
   assert.match(again.outcome, /has ended since and was replaced by /u);
+});
+
+void test("an ended entry whose receipt was not found takes no new receipt", { timeout }, async (context) => {
+  const { id, askId, answer, database } = await asked(context, { covers: undefined, proof: undefined, end: true });
+  const inForce = readDesignDecisionsInForce(database, () => undefined);
+  assert.ok(inForce.kind === "read");
+  const [before] = inForce.decisions;
+  assert.equal(await answer(askId, "End it"), undefined);
+  const record = () => database().prepare("SELECT record FROM design_decisions WHERE id = ?").get(id)!.record;
+  const stored = record();
+  replaceReceipt(database(), before!, { kind: "message", id: "e".repeat(32), machine: "m1" }, { result: "found", how: "said" }, new Date());
+  assert.equal(record(), stored);
+});
+
+void test("the entry of an answered question reads back with its result", { timeout }, async (context) => {
+  const { askId, answer, database } = await asked(context);
+  assert.equal(await answer(askId, "Change it"), undefined);
+  // Read from the store, because a list checks again whatever has no result.
+  const inForce = readDesignDecisionsInForce(database, () => undefined);
+  assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry, check }) => [entry.words, check.result, check.how]), [["", "found", "chosen"]]);
+});
+
+void test("a key in any text of a pivot is refused before the question is posted", { timeout }, async (context) => {
+  const { add, refusal, rows } = await fixture(context);
+  const { id } = await add();
+  const before = rows();
+  const key = ["ghp", "a".repeat(36)].join("_");
+  for (const part of ["tried", "showed", "instead", "covers", "proof"] as const) {
+    assert.match(await refusal(pivotOfId(id, { [part]: key })), /text holds a key/u);
+  }
+  assert.match(await refusal(pivotOfId(id, { evidence: `https://example.invalid/${key}` })), /text holds a key/u);
+  const said = { tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: key, saidAt: "2027-02-01T10:00:00Z", noMessageReason: "typed", conversation: "m1" };
+  assert.match(await refusal(pivotOfId(id, said)), /text holds a key/u);
+  assert.deepEqual(rows(), before);
 });

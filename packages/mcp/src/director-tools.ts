@@ -36,6 +36,10 @@ import {
 	askMayStart,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
+	receiptCheckToolInputSchema,
+	receiptCheckWords,
+	receiptSourceLines,
+	type ReceiptCheckToolInput,
 	directorCrewToolInputSchema,
 	directorPaneSizeToolInputSchema,
 	directorRoleToolInputSchema,
@@ -769,6 +773,20 @@ function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfi
 const listDesignDecisions = (options: DirectorToolOptions, fields: Omit<DesignDecisionRequestMessage, "type" | "requestId">) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "design-decision.request", requestId: randomUUID(), ...fields}, reply => designDecisionAnswer(reply, "no-answer"));
 
+function receiptAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
+	if (reply.type !== "receipt-check.result") return failure("invalid-reply");
+	const {result} = reply;
+	if (result.kind === "error") return {...line(`[${result.code}] ${result.detail}`), isError: true as const};
+	return line([receiptCheckWords(result.check), ...receiptSourceLines(result.check)].join("\n"));
+}
+
+const receiptCheck = (options: DirectorToolOptions, fields: ReceiptCheckToolInput) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
+	{type: "receipt-check.request", requestId: randomUUID(), ...fields}, receiptAnswer);
+
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
 	if (action === "list") return listDesignDecisions(options, {...fields, action, offset: offset ?? 0});
 	// The shared server of a Mac host cannot prove which agent heard the decision.
@@ -844,6 +862,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"or the operator's new words with saidAt and a receipt as in add; then covers, proof and tickets of the new entry, or end. Same as cairn decision.",
 		inputSchema: designDecisionToolInputSchema,
 	}, input => designDecision(options, input));
+	registrar.registerTool("receipt_check", {
+		roles: EVERY_AGENT,
+		title: "Check the operator's words",
+		description: "Whether the operator really wrote these words: give words with message (the id of a [cairn-sender: operator id=...] line) or ask (an answered ask's ID). " +
+			"It reads the host's own stores and changes nothing. Same as cairn receipt check.",
+		inputSchema: receiptCheckToolInputSchema,
+	}, input => receiptCheck(options, input));
 	registrar.registerTool("workflow_change", {
 		roles: EVERY_AGENT,
 		title: "Hand in a workflow change",

@@ -11,6 +11,7 @@ import {
 } from "@cairn/contract";
 import { machineRoleSchema, TERMINAL_RUN_COMMAND_CHARACTERS, type RoleReport } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
+import { typedPart } from "./answer-words.ts";
 import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSummaries, pivotAnswerProblem } from "./design-decision-pivot-store.ts";
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
@@ -793,8 +794,9 @@ function finishAnswer(db: DatabaseSync, ask: StoredAsk, access: AskAccess): void
   if (ask.reviewReceipt === "pending") claimReviewApproval(db, ask, access.repositoryNames?.() ?? repositoryNames());
   if (ask.decision === undefined) return;
   const choice = ask.answeredOption!;
-  const words = ask.answer === choice ? "" : ask.answer!.startsWith(`${choice}: `) ? ask.answer!.slice(choice.length + 2) : ask.answer!;
-  ask.decisionOutcome = applyPivotAnswer(db, ask.id, { choice, words, at: ask.answeredAt! });
+  const answer = ask.answer!;
+  ask.decisionOutcome = applyPivotAnswer(db, ask.id, { choice, words: typedPart(answer, choice), at: ask.answeredAt! },
+    { question: `${ask.title}\n\n${ask.body}`, answer });
 }
 
 /** Why the answer to a design decision question is not taken, checked again where it is written. */

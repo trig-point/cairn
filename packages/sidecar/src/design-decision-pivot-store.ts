@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { DESIGN_DECISION_KEEP, type DesignDecisionPivot, type DesignDecisionSummary, type StoredDesignDecision } from "@cairn/contract";
-import { allOf, endingOf, entryOf, type Ending } from "./design-decision-store.ts";
+import { answeredCheck } from "./answer-words.ts";
+import { allOf, checkedWords, endingOf, entryOf, saveReceiptCheck, type Ending } from "./design-decision-store.ts";
 
 /** Questions about an entry, and what ended entries. Both stand beside the entries, which never change. */
 export const DESIGN_DECISION_PIVOTS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decision_pivots (ask_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, record TEXT NOT NULL);" +
@@ -62,7 +63,8 @@ export function pivotAnswerProblem(db: DatabaseSync, askId: string): string | un
 }
 
 /** Writes what the operator's answer does, inside the transaction that saves the answer, and says what was saved. */
-export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readonly<{ choice: string; words: string; at: string }>): string {
+export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readonly<{ choice: string; words: string; at: string }>,
+  source: Readonly<{ question: string; answer: string }>): string {
   const record = pivotOf(db, askId)!;
   const { decisionId, change } = record.pivot;
   const keep = answer.choice === DESIGN_DECISION_KEEP;
@@ -74,7 +76,10 @@ export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readon
     .run(JSON.stringify({ ...record, answer: { ...answer, saved: entry?.id } }), askId);
   const unsaved = answer.words === "" ? "" : " The typed words are not an entry yet.";
   if (keep) return `Design decision ${decisionId} stays in force.${unsaved === "" ? " Nothing to add." : unsaved}`;
-  if (entry !== undefined) db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
+  if (entry !== undefined) {
+    db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
+    saveReceiptCheck(db, entry.id, answeredCheck(checkedWords(entry), { ...source, option: answer.choice }), new Date(answer.at));
+  }
   const ending: Ending = { at: answer.at, askId, replacedBy: entry?.id };
   db.prepare("INSERT INTO design_decision_endings (id, record) VALUES (?, ?)").run(decisionId, JSON.stringify(ending));
   if (entry !== undefined) return `Design decision ${decisionId} ended. Saved as ${entry.id}: do not add this answer as another entry.`;

@@ -1,19 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionCheck, type DesignDecisionDraft, type DesignDecisionLinks,
-  type DesignDecisionReceipt, type StoredDesignDecision,
+  DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionDraft, type DesignDecisionLinks, type DesignDecisionReceipt,
+  type ReceiptCheck, type StoredDesignDecision,
 } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
-/** The result of a receipt's check, and the end of an entry, stand beside the entry, which never changes. */
+/** The result of a receipt's check, and the end of an entry, stand beside the entry. */
 export const DESIGN_DECISIONS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decisions (id TEXT PRIMARY KEY, record TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS design_decision_checks (id TEXT PRIMARY KEY, result TEXT NOT NULL, checked_at TEXT NOT NULL);";
 
 const DAY_MS = 86_400_000;
 
 export type CheckedDesignDecision = Readonly<{
-  entry: StoredDesignDecision; check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }>; links?: DesignDecisionLinks | undefined;
+  entry: StoredDesignDecision; check: ReceiptCheck & Readonly<{ at?: string | undefined }>; links?: DesignDecisionLinks | undefined;
 }>;
 type DesignDecisionsInForce = Readonly<{ kind: "read"; decisions: CheckedDesignDecision[] } | { kind: "unreadable" }>;
 
@@ -24,7 +24,7 @@ const SELECT = "SELECT e.record, c.result, c.checked_at, r.id AS replaces, json_
 function checked(row: Record<string, unknown>): CheckedDesignDecision {
   return {
     entry: JSON.parse(String(row.record)) as StoredDesignDecision,
-    check: row.result === null ? { result: "not-checked" } : { result: row.result as DesignDecisionCheck, at: row.checked_at as string },
+    check: row.result === null ? { result: "not-checked" } : { ...JSON.parse(String(row.result)) as ReceiptCheck, at: row.checked_at as string },
     ...(row.replaces === null ? {} : { links: { replaces: row.replaces as string, question: row.question as string } }),
   };
 }
@@ -57,7 +57,7 @@ export function readDesignDecisionsInForce(database: () => DatabaseSync | undefi
   }
 }
 
-const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
+export const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** The entry that an answered question left in force, which the same answer added again gives back. Words typed with "Keep it" are in none. */
 function savedByAnswer(db: DatabaseSync, askId: string): CheckedDesignDecision | undefined {
@@ -89,7 +89,19 @@ function endedRepeat(db: DatabaseSync, matches: readonly CheckedDesignDecision[]
   return undefined;
 }
 
-export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean, now: Date): Added {
+export function saveReceiptCheck(db: DatabaseSync, id: string, check: ReceiptCheck, now: Date): CheckedDesignDecision["check"] {
+  const { result, how, reason } = check;
+  db.prepare("INSERT OR REPLACE INTO design_decision_checks (id, result, checked_at) VALUES (?, ?, ?)")
+    .run(id, JSON.stringify({ result, how, reason }), now.toISOString());
+  return { ...check, at: now.toISOString() };
+}
+
+/** An answer can hold a chosen option and no typed words. */
+export const checkedWords = ({ words, chose }: StoredDesignDecision) => words === "" ? chose ?? "" : words;
+
+/** Entry and result are saved together, unless an entry already records these words. */
+export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean,
+  check: ReceiptCheck, now: Date): Added {
   return askTransaction(db, () => {
     const words = sameWords(draft.words);
     const said = different ? [] : allOf(db).filter(({ entry }) =>
@@ -104,7 +116,21 @@ export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, 
     if (refused !== undefined) return refused;
     const entry: StoredDesignDecision = { id: randomUUID(), ...draft, ...writer, writtenAt: now.toISOString() };
     db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
-    return { kind: "saved", decision: { entry, check: { result: "not-checked" } } };
+    return { kind: "saved", decision: { entry, check: saveReceiptCheck(db, entry.id, check, now) } };
+  });
+}
+
+/** An entry without a found receipt takes a new source; its words stay. */
+export function replaceReceipt(db: DatabaseSync, decision: CheckedDesignDecision, receipt: DesignDecisionDraft["receipt"],
+  check: ReceiptCheck, now: Date): CheckedDesignDecision {
+  return askTransaction(db, () => {
+    const { entry } = decision;
+    // Read again here: the entry may have ended, or found its receipt, since the caller read it.
+    const current = entryOf(db, entry.id) ?? decision;
+    if (endingOf(db, entry.id) !== undefined || current.check.result === "found") return current;
+    const changed = { ...entry, receipt };
+    db.prepare("UPDATE design_decisions SET record = ? WHERE id = ?").run(JSON.stringify(changed), entry.id);
+    return { entry: changed, check: saveReceiptCheck(db, entry.id, check, now) };
   });
 }
 
