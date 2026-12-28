@@ -233,7 +233,7 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
   storeApproach?: typeof storeApproachCheck };
-type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd };
+type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
@@ -641,6 +641,25 @@ function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten
   savePanelRun(end.draft, { cleanAfter: end.cleanAfter, stopCode });
 }
 
+/** The last look at the checkout. `problem` ends a pinned run whose checkout moved, and `stored` is what is kept either way. */
+async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined },
+  context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly PanelSeatResult[];
+    cannotRunSeats: ReadonlySet<string>; cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
+  const { calibration, isolated, budget, exclusion } = execution;
+  // Drafted from the results in memory, before the last look at the checkout can end the run.
+  const draft = calibration || isolated !== undefined || !context ? undefined
+    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, run.cannotRunSeats);
+  const pinned = options.expectedHead !== undefined;
+  const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
+  const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
+  const stored: StoredRunEnd | undefined = draft && { draft, cleanAfter: look?.state === "unchanged", checkout, budget, signal: run.signal,
+    unwritten: run.unwritten, stopReason: run.stopReason() };
+  if (look?.state === "unread" && !pinned) process.stderr.write(`cairn review-panel: checkout not read after the run: ${look.why}\n`);
+  if (!checkout) return { stored, problem: undefined };
+  const words = look?.state === "unread" ? `Review checkout could not be read after the run: ${look.why}` : "Review checkout changed during the run";
+  return { stored, problem: `${words}; finished reviews are in ${run.sidecarDir}` };
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -716,7 +735,6 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       }
     };
     completedReviews = undefined;
-    const cannotRunSeats = new Set<string>();
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
@@ -748,7 +766,6 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      if (result.cannotRunHere) cannotRunSeats.add(seat.id);
       const { discarded, cannotRunHere, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
       // A seat this machine can never run stays named and raises no bar.
       const outcome: PanelSeatResult = { seat: cannotRunHere ? { ...seat, voteWeight: 0 as const } : seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
@@ -756,26 +773,19 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
+      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified, cannotRunHere };
     })).finally(logins.release);
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
       return result.value.seatResult;
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
-    // Drafted from the results in memory, before the last look at the checkout can end the run.
-    const draft = execution.calibration || isolated !== undefined || !context ? undefined
-      : await draftStoredRun(options, context, snapshot!.treeClean, exclusion?.files ?? [], results, cannotRunSeats);
-    const pinned = options.expectedHead !== undefined;
-    const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
-    const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
-    if (draft) stored = { draft, cleanAfter: look?.state === "unchanged", checkout, budget, signal,
-      unwritten: sidecarErrors.length > 0, stopReason: exitWords.reason(signal) };
-    if (look?.state === "unread" && !pinned) process.stderr.write(`cairn review-panel: checkout not read after the run: ${look.why}\n`);
-    if (checkout) {
-      const problem = look?.state === "unread" ? `Review checkout could not be read after the run: ${look.why}` : "Review checkout changed during the run";
-      throw new Error(`${problem}; finished reviews are in ${sidecarDir}`);
-    }
+    const ended = await endOfPinnedRun(options, execution, context, {
+      results, cannotRunSeats: new Set(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.cannotRunHere ? [seat.value.seatResult.seat.id] : [])),
+      cleanBefore: snapshot?.treeClean === true, sidecarDir, unwritten: sidecarErrors.length > 0, signal, stopReason: () => exitWords.reason(signal),
+    });
+    stored = ended.stored;
+    if (ended.problem !== undefined) throw new Error(ended.problem);
     const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
       stopReason, ...(exclusion && { filesNotInPatch: exclusion.files }),
@@ -783,11 +793,11 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
     const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, ...(stored && { stored }) };
+    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, stored };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));
-    return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize, ...(stored && { stored }) };
+    return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize, stored };
   } finally {
     clearInterval(interval);
     clearInterval(calibrationWatcher);
