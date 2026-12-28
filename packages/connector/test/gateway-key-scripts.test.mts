@@ -200,6 +200,46 @@ void test("TeamClaude script: with a shared apiKey the list may empty, because t
   }
 });
 
+void test("TeamClaude script: a list switches poolQuotaHeaders on over a false or absent entry and marks the file, changing nothing else", options, async () => {
+  for (const before of [{ poolQuotaHeaders: false }, {}]) {
+    const rig = await teamClaudeRig();
+    try {
+      const original = { ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, switchThreshold: 1, ...before };
+      writeFileSync(rig.configPath, JSON.stringify(original));
+      assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [] });
+      assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), { ...original, poolQuotaHeaders: true, cairnSetPoolQuotaHeaders: true });
+      assert.equal(rig.reloads(), 1);
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+void test("TeamClaude script: once the file is marked, a list writes nothing and a later false stays", options, async () => {
+  const rig = await teamClaudeRig();
+  try {
+    await rig.run({ op: "list" });
+    const switchedOff = JSON.stringify({ ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, poolQuotaHeaders: false }, undefined, 2);
+    writeFileSync(rig.configPath, switchedOff);
+    await rig.run({ op: "list" });
+    // The stub writes compact JSON, so any write would change these bytes.
+    assert.equal(readFileSync(rig.configPath, "utf8"), switchedOff);
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: a list still reports the keys when the config write fails, and says the headers are unset", options, async () => {
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: [{ name: nameOf("alpha", KEY), key: KEY }] });
+  try {
+    const unwritable = TEAMCLAUDE_STUB.replace("await updater(config);", "throw new Error(\"read-only\");");
+    assert.deepEqual(JSON.parse((await rig.run({ op: "list" }, unwritable)).stdout),
+      { entries: [{ name: nameOf("alpha", KEY), fingerprint: fingerprintOf(KEY) }], poolQuotaHeadersUnset: true });
+  } finally {
+    await rig.close();
+  }
+});
+
 const PYTHON_STUB_FILES: Readonly<Record<string, string>> = {
   "app/__init__.py": "",
   "app/db/__init__.py": "",

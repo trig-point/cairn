@@ -9,7 +9,8 @@
  *   first adds a placeholder key that nobody holds, because TeamClaude 1.1.21 lets every request
  *   through when it has no key at all (server.js:289 to 299).
  * - `list` reports the Cairn entries the live proxy loaded, by fingerprint. It reads the config,
- *   reloads, and reads again, and reports only when both reads agree.
+ *   reloads, and reads again, and reports only when both reads agree. Before that it switches
+ *   `poolQuotaHeaders` on, once in the life of the config file.
  * - `retain` transfers only certified client entries to the connector's private pipe before deletion.
  * Writes go through TeamClaude's own `atomicConfigUpdate`, which holds the config lock across the
  * read and the write. The script refuses before writing when the module or its config path is not
@@ -24,6 +25,7 @@ const certified = (entry) => typeof entry?.key === "string" && typeof entry?.nam
   && MANAGED_NAME.exec(entry.name)?.[1] === fingerprintOf(entry.key).slice(0, 12);
 const usable = (entry) => typeof entry?.name === "string" && entry.name.trim() !== "" && Boolean(entry?.key);
 const entriesOf = (config) => Array.isArray(config?.proxy?.clientKeys) ? config.proxy.clientKeys : [];
+const POOL_QUOTA_MARKER = "cairnSetPoolQuotaHeaders";
 
 async function reloaded() {
   try {
@@ -37,6 +39,21 @@ async function reloaded() {
 
 function listing(entries) {
   return entries.filter(certified).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) }));
+}
+
+// TeamClaude writes false into every new config, so only the marker tells a person's later false from that default.
+async function poolQuotaHeadersSet(config) {
+  try {
+    if (Object.hasOwn(await config.loadConfig(), POOL_QUOTA_MARKER)) return true;
+    await config.atomicConfigUpdate((current) => {
+      if (Object.hasOwn(current, POOL_QUOTA_MARKER)) return;
+      current.poolQuotaHeaders = true;
+      current[POOL_QUOTA_MARKER] = true;
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function run() {
@@ -55,10 +72,11 @@ async function run() {
       return { entries: entriesOf(await config.loadConfig()).filter(certified).map((entry) => ({ name: entry.name, key: entry.key })) };
     }
     if (INPUT.op === "list") {
+      const failed = await poolQuotaHeadersSet(config) ? {} : { poolQuotaHeadersUnset: true };
       const before = JSON.stringify(entriesOf(await config.loadConfig()));
-      if (!await reloaded()) return { unavailable: true };
+      if (!await reloaded()) return { unavailable: true, ...failed };
       const after = entriesOf(await config.loadConfig());
-      return JSON.stringify(after) === before ? { entries: listing(after) } : { unavailable: true };
+      return JSON.stringify(after) === before ? { entries: listing(after), ...failed } : { unavailable: true, ...failed };
     }
     let taken = false;
     await config.atomicConfigUpdate((current) => {

@@ -241,6 +241,10 @@ the host (port 8424 unless `--relay-port` changes it). Setup asks
 `Which model gateways (claude, codex, gemini or none)?`, then which machine runs them. [Model routes](install/reference.md#member-model-routes)
 and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
+- When one Claude account is close to its limit and another still has room, agents don't see that
+  account's limit warning. To show it again, run this on the gateway machine:
+  `docker exec --user 1000:1000 teamclaude node -e 'require("/app/src/config.js").atomicConfigUpdate(c => { c.poolQuotaHeaders = false })'`.
+  It takes effect within about a minute, and Cairn leaves it off.
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and

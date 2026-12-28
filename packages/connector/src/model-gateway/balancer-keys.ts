@@ -642,7 +642,8 @@ export class BalancerKeyAdmin {
   async #list(balancer: Balancer, ids: ContainerIds, budget: Budget): Promise<Listing | Readonly<{ refusal: GatewayKeyRefusal }>> {
     const listed = await this.#run(balancer, ids, { op: "list" }, budget);
     if (listed.kind === "refused") return { refusal: listed.code };
-    const reply = listed.value as Readonly<{ entries?: unknown; unavailable?: unknown }>;
+    const reply = listed.value as Readonly<{ entries?: unknown; unavailable?: unknown; poolQuotaHeadersUnset?: unknown }>;
+    if (reply.poolQuotaHeadersUnset === true) this.#options.onDiagnostic?.("TeamClaude's pooled quota headers could not be switched on. The next key pass tries again.");
     if (balancer === "claude" && reply.unavailable === true) return { available: false };
     if (!Array.isArray(reply.entries)) return { refusal: "gateway-container-mismatch" };
     const entries: ListedEntry[] = [];
