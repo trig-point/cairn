@@ -147,7 +147,7 @@ export type BranchChecks = Readonly<{ checks: readonly RequiredCheck[] }> | Read
 /** `failure` stands for the branches the read could not name; an empty `checks` is GitHub saying nothing is required. */
 export type RequiredChecksRead = Readonly<{ failure?: string; branches: ReadonlyMap<string, BranchChecks> }>;
 
-export type RequiredChecksList = Readonly<{ checks: readonly RequiredCheck[]; firstReadAt: string; readAt: string }>;
+type RequiredChecksList = Readonly<{ checks: readonly RequiredCheck[]; firstReadAt: string; readAt: string }>;
 /** `earlier` is oldest first. `not-read` keeps the last list read, if there was one. */
 export type StoredRequiredChecks = Readonly<{ earlier: readonly RequiredChecksList[] }> & (
   | Readonly<{ answer: "listed" | "nothing-required"; current: RequiredChecksList }>
