@@ -210,9 +210,10 @@ const file = (filename: string, additions = 1, deletions = 0, status = "modified
   ({ filename, additions, deletions, status, contents_url: `${GITHUB_API_ORIGIN}/repos/owner/name/contents/x?ref=${headSha}` });
 const comparison = (files: unknown[], status = "ahead", last = headSha) =>
   ({ status, total_commits: 1, commits: [{ sha: last }], merge_base_commit: { sha: status === "behind" ? headSha : other }, files });
-const request = (given: Record<string, unknown>) => (route: string): Promise<unknown> => {
-  const routes: Record<string, unknown> = { [`repos/owner/name/commits/${headSha}/pulls?per_page=100`]: [{ number: target.pr }], ...given };
-  return Object.hasOwn(routes, route) ? Promise.resolve(routes[route]) : Promise.reject(new Error(`Unexpected request ${route}`));
+const request = (routes: Record<string, unknown>) => (route: string): Promise<unknown> => {
+  if (Object.hasOwn(routes, route)) return Promise.resolve(routes[route]);
+  if (route === `repos/owner/name/commits/${headSha}/pulls?per_page=100`) return Promise.resolve([{ number: target.pr }]);
+  return Promise.reject(new Error(`Unexpected request ${route}`));
 };
 const many = (count: number) => Array.from({ length: count }, (_, index) => file(`src/file-${index}.ts`));
 const atCap = { [compared]: comparison(many(300)) };
