@@ -231,6 +231,13 @@ const REVIEW_SEAT_ID_ALIASES: ReadonlyMap<string, string> = new Map([
   ["muse-wonder-1.0", "musewonder-1.0"],
   ["muse-spark-1.3-contributor", "musespark-1.3-contributor"],
 ]);
+/** Starts the seat ID of the caller's own review, which is not a panel seat. */
+export const callerSeat = "caller:";
+/** The name an agent sends for itself. */
+export const ownName = "me";
+/** A finder in the shape decisions are sent in, whichever computer recorded them. */
+export const sentName = (seatId: string) => seatId.startsWith(callerSeat) ? ownName : seatId;
+
 export function canonicalReviewSeatId(seatId: string): string {
   return REVIEW_SEAT_ID_ALIASES.get(seatId) ?? seatId;
 }

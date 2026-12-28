@@ -2337,6 +2337,40 @@ void test("a run stored by an older Cairn gets a round without a time, and a par
   assert.deepEqual([payload.version, payload.changedFiles, payload.findings[0]!.foundBy], [undefined, ["a.ts", "left.ts"], sol]);
 });
 
+void test("a finding of the recording agent itself is stored as its own, blocks when critical and is no vote", (context) => {
+  const { call, store, decide, active, rounds } = decisionStore(context);
+  store();
+  const declinedHolds = [{ reviewer: sol, reason: "no" }];
+  const without = decide({ declinedHolds });
+  const mine = { ...accepted, foundBy: "me", critical: true };
+  const own = decide({ declinedHolds, findings: [mine, { ...accepted, summary: "Seen by both", corroboratedBy: ["me"] }] });
+  assert.equal(own.status, "recorded", own.message);
+  assert.deepEqual([without.count!.result, own.count!.result], ["passed", "held"]);
+  assert.deepEqual([own.count!.own, own.count!.counted, own.count!.reviewers], [without.count!.own, without.count!.counted, without.count!.reviewers]);
+  const entry = active()[0]!.payload.census.find(({ seatId }) => seatId === "caller:one")!;
+  assert.deepEqual([entry.outcome.status, entry.voteWeight, entry.inspected], ["reviewed", 0, []]);
+  const { decisions } = call("review_run_read", { machine: "one", runId: "panel-run-1" }) as unknown as { decisions: { findings: { foundBy: string; corroboratedBy: string[] }[] } };
+  assert.deepEqual(decisions.findings.map(({ foundBy, corroboratedBy }) => [foundBy, corroboratedBy]).sort(), [["me", []], ["sonnet", ["me"]]]);
+  const before = rounds();
+  assert.equal(decide(decisions).status, "already_recorded");
+  assert.equal(decide({ ...decisions, machine: "one" }, "two").status, "already_recorded", "read and sent back from another computer");
+  assert.equal(rounds(), before);
+});
+
+void test("a round whose findings can't be sent back is read as a problem that names what is missing", (context) => {
+  const { call, store, decide } = decisionStore(context);
+  store();
+  const finding = { severity: "low", summary: "Row", locations: [], foundBy: "sonnet", corroboratedBy: [] };
+  const { roundKey } = call("review_record", { correlationId: "typed", repo: "owner/repo", targetRef: "a".repeat(40), changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }], runs: [{ machine: "one", runId: "panel-run-1" }],
+    findings: [{ ...finding, id: "a", assessment: "accepted" }, { ...finding, id: "b", assessment: "unadjudicated" }] }) as unknown as { roundKey: string };
+  const read = call("review_run_read", { machine: "one", runId: "panel-run-1" }) as unknown as { decisions: unknown; problem: string; recorded: { roundKey: string } };
+  assert.deepEqual([read.decisions, read.recorded.roundKey], [null, roundKey]);
+  assert.ok(read.problem.includes(roundKey), read.problem);
+  assert.match(read.problem, /written anew.*findings\.0\.critical.*findings\.0\.touches.*findings\.1\.assessment/u);
+  assert.equal(decide({}).status, "recorded", "a new file replaces it");
+});
+
 void test("two repositories with one commit are counted apart", (context) => {
   const { call, store, decide } = decisionStore(context);
   const commit = "a".repeat(40);

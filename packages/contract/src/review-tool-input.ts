@@ -236,7 +236,7 @@ export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.
 
 const decidedFinding = {
   summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),
-  foundBy: text.describe("The reviewer's name or seat ID."), corroboratedBy: z.array(text).default([]),
+  foundBy: text.describe("The reviewer's name or seat ID, or me for your own finding."), corroboratedBy: z.array(text).default([]),
 };
 const touches = z.array(z.enum(REVIEW_TOUCHES));
 /** What an agent decided about one stored run: the whole list, so what it leaves out is gone. */

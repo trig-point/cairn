@@ -9,7 +9,13 @@ const ANSWER_LIMIT_MILLISECONDS = 30_000;
 const usage = "usage: cairn review-panel record <run-id> --file <path> [--machine <id>]";
 
 function readDecisions(file: string) {
-  const parsed = runDecisionsInput.safeParse(JSON.parse(readFileSync(file, "utf8")));
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error(`Nothing was recorded, ${file} needs a correction: ${error.message}`, { cause: error });
+  }
+  const parsed = runDecisionsInput.safeParse(value);
   if (parsed.success) return parsed.data;
   throw new Error(`Nothing was recorded, ${file} needs a correction: ${parsed.error.issues.map(({ path, message }) => `${path.join(".") || "file"}: ${message}`).join("; ")}`);
 }
@@ -20,7 +26,11 @@ async function askTwice(ask: HistoryAsk, operation: Parameters<HistoryAsk>[0]) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const reply = await ask(operation, AbortSignal.timeout(ANSWER_LIMIT_MILLISECONDS));
-      if (reply.kind !== "delivery-unconfirmed" && (reply.kind !== "fleet" || reply.result.outcome !== "delivery-unconfirmed")) return reply;
+      if (reply.kind === "fleet" && reply.result.outcome === "tool-result") return reply;
+      const unconfirmed = reply.kind === "delivery-unconfirmed" || (reply.kind === "fleet" && reply.result.outcome === "delivery-unconfirmed");
+      // After a lost answer, a host that can't be reached says nothing about the first call.
+      if (!unconfirmed && lost.length === 0) return reply;
+      lost.push(reply);
     } catch (error) { lost.push(error); }
   }
   throw new Error("The host did not confirm the record. Run the same command again", { cause: lost });

@@ -707,12 +707,18 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	let answer: StoreResult;
 	const figures = {date: "2026-12-22", day: {rounds: 3}};
 	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
-	const member = await reviewMachine(context, () => answer);
+	let later: StoreResult | undefined;
+	const member = await reviewMachine(context, () => {
+		const now = answer;
+		answer = later ?? answer;
+		later = undefined;
+		return now;
+	});
 	const {call, asked, listener, configPath} = member;
 	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
 	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
 	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
-	await storedRunsCase(context, member, next => { answer = next; });
+	await storedRunsCase(context, member, (next, then) => { answer = next; later = then; });
 
 	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
 	const refused = async (date: string, reason: RegExp) => {
@@ -944,7 +950,7 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 });
 
 // Runs inside the daily report's case: a second helper scope would start another powershell.exe on Windows.
-async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult) => void) {
+async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult, then?: StoreResult) => void) {
 	await context.test("stored review runs are asked for by commit or by run, and the store's words come back", async () => {
 		const runs = {page: 1, more: false, runs: []};
 		answerWith(stored(runs));
@@ -962,6 +968,8 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		const [first, second, ...rest] = asked.slice(before + 1) as {name: string; arguments: object; operationId: string}[];
 		assert.deepEqual([first, rest], [second, []]);
 		assert.deepEqual([first.name, first.arguments, first.operationId.length], ["review_findings_record", decided, 36]);
+		answerWith({outcome: "delivery-unconfirmed"}, {outcome: "unavailable", reason: "data-host-unavailable"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u, "the first call may have been recorded");
 		const refusal = {code: "RUN_NOT_STORED", message: "If it waits on member, run there: cairn review-panel record panel-run-1 --file <path>"};
 		answerWith(stored(refusal, true));
 		assert.deepEqual(await call({name: "review_findings_record", arguments: decided}), {text: JSON.stringify(refusal), isError: true});

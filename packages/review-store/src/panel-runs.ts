@@ -1,7 +1,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { DatabaseSync } from "node:sqlite";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
-import { storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { runDecisionsInput, storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
@@ -9,7 +9,7 @@ import { readRepoLinks } from "./repository-links.ts";
 import { countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
-import type { StampedHold } from "./round/payload.ts";
+import { sentName, type StampedHold } from "./round/payload.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
 const table = "review_panel_run";
@@ -131,15 +131,19 @@ export function readRunRound(database: DatabaseSync, { machine, runId, repositor
   return { round };
 }
 
-/** What is recorded about a run, in the shape a correction is sent in. */
+/** What is recorded about a run, in the shape a correction is sent in; a round made another way may not fit it. */
 function runDecisions(database: DatabaseSync, run: StoredRun) {
   const { round, problem } = readRunRound(database, run);
   if (problem !== undefined) return { decisions: null, problem };
   if (round === undefined) return { decisions: null };
   const { findings, declinedHolds = [], pr, adjudicator } = round.payload;
-  return { recorded: { roundKey: round.key, at: round.at, by: adjudicator },
-    decisions: { findings: findings.map((finding) => ({ ...finding, id: undefined })),
-      declinedHolds: declinedHolds.map(({ reviewer, reason }) => ({ reviewer, reason })), pr } };
+  const recorded = { roundKey: round.key, at: round.at, by: adjudicator };
+  const sent = runDecisionsInput.safeParse({
+    findings: findings.map((finding) => Object.fromEntries(Object.entries({ ...finding,
+      foundBy: sentName(finding.foundBy), corroboratedBy: finding.corroboratedBy.map(sentName) }).filter(([field]) => field !== "id"))),
+    declinedHolds: declinedHolds.map(({ reviewer, reason }) => ({ reviewer, reason })), ...(pr !== undefined && { pr }) });
+  return sent.success ? { recorded, decisions: sent.data } : { recorded, decisions: null,
+    problem: `the decisions of round ${round.key} can't be sent back, so its file must be written anew; missing or not allowed: ${sent.error.issues.map(({ path }) => path.join(".")).join(", ")}` };
 }
 
 function roundsOf(database: DatabaseSync, repository: string, commit: string, instead?: Instead): CountRound[] {

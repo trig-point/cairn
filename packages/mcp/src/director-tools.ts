@@ -707,7 +707,9 @@ async function recordFindings(options: DirectorToolOptions, input: FindingsRecor
 	if (!unconfirmed) return storeWords(reply);
 	// The same operation ID, so an answer that got lost on the way is only read again.
 	const again = await askReviewHistory(options, operation);
-	return "reply" in again ? storeWords(again.reply) : again;
+	const answered = "reply" in again && again.reply.kind === "fleet" && again.reply.result.outcome === "tool-result";
+	// Without an answer now, the first call may still have been recorded.
+	return storeWords(answered ? again.reply : reply);
 }
 
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
@@ -888,7 +890,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Record what you decided about a review's findings",
 		description: "Records your decisions about one stored review run, the same as cairn review-panel record; the host fills in the rest of the round. " +
 			"runId is the panel's request ID, machine the computer that ran it, this one by default. findings is the whole list, and an empty one also has to be recorded: " +
-			"accepted needs critical and touches (which may be empty), false_positive and hallucination need a reason. declinedHolds answers a reviewer's HOLD. " +
+			"accepted needs critical and touches (which may be empty), false_positive and hallucination need a reason; foundBy is a reviewer, or me for your own finding. declinedHolds answers a reviewer's HOLD. " +
 			"Send it again to correct; what you leave out is gone, except pr. Where your session has review_run_read, it returns what is recorded, with machine and runId. " +
 			"The answer is the commit's count and, under next, what is still open.",
 		inputSchema: findingsRecordInput,

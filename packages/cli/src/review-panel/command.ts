@@ -232,7 +232,7 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
-  /** Asks the host about a previously returned run, and sends the decisions about one. */
+  /** Asks the host whether it has a run, and sends the decisions about one. */
   isRunStored?: (runId: string, signal: AbortSignal) => Promise<boolean>;
   askHistory?: HistoryAsk;
   /** Called before the saved run is sent, for a caller that prints its own result. */
@@ -507,7 +507,7 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
 }
 
 async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
-  execution: ReviewExecution, onReturned?: () => void): Promise<number> {
+  execution: ReviewExecution): Promise<number> {
   const billing = options.mode === "approach" ? undefined : requestedBilling();
   const runId = options.requestId;
   const abort = new AbortController();
@@ -539,7 +539,6 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
-        onReturned?.();
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
         return await emitAndStore(recorded, output, start.store);
       }
@@ -850,13 +849,12 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
 }
 
 async function runPullRequestPanel(options: StartOptions & { promptFile: string }, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
-  let returned = false;
-  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution, () => { returned = true; });
+  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);
     const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
-    await nameRecordCommand(options.requestId, kept, returned, execution.isRunStored);
+    await nameRecordCommand(options.requestId, kept, execution.isRunStored);
   }
   return exitCode;
 }

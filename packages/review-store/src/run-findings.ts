@@ -5,7 +5,7 @@ import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOut
 import { countOrNotRead, readRunRound, readStoredRun, type StoredRun } from "./panel-runs.ts";
 import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
-import { serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
+import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
 import type { ReviewRecordResult } from "./types.ts";
 
@@ -47,6 +47,13 @@ function censusOf(run: StoredRun, current: boolean): Census[] {
   }));
 }
 
+/** The recording agent as a finder: no vote, no file read, and no time of its own, so the same decisions give the same round. */
+function ownEntry(seatId: string, run: StoredRun, current: boolean): Census {
+  const startedAt = run.seats.map((seat) => seat.startedAt).sort().at(-1)!;
+  return { seatId, outcome: { status: "reviewed", text: "Found by the agent that recorded the decisions", usage: null }, inspected: [], voteWeight: 0,
+    ...(current && { startedAt, durationMs: 0, durationSource: "reported", timedOut: false }) };
+}
+
 /** Finds the reviewers an agent named, by seat ID or by name, and collects every name that fits none or several. */
 function lookUp(problems: string[]) {
   return (name: string, seats: readonly Seat[], what: string): string => {
@@ -57,18 +64,19 @@ function lookUp(problems: string[]) {
   };
 }
 
-function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord) {
+function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord, own: string) {
   const problems: string[] = [];
   const seatOf = lookUp(problems);
   const answered = run.seats.filter(gaveAnswer);
   const holding = run.seats.filter((seat) => seat.verdict === "HOLD");
+  const finder = (name: string) => name === ownName ? own : seatOf(name, answered, "a review");
   const rows = findings.map((finding) => {
-    const foundBy = seatOf(finding.foundBy, answered, "a review");
-    const id = createHash("sha256").update(JSON.stringify([foundBy, finding.summary, [...finding.locations].sort()])).digest("hex").slice(0, 16);
-    return { ...finding, id, foundBy, corroboratedBy: finding.corroboratedBy.map((name) => seatOf(name, answered, "a review")) };
+    const foundBy = finder(finding.foundBy);
+    const id = createHash("sha256").update(JSON.stringify([sentName(foundBy), finding.summary, [...finding.locations].sort()])).digest("hex").slice(0, 16);
+    return { ...finding, id, foundBy, corroboratedBy: finding.corroboratedBy.map(finder) };
   });
   const twice = rows.find((row, index) => rows.findIndex(({ id }) => id === row.id) !== index);
-  if (twice) problems.push(`the finding "${twice.summary}" of ${twice.foundBy} is listed twice`);
+  if (twice) problems.push(`the finding "${twice.summary}" of ${sentName(twice.foundBy)} is listed twice`);
   const holds = declinedHolds.map(({ reviewer, reason }) =>
     ({ machine: run.machine, runId: run.runId, reviewer: seatOf(reviewer, holding, "a HOLD"), reason }));
   if (new Set(holds.map((hold) => hold.reviewer)).size !== holds.length) problems.push("a declined HOLD is listed twice");
@@ -84,8 +92,12 @@ function nextLabel(database: DatabaseSync, { machine, runId }: StoredRun): strin
 }
 
 /** What a repeat is compared by: everything but the label, who sent it and what the host counted then. */
-const compared = (payloadJson: string) => JSON.stringify({ ...JSON.parse(unstampedPayload(payloadJson)) as object,
-  correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined });
+function compared(payloadJson: string): string {
+  const payload = JSON.parse(unstampedPayload(payloadJson)) as ReviewRoundInput;
+  return JSON.stringify({ ...payload, correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined,
+    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, seatId: sentName(entry.seatId) })),
+    findings: payload.findings.map((finding) => ({ ...finding, foundBy: sentName(finding.foundBy), corroboratedBy: finding.corroboratedBy.map(sentName) })) });
+}
 
 /** Builds the round of a stored run from an agent's decisions and records it, inside the caller's transaction. */
 export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsRecord, caller: string, required: readonly ReviewCompany[] = [],
@@ -98,15 +110,18 @@ export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsR
   }
   const { round: active, problem } = readRunRound(database, run);
   if (problem !== undefined) return { ok: false, code: "ROUND_CONFLICT", problems: [problem] };
-  const { problems, findings, declinedHolds } = decided(run, input);
+  const own = callerSeat + caller;
+  const { problems, findings, declinedHolds } = decided(run, input, own);
   if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
   const current = run.seats.every(isTimed);
   const pr = input.pr ?? active?.payload.pr;
-  const seatIds = run.seats.map((seat) => seat.seatId);
+  const census = censusOf(run, current);
+  if (findings.some(({ foundBy, corroboratedBy }) => [foundBy, ...corroboratedBy].includes(own))) census.push(ownEntry(own, run, current));
+  const seatIds = census.map((entry) => entry.seatId);
   const validated = validateReviewRoundInput({
     ...(current && { version: currentEnvelopeVersion }), correlationId: nextLabel(database, run), repo: run.repository, targetRef: run.commit,
     ...(pr !== undefined && { pr }), ...(active && { supersedesRoundKey: active.key }), changedFiles: run.changedFiles,
-    selectedSeatIds: seatIds, expectedSeats: seatIds.length, census: censusOf(run, current), findings, adjudicator: caller,
+    selectedSeatIds: seatIds, expectedSeats: seatIds.length, census, findings, adjudicator: caller,
     runs: [{ machine, runId }], declinedHolds,
   }, run.repository);
   if (!validated.ok) return validated;

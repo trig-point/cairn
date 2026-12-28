@@ -643,4 +643,6 @@ void test("only the store's confirmation of that run counts, and only a named re
     ["invalid write", reply({ code: "BAD_INPUT", message: "no" }, true), "refused"], ["store error", reply({ code: "STORE_ERROR", message: "no" }, true), "unreached"],
     ["no host", { kind: "fleet" as const, result: { outcome: "unavailable" as const, reason: "data-host-unavailable" as const } }, "unreached"],
   ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
+  const failed = panelAnswer(reply({ code: "STORE_FAILED", message: "The store\nis locked" }, true), "run-1");
+  assert.deepEqual(failed, { kind: "unreached", why: "The store is locked" });
 });

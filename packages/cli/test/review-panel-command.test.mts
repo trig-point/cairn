@@ -2788,8 +2788,11 @@ async function storedRunFixture(context: TestContext) {
   const errors: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
   let answer: Awaited<ReturnType<PanelSend>> = { kind: "stored" };
+  let beforeSend: ((runId: string) => void) | undefined;
   const sent: { operationId?: string; arguments: PanelRunWrite }[] = [];
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+  const unsentRoot = join(scratch, "cairn", "review-unsent");
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), isRunStored: () => Promise.resolve(false),
+    beforeDelivery: () => { for (const name of beforeSend ? unsent() : []) beforeSend!(name.slice(0, -".json".length)); },
     sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve(answer); }) as PanelSend };
   const run = async (id: string, ...more: string[]) => {
     const output: string[] = [];
@@ -2802,11 +2805,12 @@ async function storedRunFixture(context: TestContext) {
     const exitCode = await runReviewPanelCommand(["store", id], line => output.push(line), execution);
     return { exitCode, output };
   };
-  const unsent = () => { try { return readdirSync(join(scratch, "cairn", "review-unsent")).sort(); } catch { return []; } };
+  const unsent = () => { try { return readdirSync(unsentRoot).sort(); } catch { return []; } };
   // Runs inside the stand-in seat, before it answers.
   const seatAlso = (code: string) => writeFileSync(join(bin, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
     `${code}\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
-  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, execution, seatAlso, answers: (next: typeof answer) => { answer = next; } };
+  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, unsentRoot, execution, seatAlso,
+    answers: (next: typeof answer, before?: typeof beforeSend) => { answer = next; beforeSend = before; } };
 }
 
 void test("a pull request panel stores each answer for the exact commit without a call from an agent", posix, async context => {
@@ -2882,11 +2886,15 @@ void test("the panel's last lines name the record command only for a run that is
   known = false;
   assert.equal(await named("last-stored"), undefined, "returned, and the host has no such run");
   assert.deepEqual(asked, ["last-stored", "last-stored"]);
+  known = true;
+  fixture.answers({ kind: "stored" }, runId => rmSync(join(fixture.unsentRoot, `${runId}.json`)));
+  assert.equal(await named("last-sent-elsewhere"), "last-sent-elsewhere", "another call sent the saved copy first");
+  assert.deepEqual(asked.slice(2), ["last-sent-elsewhere"]);
   fixture.answers({ kind: "unreached", why: "host down" });
   assert.equal(await named("last-waiting"), "last-waiting");
   fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
   assert.equal(await named("last-refused"), undefined);
-  known = true;
+  known = false;
   gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", gitIn(fixture.repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "commit-tree", "-m", "orphan", `${fixture.head}^{tree}`]).trim()]);
   assert.equal(await named("last-unsaved"), undefined);
@@ -2933,12 +2941,23 @@ void test("record sends a waiting run before the decisions, repeats a lost answe
   assert.match(missing.why, /Nothing was recorded: run decided-run of one is not stored/u);
   answers = [{ kind: "delivery-unconfirmed" }];
   assert.match((await record("decided-run", "--file", file)).why, /did not confirm the record. Run the same command again/u);
+  answers = [{ kind: "delivery-unconfirmed" }, { kind: "fleet", result: { outcome: "unavailable", reason: "data-host-unavailable" } }];
+  const stopped = await record("decided-run", "--file", file);
+  assert.match(stopped.why, /did not confirm the record. Run the same command again/u, "the first call may have been recorded");
+  assert.doesNotMatch(stopped.why, /Nothing was recorded/u);
+  answers = answers.slice(1);
+  assert.match((await record("decided-run", "--file", file)).why, /Nothing was recorded.*data-host-unavailable/u);
+  answers = [{ kind: "delivery-unconfirmed" }, said({ code: "ROUND_CONFLICT", message: "two rounds" }, true)];
+  assert.match((await record("decided-run", "--file", file)).why, /Nothing was recorded: two rounds/u, "an answer of the second call decides");
 
   fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
   await fixture.run("refused-run");
   assert.match((await record("refused-run", "--file", file)).why, /refused run refused-run, so nothing was recorded/u);
   writeFileSync(file, JSON.stringify({ findings: [{ assessment: "accepted", summary: "Row", severity: "low", foundBy: "codex", touches: [] }] }));
   assert.match((await record("decided-run", "--file", file)).why, /needs a correction: findings\.0\.critical/u);
+  writeFileSync(file, "findings: none");
+  const broken = (await record("decided-run", "--file", file)).why;
+  assert.ok(broken.includes(`${file} needs a correction`), broken);
   assert.deepEqual(asked, []);
   assert.ok(existsSync(file));
 });

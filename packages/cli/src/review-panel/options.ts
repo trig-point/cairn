@@ -59,7 +59,7 @@ The file is the whole list, and an empty one also has to be recorded:
       "foundBy": "sonnet", "corroboratedBy": ["codex"], "critical": false, "touches": []},
      {"assessment": "false_positive", "summary": "...", "severity": "low", "foundBy": "codex", "reason": "..."}],
    "declinedHolds": [{"reviewer": "codex", "reason": "..."}], "pr": 12}
-assessment is accepted, false_positive or hallucination. touches: security, keys, money, concurrency, data-migration.
+assessment is accepted, false_positive or hallucination. foundBy is a reviewer, or me for your own finding. touches: security, keys, money, concurrency, data-migration.
 Record again to correct: what the file leaves out is gone, except pr. --machine names another computer that ran it.
 The answer gives the commit's count and what is still open.
 

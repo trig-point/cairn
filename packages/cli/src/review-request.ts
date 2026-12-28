@@ -351,7 +351,8 @@ export function panelAnswer(reply: Awaited<ReturnType<HistoryAsk>>, runId: unkno
   const stored = panelRunRecorded.safeParse(value);
   if (isError !== true && stored.success && stored.data.runId === runId) return { kind: "stored" };
   const refusal = reportStoreError.safeParse(value);
-  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
+  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached",
+    why: (refusal.success ? refusal.data.message : body).replaceAll(/\s+/gu, " ") };
 }
 
 export type HistoryAsk = (operation: ReviewHistoryOperation, signal: AbortSignal) => Promise<RequestReply | { readonly kind: "not-configured" }>;

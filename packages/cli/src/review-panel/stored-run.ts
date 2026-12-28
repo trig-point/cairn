@@ -141,10 +141,10 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
   return kept;
 }
 
-/** Says how to record the findings, once the run is stored or waiting. A previously returned run has no saved copy, so the host is asked. */
-export async function nameRecordCommand(runId: string, kept: boolean | undefined, returned: boolean, isStored = isRunStored): Promise<void> {
+/** Says how to record the findings, once the run is stored or waiting. The host is asked where no saved copy was found: an earlier call or another one may have sent it. */
+export async function nameRecordCommand(runId: string, kept: boolean | undefined, isStored = isRunStored): Promise<void> {
   try {
-    if (!(kept ?? (returned && await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS))))) return;
+    if (!(kept ?? await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)))) return;
     process.stderr.write(`Record what you decided about the findings: cairn review-panel record ${runId} --file <path>\n` +
       "The file's form is in cairn review-panel --help.\n");
   } catch (error) { warn(`It is not known whether run ${runId} is stored: ${words(error)}`); }
