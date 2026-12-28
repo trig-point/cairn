@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
@@ -49,3 +51,15 @@ export function workflowChangeProblem(change: WorkflowChange): string | undefine
   }
   return bytes > WORKFLOW_CHANGE_MAX_TEXT_BYTES ? `The files can hold at most ${WORKFLOW_CHANGE_MAX_TEXT_BYTES / 1024} KiB of text together` : undefined;
 }
+
+/** What the MCP tool takes: the same words as the command, with the checkout's folder in place of the current one. */
+export const workflowChangeToolInputSchema = z.object({
+  action: z.enum(["send", "list", "withdraw"]),
+  checkout: z.string().min(1).optional(),
+  branch: z.string().min(1).optional(),
+  title: z.string().min(1).optional(),
+  ticket: z.string().min(1).optional(),
+  reason: z.string().min(1).optional(),
+  id: z.uuid().optional(),
+});
+export type WorkflowChangeToolInput = z.infer<typeof workflowChangeToolInputSchema>;

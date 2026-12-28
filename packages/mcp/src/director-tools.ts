@@ -5,11 +5,10 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
-import {z} from "zod";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
@@ -538,16 +537,6 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
 }
 
-const workflowChangeInput = z.object({
-	action: z.enum(["send", "list", "withdraw"]),
-	checkout: z.string().min(1).optional(),
-	branch: z.string().min(1).optional(),
-	title: z.string().min(1).optional(),
-	ticket: z.string().min(1).optional(),
-	reason: z.string().min(1).optional(),
-	id: z.uuid().optional(),
-});
-
 function workflowChangeAnswer(reply: ServerMessage, read: readonly string[]) {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
@@ -562,7 +551,7 @@ function workflowChangeAnswer(reply: ServerMessage, read: readonly string[]) {
 const refusedInput = (text: string) => ({...line(`[invalid] ${text}`), isError: true as const});
 
 /** The owner is the caller's pane, so a shared server that cannot know it is refused, list included. */
-async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: z.infer<typeof workflowChangeInput>) {
+async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: WorkflowChangeToolInput) {
 	const ask = (operation: WorkflowChangeRequestMessage["operation"], read: readonly string[] = []) => askAsSession(
 		paneId => ({type: "workflow-change.request", requestId: randomUUID(), paneId, operation}),
 		reply => workflowChangeAnswer(reply, read), "unconfirmed", {undoable: false}, options);
@@ -589,7 +578,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Hands a change under .github/workflows/ to Cairn, the same as cairn workflow-change. It sends nothing to GitHub. " +
 			"Push the branch without the workflow files first. send reads checkout (an absolute path) and takes the working tree's difference from the pushed head of branch, " +
 			"with title and optionally ticket and reason; sending again for the branch replaces your change. list shows your changes. withdraw takes id.",
-		inputSchema: workflowChangeInput,
+		inputSchema: workflowChangeToolInputSchema,
 	}, input => workflowChange(options, input));
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
