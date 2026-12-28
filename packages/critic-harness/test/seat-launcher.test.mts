@@ -17,7 +17,7 @@ import { Worker } from "node:worker_threads";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefusal, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
+import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefusal, reviewSeatScratchRoot, installedAdmissionDirectory, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { MessageChannel } from "node:worker_threads";
@@ -3589,4 +3589,13 @@ void test("a seat whose request lost its job receipt is not tried again, though 
     return Promise.resolve({ exitCode: null, usage: null, providerFinishReason: null, status: "no_output", reason: "Seat stopped", receiptLost: true });
   });
   assert.deepEqual([runs, result.status], [1, "no_output"]);
+});
+
+void test("review admission and Windows scratch folders stay under the home state folder", context => {
+  const host = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...host, value: "win32" });
+  context.after(() => Object.defineProperty(process, "platform", host));
+  const home = join(tmpdir(), "home");
+  assert.equal(installedAdmissionDirectory(home), join(home, ".local", "state", "cairn", "review-admission"));
+  assert.equal(reviewSeatScratchRoot(home), join(home, ".local", "state", "cairn", "review-scratch"));
 });
