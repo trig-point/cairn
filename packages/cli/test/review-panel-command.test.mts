@@ -1269,7 +1269,7 @@ void test("an approach Gemini repository seat that fails after its start still r
   const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
   let answers = 0;
   await geminiGateway(context, scratch, ({ body }, response) => {
-    if (answers-- <= 0) return void response.writeHead(429).end("quota");
+    if (answers-- <= 0) return void response.writeHead(400).end("refused");
     approveStream(response, body.model);
     response.end();
   });
