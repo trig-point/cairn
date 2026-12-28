@@ -3135,7 +3135,7 @@ export const agentStateSchema = zod.object({
   }).strict()]).optional(),
   "modelObservation": zod.object({
     "value": zod.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,127}$", "u")),
-    "source": zod.enum(["live", "at-start"]),
+    "source": zod.enum(["live", "at-start", "unconfirmed"]),
   }).strip().optional(),
   "effortObservation": zod.object({
     "value": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]),
