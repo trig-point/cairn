@@ -473,6 +473,21 @@ function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
   );
 }
 
+/** The one thing to press next; none while the page stays, where "Open agent" above is it. */
+function FormAction({ record, snapshot, onSubmit, onDiscard, bypassToConfirm, onConfirm, onCancel, label, disabled }: Readonly<{
+  record: SpawnRecord | undefined; snapshot: FleetSnapshot; onSubmit: SpawnFormProps["onSubmit"]; onDiscard: SpawnFormProps["onDiscard"];
+  bypassToConfirm: SpawnDraft | null; onConfirm: () => void; onCancel: () => void; label: string; disabled: boolean;
+}>): React.JSX.Element | null {
+  if (ownCopyLineOf(record) !== undefined) return null;
+  if (hasPlacementAction(record)) return <PlacementActions record={record} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />;
+  if (bypassToConfirm !== null) return <BypassConfirmation draft={bypassToConfirm} onConfirm={onConfirm} onCancel={onCancel} />;
+  return (
+    <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={disabled}>
+      {label}
+    </button>
+  );
+}
+
 function hasPlacementAction(record: SpawnRecord | undefined): record is SpawnRecord & { startId: string } {
   return record?.startId !== undefined && (
     record.status === "confirm" || record.status === "reusable" || record.status === "unknown" || record.status === "start-unconfirmed"
@@ -506,7 +521,7 @@ function TicketField({ value = "", localError, record, onChange }: Readonly<{
   const shown = refusal ?? (left && typed !== "" && !isLaneTicketKey(typed) ? TICKET_REFUSAL : null);
   return (
     <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-ticket">
-      Ticket
+      ticket (optional)
       <input data-walk="spawn-ticket" id="spawn-ticket" className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
         value={value} autoComplete="off" spellCheck={false} aria-invalid={shown !== null}
         onBlur={() => setLeft(true)} onChange={(changeEvent) => { setLeft(false); onChange(changeEvent.currentTarget.value); }} />
@@ -541,6 +556,14 @@ function prepareSpawnDraft(
 }
 
 /** Runs the same checks as the spawn button; a refusal leaves the template in the form with its reason. */
+/** A saved setup or recent lane holds no ticket, so the typed one goes with it. */
+const withTicket = (next: SpawnDraft, ticket: string | undefined): SpawnDraft => ticket === undefined ? next : { ...next, ticket };
+
+/** The ticket's field can be out of sight of the saved setup that was pressed. */
+function showTicketRefusal(refusal: string | null): void {
+  if (refusal === TICKET_REFUSAL && typeof document !== "undefined") document.getElementById("spawn-ticket")?.focus();
+}
+
 function prepareTemplateStart(
   templateDraft: SpawnDraft,
   snapshot: FleetSnapshot,
@@ -569,11 +592,11 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
 }>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
   const start = (template: SavedLaneTemplate): void => {
     if (formLocked) return;
-    // A saved setup holds no ticket, so the typed one goes with it.
-    const templateDraft = { ...draftFromTemplate(template), ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }) };
+    const templateDraft = withTicket(draftFromTemplate(template), draft.ticket);
     const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
     showDraft(templateDraft);
     setLocalError(typeof prepared === "string" ? prepared : null);
+    showTicketRefusal(typeof prepared === "string" ? prepared : null);
     if (typeof prepared === "string") return;
     if (spawnSubmitStep(prepared, false) === "confirm") confirmBypass(prepared);
     else onSubmit?.(prepared);
@@ -643,8 +666,16 @@ function SpawnStatusNotices({
   );
 }
 
+const ownCopyLineOf = (record: SpawnRecord | undefined): string | undefined =>
+  record?.status === "acknowledged" ? record.spawnedAgent?.ownCopyLine : undefined;
+
+/** A start under way, one waiting for an answer, and one whose page stays with "Open agent" take no edits. */
+function isFormLocked(record: SpawnRecord | undefined): boolean {
+  return record?.status === "pending" || hasPlacementAction(record) || ownCopyLineOf(record) !== undefined;
+}
+
 function OwnCopyNotice({ record, onOpenAgent }: Readonly<{ record: SpawnRecord | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
-  const line = record?.status === "acknowledged" ? record.spawnedAgent?.ownCopyLine : undefined;
+  const line = ownCopyLineOf(record);
   if (line === undefined) return null;
   return (
     <div className="grid justify-items-start gap-2 border border-border bg-bg-sunk px-3 py-2">
@@ -758,8 +789,7 @@ export function SpawnForm({
     });
   const isPending = pendingRecord?.status === "pending";
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
-  const hasAction = hasPlacementAction(pendingRecord);
-  const formLocked = isPending || hasAction;
+  const formLocked = isFormLocked(pendingRecord);
   const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);
   const automatic = draft.machine === "";
   const isParentSelectionUnavailable = parentOptions.length === 0;
@@ -820,7 +850,7 @@ export function SpawnForm({
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
     if (formLocked || lane.kind === "muse") return;
     skipStoredDraftWriteRef.current = false;
-    setDraft(draftFromRecentLane(lane));
+    setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);
     setBypassToConfirm(null);
   };
@@ -1050,15 +1080,10 @@ export function SpawnForm({
 
         <MachineFeedSubmissionCaveat selectedMachineOption={selectedMachineOption} />
         </fieldset>
-        {hasAction ? (
-          <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
-        ) : bypassToConfirm === null ? (
-          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
-            {submitLabel}
-          </button>
-        ) : (
-          <BypassConfirmation draft={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)} />
-        )}
+        <FormAction record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard}
+          bypassToConfirm={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)}
+          label={submitLabel}
+          disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0} />
       </form>
       {pendingRecord?.status === "acknowledged" || formLocked ? null : (
         <div className="grid justify-items-start gap-1 self-start">

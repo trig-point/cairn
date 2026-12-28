@@ -187,6 +187,19 @@ export type SpawnRequester = Readonly<{
   onPaneClosed?: (pane: CreatedPane) => void;
 }>;
 
+/** Saved with the start, so that an answer recovered later still says why there is no copy. */
+function withCopyLine(requester: SpawnRequester, copy: OwnCopy): SpawnRequester {
+  if (copy.kind !== "none" || copy.line === undefined || requester.replyFields === undefined) return requester;
+  return { ...requester, replyFields: { ...requester.replyFields, ownCopyLine: copy.line } };
+}
+
+/** A refusal about the ticket stays an error, so that the form says it at the field. */
+function refusedPlacement(selection: Readonly<{ message: string; code: ErrorMessage["code"] | undefined; error?: ErrorMessage }>,
+  requestId: string, response: PlacementResponse, onRefusal: ((code: ErrorMessage["code"]) => void) | undefined): ServerMessage {
+  if (selection.code !== undefined) onRefusal?.(selection.code);
+  return selection.error?.fieldPath === "ticket" ? { ...selection.error, requestId } : response("reusable", { message: selection.message });
+}
+
 export class SpawnProfileFailure extends Error {
   public readonly code: ProfileSpawnRefusal;
 
@@ -965,10 +978,7 @@ export class SpawnHandler {
       }
       if (requester.isCurrent?.() === false) return response("reusable", { message: "Source disconnected" });
       const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort);
-      if ("message" in selection) {
-        if (selection.code !== undefined) onRefusal?.(selection.code);
-        return response("reusable", { message: selection.message });
-      }
+      if ("message" in selection) return refusedPlacement(selection, requestId, response, onRefusal);
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
       const offer = placementOffer(nodeId, placement.startId, selected, route);
@@ -1116,7 +1126,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0 ? this.#fleetRefusal(checked) : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
-    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
+    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code, error: refusal };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
     if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
     return selection ?? {
@@ -1189,7 +1199,7 @@ export class SpawnHandler {
     // After a copy the start gets what the answer's time leaves, so its reason still arrives.
     // Read before the terminal opens, so that opening it counts against the same time.
     const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
-    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy);
+    const result = await this.spawnInPane(message, parentResolution, withCopyLine(spawnRequester, copy), folder, progress, startBy);
     return await this.withOwnCopy(result, copy, ask, copyId, left, reservation?.id);
   }
 
@@ -1602,11 +1612,18 @@ export class SpawnHandler {
     return requester.startOnly === undefined ? this.#agentArgs : [];
   }
 
-  /** A ticket the start may not carry is refused before anything about the machine is checked. */
-  private async preflightSpawn(message: AgentSpawnMessage, requester: SpawnRequester, placed = false) {
-    const refused = await requester.ticketRefusal?.();
+  // Not async: without a ticket to ask about, the launch checks start in the caller's own turn.
+  private preflightSpawn(message: AgentSpawnMessage, requester: SpawnRequester, placed = false): ReturnType<SpawnHandler["preflightLaunch"]> {
+    return requester.ticketRefusal === undefined ? this.preflightLaunch(message, requester, placed)
+      : this.preflightTicketed(message, requester, requester.ticketRefusal, placed);
+  }
+
+  /** Refuses a ticket for its team before the launch checks; a managed start has read the machine's route by then. */
+  private async preflightTicketed(message: AgentSpawnMessage, requester: SpawnRequester, ticketRefusal: () => Promise<string | undefined>,
+    placed: boolean): ReturnType<SpawnHandler["preflightLaunch"]> {
+    const refused = await ticketRefusal();
     if (refused === undefined) return await this.preflightLaunch(message, requester, placed);
-    return { kind: "error" as const, response: this.preSendError(message, "validation-failed", refused, "ticket") };
+    return { kind: "error", response: this.preSendError(message, "validation-failed", refused, "ticket") };
   }
 
   private async preflightLaunch(

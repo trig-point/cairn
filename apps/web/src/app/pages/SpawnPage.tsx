@@ -164,14 +164,15 @@ export function SpawnPage(): React.JSX.Element {
     && handoverDeparted(fleetQuery.data, spawnedAgent);
 
   useEffect(() => {
-    if (!handoverIsDeparted || requestId === null) {
+    // A start that says why it has no copy was read as started, so a later close is no failed start.
+    if (!handoverIsDeparted || requestId === null || spawnedAgent?.ownCopyLine !== undefined) {
       return;
     }
     spawnTransport.store.markSpawnedAgentDeparted(
       requestId,
       "departed before a session arrived",
     );
-  }, [handoverIsDeparted, requestId, spawnTransport.store]);
+  }, [handoverIsDeparted, requestId, spawnedAgent, spawnTransport.store]);
 
   const { staysForLine, onOpenAgent } = useStayForCopyLine(spawnedAgent, destination !== undefined);
 

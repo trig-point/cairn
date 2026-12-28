@@ -329,3 +329,18 @@ void test("the ticket survives a change of machine and is never kept over a relo
   assert.equal([...stored.values()].join("").includes("CAI-7561"), false);
   assert.equal(readStoredSpawnDraft(storage).name, "lane");
 });
+
+void test("a start without a copy keeps the page with its reason, and Open agent is the only next step", () => {
+  const line = "No own copy: not a main checkout.";
+  const snapshot = snapshotWith({ agentCliPresence: { codex: "present" } });
+  const record = { ...emptySpawnDraft, machine: "mac", kind: "codex", name: "lane", workingDirectory: "/workspace", requestId: "request-stays",
+    sentAt: OBSERVED_AT, status: "acknowledged", stage: "sent", spawnedAgent: { ownCopyLine: line, nodeId: "mac", agentId: "a", occurrenceId: "o" } };
+  const markup = renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
+    snapshot, pendingRecord: record as unknown as NonNullable<SpawnFormProps["pendingRecord"]>, onOpenAgent: () => undefined,
+  }));
+  assert.ok(markup.includes(line));
+  assert.match(markup, />Open agent<\/button>/u);
+  assert.equal(markup.includes('data-walk="spawn-submit"'), false);
+  assert.match(markup, /<fieldset[^>]*disabled=""/u);
+  assert.equal(markup.includes("Reset form"), false);
+});
