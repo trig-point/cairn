@@ -12,6 +12,7 @@
       "@cairn/contract/install-config": ["../contract/src/install-config.ts"],
       "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
       "@cairn/connector": ["../connector/src/index.ts"],
+      "@cairn/connector/mcp-registration": ["../connector/src/mcp-registration.ts"],
       "@cairn/connector/yo-adapter": ["../connector/src/yo-adapter/setup.ts"],
       "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
       "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
