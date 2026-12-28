@@ -103,8 +103,8 @@ function convertedRow(pending: Pending, converted: unknown): Readonly<{ accountI
   }
   const app = githubWorkflowAppConversionSchema.safeParse(converted);
   if (!app.success) return undefined;
-  const { id, name, client_id, client_secret, owner } = app.data;
-  return { accountId: owner.id, row: { kind: "workflow-push", appId: id, name, ...saved, clientId: client_id, clientSecret: client_secret } };
+  const { id, name, client_id, client_secret, html_url, owner } = app.data;
+  return { accountId: owner.id, row: { kind: "workflow-push", appId: id, name, ...saved, clientId: client_id, clientSecret: client_secret, pageUrl: html_url } };
 }
 
 function githubHeaders(authorization?: string): Record<string, string> {
@@ -402,7 +402,8 @@ export class GitHubAppRoutes {
 
   #statuses(rows: readonly Row[]): Promise<GitHubAppStatus[]> {
     return Promise.all(rows.map(async row => {
-      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : undefined]);
+      // With no private key, the workflow app's page is the one GitHub named when it made the app.
+      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : row.pageUrl]);
       return { appId: row.appId, status, ...(url === undefined ? {} : { url }) };
     }));
   }

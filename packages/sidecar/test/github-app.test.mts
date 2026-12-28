@@ -25,8 +25,9 @@ const CLIENT_SECRET = "planted-client-secret-9b2e";
 const WEBHOOK_SECRET = "planted-webhook-secret-7c3d";
 const SECRETS = [CODE, SHORT_KEY, CLIENT_SECRET, WEBHOOK_SECRET, ...pem.split("\n").filter(line => line.length > 40)];
 const ACCOUNT = 4242;
+const APP_PAGE = `${GITHUB_WEB_ORIGIN}/apps/made-up`;
 
-const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET });
+const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
 
 /** The fields of an answer that these tests read. */
 type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; unreadable?: string[]; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
@@ -438,14 +439,15 @@ void test("one account holds both kinds, each in its own vault, and each kind on
   await finish(await begin());
   const answer = await finish(await begin("Trig-Point", "workflow-push"));
   assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", clientSecret: CLIENT_SECRET }]);
+  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
   assert.equal((JSON.parse(saved.state.value!) as unknown[]).length, 1);
   assert.equal((await send({ operation: "begin", kind: "workflow-push", owner: "trig-point" })).status, 409);
   const before = github.calls.length;
   github.answers.installations = () => Response.json([]);
   assert.deepEqual((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses!.map(row => row.status), ["not-installed", "unverified"]);
-  // Both are the checks app's: the other app has no key to ask GitHub with.
-  assert.deepEqual(github.calls.slice(before).map(call => call.path).sort(), ["/app", "/app/installations"]);
+  assert.equal(((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![1] as { url?: string }).url, APP_PAGE);
+  // All are the checks app's: the other app has no key to ask GitHub with.
+  assert.deepEqual([...new Set(github.calls.slice(before).map(call => call.path))].sort(), ["/app", "/app/installations"]);
 }));
 
 void test("a mark of one kind cannot finish the other", () => using({}, async ({ begin, finish, send, saved, workflow }) => {
@@ -457,10 +459,17 @@ void test("a mark of one kind cannot finish the other", () => using({}, async ({
 }));
 
 void test("a row holding the other kind's secret is refused", () => {
-  const row = { appId: 1, name: "n", owner: "o", accountId: 2, clientId: "c" };
+  const row = { appId: 1, name: "n", owner: "o", accountId: 2, clientId: "c", pageUrl: APP_PAGE };
   assert.equal(githubWorkflowAppVaultSchema.safeParse([{ ...row, kind: "workflow-push", clientSecret: "s", privateKey: "k" }]).success, false);
   assert.equal(githubWorkflowAppVaultSchema.safeParse([{ ...row, kind: "checks", clientSecret: "s" }]).success, false);
 });
+
+void test("a workflow-push app whose page is not an app page on GitHub is not saved", () => using({}, async ({ begin, finish, github, workflow }) => {
+  const state = await begin("Trig-Point", "workflow-push");
+  github.answers.conversion = () => Response.json({ ...conversion(), html_url: `${GITHUB_WEB_ORIGIN}/settings` }, { status: 201 });
+  assert.equal((await finish(state)).status, 503);
+  assert.deepEqual(workflow.state.writes.filter(value => value.includes(CLIENT_SECRET)), []);
+}));
 
 void test("the ledger's key function answers no-app with only a workflow-push app saved", () => using({}, async ({ begin, finish, github, saved }) => {
   await finish(await begin("Trig-Point", "workflow-push"));

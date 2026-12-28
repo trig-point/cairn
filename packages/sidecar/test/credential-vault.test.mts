@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, githubAccessVaultSchema } from "@cairn/contract/config";
 import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from "@cairn/host-service";
 import { toolRun } from "@cairn/host-service/native-file/testing";
@@ -54,7 +54,7 @@ const linearRows = [linearRow("personal", "lin_api_fixture")];
 const webhookRows = [{ organizationId: randomUUID(), workspace: "acme", webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: "2026-12-23T12:00:00.000Z" }];
 
 const appRows = [{ kind: "checks", appId: 1, name: "Tidewaiter acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", privateKey: "made up" }];
-const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", clientSecret: "made up" }];
+const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", clientSecret: "made up", pageUrl: `${GITHUB_WEB_ORIGIN}/apps/made-up` }];
 
 const VAULTS = [
   { label: "GitHub app", open: githubWorkflowAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-workflow-push.invalid\nusername=${account}\n`, file: "github-workflow-push/apps.dpapi", schema: githubWorkflowAppVaultSchema, rows: workflowRows },
