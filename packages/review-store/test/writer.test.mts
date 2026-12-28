@@ -2054,9 +2054,9 @@ void test("the day's report counts each run that started without knowing once, b
     } finally { reader.close(); }
   });
   const reader = openReviewHistory(options);
-  context.after(() => reader.close());
-  const today = easternDay(Date.now());
-  const { day } = reader.queryReport(today, new Date().toISOString());
+  // Closed here, because Windows cannot delete the fixture's folder while the database is open.
+  let day;
+  try { ({ day } = reader.queryReport(easternDay(Date.now()), new Date().toISOString())); } finally { reader.close(); }
   assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 3 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
 });
 
