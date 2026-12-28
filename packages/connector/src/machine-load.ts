@@ -1,4 +1,5 @@
 import { cpus, freemem, loadavg, totalmem } from "node:os";
+import type { MachineDisks } from "@cairn/contract";
 import { parseMachineLoad, type MachineLoadSample } from "@cairn/contract/fleet";
 
 type CpuTimes = ReturnType<typeof cpus>[number]["times"];
@@ -23,7 +24,8 @@ function cpuBusy(previous: readonly CpuTimes[], current: readonly CpuTimes[]): n
   return Number.isFinite(total) && total > 0 ? (total - idle) / total : null;
 }
 
-export function machineLoadSampler(os = { cpus, freemem, loadavg, totalmem, platform: process.platform }): () => MachineLoadSample {
+export function machineLoadSampler(os = { cpus, freemem, loadavg, totalmem, platform: process.platform },
+  readDisks: () => MachineDisks | undefined = () => undefined): () => MachineLoadSample {
   let sequence = 0;
   let previous: readonly CpuTimes[] = [];
   return () => {
@@ -38,6 +40,7 @@ export function machineLoadSampler(os = { cpus, freemem, loadavg, totalmem, plat
       loadAverage: loadAverageUnsupported ? null : read(os.loadavg),
       loadAverageUnsupported,
       memory: { freeBytes: read(os.freemem), totalBytes: read(os.totalmem) },
+      disks: readDisks(),
     })!;
   };
 }

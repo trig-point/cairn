@@ -14,6 +14,19 @@ export const DESIGN_DECISION_TICKET_LIMIT_MS = 5_000;
 
 export const DESIGN_DECISION_CHECKS = ["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"] as const;
 export type DesignDecisionCheck = (typeof DESIGN_DECISION_CHECKS)[number];
+export const RECEIPT_WORDS_FOUND = ["said", "chosen", "not-known"] as const;
+export const RECEIPT_UNREAD_REASONS = ["before-version", "key", "sender-not-confirmed", "no-message-id"] as const;
+export type ReceiptCheck = Readonly<{
+  result: DesignDecisionCheck;
+  how?: (typeof RECEIPT_WORDS_FOUND)[number] | undefined;
+  reason?: (typeof RECEIPT_UNREAD_REASONS)[number] | undefined;
+}>;
+/** The whole text the words were compared with; `question` is what an answer answers. */
+export type ReceiptSource = Readonly<{
+  text?: string | undefined; textLength?: number | undefined; question?: string | undefined; questionLength?: number | undefined;
+}>;
+/** The list shows this much of each text, so that ten entries fit into an agent's context. */
+export const RECEIPT_LIST_CHARS = 500;
 export const DESIGN_DECISION_TICKET_STATES = ["open", "canceled", "done", "not-found", "unread"] as const;
 export type DesignDecisionTicketState = (typeof DESIGN_DECISION_TICKET_STATES)[number];
 
@@ -28,14 +41,14 @@ export type DesignDecisionDraft = Readonly<{
   words: string; saidAt: string; covers: string; proof: string; receipt: DesignDecisionReceipt; tickets: readonly string[];
 }>;
 
-/** An entry as the host keeps it. Only the list of tickets ever changes. */
+/** An entry as the host keeps it. Its tickets grow, and one without a found receipt can take another. */
 export type StoredDesignDecision = DesignDecisionDraft & Readonly<{
   id: string; writtenBy?: string | undefined; node: string; writtenAt: string;
 }>;
 
 export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & Readonly<{
   tickets: Readonly<{ key: string; state: DesignDecisionTicketState }>[];
-  check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }>;
+  check: ReceiptCheck & ReceiptSource & Readonly<{ at?: string | undefined }>;
   nobodyBuilds: boolean;
 }>;
 
@@ -103,6 +116,32 @@ const TICKET_WORDS: Readonly<Record<DesignDecisionTicketState, string>> = {
   "not-found": "not in Linear", unread: "could not be read",
 };
 
+const HOW_WORDS: Readonly<Record<(typeof RECEIPT_WORDS_FOUND)[number], string>> = {
+  said: "said", chosen: "chosen, not said", "not-known": "not known whether said or chosen",
+};
+const REASON_WORDS: Readonly<Record<(typeof RECEIPT_UNREAD_REASONS)[number], string>> = {
+  "before-version": "no text from that time", key: "withheld because of a key", "sender-not-confirmed": "the sender was not confirmed",
+  "no-message-id": "no message ID",
+};
+
+export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string {
+  const detail = how === undefined ? reason === undefined ? undefined : REASON_WORDS[reason] : HOW_WORDS[how];
+  return detail === undefined ? CHECK_WORDS[result] : `${CHECK_WORDS[result]} (${detail})`;
+}
+
+// Quoted on one line, so no line of a text can pass for one of the host's.
+const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+export function receiptSourceLines({ question, text, textLength, questionLength }: ReceiptSource): string[] {
+  const line = (label: string, shown: string, length: number | undefined) => {
+    if (length === undefined) return `  ${label}: ${quoted(shown)}`;
+    const rest = shown.length === RECEIPT_LIST_CHARS ? " (cairn receipt check shows more)" : "";
+    return `  ${label}, first ${shown.length} of ${length} characters${rest}: ${quoted(shown)}`;
+  };
+  return [...(question === undefined ? [] : [line("Question", question, questionLength)]),
+    ...(text === undefined ? [] : [line(question === undefined ? "Whole message" : "Whole answer", text, textLength)])];
+}
+
 function receiptWords(receipt: DesignDecisionReceipt): string {
   if (receipt.kind === "message") return `message ${receipt.id} on ${receipt.machine}`;
   if (receipt.kind === "ask") return `ask ${receipt.id}`;
@@ -113,10 +152,10 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
   const checkedAt = entry.check.at === undefined ? "" : ` at ${entry.check.at}`;
   return [
     entry.id,
-    // Quoted on one line, so no line of the words can pass for one of the host's.
-    `  Words: ${JSON.stringify(entry.words).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`)}`,
+    `  Words: ${quoted(entry.words)}`,
     `  Said: ${entry.saidAt}`,
-    `  Receipt: ${receiptWords(entry.receipt)}: ${CHECK_WORDS[entry.check.result]}${checkedAt}`,
+    `  Receipt: ${receiptWords(entry.receipt)}: ${receiptCheckWords(entry.check)}${checkedAt}`,
+    ...receiptSourceLines(entry.check),
     `  Covers: ${entry.covers}`,
     `  Proof: ${entry.proof}`,
     ...entry.tickets.map(({ key, state }) => `  Ticket: ${key} ${TICKET_WORDS[state]}`),
@@ -160,3 +199,11 @@ export const designDecisionToolInputSchema = z.strictObject({
   different: z.boolean().optional(),
 });
 export type DesignDecisionToolInput = z.infer<typeof designDecisionToolInputSchema>;
+
+export const receiptCheckToolInputSchema = z.strictObject({ words: z.string(), message: z.string().optional(), ask: z.string().optional() });
+export type ReceiptCheckToolInput = z.infer<typeof receiptCheckToolInputSchema>;
+
+/** `cairn receipt check` ends with these; agents and hooks act on them. */
+export const RECEIPT_EXIT_CODES = {
+  found: 0, "not-in-words": 1, usage: 2, "not-from-operator": 3, unreadable: 4, "not-checked": 5, refused: 6, unreachable: 7,
+} as const;
