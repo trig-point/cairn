@@ -1,3 +1,4 @@
+import { museLaunch } from "../src/muse-launch-env.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -416,13 +417,13 @@ async function world(t: test.TestContext, options: Readonly<{
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
       processTable: shellProcessTable(daemon) }),
-    launchRoute: follower.launchRoute((account, kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
+    launchRoute: withMuseRoute(follower.launchRoute((account, kind, paneId, wait, cwd, managed, requireGateway) => gateway === undefined ? { accepted: true, flags: [],
         ...(kind === "gemini" ? { managedRoute: { label: "Own login", revision: "fixture", native: "gemini" as const } } : {}) }
       : launchArgsWith(account, launchTable, {
         route: gateway,
         probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
-      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
+      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway))),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...givenMachine(options),
     githubLaneReady: options.githubLaneReady,
@@ -503,6 +504,15 @@ function shellProcessTable(daemon: ResumeDaemon) {
     read: () => Promise.resolve({ kind: "ok" as const, durationMs: 0, rows: [shell, ...daemon.shellChildren.map((basename, index) =>
       ({ ...shell, pid: 6000 + index, parentPid: 4242, state: "T", basename }))] }),
     readStatuses: () => assert.fail("no status read") };
+}
+
+const MUSE_LAUNCH = museLaunch("http://127.0.0.1:18317");
+
+/** Muse's route is the gateway's own; its checks are the gateway route's tests. */
+function withMuseRoute(inner: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["launchRoute"]>): typeof inner {
+  return (...args) => args[1] === "muse"
+    ? { accepted: true, flags: MUSE_LAUNCH.flags, muse: MUSE_LAUNCH, managedRoute: { label: "Muse gateway", revision: "fixture" } }
+    : inner(...args);
 }
 
 function startPayload(kind: "claude" | "codex" | "muse" | "gemini", extra: Readonly<Record<string, unknown>> = {}) {
@@ -1947,12 +1957,13 @@ void test("the hello offers resume exactly when this connector can look sessions
 });
 
 void test("muse resumes with resume <id> first and records the minted ID under the herdr:muse tuple", async (t) => {
-  const harness = await world(t);
-  harness.receive(resumePayload("muse"));
+  const harness = await world(t, { githubLane: true });
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
   assert.deepEqual(harness.finds.map((find) => [find.kind, find.sessionId]), [["muse", SESSION]]);
-  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION]);
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION, ...MUSE_LAUNCH.flags]);
+  assert.deepEqual(harness.daemon.shellInputs.filter(text => text.includes("export META_API_KEY='cairn-gateway-placeholder'")).length, 1);
   assert.equal(harness.log.includes("muse-open"), false, "a resume never creates a session");
   const [record] = await harness.records();
   assert.deepEqual(
@@ -1964,13 +1975,17 @@ void test("muse resumes with resume <id> first and records the minted ID under t
 void test("a muse resume is refused on macOS while its conversation is held or cannot be checked", async (t) => {
   for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
     [true, "linux", false], [true, "win32", false]] as const) {
-    const harness = await world(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
+    const harness = await world(t, { githubLane: true, platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
     await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w1:p1", launchTerminalId: "term-old",
       launchId: KEPT_ID, launchedAtMs: 1 }), []);
     const saved = await harness.records();
     assert.equal(saved.length, 1);
-    harness.receive(resumePayload("muse"));
-    await harness.replied();
+    harness.receive(resumePayload("muse", { workingDirectory: harness.directory }));
+    // On macOS the lane shell is polled on the hand-stepped clock.
+    while (harness.frames.length === 0) {
+      await until(() => harness.frames.length > 0 || harness.clock.parked(1_000), "the shell's next poll");
+      if (harness.frames.length === 0) harness.clock.advance(1_000);
+    }
     const reply = harness.reply();
     const what = `held ${String(held)} on ${platform}`;
     if (!refused) {
@@ -1986,12 +2001,13 @@ void test("a muse resume is refused on macOS while its conversation is held or c
 
 void test("a fresh muse launch at the executor resumes the created session and records no pane terminal", async (t) => {
   const harness = await world(t, {
+    githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
-  harness.receive(startPayload("muse", { name: "fresh-muse" }));
+  harness.receive(startPayload("muse", { workingDirectory: harness.directory, name: "fresh-muse" }));
   await harness.replied();
-  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
-  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION]);
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual(harness.daemon.starts[0]?.args, ["resume", SESSION, ...MUSE_LAUNCH.flags]);
   const [record] = await harness.records();
   assert.deepEqual(
     [record?.tuple, record?.launchPaneId, record?.launchTerminalId, record?.permissionMode],
@@ -2001,20 +2017,21 @@ void test("a fresh muse launch at the executor resumes the created session and r
 
 void test("a fresh muse start saves its model and effort, and its resume starts with them", async (t) => {
   const harness = await world(t, {
+    githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
-  harness.receive(startPayload("muse", { name: "saved-muse", model: "muse-spark-1.3", effort: "xhigh" }));
+  harness.receive(startPayload("muse", { name: "saved-muse", workingDirectory: harness.directory, model: "muse-spark-1.3", effort: "xhigh" }));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
   const [record] = await harness.records();
   assert.deepEqual(record?.launchSettings, { permissionMode: "default", model: "muse-spark-1.3", effort: "xhigh", startedRole: "lane" });
 
-  harness.receive(resumePayload("muse"), "resume-2");
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }), "resume-2");
   await harness.replied(2);
   assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
   assert.equal(harness.daemon.starts.length, 2);
   assert.deepEqual(harness.daemon.starts.at(-1)?.args,
-    ["resume", SESSION, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh"]);
+    ["resume", SESSION, ...MUSE_LAUNCH.flags, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh"]);
 });
 
 void test("a muse resume takes the model and effort changed inside Muse over the saved pair", async (t) => {
@@ -2023,10 +2040,11 @@ void test("a muse resume takes the model and effort changed inside Muse over the
   const folder = join(museHome, "sessions", "2026", "12", "27", SESSION);
   await mkdir(folder, { recursive: true });
   const harness = await world(t, {
+    githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
     sessionSettings: createSessionSettingsReader({ claudeHome: museHome, codexHome: museHome, codexServer: undefined, museHome }),
   });
-  harness.receive(startPayload("muse", { name: "changed-muse", model: "muse-spark-1.3", effort: "xhigh" }));
+  harness.receive(startPayload("muse", { name: "changed-muse", workingDirectory: harness.directory, model: "muse-spark-1.3", effort: "xhigh" }));
   await harness.replied();
   // Muse stamps each record in microseconds; these are after the launch above.
   const recordedAt = (Date.now() + 60_000) * 1_000;
@@ -2035,42 +2053,42 @@ void test("a muse resume takes the model and effort changed inside Muse over the
     { payload_type: "runtime.reasoning_effort_reconfigure", recorded_at: recordedAt, payload: { record: { effective: "low" } } },
   ].map((record) => `${JSON.stringify(record)}\n`).join(""));
 
-  harness.receive(resumePayload("muse"), "resume-2");
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }), "resume-2");
   await harness.replied(2);
   assert.equal(harness.reply(1).outcome, "ok", JSON.stringify(harness.reply(1)));
   assert.equal(harness.daemon.starts.length, 2);
   assert.deepEqual(harness.daemon.starts.at(-1)?.args,
-    ["resume", SESSION, "--model", "muse-wonder-full-1.0", "--reasoning-effort", "low"]);
+    ["resume", SESSION, ...MUSE_LAUNCH.flags, "--model", "muse-wonder-full-1.0", "--reasoning-effort", "low"]);
 });
 
 void test("muse fresh and resumed launches pass --trust-workspace only when trustSeeded is seeded", async (context) => {
   const freshTrusted = await world(context, {
-    trustWorkspace: "seeded",
+    githubLane: true, trustWorkspace: "seeded",
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
-  freshTrusted.receive(startPayload("muse", { name: "trusted-muse", model: "muse-wonder-full-1.0" }));
+  freshTrusted.receive(startPayload("muse", { workingDirectory: freshTrusted.directory, name: "trusted-muse", model: "muse-wonder-full-1.0" }));
   await freshTrusted.replied();
   assert.equal(freshTrusted.reply().outcome, "ok", JSON.stringify(freshTrusted.reply()));
   assert.equal(freshTrusted.reply().result?.trustSeeded, "seeded");
-  assert.deepEqual(freshTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--model", "muse-wonder-full-1.0", "--trust-workspace"]);
+  assert.deepEqual(freshTrusted.daemon.starts[0]?.args, ["resume", SESSION, ...MUSE_LAUNCH.flags, "--model", "muse-wonder-full-1.0", "--trust-workspace"]);
 
-  const resumedTrusted = await world(context, { trustWorkspace: "seeded" });
-  resumedTrusted.receive(resumePayload("muse"));
+  const resumedTrusted = await world(context, { githubLane: true, trustWorkspace: "seeded" });
+  resumedTrusted.receive(resumePayload("muse", { workingDirectory: resumedTrusted.directory }));
   await resumedTrusted.replied();
   assert.equal(resumedTrusted.reply().outcome, "ok", JSON.stringify(resumedTrusted.reply()));
   assert.equal(resumedTrusted.reply().result?.trustSeeded, "seeded");
-  assert.deepEqual(resumedTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--trust-workspace"]);
+  assert.deepEqual(resumedTrusted.daemon.starts[0]?.args, ["resume", SESSION, ...MUSE_LAUNCH.flags, "--trust-workspace"]);
 
   for (const untrustedOutcome of ["outside-spawn-root", "not-applicable", "failed"] as const) {
     const untrusted = await world(context, {
-      trustWorkspace: untrustedOutcome,
+      githubLane: true, trustWorkspace: untrustedOutcome,
       museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
     });
-    untrusted.receive(startPayload("muse", { name: `untrusted-${untrustedOutcome}` }));
+    untrusted.receive(startPayload("muse", { workingDirectory: untrusted.directory, name: `untrusted-${untrustedOutcome}` }));
     await untrusted.replied();
     assert.equal(untrusted.reply().outcome, "ok", JSON.stringify(untrusted.reply()));
     assert.equal(untrusted.reply().result?.trustSeeded, untrustedOutcome);
-    assert.deepEqual(untrusted.daemon.starts[0]?.args, ["resume", SESSION]);
+    assert.deepEqual(untrusted.daemon.starts[0]?.args, ["resume", SESSION, ...MUSE_LAUNCH.flags]);
   }
 });
 

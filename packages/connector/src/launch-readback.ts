@@ -637,16 +637,7 @@ export class LaunchReadback {
         return previous;
       }
       // A settled Claude start record stays as first read, since a restart passes it again.
-      if (previous.settled && previous.recheck.kind === "claude") {
-        const recorded = await this.#readAnswer(target, previous.recheck.session);
-        // The old version stays after a failed read, so the next list reads again.
-        if (recorded === undefined) return previous;
-        return {
-          ...previous,
-          ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
-          ...(version === undefined ? {} : { recheck: { ...previous.recheck, version } }),
-        };
-      }
+      if (previous.settled && previous.recheck.kind === "claude") return this.#rereadSettled(target, previous, previous.recheck, version);
     }
     // A settled record with no version to watch is still asked while a picked model has no answer.
     const { sessionId, cwd } = target;
@@ -657,6 +648,19 @@ export class LaunchReadback {
     }
     const next = await this.#readLaunch(target);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
+  }
+
+  /** A settled Claude entry whose file changed: only the values of its last answer move. */
+  async #rereadSettled(target: ReadTarget, previous: ReadEntry, recheck: Extract<SessionRecheck, { kind: "claude" }>,
+    version: string | undefined): Promise<CacheEntry> {
+    const recorded = await this.#readAnswer(target, recheck.session);
+    // The old version stays after a failed read, so the next list reads again.
+    if (recorded === undefined) return previous;
+    return {
+      ...previous,
+      ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
+      ...(version === undefined ? {} : { recheck: { ...recheck, version } }),
+    };
   }
 
   async #readVersion(recheck: SessionRecheck): Promise<string | undefined> {

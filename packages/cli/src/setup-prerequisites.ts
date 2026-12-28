@@ -1,14 +1,14 @@
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
 import { installProgressClock, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { requiredAgentKinds, SETUP_AGENTS, setupAgents, type AbsentAgents, type SetupAgent } from "./setup-agent-types.ts";
 
-type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
+type PrerequisiteSelection = Readonly<{ agents: readonly SetupAgent[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
-export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
-const AGENTS = {
-  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u },
-  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u },
-};
+export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/",
+  gemini: "https://antigravity.google/docs/cli" } as const satisfies Record<SetupAgent, string>;
+export const AGENT_VERSIONS = { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
+  gemini: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u } as const satisfies Record<SetupAgent, RegExp>;
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -19,6 +19,8 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
+  /** Takes the line about an agent setup goes on without; `say` when left out. */
+  note?: (text: string) => void;
   /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
   claudeRefusal: (version: string | undefined) => string | undefined;
   /** Set where Claude Code already has Cairn's tools, so an old one is only named. */
@@ -70,9 +72,24 @@ function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): st
   return [];
 }
 
+async function missingDocker(runtime: Runtime, check: (name: string, command: string, argumentsList: string[], valid: (output: string) => boolean, source: string) => Promise<boolean>): Promise<string[]> {
+  if (runtime.platform === "win32") {
+    const line = await windowsDockerLine(runtime);
+    return line === undefined ? [] : [line];
+  }
+  await check("Docker Desktop", "docker", ["--version"], output => output.startsWith("Docker version "), "https://www.docker.com/products/docker-desktop/");
+  return [];
+}
+
+function failedCheckReason(result: Result): string {
+  if (result.missing === true) return "missing";
+  if (result.code !== 0) return "cannot verify";
+  return `unexpected version (${result.output.trim().split(/\r?\n/u)[0] || "empty output"})`;
+}
+
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
   const missing: string[] = [];
-  const { say, clock = installProgressClock } = runtime;
+  const { say, note = say, clock = installProgressClock } = runtime;
   const progress = say === undefined ? undefined : {
     isTerminal: false,
     write: (text: string) => say(text.trimEnd()),
@@ -83,9 +100,10 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     argumentsList: string[],
     valid: (output: string) => boolean,
     source: string,
+    failures = missing,
   ): Promise<boolean> => {
     let result: Result;
-    const agent = command === "claude" || command === "codex";
+    const agent = setupAgents.some(kind => SETUP_AGENTS[kind].command === command);
     const started = clock.now();
     const showProgress = agent && progress !== undefined;
     const run = async () => {
@@ -103,7 +121,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
       result = showProgress ? await installWait({ progress, heartbeat: true }, `checking ${name}`, clock, run)
         : await run();
     } catch (error) {
-      missing.push(`${name}: cannot check (${error instanceof Error ? error.message : String(error)}). ${source}`);
+      failures.push(`${name}: cannot check (${error instanceof Error ? error.message : String(error)}). ${source}`);
       return false;
     }
     if (result.code === 0 && valid(result.output.trim())) {
@@ -113,44 +131,45 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
       }
       return true;
     }
-    const detail = result.output.trim().split(/\r?\n/u)[0];
-    const reason = result.missing === true ? "missing" : result.code === 0 ? `unexpected version (${detail || "empty output"})` : "cannot verify";
-    missing.push(`${name}: ${reason}. ${source}`);
+    failures.push(`${name}: ${failedCheckReason(result)}. ${source}`);
     return false;
   };
   const commandLineTools = runtime.platform !== "darwin" || await check("Xcode Command Line Tools", "xcode-select", ["-p"], output => output.startsWith("/"), "Run xcode-select --install");
   if (commandLineTools) await check("Git", "git", ["--version"], output => output.startsWith("git version "), runtime.platform === "win32"
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
+  const required = requiredAgentKinds(runtime.selection.agents);
+  const optional: string[] = [];
   for (const agent of new Set(runtime.selection.agents)) {
     let version = "";
-    const { name, reply } = AGENTS[agent], source = AGENT_SOURCES[agent];
-    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source);
+    const { name, command } = SETUP_AGENTS[agent], source = AGENT_SOURCES[agent];
+    const installed = await check(name, command, ["--version"], output => { version = output; return AGENT_VERSIONS[agent].test(output); },
+      agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source, required.includes(agent) ? missing : optional);
     if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
-  if (runtime.selection.gateway) {
-    if (runtime.platform === "win32") {
-      const line = await windowsDockerLine(runtime);
-      if (line !== undefined) missing.push(line);
-    } else await check("Docker Desktop", "docker", ["--version"], output => output.startsWith("Docker version "), "https://www.docker.com/products/docker-desktop/");
-  }
+  optional.forEach(line => note?.(`Continuing without ${line}`));
+  if (runtime.selection.gateway) missing.push(...await missingDocker(runtime, check));
   if (runtime.platform === "win32" && runtime.visualCppPresent?.() !== true) missing.push("Microsoft Visual C++ Runtime: missing. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");
   return missing;
 }
 
-/** The agents confirmed missing. A lookup that fails says nothing about its agent, so that one is left out. */
-export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<("claude" | "codex")[]> {
-  const lookup = async (agent: "claude" | "codex"): Promise<AgentCliResolution> => {
-    try { return await resolve(agent); }
-    catch (error) { context.signal.throwIfAborted(); return { found: false, command: agent, detail: String(error) }; }
+/** The agents not to offer as a yes. A failed lookup says nothing about Claude Code or Codex; Gemini is optional, so it must be found. */
+export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<AbsentAgents> {
+  const lookup = async (agent: SetupAgent): Promise<AgentCliResolution> => {
+    const { command } = SETUP_AGENTS[agent];
+    try { return await resolve(command); }
+    catch (error) { context.signal.throwIfAborted(); return { found: false, command, detail: String(error) }; }
   };
-  const agents = ["claude", "codex"] as const;
-  const found = await installWait(context, "looking for Claude Code and Codex", installProgressClock, () => Promise.all(agents.map(lookup)));
-  return agents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
+  const found = await installWait(context, "looking for Claude Code, Codex and Gemini", installProgressClock, () => Promise.all(setupAgents.map(lookup)));
+  return Object.fromEntries(setupAgents.flatMap((agent, index) => {
+    const answer = found[index]!;
+    if (answer.found || answer.absent !== true && agent !== "gemini") return [];
+    return [[agent, answer.absent === true ? "not found" : "couldn't check"]];
+  }));
 }
 
-export function requireOneAgent(): never {
-  throw new Error(`Install one of these, then rerun:\n  - Claude Code: missing. ${AGENT_SOURCES.claude}\n  - Codex: missing. ${AGENT_SOURCES.codex}`);
+export function requireOneAgent(absent: AbsentAgents): never {
+  throw new Error(`Install one of these, then rerun:${setupAgents.filter(agent => absent[agent] === "not found").map(agent => `\n  - ${SETUP_AGENTS[agent].name}: missing. ${AGENT_SOURCES[agent]}`).join("")}`);
 }
 
 export function requirePrerequisites(missing: readonly string[]): void {

@@ -1,5 +1,5 @@
 import {
-  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
+  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
   WORKFLOW_CHANGES_PAGE_PATH, type WorkflowChangeList, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import type { BrowserContextOptions } from "playwright";
@@ -32,6 +32,7 @@ export async function openWorkflowChanges(answers: Answers, path = "", context: 
   for (const [posted, reply] of [
     [WORKFLOW_CHANGE_PRESS_API_PATH, { outcome: "refused", reason: "The branch has moved." }],
     [WORKFLOW_CHANGE_DISCARD_API_PATH, { outcome: "discarded" }],
+    [WORKFLOW_CHANGE_REMOVED_API_PATH, { outcome: "refused", reason: "Reload the page." }],
   ] as const) {
     await page.route(`**${posted}`, (route) => {
       if (offline) return route.abort("internetdisconnected");

@@ -105,6 +105,28 @@ void test("the host's read gives each pull request's recorded rounds, without on
   assert.deepEqual(unknown?.recorded, []);
 });
 
+void test("a recorded round without a stored panel run of its repository and commit is counted, a bot round is not", (context) => {
+  const { writer, add, report } = store(context);
+  const commit = "a".repeat(40);
+  add({ commit, repo: "Owner/Repo" });
+  add({ commit: `owner/repo@${"b".repeat(40)}` });
+  add({ commit: "c".repeat(40), label: "backfill:swept" });
+  assert.equal(report().day.withoutStoredRun, 2);
+  writer.exec(`CREATE TABLE review_panel_run (
+  node_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  repository TEXT NOT NULL,
+  commit_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  body_json TEXT NOT NULL,
+  brief_gzip BLOB NOT NULL,
+  PRIMARY KEY (node_id, run_id)
+) STRICT, WITHOUT ROWID`);
+  writer.prepare("INSERT INTO review_panel_run VALUES ('node', 'run', 'owner/repo', ?, ?, '{}', x'00')").run(commit, noon("2026-12-22"));
+  assert.equal(report().day.withoutStoredRun, 1);
+  assert.match(report().markdown, /^- Rounds without a stored panel run: 1$/mu);
+});
+
 void test("a day that is not over stays out of the week and an empty one says so", (context) => {
   const { report } = store(context);
   const { day, week, previousWeek, proposals, markdown } = report("2026-12-22", noon("2026-12-22"));

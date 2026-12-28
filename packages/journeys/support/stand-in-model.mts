@@ -9,9 +9,9 @@ import { driverPath, isEntry } from "./driver-entry.mts";
 import { COMMIT_STEP, PULL_REQUEST_STEP, type Step } from "./stand-in-work.mts";
 
 type Agent = "claude" | "codex";
-type Message = { role: string; content: unknown; tool_calls?: { id: string }[]; tool_call_id?: string };
-type Tool = { function?: { name?: string } };
-type Answer = { content: string } | { toolCalls: { name: string; arguments: string }[] };
+type Message = { role: string; content: unknown; tool_calls?: { id: string; function?: { name: string } }[]; tool_call_id?: string };
+type Tool = { namespace?: string; function?: { name?: string } };
+type Answer = { content: string } | { toolCalls: { name: string; arguments: string; namespace?: string }[] };
 export type StandIn = { healthy: boolean; counts: () => Promise<Record<string, number> | undefined>; stop: () => Promise<Record<string, number> | undefined> };
 
 export const STAND_IN_PORT = 47_821;
@@ -30,9 +30,16 @@ function userTexts(messages: Message[]): string[] {
     : Array.isArray(message.content) ? message.content.flatMap((part: { text?: unknown }) => typeof part?.text === "string" ? [part.text] : []) : []);
 }
 
-/** What Claude itself puts around a prompt. The library joins a message's text parts, so these come off before the prompt is compared. */
-const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]/gsu;
-type Asked = { step: Step | undefined; call?: string; result?: string };
+/** What Claude itself puts around a prompt or a tool's result. The library joins a message's text parts, so these come off before the prompt is compared. */
+const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]|^Tool loaded\.$/gmsu;
+type Asked = { step: Step | undefined; check: ToolCheck | undefined; call?: string; called?: string | undefined; result?: string };
+
+/** Setup's check with a tool, as checkPrompt in packages/cli/src/setup-plane-agent.ts words it. */
+type ToolCheck = { tool: string; server: string; marker: string };
+function toolCheck(prompt: string): ToolCheck | undefined {
+  const [, tool, server, marker] = /^Call the (\S+) tool of the (\S+) server once and use no other tool\. Then reply with exactly (\S+)\.$/u.exec(prompt) ?? [];
+  return tool === undefined || server === undefined || marker === undefined ? undefined : { tool, server, marker };
+}
 
 function stepFor(prompt: string): Step | undefined {
   const branch = Number(/one-computer-(\d+)/u.exec(prompt)?.[1]);
@@ -44,16 +51,33 @@ function latestAsked(messages: Message[]): Asked | undefined {
   let asked: Asked | undefined;
   for (const message of messages) {
     const [prompt] = userTexts([message]).map(text => text.replaceAll(CLAUDE_NOTES, "").trim()).filter(Boolean);
-    if (prompt !== undefined) asked = { step: stepFor(prompt) };
-    else if (message.role === "assistant") asked = asked && message.tool_calls?.[0] ? { step: asked.step, call: message.tool_calls[0].id } : undefined;
-    else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = String(message.content);
+    if (prompt !== undefined) asked = { step: stepFor(prompt), check: toolCheck(prompt) };
+    else if (message.role === "assistant") asked = asked && message.tool_calls?.[0] ? { step: asked.step, check: asked.check, call: message.tool_calls[0].id, called: message.tool_calls[0].function?.name } : undefined;
+    else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = resultText(message.content);
   }
   return asked;
 }
 
-/** The one-computer run's two prompts get a command, then a word on how it ended; everything else gets the plain reply. */
+/** Claude's result is one text, Codex's a list of parts. */
+function resultText(content: unknown): string {
+  return Array.isArray(content) ? content.map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").join("\n") : String(content);
+}
+
+const CLAUDE_TOOL_LOADER = "ToolSearch";
+/** Calls the tool and gives the marker only on its status lines, the ones requireToolAnswer in packages/cli/src/setup-check-fault.ts wants. Claude may have to load the tool first. */
+function checkAnswer({ tool, server, marker }: ToolCheck, { called, result }: Asked, tools: Tool[]): Answer {
+  const claudeName = `mcp__${server}__${tool}`, codexGroup = `mcp__${server.replaceAll("-", "_")}`;
+  const offered = tools.find(({ namespace, function: offer }) => offer?.name === claudeName || (offer?.name === tool && namespace === codexGroup));
+  if (result !== undefined && called !== CLAUDE_TOOL_LOADER) return { content: /^engine: \S/mu.test(result) && /^docs: \d+$/mu.test(result) ? marker : "The tool did not answer." };
+  if (offered?.function?.name !== undefined) return { toolCalls: [{ name: offered.function.name, arguments: "{}", ...offered.namespace === undefined ? {} : { namespace: offered.namespace } }] };
+  if (called === CLAUDE_TOOL_LOADER || !tools.some(({ function: offer }) => offer?.name === CLAUDE_TOOL_LOADER)) return { content: "The tool is not offered." };
+  return { toolCalls: [{ name: CLAUDE_TOOL_LOADER, arguments: JSON.stringify({ query: `select:${claudeName}`, max_results: 1 }) }] };
+}
+
+/** The one-computer run's two prompts get a command, then a word on how it ended; setup's check gets its tool's call; everything else gets the plain reply. */
 export function standInAnswer(messages: Message[], tools: Tool[] = []): Answer {
-  const { step, result } = latestAsked(messages) ?? {};
+  const asked = latestAsked(messages), { step, result } = asked ?? {};
+  if (asked?.check !== undefined && tools.length > 0) return checkAnswer(asked.check, asked, tools);
   // Only Claude's shell tool is named Bash; its side requests, such as a title for the session, offer no tools.
   if (step === undefined || !tools.some(tool => tool.function?.name === "Bash")) return { content: standInReply(messages) };
   if (result === undefined) return { toolCalls: [{ name: "Bash", arguments: JSON.stringify({ command: step.command, description: step.ask }) }] };
@@ -210,10 +234,12 @@ export async function startStandIn(node: string, logFile: string, countsFile: st
 /** The stand-in's server, not started yet. */
 export async function standInServer(port = STAND_IN_PORT, replyDelay = REPLY_DELAY_MS) {
   const { LLMock } = await import("@copilotkit/aimock");
-  const mock = new LLMock({ port, host: "127.0.0.1", logLevel: "info" });
+  // Codex offers a tool server's tools as a group, which the library leaves out unless it's "extended".
+  const mock = new LLMock({ port, host: "127.0.0.1", logLevel: "info", responsesTools: "extended" });
   mock.on({}, async request => { const kind = standInReply(request.messages.slice(-1)) !== "READY" ? "exact-reply" : standInReply(request.messages) !== "READY" ? "follow-up" : "other";
     console.log(`STAND_IN_REQUEST ${new Date().toISOString()} ${request._endpointType ?? "unknown"} ${kind} chars=${JSON.stringify(request.messages.at(-1)?.content ?? "").length}`);
-    await wait(replyDelay); console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}`); return standInAnswer(request.messages, request.tools); });
+    const answer = standInAnswer(request.messages, request.tools), called = "toolCalls" in answer ? ` calls ${answer.toolCalls[0]!.name}` : "";
+    await wait(replyDelay); console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}${called}`); return answer; });
   return mock;
 }
 

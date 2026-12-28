@@ -1,3 +1,4 @@
+import { storedRunCommits } from "./panel-runs.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
@@ -135,7 +136,7 @@ function afterShip(rounds: readonly ReportRound[], histories: ReadonlyMap<string
   return { rounds: later.length, resultKnown: later.filter((round) => round.result !== null).length };
 }
 
-function windowMetrics(all: readonly ReportRound[], window: Window) {
+function windowMetrics(all: readonly ReportRound[], window: Window, stored: (round: ReportRound) => boolean) {
   const counted = all.filter((round) => !round.bot);
   const inside = (round: ReportRound) => round.at >= window.from && round.at < window.to;
   const rounds = counted.filter(inside);
@@ -164,6 +165,7 @@ function windowMetrics(all: readonly ReportRound[], window: Window) {
     pullRequests: pullRequestCounts(rounds, histories),
     seats: seatRows(seats),
     lostRounds: details.filter(lost).length,
+    withoutStoredRun: rounds.filter((round) => !stored(round)).length,
     judge: judgeCounts(details),
     time: { medianMs: median(times), measured: times.length },
     afterShip: afterShip(rounds, histories),
@@ -195,16 +197,26 @@ function proposals(week: WindowMetrics, previous: WindowMetrics, cost: string | 
   return { status, items: kept };
 }
 
+/** A recorded round names its repository in several spellings and its commit after any "@". */
+function storedRunMatch(runs: ReturnType<typeof storedRunCommits>) {
+  return (round: ReportRound) => {
+    const repository = round.repo.toLowerCase().replace(/\.git$/u, "").split(/[/:]/u).slice(-2).join("/");
+    const commit = round.commit.slice(round.commit.lastIndexOf("@") + 1).toLowerCase();
+    return commit.length >= 7 && runs.some((run) => run.repository === repository && run.commit.startsWith(commit));
+  };
+}
+
 export function reportData(database: DatabaseSync, date: string, now: string, clock: typeof hostJudgeClock) {
   const windows = reportWindows(date, Date.parse(now));
   const inside = (window: Window, at: number) => at >= window.from && at < window.to;
   const rounds = readReportRounds(database,
     (at) => [windows.day, windows.week, windows.previousWeek].some((window) => inside(window, at)), now, clock);
-  const day = windowMetrics(rounds, windows.day);
+  const stored = storedRunMatch(storedRunCommits(database));
+  const day = windowMetrics(rounds, windows.day, stored);
   const tokens = tokenReport(rounds.filter((round) => !round.bot && inside(windows.day, round.at))
     .map((round) => ({ ...round, runs: (round.detail as RoundDetail).runs })));
-  const week = windowMetrics(rounds, windows.week);
-  const { pullRequests, ...previous } = windowMetrics(rounds, windows.previousWeek);
+  const week = windowMetrics(rounds, windows.week, stored);
+  const { pullRequests, ...previous } = windowMetrics(rounds, windows.previousWeek, stored);
   const previousWeek = { ...previous,
     pullRequests: { count: pullRequests.count, threeOrMoreCommits: pullRequests.threeOrMoreCommits } };
   return {

@@ -28,10 +28,11 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_run_read", "review_risk_read", "agent_command", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
-const EVERY_AGENT_TOOL = "workflow_change";
+const EVERY_AGENT_TOOLS = ["workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
+DIRECTOR_TOOLS.splice(DIRECTOR_TOOLS.indexOf("tracked_work_may_start"), 0, "tracked_work_starts_read");
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
@@ -463,6 +464,15 @@ void test("the board read with the board list answers each named project's next 
 	assert.deepEqual([refused.isError, refused.text.startsWith("[unavailable]")], [true, true]);
 });
 
+void test("the starts read sends a ticket typed in small letters as its key", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const list = {readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [], leftOut: 0, lost: 0, waiting: 0, recordingSince: []};
+	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
+	const sidecar = await host(context, () => reply);
+	const answer = await (await machine(context, sidecar.port, {})).call({name: "tracked_work_starts_read", arguments: {ticket: "cai-7435"}});
+	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request], [list, '{"list":"starts","ticket":"CAI-7435"}']);
+});
+
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const refused = (code: string) => ({type: "error", code, message: "detail"});
@@ -582,7 +592,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed, ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
+		assert.deepEqual(listed, ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
 	}
 });
 
@@ -618,7 +628,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS] : []);
+		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS] : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -649,10 +659,12 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	let answer: StoreResult;
 	const figures = {date: "2026-12-22", day: {rounds: 3}};
 	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
-	const {call, asked, listener, configPath} = await reviewMachine(context, () => answer);
+	const member = await reviewMachine(context, () => answer);
+	const {call, asked, listener, configPath} = member;
 	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
 	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
 	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
+	await storedRunsCase(context, member, next => { answer = next; });
 
 	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
 	const refused = async (date: string, reason: RegExp) => {
@@ -779,6 +791,19 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	assert.equal(sidecar.connections.length, connected);
 });
 
+void test("pull_request_agent reads without a pane, names with one, and a Mac host's shared process names the CLI command", async context => {
+	const sidecar = await host(context, () => ({type: ["pull-request-agent", "result"].join("."), result: {kind: "answer", repository: "Acme/Widgets", state: "nobody", agents: []}}));
+	const {call} = await machine(context, sidecar.port);
+	const request = {name: "pull_request_agent", arguments: {number: 7, repository: "acme/widgets"}};
+	assert.deepEqual(await call(request), {text: "Acme/Widgets#7: nobody works on it\nName an agent: cairn lane pull-request 7 <agent> --repository Acme/Widgets", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "pull-request-agent.request", operation: {action: "read"}});
+	await call({...request, arguments: {...request.arguments, self: true}});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {paneId: PANE, operation: {action: "name"}});
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({...request, arguments: {...request.arguments, agent: "builder", machine: "m1"}}),
+		{text: "[pane-proof-needed] Run `cairn lane pull-request 7 builder --machine m1 --repository acme/widgets` instead.", isError: true});
+});
+
 void test("director_pane_size sends the caller's pane for the named agent and says what the host answers", async context => {
 	const sidecar = await host(context, commandPlane({type: ["director", "pane-size", "result"].join("."), outcome: "done", state: "cannot-keep"}, []));
 	const request = {name: "director_pane_size", arguments: {agent: "lane-one", action: "keep"}};
@@ -843,6 +868,23 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
 	}
 });
+
+// Runs inside the daily report's case: a second helper scope would start another powershell.exe on Windows.
+async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult) => void) {
+	await context.test("stored review runs are asked for by commit or by run, and the store's words come back", async () => {
+		const runs = {page: 1, more: false, runs: []};
+		answerWith(stored(runs));
+		const before = asked.length;
+		const at = {repository: "owner/repo", commit: "a".repeat(40)};
+		assert.deepEqual(await call({name: "review_run_read", arguments: at}), {text: JSON.stringify(runs), isError: false});
+		assert.deepEqual(asked.slice(before), [{name: "review_run_read", arguments: at}]);
+		const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
+		assert.equal(incomplete.isError, true);
+		assert.equal(asked.length, before + 1);
+		answerWith({outcome: "unavailable", reason: "data-host-unavailable"});
+		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
+	});
+}
 
 void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
 	const sent: unknown[] = [];

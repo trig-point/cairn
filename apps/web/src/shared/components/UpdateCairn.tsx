@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
-import { machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
+import { checkOffered, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
 
 import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
@@ -49,6 +49,25 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
   );
 }
 
+function CheckAgain({ nodeId, runId }: Readonly<{ nodeId: string; runId: string }>): React.JSX.Element {
+  const client = useMachineUpdateClient();
+  const connected = useMachineUpdateView()?.connected === true;
+  const [problem, setProblem] = useState<string>();
+  const check = async (): Promise<void> => {
+    setProblem(undefined);
+    const started = await client?.check(nodeId, runId) ?? "Not sent";
+    if (typeof started === "string") setProblem(started);
+  };
+  return (
+    <>
+      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!connected} onClick={() => void check()}>
+        Check again
+      </button>
+      {problem === undefined ? null : <span role="alert">{problem}</span>}
+    </>
+  );
+}
+
 /** Storybook and static renders have no router, so the link falls back to a plain anchor. */
 function UpdateTerminalLink({ terminalId }: Readonly<{ terminalId: string }>): React.JSX.Element {
   const router = useRouter({ warn: false }) as unknown;
@@ -81,7 +100,7 @@ function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.E
 function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined): string | undefined {
   const see = useSeenUpdates((state) => state.see);
   const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
-  const going = run !== undefined && ["unfinished", "waiting"].includes(machineUpdateOutcome(run));
+  const going = run !== undefined && ["unfinished", "waiting", "checking"].includes(machineUpdateOutcome(run));
   const goingRunId = going ? run.id : undefined;
   // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
   useEffect(() => {
@@ -105,11 +124,12 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
       {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}
       {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
       {blocked === undefined ? null : <span>{blocked}</span>}
+      {failure !== undefined && checkOffered(failure) ? <CheckAgain key={failure.id} nodeId={failure.nodeId} runId={failure.id} /> : null}
       {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
         ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
       {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)
         ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
-      {failure?.state === "exited" ? <UpdateOutput run={failure} /> : null}
+      {failure?.state === "exited" && failure.check === undefined ? <UpdateOutput run={failure} /> : null}
     </div>
   );
 }
@@ -126,6 +146,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   if (standing === undefined) return null;
   // The host has no update button yet, so its row only says what stands.
   if (standing.kind === "host") return <span className="text-step--1 text-ink-2">{standing.text}</span>;
+  if (standing.kind === "checking") return <span role="status">{view?.problem ?? "Checking"}</span>;
   if (standing.kind === "updating") {
     return (
       <span className="inline-flex flex-wrap items-center gap-2">
