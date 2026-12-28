@@ -6,7 +6,8 @@ import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
 import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
 import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
-import { readMuseSessionLaunch, readMuseSessionVersion, resolveMuseHome } from "./muse-session-launch.ts";
+import { museSessionLaunchReader, readMuseSessionVersion, resolveMuseHome } from "./muse-session-launch.ts";
+import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { claudeSettingsBypass, LaunchReadback } from "./launch-readback.ts";
 import type { AgentRoutesConfig } from "./launch-routes.ts";
 import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
@@ -79,7 +80,7 @@ export function createPaneReaders(options: Readonly<{
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
-      readMuseSessionLaunch: (target) => readMuseSessionLaunch(target, { museHome }),
+      readMuseSessionLaunch: museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) }),
       readMuseSessionVersion: (target) => readMuseSessionVersion(target, { museHome }),
       onDiagnostic,
     }),

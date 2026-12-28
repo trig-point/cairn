@@ -37,13 +37,6 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__role-by {
-  display: block;
-  padding: 0 var(--spacing-2);
-  color: var(--color-ink-3);
-  font-size: var(--step--1);
-}
-
 .fleet-rail__rename-row {
   display: flex;
   cursor: auto;
@@ -110,6 +103,20 @@
   min-width: 0;
   flex: 1 1 auto;
   flex-direction: column;
+}
+
+/* A note under an orchestrator's row takes a line of its own, never width from the name. */
+.fleet-rail__group-header:has(> :is(.fleet-rail__restart-note, .fleet-rail__switch)) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.fleet-rail__group-header > :is(.fleet-rail__restart-note, .fleet-rail__switch) {
+  flex-basis: 100%;
+}
+
+.fleet-rail__group-header > .rail-row-menu__anchor {
+  flex-basis: 0;
 }
 
 .rail-row-menu__anchor .fleet-rail__row {

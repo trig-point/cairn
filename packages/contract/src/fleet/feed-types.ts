@@ -90,6 +90,8 @@ export type RawAgentSnapshot = Readonly<{
   native_rows?: number;
   native_columns?: number;
   role?: AgentRole;
+  /** The role the running session was started with, from its launch record; absent is unknown. */
+  started_role?: AgentRole;
   observed_launch?: RawObservedLaunch;
   // Stamped by the connector on each complete list; the ID is non-null exactly when bound.
   cairn_agent_id?: string | null;

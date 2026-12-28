@@ -11,6 +11,7 @@ import { test, type TestContext } from "node:test";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { ModelGateway } from "../src/model-gateway/index.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
+import { PAID_CODEX_BODY_LIMIT } from "../src/model-gateway/paid-codex-port.ts";
 import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { freePort, portOf } from "./support/relay-harness.mts";
@@ -578,4 +579,121 @@ void test("Gemini delivers the whole slow reply to a valid upload just under the
     ["declared, 16 MiB less 64", "429", "first, then the rest", undefined],
     ["15 MiB in 16-byte chunks", "200", "first, then the rest", undefined],
   ]);
+});
+
+void test("both ends pass exactly Muse's calls, the port only with a muse- model and its own key", OPTIONS, async context => {
+  const seen: string[] = [];
+  const upstream: RequestListener = (incoming, response) => {
+    let body = "";
+    incoming.on("data", (data: Buffer) => { body += data.toString(); });
+    incoming.once("end", () => {
+      const keys = ["authorization", "x-api-key", "x-goog-api-key"].map(name => String(incoming.headers[name] ?? "-"));
+      seen.push(`${incoming.method} ${incoming.url} ${keys.join(" ")} ${body}`);
+      response.end("ok");
+    });
+  };
+  const port = await gemini(context, upstream);
+  const relay = await openLaneIngress({ protocol: "gemini-relay", upstreamPort: await listen(context, upstream), readKey: () => undefined });
+  context.after(relay.close);
+  const call = (at: number, method: string, path: string, body: string, origin = "") => raw(at, head(method, path,
+    `Authorization: Bearer own\r\nX-Api-Key: own\r\nX-Goog-Api-Key: own\r\n${origin}${body === "" ? "" : `Content-Length: ${Buffer.byteLength(body)}\r\n`}`) + body);
+  const muse = '{"model":"muse-spark"}';
+  // method, path, body; whether the port passes it, whether the gateway's end does
+  for (const [method, path, body, atPort, atRelay] of [
+    ["GET", "/muse-code/models", "", true, true],
+    ["POST", "/v1/responses", muse, true, true],
+    ["POST", "/muse-code/search", '{"query":"q"}', true, true],
+    ["POST", "/v1/responses", '{"model":"gpt-5.5"}', false, true],
+    ["POST", "/v1/responses", '{"model":"paid-work/muse-spark"}', false, true],
+    ["POST", "/v1/responses", "{}", false, true],
+    ["POST", "/v1/responses", "not json", false, true],
+    ["POST", "/muse-code/models", "", false, false],
+    ["GET", "/muse-code/search", "", false, false],
+    ["GET", "/muse-code/config", "", false, false],
+    ["POST", "/muse-code/browser_open", "{}", false, false],
+    ["GET", "/muse-code/models/", "", false, false],
+    ["GET", "/v0/management/config", "", false, false],
+  ] as const) {
+    const row = `${method} ${path} ${body}`;
+    seen.length = 0;
+    assert.match(await call(port, method, path, body), atPort ? /^HTTP\/1\.1 200 /u : /^HTTP\/1\.1 403 /u, `port: ${row}`);
+    assert.deepEqual(seen, atPort ? [`${method} ${path} - - test-placeholder ${body}`] : [], `port: ${row}`);
+    seen.length = 0;
+    assert.match(await call(relay.port, method, path, body), atRelay ? /^HTTP\/1\.1 200 /u : /^HTTP\/1\.1 403 /u, `relay: ${row}`);
+    assert.deepEqual(seen, atRelay ? [`${method} ${path} Bearer own own own ${body}`] : [], `relay: ${row}`);
+  }
+  seen.length = 0;
+  // The balancer must not be able to read a second model name from the body.
+  assert.match(await call(port, "POST", "/v1/responses", '{"model":"gpt-5.5","model":"muse-spark"}'), /^HTTP\/1\.1 200 /u);
+  assert.deepEqual(seen, [`POST /v1/responses - - test-placeholder ${muse}`]);
+  assert.match(await call(port, "GET", "/muse-code/config", ""), /Muse request refused\r\n/u);
+  assert.match(await call(port, "POST", "/v1/responses", muse, "Origin: null\r\n"), /^HTTP\/1\.1 403 [\s\S]*Muse request refused\r\n/u);
+  assert.match(await call(port, "POST", "/v1/responses", "{}"), /Only muse- models run for Muse\r\n/u);
+  assert.equal(seen.length, 1);
+});
+
+void test("Muse's continued, chunked request is checked whole and its answer streams back", OPTIONS, async context => {
+  const { promise: firstRead, resolve: sawFirst } = Promise.withResolvers<void>();
+  let received = "";
+  const port = await gemini(context, (incoming, response) => {
+    incoming.on("data", (data: Buffer) => { received += data.toString(); });
+    incoming.once("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: first\n\n");
+      void firstRead.then(() => { response.end("data: last\n\n"); });
+    });
+  });
+  const outgoing = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses",
+    headers: { expect: "100-continue", "transfer-encoding": "chunked" } });
+  const result = once(outgoing, "response");
+  outgoing.flushHeaders();
+  await once(outgoing, "continue");
+  outgoing.write('{"model":');
+  outgoing.end('"muse-spark"}');
+  const [response] = await result as [IncomingMessage];
+  let answer = "";
+  for await (const data of response) { answer += String(data); sawFirst(); }
+  assert.deepEqual([received, answer], ['{"model":"muse-spark"}', "data: first\n\ndata: last\n\n"]);
+  // Over Gemini's limit, through both ends.
+  const relay = await openLaneIngress({ protocol: "gemini-relay", upstreamPort: await listen(context, (incoming, response) => {
+    let size = 0;
+    incoming.on("data", (data: Buffer) => { size += data.length; });
+    incoming.once("end", () => { response.end(String(size)); });
+  }), readKey: () => undefined });
+  context.after(relay.close);
+  const through = await openLaneIngress({ protocol: "gemini", upstreamPort: relay.port, readKey: () => "test-placeholder" });
+  context.after(through.close);
+  const whole = JSON.stringify({ model: "muse-spark", input: "x".repeat(GEMINI_BODY_LIMIT) });
+  const long = request({ host: "127.0.0.1", port: through.port, method: "POST", path: "/v1/responses" });
+  const passed = once(long, "response");
+  long.end(whole);
+  const [accepted] = await passed as [IncomingMessage];
+  assert.equal(Buffer.concat(await Array.fromAsync(accepted as AsyncIterable<Buffer>)).toString(), String(whole.length));
+  const large = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses" });
+  const refused = once(large, "response");
+  large.write(Buffer.alloc(PAID_CODEX_BODY_LIMIT));
+  large.end("extra");
+  const [tooLarge] = await refused as [IncomingMessage];
+  assert.equal(tooLarge.statusCode, 413);
+  assert.equal(Buffer.concat(await Array.fromAsync(tooLarge as AsyncIterable<Buffer>)).toString(), "Muse request too large");
+  const answerTo = async (...parts: (string | Buffer)[]) => {
+    const sent = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses" });
+    const answered = once(sent, "response");
+    for (const part of parts) sent.write(part);
+    sent.end();
+    const [reply] = await answered as [IncomingMessage];
+    return [reply.statusCode, Buffer.concat(await Array.fromAsync(reply as AsyncIterable<Buffer>)).toString()];
+  };
+  received = "";
+  // Under the limit as sent, over it once every invalid byte is written as three.
+  assert.deepEqual(await answerTo('{"model":"muse-spark","input":"', Buffer.alloc(PAID_CODEX_BODY_LIMIT / 3, 0xff), '"}'),
+    [413, "Muse request too large"]);
+  // Parses, but is too deep to be written anew.
+  const depth = 1_000_000;
+  assert.deepEqual(await answerTo('{"model":"muse-spark","input":', "[".repeat(depth), "]".repeat(depth), "}"),
+    [502, "Muse request failed (unreadable)"]);
+  const broken = connect(port, "127.0.0.1");
+  broken.end('POST /v1/responses HTTP/1.1\r\nHost: port\r\nContent-Length: 100\r\n\r\n{"model":"muse-spark"}');
+  await once(broken.resume(), "close");
+  assert.equal(received, "");
 });

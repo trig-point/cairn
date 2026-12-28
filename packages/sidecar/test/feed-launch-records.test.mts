@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { parseRawFeedEvent } from "@cairn/contract/fleet";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { LaunchRecordStore } from "../src/feed/launch-records.ts";
-import { parseRawFeedEvent } from "@cairn/contract/fleet";
 import { mapRawAgentSnapshot } from "../src/feed/mapping.ts";
 import type { RawAgentSnapshot } from "../src/feed/types.ts";
 import { Launches } from "../src/spawn/launches.ts";
@@ -183,4 +183,10 @@ void test("a muse row Cairn started shows what Muse changed to, and no effort Mu
     ["low", { value: "muse-wonder-full-1.0", source: "live" }, { value: "xhigh", source: "live" }]);
   assert.deepEqual(published({ model: "muse-spark-1.3", effortUnnamed: true }),
     ["unknown", { value: "muse-spark-1.3", source: "live" }, undefined]);
+});
+
+void test("the start role crosses the feed wire into agent.state", () => {
+  const event = parseRawFeedEvent({ event: "agent.list", agents: [snapshot({ started_role: "lane" })] });
+  assert.ok(event.event === "agent.list");
+  assert.equal(mapRawAgentSnapshot(event.agents[0]!, "occurrence-1")?.startedRole, "lane");
 });

@@ -1,18 +1,16 @@
-import { open, readdir, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
 
 import { plausibleModel } from "./claude-settings-launch.ts";
 import type { ObservedLaunchValues } from "./launch-readback.ts";
+import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type JsonlBackwardCursor } from "./transcript/jsonl-file-reader.ts";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DATE_FOLDER_PATTERN = /^\d{2,4}$/u;
-const DEFAULT_TAIL_BYTES = 256 * 1024;
 
 export type MuseSessionLaunchTarget = Readonly<{ sessionId: string }>;
-
-type ReadOptions = Readonly<{ museHome: string; tailBytes?: number }>;
 
 /** `effortUnnamed`: the newest change names a tier no launch can carry, so no older effort stands in. */
 export type MuseRecordedLaunch = ObservedLaunchValues & Readonly<{ effortUnnamed?: true }>;
@@ -85,43 +83,80 @@ export async function readMuseSessionVersion(
   }
 }
 
+/** `cutOff`: the time limit ended this reading with older records still unread. */
+export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ cutOff?: true }>;
+
+type Scan = {
+  fold: ReturnType<typeof museLaunchFold>;
+  /** Records below this offset were read by an earlier scan. */
+  floor: number;
+  end: number;
+  cursor?: JsonlBackwardCursor;
+};
+type Progress = { end: number; found: MuseRecordedLaunch; scan?: Scan };
+
 /**
- * The model and effort Muse last recorded for the session: the newest metadata fold's model
- * and the newest completed effort change in the session file's tail. `muse serve` session/read
- * folds the same facts but serves no effort outside a snapshot it may not send, measured on 1.5.5.
+ * The newest model and effort in the session log, each however far back: Muse records one only when it
+ * changes. The first reading pages back until both are found; a later one reads what was added since.
+ * `muse serve` session/read serves no effort outside a snapshot it may not send, measured on 1.5.5.
  */
-export async function readMuseSessionLaunch(
-  target: MuseSessionLaunchTarget,
-  options: ReadOptions,
-): Promise<MuseRecordedLaunch> {
-  const filePath = await sessionFilePath(target, options.museHome);
-  if (filePath === undefined) return {};
-  let fileHandle: Awaited<ReturnType<typeof open>>;
-  try {
-    fileHandle = await open(filePath, "r");
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-  try {
-    const { size } = await fileHandle.stat();
-    const length = Math.min(size, options.tailBytes ?? DEFAULT_TAIL_BYTES);
-    const tail = Buffer.alloc(length);
-    await fileHandle.read(tail, 0, length, size - length);
-    return newestMuseLaunch(tail.toString("utf8").split("\n"));
-  } finally {
-    await fileHandle.close();
+export function museSessionLaunchReader(options: Readonly<{ museHome: string; limit: () => AbortSignal }>):
+  (target: MuseSessionLaunchTarget) => Promise<MuseSessionReading> {
+  const sessions = new Map<string, Progress>();
+  return async (target) => {
+    const filePath = await sessionFilePath(target, options.museHome);
+    if (filePath === undefined) return {};
+    const { size } = await stat(filePath);
+    let progress = sessions.get(filePath);
+    if (progress === undefined || size < progress.end) {
+      progress = { end: 0, found: {} };
+      sessions.set(filePath, progress);
+    }
+    const signal = options.limit();
+    // A scan left over from the last reading is finished first, then whatever was added meanwhile.
+    for (let resumed = progress.scan !== undefined; ; resumed = false) {
+      progress.scan ??= { fold: museLaunchFold(), floor: progress.end, end: progress.end };
+      const { scan } = progress;
+      if (!await readOlder(scan, filePath, options.museHome, target.sessionId, signal)) {
+        return { ...newerOver(progress.found, scan.fold.launch()), cutOff: true };
+      }
+      progress.found = newerOver(progress.found, scan.fold.launch());
+      progress.end = scan.end;
+      delete progress.scan;
+      if (!resumed) return progress.found;
+    }
+  };
+}
+
+/** Pages back to the scan's floor or until both values are found; false once the time limit ends it first. */
+async function readOlder(scan: Scan, filePath: string, museHome: string, sessionId: string, signal: AbortSignal): Promise<boolean> {
+  const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
+  for (;;) {
+    const page = await readJsonlBackwards({ label: "Muse", homePath: museHome, sessionId,
+      ...(scan.cursor === undefined ? {} : { cursor: scan.cursor }), makeError,
+      openSessionFile: async (fileSystem) => await openRegularJsonlFile(filePath, fileSystem, "Muse", makeError) });
+    if (scan.cursor === undefined) scan.end = page.followCursor.offset;
+    for (const record of page.records) {
+      if (record.startOffset < scan.floor) return true;
+      const parsed = parseRecord(record.raw);
+      if (parsed !== undefined && scan.fold.take(parsed)) return true;
+    }
+    if (page.reachedStart) return true;
+    scan.cursor = page.beforeCursor;
+    // Looked at after a page, so every reading gets further than the last.
+    if (signal.aborted) return false;
   }
 }
 
-/** Walks back from the last line; the newest metadata and effort records each settle their value. */
-export function newestMuseLaunch(lines: readonly string[]): MuseRecordedLaunch {
-  const fold = museLaunchFold();
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const parsed = parseRecord(lines[index] ?? "");
-    if (parsed !== undefined && fold.take(parsed)) break;
-  }
-  return fold.launch();
+/** Field by field; an effort and "no name for it" are one field, so either clears the other. */
+function newerOver(older: MuseRecordedLaunch, newer: MuseRecordedLaunch): MuseRecordedLaunch {
+  const model = newer.model ?? older.model;
+  const { effort, effortUnnamed } = newer.effort !== undefined || newer.effortUnnamed === true ? newer : older;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(effortUnnamed === undefined ? {} : { effortUnnamed }),
+  };
 }
 
 /**

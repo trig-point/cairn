@@ -43,6 +43,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.start", mutation: true, scope: "spawn", evidence: "none" },
   { action: "agent.start.attempt", mutation: true, scope: "spawn", evidence: "none" },
   { action: "bulk-move.hold", mutation: true, scope: "spawn", evidence: "none" },
+  { action: "lane.copy", mutation: true, scope: "spawn", evidence: "none" },
   { action: "pane.occupancy", mutation: false, scope: "read", evidence: "none" },
   { action: "pane.readiness", mutation: false, scope: "read", evidence: "readiness" },
   { action: "pane.read", mutation: false, scope: "read", evidence: "none" },
@@ -805,7 +806,7 @@ void test("every mutation that names a pane passes the terminal write check befo
   const namesPane: Readonly<Record<string, boolean>> = {
     "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
     "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true, "agent.ticket.set": true,
-    "bulk-move.hold": false, "agent.start.attempt": false, "agent.switch": false, "workspace.create": false, "review-round.write": false,
+    "bulk-move.hold": false, "lane.copy": false, "agent.start.attempt": false, "agent.switch": false, "workspace.create": false, "review-round.write": false,
     "corpus.write": false, "corpus.approval.save": false, "corpus.promote": false, "corpus.discard": false, "terminal.open": false,
   };
   assert.deepEqual(Object.entries(ACTION_AUTHORITY_TABLE).filter(([, row]) => row.mutation).map(([action]) => action).sort(),

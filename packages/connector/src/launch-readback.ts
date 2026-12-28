@@ -34,7 +34,7 @@ import {
   type GeminiSessionLaunchTarget,
   type GeminiSettingsTarget,
 } from "./gemini-session-launch.ts";
-import type { MuseRecordedLaunch, MuseSessionLaunchTarget } from "./muse-session-launch.ts";
+import type { MuseRecordedLaunch, MuseSessionLaunchTarget, MuseSessionReading } from "./muse-session-launch.ts";
 import type { PaneProcessInfo } from "./process-capture.ts";
 import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 
@@ -484,7 +484,7 @@ export type LaunchReadbackOptions = Readonly<{
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   /** The model and effort a Muse session log last recorded. */
-  readMuseSessionLaunch?: (target: MuseSessionLaunchTarget) => Promise<MuseRecordedLaunch>;
+  readMuseSessionLaunch?: (target: MuseSessionLaunchTarget) => Promise<MuseSessionReading>;
   /** A cheap file-version token for a Muse session file; unchanged values skip re-reads. */
   readMuseSessionVersion?: (target: MuseSessionLaunchTarget) => Promise<string | undefined>;
   onDiagnostic?: (message: string, error?: unknown) => void;
@@ -722,19 +722,24 @@ export class LaunchReadback {
     const readSessionLaunch = this.#options.readMuseSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
     let recorded: MuseRecordedLaunch = {};
+    let unread = false;
     let recheck: SessionRecheck | undefined;
     if (transcriptReadable) {
       const session = { sessionId: target.sessionId };
       const version = await this.#options.readMuseSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "muse", session, version };
       try {
-        recorded = await readSessionLaunch(session);
+        const { cutOff, ...read } = await readSessionLaunch(session);
+        recorded = read;
+        // Read again at the next list, though the file has not changed: there is more of it to read.
+        if (cutOff === true) recheck = undefined;
+        unread = cutOff === true;
       } catch (error: unknown) {
         this.#options.onDiagnostic?.(`session ${target.sessionId} log unreadable; model stays unknown`, error);
       }
     }
     const launch = joinMuseLaunch(recorded, museLaunch(argv));
-    const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
+    const settled = !unread && recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     // As a Gemini row: what the session recorded is live, so it outranks the host's launch record.
     const live = Object.keys(recorded).length === 0 ? {} : { live: recorded };
     return { kind: "read", launch, settled, ...live, ...(recheck === undefined ? {} : { recheck }) };
