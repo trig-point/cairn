@@ -348,6 +348,13 @@ function seatSettings(route: ClaudeGatewayRoute | undefined): string {
   return route ? JSON.stringify({ ...JSON.parse(claudeSettings) as Json, env: route.env }) : claudeSettings;
 }
 
+/** What a Windows program needs beside HOME and PATH. A test names its own source. */
+export function windowsSeatVariables(home: string, temp: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { SystemRoot, SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR } = source;
+  return { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
+    USERPROFILE: home, TEMP: temp, TMP: temp, NoDefaultCurrentDirectoryInExePath: "1" };
+}
+
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
@@ -355,11 +362,7 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   checkCheckoutStartup(cwd, home);
   const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
   const env: NodeJS.ProcessEnv = { HOME: home, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM, PATH: path, TMPDIR: scratch };
-  if (process.platform === "win32") {
-    const { SystemRoot, SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR } = process.env;
-    Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
-      USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
-  }
+  if (process.platform === "win32") Object.assign(env, windowsSeatVariables(home, scratch));
   const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
