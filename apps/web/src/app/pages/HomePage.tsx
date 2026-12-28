@@ -174,6 +174,7 @@ export function HomePage(): React.JSX.Element {
         <FleetOverview
           rows={snapshot.agents}
           machineFeeds={snapshot.feeds}
+          railGroups={railGroups.snapshot}
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}

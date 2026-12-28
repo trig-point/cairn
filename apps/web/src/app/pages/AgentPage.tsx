@@ -85,6 +85,7 @@ import {
   useFleetSnapshot,
   useFleetUiStore,
   useRailGroups,
+  railGroupsDocument,
   type RailGroupsControls,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
@@ -169,7 +170,7 @@ function isOverviewView(searchString: string): boolean {
 }
 
 /** The per-orchestrator overview became the home page's card for that orchestrator (CAI-2724). */
-function overviewRedirect(requested: boolean, agent: AgentRow | null, snapshot: FleetSnapshot): React.JSX.Element | null {
+function overviewRedirect(requested: boolean, agent: AgentRow | null, snapshot: FleetSnapshot, railGroups: RailGroupsControls): React.JSX.Element | null {
   if (!requested) {
     return null;
   }
@@ -178,7 +179,7 @@ function overviewRedirect(requested: boolean, agent: AgentRow | null, snapshot: 
     return <Shell center={<QueryState message="Loading fleet state." />} />;
   }
   // An agent no longer in the fleet has no card, so the address still leaves the old view for home.
-  const card = agent === null ? null : overviewCardAnchor(snapshot.agents, agent);
+  const card = agent === null ? null : overviewCardAnchor(snapshot.agents, agent, { railGroups: railGroupsDocument(railGroups.snapshot) });
   return card === null ? <Navigate replace to="/" /> : <Navigate hash={card} replace to="/" />;
 }
 
@@ -1252,7 +1253,7 @@ export function AgentPage(): React.JSX.Element {
   }
   const selectedAgent = paneAgent;
   const selectedDeparture = routeTarget?.kind === "departed" ? routeTarget.departure : null;
-  const redirect = overviewRedirect(overviewViewRequested && paused?.machineWaiting !== true, selectedAgent, snapshot);
+  const redirect = overviewRedirect(overviewViewRequested && paused?.machineWaiting !== true, selectedAgent, snapshot, railGroups);
   if (redirect !== null) {
     return redirect;
   }

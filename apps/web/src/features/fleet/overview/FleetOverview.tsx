@@ -12,7 +12,8 @@ import { LastOutputLine } from "../components/LastOutputLine.tsx";
 import { cardStatus } from "../dashboard/dashboardModel.ts";
 import { preSessionTarget } from "../preSessionTarget.ts";
 import { countNoun } from "../rollup.ts";
-import { directoryText, laneStatus, overviewCards, overviewCardTree, type LaneStatus, type LaneStatusCounts, type OverviewCard } from "./overviewModel.ts";
+import { RAIL_GROUPS_STATUS_TEXT, railGroupsDocument, railGroupsStatus, type RailGroupsSnapshot } from "../state/railGroupsStore.ts";
+import { directoryText, laneStatus, overviewBoard, overviewCardTree, type LaneStatus, type LaneStatusCounts, type OverviewCard, type OverviewGroup } from "./overviewModel.ts";
 // The last line is the rail's own element, and its styles live with the rail.
 import "../components/FleetRail.css";
 import "../../../shared/components/statusDot.css";
@@ -22,6 +23,8 @@ export interface FleetOverviewProps {
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
   readonly rows: readonly AgentRow[];
   readonly machineFeeds: readonly MachineFeed[];
+  /** The rail's named groups; the page shows them and never changes them. */
+  readonly railGroups: RailGroupsSnapshot;
   /** The address's fragment as the router reads it; the card whose anchor equals it is scrolled to and highlighted. */
   readonly fragment: string;
   readonly onAgentSelect: (selection: AgentSelection) => void;
@@ -183,10 +186,13 @@ function CardView({
   card,
   targetKey,
   context,
+  grouped = false,
 }: {
   readonly card: OverviewCard;
   readonly targetKey: string | undefined;
   readonly context: RowContext;
+  /** A named group's own heading stands for the "no orchestrator" label. */
+  readonly grouped?: boolean;
 }): React.JSX.Element {
   return (
     <section
@@ -196,7 +202,7 @@ function CardView({
       data-overview-anchor={card.anchor}
       data-overview-card={card.key}
     >
-      {card.head === null ? <LabelRow card={card} /> : (
+      {card.head === null ? (grouped ? null : <LabelRow card={card} />) : (
         <div className="fleet-overview__head-line">
           <AgentRowView row={card.head} head={{ label: card.label, lanes: card.descendantLanes }} rollup={card.rollup} context={context} />
           {context.renderNewLane === undefined || !opensAgent(card.head)
@@ -210,6 +216,23 @@ function CardView({
         </div>
       )}
       {card.childGroups?.map((child) => <CardView key={child.key} card={child} targetKey={targetKey} context={context} />)}
+    </section>
+  );
+}
+
+function GroupView({
+  group,
+  targetKey,
+  context,
+}: {
+  readonly group: OverviewGroup;
+  readonly targetKey: string | undefined;
+  readonly context: RowContext;
+}): React.JSX.Element {
+  return (
+    <section aria-label={group.name} className="fleet-overview__group" data-overview-group={group.id}>
+      <h2 className="fleet-overview__group-name">{group.name}</h2>
+      {group.cards.map((card) => <CardView key={card.key} card={card} targetKey={targetKey} context={context} grouped />)}
     </section>
   );
 }
@@ -230,6 +253,7 @@ function useScrollToCard(fragment: string, targetKey: string | undefined): void 
 export function FleetOverview({
   rows,
   machineFeeds,
+  railGroups,
   fragment,
   onAgentSelect,
   onPreSessionSelect,
@@ -237,7 +261,9 @@ export function FleetOverview({
   renderNewLane,
   empty,
 }: FleetOverviewProps): React.JSX.Element {
-  const cards = overviewCards(rows);
+  const board = overviewBoard(rows, railGroupsDocument(railGroups));
+  const groupsStatus = railGroupsStatus(railGroups);
+  const cards = [...board.groups.flatMap((group) => group.cards), ...board.ungrouped];
   const target = fragment.length === 0 ? undefined : overviewCardTree(cards).find((card) => card.anchor === fragment);
   useScrollToCard(fragment, target?.key);
   const context: RowContext = {
@@ -253,6 +279,11 @@ export function FleetOverview({
   };
   return (
     <div className="fleet-overview" data-fleet-overview="">
+      {groupsStatus === null ? null : (
+        <p className="fleet-overview__groups-status" role="status" data-rail-groups-status={groupsStatus}>
+          {RAIL_GROUPS_STATUS_TEXT[groupsStatus]}
+        </p>
+      )}
       {notices}
       {rows.length === 0 ? empty : null}
       <div className="fleet-overview__board">
@@ -260,9 +291,8 @@ export function FleetOverview({
           {COLUMNS.map(([key, label]) => <span key={key} data-overview-column={key}>{label}</span>)}
           <span />
         </div>
-        {cards.map((card) => (
-          <CardView key={card.key} card={card} targetKey={target?.key} context={context} />
-        ))}
+        {board.groups.map((group) => <GroupView key={group.id} group={group} targetKey={target?.key} context={context} />)}
+        {board.ungrouped.map((card) => <CardView key={card.key} card={card} targetKey={target?.key} context={context} />)}
       </div>
     </div>
   );

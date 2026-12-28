@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before } from "node:test";
+
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   laneStatus,
   overviewCards,
   overviewCardAnchor,
+  overviewBoard,
+  overviewCardTree,
 } from "../src/features/fleet/overview/overviewModel.ts";
+import type { FleetOverviewProps } from "../src/features/fleet/overview/FleetOverview.tsx";
+import type { RailGroupsDocument } from "../src/features/fleet/railGroups.ts";
 import { overviewStorySnapshot } from "../src/features/fleet/overview/overviewStoryFleet.ts";
 import { NO_ORCHESTRATOR_LABEL } from "../src/features/fleet/rowReadings.ts";
 import { needsYouItems } from "../src/shared/fleet/derive.ts";
 import type { AgentRow } from "../src/shared/fleet/model.ts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 function row(name: string, overrides: Partial<AgentRow> = {}): AgentRow {
   return {
@@ -120,4 +129,69 @@ void test("a lane in review counts as idle, and one on a stopped feed as unknown
     [laneStatus(row("in-review", { reviewPullRequest: 798 })), laneStatus(row("stopped", { reviewPullRequest: 798, feed: "dropped" }))],
     ["idle", "unknown"],
   );
+});
+
+const agentId = (digit: number): string => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`;
+
+const groupedRows = [
+  row("loose"),
+  row("solo-b", { cairnAgentId: agentId(2) }),
+  row("alpha-orch", { role: "orchestrator", cairnAgentId: agentId(1) }),
+  row("alpha-lane", { role: "lane", parentRef: { kind: "name", node: "mac", name: "alpha-orch" } }),
+  row("solo-a", { cairnAgentId: agentId(3), assignment: "blocked" }),
+];
+
+// Member order puts the idle agent ahead of the blocked one, which a status sort would reverse.
+const groups: RailGroupsDocument = {
+  version: 2,
+  revision: 1,
+  groups: [
+    { id: "first", name: "Ship it", memberIds: [agentId(2), agentId(3), agentId(1), agentId(9)], expanded: false },
+    { id: "away", name: "All away", memberIds: [agentId(8)], expanded: true },
+  ],
+};
+
+const names = (cards: ReturnType<typeof overviewCards>) => cards.map((card) => [card.head?.name ?? null, card.lanes.map((lane) => lane.name)]);
+
+void test("the wide page places cards in the rail's groups and order, each agent once", () => {
+  const board = overviewBoard(groupedRows, groups);
+  assert.deepEqual(board.groups.map((group) => [group.name, names(group.cards)]), [
+    ["Ship it", [[null, ["solo-b", "solo-a"]], ["alpha-orch", ["alpha-lane"]]]],
+    ["All away", []],
+  ]);
+  assert.deepEqual(names(board.ungrouped), [[null, ["loose"]]]);
+});
+
+void test("with no groups the wide page's cards are the same as with no document", () => {
+  const empty: RailGroupsDocument = { version: 2, revision: 0, groups: [] };
+  assert.deepEqual(overviewBoard(groupedRows, empty), { groups: [], ungrouped: overviewCards(groupedRows) });
+});
+
+void test("a link to a grouped agent names the card that shows it", () => {
+  const cards = overviewCardTree(overviewCards(groupedRows, groups));
+  const anchors = ["solo-a", "loose", "alpha-lane"].map((name) => overviewCardAnchor(groupedRows, row(name), { railGroups: groups }));
+  assert.deepEqual(anchors.map((anchor) => cards.filter((card) => card.anchor === anchor).map((card) => card.lanes.map((lane) => lane.name))), [
+    [["solo-b", "solo-a"]], [["loose"]], [["alpha-lane"]],
+  ]);
+});
+
+let overviewModule!: { FleetOverview: ComponentType<FleetOverviewProps> };
+before(async () => {
+  [overviewModule] = await loadWebSsrModules(["/src/features/fleet/overview/FleetOverview.tsx"]) as [typeof overviewModule];
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+void test("the wide page heads each group with its name and keeps a closed group's cards on screen", () => {
+  const markup = renderToStaticMarkup(createElement(overviewModule.FleetOverview, {
+    rows: groupedRows,
+    machineFeeds: [{ machine: "mac", feed: "live", since: null }],
+    railGroups: { read: { kind: "valid", document: groups }, writable: true, notSaved: false },
+    fragment: "",
+    onAgentSelect: () => undefined,
+    onPreSessionSelect: () => undefined,
+  }));
+  const order = [">Ship it<", 'data-overview-lane="solo-b"', 'data-overview-lane="solo-a"', 'data-overview-head="alpha-orch"', ">All away<", 'data-overview-lane="loose"'];
+  const at = order.map((part) => markup.indexOf(part));
+  assert.equal(at.includes(-1), false, String(at));
+  assert.deepEqual(at, at.toSorted((left, right) => left - right));
+  assert.equal(markup.match(/>no orchestrator</gu)?.length, 1, "only the ungrouped card is labelled");
 });
