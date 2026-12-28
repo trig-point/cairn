@@ -237,3 +237,15 @@ void test("a reader over its limit for an hour is replaced at the first moment w
   assert.equal(await waitUntil(() => world.sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
   world.sessions[1]!.closed.resolve(); await world.reader.stop();
 });
+
+void test("a reader that cannot be ended refuses the reads that wait at once", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  await answeredWith(world, OVER);
+  world.timer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  const waiting = world.reader.call("aidb_get", {});
+  world.sessions[0]!.closed.reject(new Error("still running"));
+  assert.equal((await waiting).outcome, "refused");
+  assert.equal(world.reader.current().state, "failing");
+  await assert.rejects(world.reader.stop(), /still running/u);
+});

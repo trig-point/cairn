@@ -156,6 +156,8 @@ export class CorpusReader implements CorpusReaderPort {
     void closing.finally(() => this.#closing.delete(closing)).catch((error: unknown) => {
       this.#reapingFailure = error instanceof Error ? error : new Error("Corpus reader shutdown failed", { cause: error });
       this.#options.onDiagnostic?.("corpus reader shutdown failed", error);
+      // Now failing with no new reader to come, so nobody waits out its time.
+      this.#wake();
     });
     return closing;
   }
