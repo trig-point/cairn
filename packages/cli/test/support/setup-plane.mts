@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 
-import type { DirectorInboxRequestMessage } from "@cairn/contract";
+import type { DirectorInboxRequestMessage, WorkflowChangeRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
@@ -55,6 +55,7 @@ export type FakePlaneOptions = Readonly<{
   /** Replies to each operator.ruling request; an empty list leaves it unanswered. */
   rulingReplies?: (message: OperatorRulingRequestMessage) => readonly ServerMessage[];
   directorReplies?: (message: DirectorInboxRequestMessage, protocols: string | undefined) => readonly ServerMessage[];
+  workflowReplies?: (message: WorkflowChangeRequestMessage) => readonly ServerMessage[];
   /** Replies to each tracked-work read; the hello.ack offers `capabilities`. */
   trackedWorkReplies?: (message: ClientMessage) => readonly ServerMessage[];
   capabilities?: readonly string[];
@@ -101,7 +102,8 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
       received.push(message);
       options.onRequest?.(message);
       const scripted = message.type === "director.inbox.request"
-        ? options.directorReplies?.(message, request.headers["sec-websocket-protocol"]) : scriptedReplies(message, options);
+        ? options.directorReplies?.(message, request.headers["sec-websocket-protocol"])
+        : message.type === "workflow-change.request" ? options.workflowReplies?.(message) : scriptedReplies(message, options);
       if (scripted !== undefined) {
         for (const response of scripted) reply(response);
         return;
