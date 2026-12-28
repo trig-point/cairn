@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { oneComputerResults } from "../../../ci/one-computer-result.mts";
 import { routeAccount } from "../support/install-preflight.mts";
-import { oneComputerAccount, removeCodex, removeGitHubSignIn, requireAccountSteps, requireThrowawayGuest, type Part, type SystemResult } from "../support/one-computer.mts";
+import { dayParts, oneComputerAccount, removeCodex, removeGitHubSignIn, requireAccountSteps, requireThrowawayGuest, type Part, type SystemResult } from "../support/one-computer.mts";
 import { claudeSettings, claudeState, pointAgentsAtStandIn } from "../support/stand-in-model.mts";
 import { windowsHarnessDirectory } from "../support/install-windows-attempt.mts";
 import { fakeWindowsMachine } from "./support/windows-machine.fixture.mts";
@@ -229,39 +229,63 @@ void test("the Windows driver's one-computer stage reads as not tested in the su
       assert.equal(system, undefined);
       continue;
     }
-    assert.match(await readFile(summary, "utf8"), /^\| one-computer \| not tested \(not built yet\) \|$/mu);
+    assert.match(await readFile(summary, "utf8"), /^\| one-computer \| page opened: not tested; .*; ledger answer: not built yet \|$/mu);
     const { passed, summary: result } = oneComputerResults({ ...job, CAIRN_ONE_COMPUTER_ACCOUNT: account, WINDOWS_SYSTEM: system, WINDOWS_JOB: "success" });
     assert.equal(passed, false);
     assert.match(result, /^claude, windows, setup: not tested$/mu);
-    assert.match(result, /^claude, windows, the day's steps: not tested \(not built yet\)$/mu);
+    assert.match(result, /^claude, windows, page opened: not tested$/mu);
+    assert.match(result, /^claude, windows, ledger answer: not built yet$/mu);
   }
 });
 
+void test("the day is one list of eight steps, and review, board and ledger answer are not built yet", () => {
+  assert.deepEqual(dayParts().map(({ part, outcome }) => [part, outcome]), [["page opened", "not tested"], ["GitHub key saved", "not tested"],
+    ["agent started on the page", "not tested"], ["file changed and committed", "not tested"], ["pull request opened", "not tested"],
+    ["review", "not built yet"], ["board", "not built yet"], ["ledger answer", "not built yet"]]);
+});
+
+void test("the headline names every step that isn't passed, a failed one and an unbuilt one alike", () => {
+  const stages = ["setup", "agent started and stopped", "agent started by command", "agent answered in the browser"].map(part => ({ part, outcome: "passed" as const }));
+  const day = dayParts().map(part => part.outcome === "not built yet" ? part : { ...part, outcome: part.part === "pull request opened" ? "failed" as const : "passed" as const });
+  const system = (platform: SystemResult["platform"]) => JSON.stringify({ account: "claude", platform, run: job.GITHUB_RUN_ID, attempt: job.GITHUB_RUN_ATTEMPT,
+    build: job.CAIRN_INSTALL_BUILD, parts: [...stages, ...day] } satisfies SystemResult);
+  const { passed, summary } = oneComputerResults({ ...job, CAIRN_ONE_COMPUTER_ACCOUNT: "claude", MACOS_JOB: "failure", WINDOWS_JOB: "failure", MACOS_SYSTEM: system("macos"), WINDOWS_SYSTEM: system("windows") });
+  assert.equal(passed, false);
+  const open = ["macos", "windows"].flatMap(platform => ["pull request opened", "review", "board", "ledger answer"].map(part => `${platform} ${part}`));
+  assert.equal(summary.split("\n")[0], `One computer, account claude: failed. Not passed: ${open.join(", ")}`);
+});
+
 void test("the one-computer result passes only when every part of both systems passed, and names each one that didn't", async context => {
-  const names = ["setup", "agent started and stopped", "agent started by command", "agent answered in the browser", "the day's steps"];
+  const names = ["setup", "agent started and stopped", "agent started by command", "agent answered in the browser", ...dayParts().map(({ part }) => part)];
   const passed = names.map(part => ({ part, outcome: "passed" as const })), change = (part: Part) => passed.map(other => other.part === part.part ? part : other);
   const system = (platform: SystemResult["platform"], other: Partial<SystemResult> = {}) => JSON.stringify({ account: "claude", platform, run: job.GITHUB_RUN_ID, attempt: job.GITHUB_RUN_ATTEMPT,
     build: job.CAIRN_INSTALL_BUILD, parts: passed, ...other } satisfies SystemResult);
   const both = { ...job, CAIRN_ONE_COMPUTER_ACCOUNT: "claude", MACOS_JOB: "success", WINDOWS_JOB: "success", MACOS_SYSTEM: system("macos"), WINDOWS_SYSTEM: system("windows") };
   assert.deepEqual(oneComputerResults(both), { passed: true, summary: `One computer, account claude: passed\n${["macos", "windows"].flatMap(platform => names.map(part => `claude, ${platform}, ${part}: passed\n`)).join("")}` });
   const missing = "claude, windows: not tested (no result, job success)";
-  for (const [different, outcome, line] of [
-    [{ WINDOWS_SYSTEM: system("windows", { parts: change({ part: "the day's steps", outcome: "not tested", detail: "not built yet" }) }) }, "not tested", "claude, windows, the day's steps: not tested (not built yet)"],
-    [{ WINDOWS_SYSTEM: system("windows", { parts: change({ part: "setup", outcome: "failed" }) }) }, "failed", "claude, windows, setup: failed"],
-    [{ WINDOWS_SYSTEM: system("windows", { parts: passed.slice(0, 4) }) }, "not tested", "claude, windows, the day's steps: not tested (no result)"],
-    [{ WINDOWS_SYSTEM: "" }, "not tested", missing], [{ WINDOWS_SYSTEM: "{torn" }, "not tested", missing], [{ WINDOWS_SYSTEM: system("macos") }, "not tested", missing],
-    [{ WINDOWS_SYSTEM: system("windows", { run: "2" }) }, "not tested", missing], [{ WINDOWS_SYSTEM: system("windows", { parts: [] }) }, "not tested", missing],
-    [{ WINDOWS_SYSTEM: undefined, WINDOWS_JOB: "failure" }, "failed", "claude, windows: failed (no result, job failure)"],
-    [{ WINDOWS_JOB: "failure" }, "failed", "claude, windows, the whole job: failed (failure)"],
-    [{ WINDOWS_SYSTEM: system("windows", { account: "codex" }) }, "failed", "The results job for windows has the account claude, but this run started with the account codex"],
-    [{ CAIRN_ONE_COMPUTER_ACCOUNT: "gemini", MACOS_SYSTEM: "", WINDOWS_SYSTEM: "" }, "not tested", "gemini, macos: not tested (no steps for this account yet)\ngemini, windows: not tested (no steps for this account yet)"],
-    [{ GITHUB_RUN_ATTEMPT: "2", MACOS_SYSTEM: system("macos", { attempt: "2" }), WINDOWS_SYSTEM: system("windows", { attempt: "2" }) }, "failed", "Partial rerun refused"],
+  for (const [different, outcome, line, open] of [
+    [{ WINDOWS_SYSTEM: system("windows", { parts: change({ part: "review", outcome: "not built yet" }) }) }, "not tested", "claude, windows, review: not built yet", "windows review"],
+    [{ WINDOWS_SYSTEM: system("windows", { parts: change({ part: "setup", outcome: "failed" }) }) }, "failed", "claude, windows, setup: failed", "windows setup"],
+    [{ WINDOWS_SYSTEM: system("windows", { parts: passed.slice(0, -1) }) }, "not tested", "claude, windows, ledger answer: not tested (no result)", "windows ledger answer"],
+    [{ WINDOWS_SYSTEM: system("windows", { parts: [...passed, { part: "a new step", outcome: "passed" }] }) }, "failed", "Unknown step for windows: a new step", ""],
+    [{ WINDOWS_SYSTEM: "" }, "not tested", missing, "windows"],
+    [{ WINDOWS_SYSTEM: "{torn" }, "not tested", missing, "windows"],
+    [{ WINDOWS_SYSTEM: system("macos") }, "not tested", missing, "windows"],
+    [{ WINDOWS_SYSTEM: system("windows", { run: "2" }) }, "not tested", missing, "windows"],
+    [{ WINDOWS_SYSTEM: system("windows", { parts: [] }) }, "not tested", missing, "windows"],
+    [{ WINDOWS_SYSTEM: undefined, WINDOWS_JOB: "failure" }, "failed", "claude, windows: failed (no result, job failure)", "windows"],
+    [{ WINDOWS_JOB: "failure" }, "failed", "claude, windows, the whole job: failed (failure)", "windows the whole job"],
+    [{ WINDOWS_SYSTEM: system("windows", { account: "codex" }) }, "failed", "The results job for windows has the account claude, but this run started with the account codex", ""],
+    [{ CAIRN_ONE_COMPUTER_ACCOUNT: "gemini", MACOS_SYSTEM: "", WINDOWS_SYSTEM: "" }, "not tested", "gemini, macos: not tested (no steps for this account yet)\ngemini, windows: not tested (no steps for this account yet)", "macos, windows"],
+    [{ GITHUB_RUN_ATTEMPT: "2", MACOS_SYSTEM: system("macos", { attempt: "2" }), WINDOWS_SYSTEM: system("windows", { attempt: "2" }) }, "failed", "Partial rerun refused", ""],
   ] as const) {
     const env = { ...both, ...different }, { passed, summary } = oneComputerResults(env);
     assert.equal(passed, false, line);
-    assert.ok(summary.startsWith(`One computer, account ${env.CAIRN_ONE_COMPUTER_ACCOUNT}: ${outcome}\n`), summary);
+    assert.equal(summary.split("\n")[0], `One computer, account ${env.CAIRN_ONE_COMPUTER_ACCOUNT}: ${outcome}${open && `. Not passed: ${open}`}`, line);
     assert.ok(summary.includes(`${line}\n`), summary);
   }
+  const silent = oneComputerResults({ ...both, WINDOWS_SYSTEM: "" }).summary;
+  for (const { part, outcome } of dayParts()) assert.ok(silent.includes(`\nclaude, windows, ${part}: ${outcome}${outcome === "not tested" ? " (no result)" : ""}\n`), silent);
   assert.throws(() => oneComputerResults({ ...both, CAIRN_ONE_COMPUTER_ACCOUNT: "" }), /missing CAIRN_ONE_COMPUTER_ACCOUNT/u);
   const directory = await mkdtemp(join(tmpdir(), "one-computer-exit-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -270,5 +294,5 @@ void test("the one-computer result passes only when every part of both systems p
     const result = spawnSync(process.execPath, [script], { encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, ...both, MACOS_JOB: macos, GITHUB_STEP_SUMMARY: join(directory, "summary") } });
     assert.equal(result.status, code, result.stderr);
   }
-  assert.match(await readFile(join(directory, "summary"), "utf8"), /: passed\n[^]*: failed\n/u);
+  assert.match(await readFile(join(directory, "summary"), "utf8"), /: passed\n[^]*: failed\. Not passed: macos the whole job\n/u);
 });
