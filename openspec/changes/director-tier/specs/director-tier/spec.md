@@ -40,7 +40,8 @@ A host-side broker SHALL run typed GitHub operations for orchestrator nodes, wit
 #### Scenario: A PR changes a workflow file
 
 - **WHEN** a PR to main changes a file under `.github/workflows`
-- **THEN** GitHub requires the operator's review before it can merge, in addition to the required checks
+- **THEN** new workflow text reaches the branch only by the operator's press of Send to GitHub in Cairn, which is their approval of exactly the shown files; the required checks still apply
+- **AND** workflow text that is already in the repository, also an older one, can be put on a branch again and merged without a press
 
 #### Scenario: A lane machine tries an admin action
 
