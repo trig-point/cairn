@@ -512,6 +512,8 @@ export type ActionExecutorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   /** This machine's own record: true while the gateways move, when it refuses to change them however late the request. */
   gatewaysMoving?: () => Promise<boolean | "unread">;
+  /** Another machine carries the gateways, so no store of this one is read or changed. */
+  gatewaysClosed?: () => boolean;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1236,6 +1238,7 @@ export class ActionExecutor {
   private readonly geminiHome: string | undefined;
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
+  private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
@@ -1317,6 +1320,7 @@ export class ActionExecutor {
     this.geminiHome = options.geminiHome;
     this.gatewayKeys = options.gatewayKeys;
     this.gatewaysMoving = options.gatewaysMoving;
+    this.gatewaysClosed = options.gatewaysClosed;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
     this.providerKeys = options.providerKeys;
@@ -1899,6 +1903,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
@@ -1913,6 +1918,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
@@ -1927,6 +1933,7 @@ export class ActionExecutor {
     endpoints: GatewayEndpointsPort, request: ProviderEndpointsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await endpoints.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     return await endpoints.write(request, signal);
@@ -1939,7 +1946,7 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const keys = this.gatewayKeys;
     const deadline = { remainingMs: () => entry.deadline.remainingMs() - GATEWAY_KEY_REPLY_RESERVE_MS, replyExpired: () => entry.settled };
-    if (keys === undefined) {
+    if (keys === undefined || request.action !== "gateway.key.store" && this.gatewaysClosed?.() === true) {
       throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys");
     }
     // Storing writes this machine's own key file, not a gateway.
