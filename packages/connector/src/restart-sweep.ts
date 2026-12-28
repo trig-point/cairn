@@ -552,6 +552,7 @@ export class RestartSweep {
       ready: () => options.ready() && this.inFlight < STARTS_AT_ONCE,
       home: (record, saved, lists) => this.switchHome(record, saved, lists),
       restoreOff: async (generation) => await this.restoreOff(generation),
+      gatewaysMoving: options.gatewaysMoving,
       holds: async (record, paneId) => {
         try {
           const info = await options.processInfo(paneId);

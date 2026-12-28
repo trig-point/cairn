@@ -2825,7 +2825,8 @@ export class FleetConnector {
       this.selfRevoke.reply(frame, originatingLink);
       return;
     }
-    this.closeObservation(frame.observationId);
+    // The keepalive takes every heartbeat echo before this router.
+    if (frame.type !== "connector.heartbeat.ack") this.closeObservation(frame.observationId);
   }
 
   private receiveLaneAttemptsReply(frame: LaneAttemptsReplyFrame, link: OwnedSocket): void {

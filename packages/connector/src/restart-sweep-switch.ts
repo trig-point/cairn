@@ -33,6 +33,7 @@ export type SwitchSweep = Readonly<{
   switches: SwitchStartOptions;
   now(): number;
   ready(): boolean;
+  gatewaysMoving?: (() => boolean) | undefined;
   /** The pane that holds the switch's terminal, and whether the restore gate has to pass for it. */
   home(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists): Readonly<{ pane: ListedPane; restored: boolean }> | undefined;
   restoreOff(generation: number): Promise<boolean>;
@@ -125,12 +126,18 @@ export class SwitchStarts {
       return;
     }
     if (restored && !await this.sweep.restoreOff(lists.generation)) return;
-    if (this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
+    if (this.heldByMove(saved) || this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
     if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
     const launched = await this.sweep.launch(record.cairnAgentId,
       async () => await this.start(record, saved, pane, checked.folder, progress, epoch).finally(() => { delete progress.busy; }));
     if (!launched) delete progress.busy;
+  }
+
+  /** Left as it is, before anything is launched: a launch that ends runs the sweep again at once. */
+  private heldByMove(saved: SavedSwitch): boolean {
+    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
+    return needsGateway && this.sweep.gatewaysMoving?.() === true;
   }
 
   /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
@@ -213,9 +220,6 @@ export class SwitchStarts {
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
-    // Left exactly as it is: nothing written or logged, and a person's Start stays good.
-    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
-    if (needsGateway && this.sweep.gatewaysMoving?.() === true) return;
     if (!await this.mark(saved, pane)) return this.pause(progress);
     // Nothing is typed after a changed connection.
     if (!this.sweep.current(epoch)) return await this.takeBack(saved);
