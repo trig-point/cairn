@@ -16,9 +16,9 @@ That's what the Readiness Ledger is for. For each thing your app should do, it s
 
 You can hand over bigger things too. Say what you want, and an agent turns it into a plan and small tickets in your Linear. Several agents build them at the same time, each in its own copy of the code, and when something is unclear they ask you.
 
-Every pull request gets read by models from the companies you have a plan with, on your own computer. They vote. What they find gets repaired and checked again, and the agent that wrote the change never reviews it. If Claude is all you have, one Claude model checks what another one built, and Tidewaiter tells you to add a second company when you can.
+Every pull request gets read by models from the companies you have a plan with, on your own computer. They vote. What they find gets repaired and checked again, and the agent that wrote the change never reviews it. If you only have a plan with one company, one of its models checks what another one built, and Tidewaiter tells you to add a second company when you can.
 
-It all runs on your own machines, with your own accounts. There's no Tidewaiter cloud. One computer with one Claude account is enough to start. For your phone or a second computer you also need a Cloudflare account and a domain.
+It all runs on your own machines, with your own accounts. There's no Tidewaiter cloud. One computer and one Claude, Codex or Gemini account are enough to start. An old Mac or Windows laptop in a drawer can run agents too. For your phone or a second computer you also need a Cloudflare account and a domain.
 
 I built it for one person: me. It runs on macOS and Windows. [Here's how to install it](#install-tidewaiter). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
 
@@ -26,7 +26,7 @@ I built it for one person: me. It runs on macOS and Windows. [Here's how to inst
 
 Start with the [install guide](docs/wiki/onboarding.md), or go straight to the page for your machine: [macOS](docs/wiki/install/macos.md) or [Windows](docs/wiki/install/windows.md). To have your own agent follow it with you, use [Install Tidewaiter with an agent](docs/install-with-an-agent.md). [Day two](docs/wiki/install/day-two.md) covers upgrades, uninstall and revocation.
 
-Install the coding agents you want to run. Tidewaiter supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine, and Codex if the host is an Intel Mac. The installer and local corpus don't need a GitHub account. For your phone or a second computer you need a Cloudflare account with a domain.
+Install the coding agents you want to run. Tidewaiter supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs one of Claude Code, Codex or Gemini on each machine, and Codex if the host is an Intel Mac. The installer and local corpus don't need a GitHub account. For your phone or a second computer you need a Cloudflare account with a domain.
 
 ## What runs where
 
@@ -68,7 +68,7 @@ Install these before you clone or run Tidewaiter for development. For a standard
 - pnpm `11.2.2`, through Corepack.
 - Herdr `0.9.5`.
 - cloudflared `2026.12.2`.
-- Claude Code (`claude`), Codex (`codex`) or both, current release, on every machine that runs agents.
+- At least one of Claude Code (`claude`), Codex (`codex`) or Gemini (`agy`), current release, on every machine that runs agents.
 - Docker on the gateway machine, if you use one.
 
 ## Run it locally
