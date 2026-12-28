@@ -655,6 +655,7 @@ export const BOARD_STOP_WORDS = {
   "lane-without-pull-request": "Lane has no pull request",
   "started-without-work": "Started, but nobody is working",
   "pull-request-closed": "Pull request closed without merge",
+  "no-lane": "No lane",
   "findings-without-lane": "Findings open and no lane",
   "failed-checks-without-lane": "Checks failed and no lane",
   "no-checks": "No checks ran",
@@ -699,7 +700,7 @@ export const BOARD_ACTION_WORDS = {
   "answer-lane": "Answer the lane",
   "unblock-lane": "Unblock the lane",
   "look-at-ticket": "Look at the ticket",
-  "start-fix-lane": "Start a lane to fix it",
+  "start-fix-lane": "Name or start an agent",
   "start-checks": "Start the checks",
   "decide-on-hold": "Decide on the hold",
   "decide-on-new-commits": "Decide whether to review the new commits",
@@ -717,11 +718,18 @@ export const BOARD_ACTION_WORDS = {
 
 /** Asks for the board's next steps and stops, for every project the board setting names or for one. */
 export const boardListRequestSchema = zod.object({ list: zod.literal("board"), project: itemIdSchema.optional() }).strict();
+/** Who works on one open pull request. `state` is plain text for the same reason as the names below. */
+export const boardPullRequestSchema = zod.object({
+  pullRequest: label(500), state: label(200),
+  agents: zod.array(zod.object({ name: label(500), node: label(500), ticket: label(200).optional() }).strict()),
+  reason: label(1000).optional(),
+}).strict();
 /** Names are plain text: an old entry may hold one that this version no longer has. `ticket` is null for a whole project. */
 const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
   /** The step stands although commits after the last review round were not reviewed. */
   laterCommits: zod.literal(true).optional(),
+  pullRequests: zod.array(boardPullRequestSchema).optional(),
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
 /** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
@@ -776,6 +784,15 @@ const boardStepName = (name: string, laterCommits: true | undefined): string =>
 export const boardEntryText = ({ kind, name, laterCommits }: BoardEntryRow): string =>
   kind === "step" ? `Step: ${boardStepName(name, laterCommits)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
 export const boardClearText = ({ action }: BoardEntryRow): string | null => action === null ? null : `To clear: ${boardWords(BOARD_ACTION_WORDS, action)}`;
+function workersText({ state, agents }: NonNullable<BoardEntryRow["pullRequests"]>[number]): string {
+  const names = agents.map(({ name, ticket }) => ticket === undefined ? name : `${name} (${ticket})`).join(", ");
+  if (state === "worker") return `Lane ${names}`;
+  if (state === "orchestrator") return `Orchestrator ${names}`;
+  return state === "nobody" ? "No lane" : "Lane not known";
+}
+/** One line for each open pull request, named by its number when the ticket has more than one. */
+export const boardWorkerLines = ({ pullRequests = [] }: BoardEntryRow): string[] => pullRequests.map((each) =>
+  pullRequests.length === 1 ? workersText(each) : `${each.pullRequest.slice(each.pullRequest.lastIndexOf("#"))}: ${workersText(each)}`);
 export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
   `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
 export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest, laterCommits }: BoardStepRow, formatTime: FormatTime): string =>
@@ -799,9 +816,10 @@ export const boardAfterRestLines = ({ leftOut, damaged, damagedCommits }: BoardA
 function boardProjectLines(project: BoardList["projects"][number], formatTime: FormatTime): string[] {
   const title = `${project.name} (${project.itemId})`;
   if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS}`];
-  const rows = project.entries.map((entry) => {
+  const rows = project.entries.flatMap((entry) => {
     const clear = boardClearText(entry);
-    return `  ${entry.ticket ?? BOARD_WHOLE_PROJECT_WORDS}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`;
+    return [`  ${entry.ticket ?? BOARD_WHOLE_PROJECT_WORDS}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`,
+      ...boardWorkerLines(entry).map((line) => `    ${line}`)];
   });
   return [
     title,

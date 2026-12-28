@@ -18,12 +18,12 @@ const DIRECTOR = { kind: "host-command" } as const;
 function board(context: TestContext, members: Members = { "CAI-1": "started" }, planned: readonly string[] = ["CAI-1"]) {
   const run = host(context, members, planned);
   const raw = run.openRows();
-  const state = { questions: [] as { id: string; ticket: string }[] | undefined, store: run.store, starts: run.pool as BoardPassReaders["starts"], passes: undefined as unknown as BoardPasses,
+  const state = { questions: [] as { id: string; ticket: string }[] | undefined, store: run.store, starts: run.pool as BoardPassReaders["starts"], passes: undefined as unknown as BoardPasses, workers: undefined as ReturnType<NonNullable<BoardPassReaders["agents"]>>,
     signal: new AbortController(), reported: [] as string[], reads: () => { run.poll(); run.links("CAI-1"); } };
   const itemOf = (ref = PROJECT) => run.store.listItems().find(({ projectRef }) => projectRef.externalId === ref.externalId)!.itemId;
   const list = (...refs: readonly (typeof PROJECT)[]) => assert.equal(run.store.changeBoardSetting({ projects: refs.map(itemOf), limit: 9 }, DIRECTOR).kind, "saved");
   const fleet = () => run.fleet ?? assert.fail("no lanes");
-  const restart = () => { state.passes = new BoardPasses({ hasTeam: (_, prefix) => prefix !== "GONE", store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
+  const restart = () => { state.passes = new BoardPasses({ hasTeam: (_, prefix) => prefix !== "GONE", store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, agents: () => state.workers, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
   const pass = async (count = 1, minutes = 1) => {
     for (let index = 0; index < count; index++) {
       run.now += minutes * MINUTE;
@@ -652,4 +652,22 @@ void test("the refresher runs one pass a minute, one at a time, and a stop in th
   await refresher.idle();
   await stopped;
   assert.deepEqual([timers.length, it.recorded()], [0, ["board 1-2", "other 1-1"]]);
+});
+
+void test("a row says who works on its open pull request, and follows a change without becoming a new entry", async (context) => {
+  const it = board(context);
+  it.reads = () => { it.run.poll(); it.run.links("CAI-1", 7); it.run.status(7); it.run.reviews(7); };
+  const rows = () => it.raw.prepare("SELECT entry_id, answer FROM board_entries ORDER BY entry_id").all().map((row) => {
+    const { step, agents } = JSON.parse(String(row.answer)) as { step: string; agents: { state: string; agents: { name: string }[] }[] };
+    return [row.entry_id, step, ...agents.map(({ state, agents: found }) => [state, ...found.map(({ name }) => name)].join(" "))];
+  });
+  it.workers = () => ({ state: "nobody", agents: [] });
+  await it.pass(3);
+  assert.deepEqual(rows(), [[1, "clear-to-merge", "nobody"]]);
+  it.workers = () => ({ state: "orchestrator", agents: [{ name: "boss", node: "box" }] });
+  await it.pass();
+  assert.deepEqual(rows(), [[1, "clear-to-merge", "orchestrator boss"]]);
+  it.workers = () => { throw new Error("not readable"); };
+  await it.pass();
+  assert.deepEqual(rows(), [[1, "clear-to-merge", "not-known"]]);
 });

@@ -24,6 +24,9 @@ type Refusal = Extract<Result, { kind: "error" }>;
 type Agent = AttributedAgentStateMessage;
 type Roster = FleetReading["roster"];
 type Found = PullRequestAgentAnswer["agents"][number];
+type Tickets = Readonly<{ keys: Set<string>; shown: string | undefined }>;
+/** The state and agents of one open pull request, as the command answers them. */
+export type PullRequestWorkers = Pick<PullRequestAgentAnswer, "state" | "agents" | "reason">;
 type Pull = Readonly<{ repository: string; number: number }>;
 /** Who was named for a pull request. Node and name are kept so that a machine that is off still reads as somebody. */
 type Entry = Readonly<{ shown: string; node: string; name: string; since: string; saidBy: string }> & Keys;
@@ -157,6 +160,24 @@ export class PullRequestAgents {
     }
     const named = entry === undefined ? undefined : listed(entry, fleet.roster);
     if (named !== undefined) this.#remember(pull, seenAs(entry!, named));
+    const { state, agents, reason } = this.#whoWorks({ entry, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
+    return answer(state, agents, reason);
+  }
+
+  /** The same rules for the board, from what is stored: no GitHub read and no write. One reader reads the links once. */
+  reader(): (pull: Pull) => PullRequestWorkers {
+    const fleet = this.#options.fleet();
+    let links: ReadonlyMap<string, Tickets> | undefined;
+    return (pull) => {
+      const entry = this.#entry(pull);
+      const named = entry === undefined ? undefined : listed(entry, fleet.roster);
+      links ??= this.#links();
+      const keys = links.get(`${oneCase(pull.repository)}#${pull.number}`)?.keys ?? new Set<string>();
+      return this.#whoWorks({ entry, named, keys, fleet, unread: undefined });
+    };
+  }
+
+  #whoWorks({ entry, named, keys, fleet, unread }: Readonly<{ entry: Entry | undefined; named: Agent | undefined; keys: ReadonlySet<string>; fleet: FleetReading; unread: string | undefined }>): Readonly<{ state: PullRequestAgentAnswer["state"]; agents: Found[]; reason?: string }> {
     const lanes = [
       ...named !== undefined && roleOf(named) === "lane" ? [found(named)] : [],
       ...fleet.roster.flatMap((agent) => {
@@ -165,35 +186,41 @@ export class PullRequestAgents {
         return works && (named === undefined || !sameAgent(agent, named)) ? [found(agent, ticket.key)] : [];
       }),
     ];
-    if (lanes.length > 0) return answer("worker", lanes);
-    if (named !== undefined) return answer("orchestrator", [found(named)]);
-    if (github.outcome === "refused") return answer("not-known", [], `GitHub was not read (${github.reason})`);
+    if (lanes.length > 0) return { state: "worker", agents: lanes };
+    if (named !== undefined) return { state: "orchestrator", agents: [found(named)] };
+    if (unread !== undefined) return { state: "not-known", agents: [], reason: `GitHub was not read (${unread})` };
     const doubt = this.#doubt(entry, keys, fleet);
-    return doubt === null ? answer("nobody") : answer("not-known", [], doubt);
+    return doubt === null ? { state: "nobody", agents: [] } : { state: "not-known", agents: [], reason: doubt };
   }
 
   /** The ticket keys in the branch and title, and of every ticket whose stored links hold the pull request. */
-  #tickets(pull: Pull, github: GitHubPullRequestResponse): Readonly<{ keys: ReadonlySet<string>; shown: string | undefined }> {
+  #tickets(pull: Pull, github: GitHubPullRequestResponse): Tickets {
     const text = github.outcome === "read" ? `${github.pullRequest.headBranch ?? ""} ${github.pullRequest.title}` : "";
-    const keys = new Set((text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()));
-    let shown: string | undefined;
+    const linked = this.#links().get(`${oneCase(pull.repository)}#${pull.number}`);
+    return { keys: new Set([...(text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()), ...linked?.keys ?? []]), shown: linked?.shown };
+  }
+
+  /** Every linked pull request with the tickets that link it. */
+  #links(): ReadonlyMap<string, Tickets> {
+    const links = new Map<string, Tickets>();
     const store = this.#options.tracked()?.store();
-    if (store === undefined) return { keys, shown };
-    const wanted = `${oneCase(pull.repository)}#${pull.number}`;
+    if (store === undefined) return links;
+    const add = (identifier: string, { externalId }: ExternalRef): void => {
+      const keys = links.get(oneCase(externalId))?.keys ?? new Set<string>();
+      links.set(oneCase(externalId), { keys: keys.add(identifier.toUpperCase()), shown: externalId.slice(0, externalId.lastIndexOf("#")) });
+    };
     store.withObservationRows(() => {
       for (const { projectRef } of store.listItems()) {
         const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
         for (const { issueRef, identifier } of members ?? []) {
           // A completed ticket keeps its pull requests under "links".
-          const match = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]
-            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(prRef.externalId) === wanted);
-          if (match === undefined) continue;
-          keys.add(identifier.toUpperCase());
-          shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
+          for (const { confirmed } of [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]) {
+            for (const { prRef } of confirmed?.snapshot?.links ?? []) add(identifier, prRef);
+          }
         }
       }
     });
-    return { keys, shown };
+    return links;
   }
 
   /** Why an empty answer can't be trusted as "nobody". */

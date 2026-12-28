@@ -2025,8 +2025,9 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const boardAgents: { current?: PullRequestAgents } = {};
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
+    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
@@ -2054,6 +2055,8 @@ async function composeStartedSidecar(
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
+  // A host without an uplink has no lanes, so the board shows nobody's name.
+  if (configuredUplink !== undefined) boardAgents.current = pullRequestAgents;
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });

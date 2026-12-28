@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
@@ -14,7 +15,7 @@ import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
-export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"] }>;
+export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"]; agents?: () => BoardSources["workersOf"] }>;
 type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; hasTeam: HasTeam; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
 type Answer = BoardFinding["answer"];
@@ -221,10 +222,16 @@ export class BoardPasses {
     };
     const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
-    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
+    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: this.#workers(), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
       policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
+  }
+
+  /** A failed read leaves that pull request out, so it counts as not known. */
+  #workers(): BoardSources["workersOf"] {
+    const read = this.#read("pull request agents", () => this.#options.agents?.());
+    return read && ((pull) => this.#read("pull request agents", () => read(pull)) ?? { state: "not-known", agents: [] });
   }
 
   #read<Value>(what: string, read: () => Value): Value | undefined {
@@ -244,7 +251,7 @@ export class BoardPasses {
     if (open !== undefined && sameAnswer(open.answer, answer)) {
       this.#pending.delete(key);
       memory.open.set(key, { ...open, rulesVersion: BOARD_RULES_VERSION, givenIn: this.#number });
-      if (!isIn(open.projects, found.projects[0]!)) answers.push({ ...found, firstSeenMs: open.firstSeenMs });
+      if (!isIn(open.projects, found.projects[0]!) || !isDeepStrictEqual(open.answer.agents, answer.agents)) answers.push({ ...found, firstSeenMs: open.firstSeenMs });
       counted.push({ ...found, firstSeenMs: open.firstSeenMs });
       return;
     }
@@ -290,7 +297,8 @@ export class BoardPasses {
       const key = keyOf(finding.subject);
       const open = memory.open.get(key);
       if (open !== undefined && sameAnswer(open.answer, finding.answer)) {
-        memory.open.set(key, { ...open, projects: [...open.projects, ...finding.projects] });
+        const more = finding.projects.filter((project) => !isIn(open.projects, project));
+        memory.open.set(key, { ...open, projects: [...open.projects, ...more], answer: { ...open.answer, agents: finding.answer.agents } });
         continue;
       }
       endOpen(memory, key);

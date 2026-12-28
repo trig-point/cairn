@@ -77,6 +77,10 @@ function host(context: TestContext) {
     return [result.state, ...result.agents.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`), ...result.reason === undefined ? [] : [result.reason]];
   };
   const stop = () => agents.close();
+  const stored = (number: number) => {
+    const { state, agents: found } = agents.reader()({ repository: REPOSITORY, number });
+    return [state, ...found.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`)];
+  };
   const completed = (number: number) => {
     const completion = { sourceChangedAt: new Date(NOW).toISOString(), sequence: 1, startedAt: new Date(NOW).toISOString() };
     commit({ connectionId: "linear", externalId: "id-CAI-2" }, { role: "links", completion },
@@ -93,7 +97,7 @@ function host(context: TestContext) {
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  return { world, ask, read, name, restart, watch, emptyProject, stop, completed };
+  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -343,4 +347,12 @@ void test("a read that outlasts the host does not open the file again", async (c
   const pending = read(70);
   stop();
   await assert.rejects(pending, /closed/u);
+});
+
+void test("the board's reader answers as the command does, from the stored links and without asking GitHub", (context) => {
+  const { world, stored } = host(context);
+  world.roster = [agent("builder", { ticket: "CAI-2" }), agent("boss", { role: "orchestrator" })];
+  assert.deepEqual([stored(3), stored(1)], [["worker", "builder:CAI-2"], ["nobody"]]);
+  world.off = ["m5"];
+  assert.deepEqual([stored(1), world.asked], [["nobody"], []]);
 });

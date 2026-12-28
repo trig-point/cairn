@@ -83,7 +83,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 ## 11. Every open pull request has a running agent
 
 - [ ] 11.1 CAI-7704: the host answers which running agent works on a pull request. Cairn's own `gh` names the lane that opens one, and a command and an MCP tool do it otherwise
-- [ ] 11.2 CAI-7705: the board shows "No lane" on an open pull request that nobody works on, and asks for no second lane where an agent was named
+- [x] 11.2 CAI-7705: the board shows "No lane" on an open pull request that nobody works on, and asks for no second lane where an agent was named
 - [ ] 11.3 CAI-7688: a review starts only for a pull request that an agent works on, and the round keeps the answer
 
 ## Keel

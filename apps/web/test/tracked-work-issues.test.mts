@@ -767,3 +767,14 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     assert.deepEqual([none.notes.at(-1), none.rows, none.after], [line, null, null], line);
   }
 });
+
+void test("a next step row says who works on each open pull request, and never calls an unread one No lane", () => {
+  const agents = (state: string, pullRequest: string, ...names: readonly (readonly [string, string?])[]) =>
+    ({ pullRequest, state, agents: names.map(([name, ticket]) => ({ name, node: "m1", ...ticket === undefined ? {} : { ticket } })) });
+  const lines = (...pullRequests: ReturnType<typeof agents>[]) => boardTabView({ readAt: "T", unreadable: [], skipped: [], stops: [], damaged: [], damagedLeftOut: 0, projects: [
+    { itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 1, leftOut: 0, entries: [{ ticket: "CAI-1", kind: "stop", name: "no-lane", action: "start-fix-lane", since: "T1", pullRequests }] }] }, "muse", String, false)
+    .rows!.flatMap(({ what, clear, workers }) => [what, clear, ...workers]);
+  assert.deepEqual(lines(agents("nobody", "o/r#7")), ["Stop: No lane", "To clear: Name or start an agent", "No lane"]);
+  assert.deepEqual(lines(agents("worker", "o/r#7", ["builder", "CAI-2"]), agents("orchestrator", "o/r#8", ["boss"]), agents("not-known", "o/r#9")).slice(2),
+    ["#7: Lane builder (CAI-2)", "#8: Orchestrator boss", "#9: Lane not known"]);
+});
