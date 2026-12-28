@@ -522,6 +522,9 @@ shows the model and effort Muse itself recorded.
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
+  `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
+  of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a **Stuck starts** section for starts that never finished. It loads by itself,

@@ -40,7 +40,7 @@ import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
 import { PaidKeyField } from "./PaidKeyField.tsx";
 import { usePastConversations } from "../directory.ts";
-import { machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
+import { isSessionListKind, machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
 import { SavedLaneTemplates, type SavedLaneTemplatesProps } from "./SavedLaneTemplates.tsx";
@@ -738,7 +738,7 @@ function draftOfRecord(record: SpawnRecord): SpawnDraft {
 
 /** The resumed conversation's row in the list that the picker reads. */
 function useResumedSession({ machine, kind, workingDirectory, resumeSessionId }: SpawnDraft) {
-  const state = usePastConversations(machine, kind === "codex" ? "codex" : "claude", workingDirectory.trim());
+  const state = usePastConversations(machine, isSessionListKind(kind) ? kind : "claude", workingDirectory.trim());
   return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
 }
 
