@@ -5602,7 +5602,7 @@ export class ActionExecutor {
     if (gemini !== undefined && this.unroutedGemini?.tracks(payload.paneId)) await this.requireRoutedGemini(entry, payload.paneId);
     if (gemini?.childEnv === undefined) await this.checkAgentPresence(entry, payload.kind);
     // A Muse route answers here too, since the look for a saved conversation runs through it.
-    return payload.kind === "muse" ? await this.museStartRoute(restoring, resolveRoute) : gemini;
+    return payload.kind === "muse" ? await this.museStartRoute(payload, restoring, resolveRoute) : gemini;
   }
 
   /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
@@ -5843,11 +5843,13 @@ export class ActionExecutor {
     return route;
   }
 
-  private async museStartRoute(restoring: boolean, resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>) {
+  private async museStartRoute(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"], restoring: boolean,
+    resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>) {
     const route = await resolveRoute();
     if (!route.accepted) throw launchRouteRefusal(route, restoring);
     // Without its settings Muse would start on whatever sign-in the machine holds.
     if (route.muse === undefined) throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
+    assertManagedRoute(route.managedRoute, payload.expectedRoute);
     return route;
   }
 
@@ -6612,6 +6614,7 @@ export class ActionExecutor {
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
     await this.settleTypedShell(entry, paneId);
+    if (route.muse !== undefined && route.verify !== undefined) await verifyGatewayRoute(route.verify);
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
@@ -9449,7 +9452,12 @@ function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
 }
 
 async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void> {
-  const refusal = await route.verify();
+  await verifyGatewayRoute(route.verify);
+}
+
+/** Asked at the launch itself: the port or the key may have changed since the route was chosen. */
+async function verifyGatewayRoute(verify: () => Promise<string | undefined>): Promise<void> {
+  const refusal = await verify();
   if (refusal !== undefined) throw geminiLaunchRefused(refusal);
 }
 
@@ -9497,6 +9505,7 @@ function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
   if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+    if (expected.label === "Muse gateway") throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
 }

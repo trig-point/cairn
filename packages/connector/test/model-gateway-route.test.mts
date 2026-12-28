@@ -1126,6 +1126,10 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.deepEqual(muse.muse.env, { META_API_KEY: "cairn-gateway-placeholder", MUSE_NO_AUTO_UPDATE: "1",
     NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" });
   assert.equal(JSON.stringify(muse).includes(KEY), false);
+  assert.equal(await muse.verify?.(), undefined);
+  writeFileSync(paths.keyPath, `${KEY}-replaced`);
+  assert.equal(await muse.verify?.(), "Muse gateway route changed.");
+  writeFileSync(paths.keyPath, KEY);
   assert.equal(await launch.verify(), undefined);
   clean = false;
   restore.generationChanged(8);
@@ -1138,6 +1142,14 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   assert.deepEqual(elsewhere.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
   assert.partialDeepStrictEqual(await elsewhere.launchArgs("gemini", "pane"),
     { accepted: false, startCause: "Gemini gateway needs macOS, Linux or Windows." });
+});
+
+void test("a Muse start with no Gemini port yet says the port is not ready, and needs nothing of agy", async (context) => {
+  const paths = scratch(context);
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port") });
+  context.after(() => route.stop());
+  assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Muse gateway port not ready." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;

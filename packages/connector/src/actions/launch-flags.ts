@@ -38,7 +38,7 @@ export type CorpusMcpFlagOutcome = Extract<LaunchFlagOutcome, { accepted: true }
  */
 export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv?: never;
   /** A Muse route: what its pane and its `muse serve` carry. */
-  muse?: MuseLaunch;
+  muse?: MuseLaunch; verify?: () => Promise<StartRefusalCause | undefined>;
   managedRoute?: ManagedRoute; gateway?: true; release?: () => void; resumesRecorded?: () => void;
   /** Puts a new Codex session on the paid list; runs before its pane starts. */
   recordSession?: (sessionId: string) => void;

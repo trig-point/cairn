@@ -31,7 +31,7 @@ import { paidConversationsPath, type LaunchAccount } from "../paid-conversations
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import type { AgyProblem } from "../gemini-launch-env.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, probeBalancerPort, probeGeminiCatalog, probeRelayStream, type GatewayReach } from "./probe.ts";
+import { GEMINI_CATALOG, GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, MUSE_CATALOG, MUSE_NO_UPSTREAM, probeBalancerPort, probeModelCatalog, probeRelayStream, type GatewayReach, type ModelCatalog } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 
@@ -256,20 +256,20 @@ export class ModelGateway {
    * `reachOnly` asks whether the balancer answers, without asking it for Gemini's models.
    */
   public async probe(kind: SupportedAgentKind, waitMs: number, reachOnly = false): Promise<GatewayReach> {
-    // Muse's paths go through the Gemini port; Gemini's model list says nothing about them.
-    if (kind === "muse") return await this.probe("gemini", waitMs, true);
     const { config, secret } = this.options;
     const clock = this.options.clock ?? systemClock;
-    const port = this.ports()[kind];
+    // Muse's paths go through the Gemini port, with a model list of its own.
+    const balancer = kind === "muse" ? "gemini" : kind;
+    const port = this.ports()[balancer];
     if (port === undefined) {
       return { reachable: false, hop: "balancer", detail: `${kind} has no gateway balancer` };
     }
-    if (kind === "gemini" && !reachOnly) return await this.probeGemini(port, clock, waitMs);
-    if (config.mode === "gateway") return await probeBalancerPort(kind, port, clock, waitMs);
-    return await probeRelayStream({ relayUrl: config.relayUrl, secret, balancer: kind, clock, waitMs });
+    if (balancer === "gemini" && !reachOnly) return await this.probeGemini(port, clock, waitMs, kind === "muse" ? MUSE_CATALOG : GEMINI_CATALOG);
+    if (config.mode === "gateway") return await probeBalancerPort(balancer, port, clock, waitMs);
+    return await probeRelayStream({ relayUrl: config.relayUrl, secret, balancer, clock, waitMs });
   }
 
-  private async probeGemini(port: number, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+  private async probeGemini(port: number, clock: RelayClock, waitMs: number, catalog: ModelCatalog): Promise<GatewayReach> {
     const { config, secret, platform } = this.options;
     const start = clock.now();
     const reach = config.mode === "gateway" ? await probeBalancerPort("gemini", port, clock, waitMs)
@@ -284,7 +284,7 @@ export class ModelGateway {
       const key = await readPrivateClientKey(config.clientKeyPath, controller.signal, platform);
       if (controller.signal.aborted) return { reachable: false, hop: "balancer", detail: "Gemini probe timed out" };
       if (key.kind !== "read") return { reachable: false, hop: "balancer", detail: `Gemini client key ${key.reason === "gateway-key-missing" ? "missing" : "unsafe"}` };
-      return await probeGeminiCatalog(port, key.key, clock, waitMs - (clock.now() - start));
+      return await probeModelCatalog(catalog, port, key.key, clock, waitMs - (clock.now() - start));
     } finally {
       clock.clearTimeout(deadline);
     }
@@ -405,7 +405,7 @@ export function launchArgsWith(
   if (paid !== undefined) return paid;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
-    return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
+    return geminiGatewayLaunchArgs(gateway, "gemini", paneId, waitMs, workingDirectory, profileSettings, managed);
   }
   if (kind === "muse") return museLaunchWith(gateway, paneId, waitMs);
   if (managed === true && (gateway === undefined || kind === "gemini")) {
@@ -433,7 +433,7 @@ export function launchArgsWith(
 function museLaunchWith(gateway: (Pick<ModelGateway, "route" | "probe"> & GeminiPortWait) | undefined, paneId: string,
   waitMs: number): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
   if (!gateway?.route.covers("gemini")) return geminiRefusal("route-missing", "muse");
-  return gatewayLaunchArgs(null, gateway, "muse", paneId, waitMs);
+  return geminiGatewayLaunchArgs(gateway, "muse", paneId, waitMs);
 }
 
 async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId: string,
@@ -461,17 +461,17 @@ function paidLaunch(account: string, gateway: Pick<ModelGateway, "route" | "prob
 
 type GeminiPortWait = Partial<Pick<ModelGateway, "waitForGeminiPort">>;
 
-/** A Gemini start asks this machine first, so a gateway that is down never hides a reason found here. */
+/** A Gemini or Muse start asks this machine first, so a gateway that is down never hides a reason found here. */
 async function geminiGatewayLaunchArgs(
-  gateway: Pick<ModelGateway, "route" | "probe"> & GeminiPortWait, paneId: string, waitMs: number, workingDirectory?: string,
+  gateway: Pick<ModelGateway, "route" | "probe"> & GeminiPortWait, kind: "gemini" | "muse", paneId: string, waitMs: number, workingDirectory?: string,
   profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
 ): Promise<LaunchRouteOutcome> {
   const startedAt = systemClock.now();
   const local = await gateway.route.geminiLocalRefusal(async () => {
     await gateway.waitForGeminiPort?.(waitMs - (systemClock.now() - startedAt));
-  });
+  }, kind);
   if (local !== undefined) return local;
-  return await gatewayLaunchArgs(null, gateway, "gemini", paneId, waitMs - (systemClock.now() - startedAt),
+  return await gatewayLaunchArgs(null, gateway, kind, paneId, waitMs - (systemClock.now() - startedAt),
     workingDirectory, profileSettings, managed);
 }
 
@@ -482,7 +482,7 @@ async function gatewayLaunchArgs(
 ): Promise<LaunchRouteOutcome> {
   const paidCodex = account !== null && kind === "codex";
   const startedAt = systemClock.now();
-  if (paidCodex || kind === "muse") await gateway.waitForGeminiPort?.(waitMs);
+  if (paidCodex) await gateway.waitForGeminiPort?.(waitMs);
   const probeMs = waitMs - (systemClock.now() - startedAt);
   const reach = probeMs > 0 ? await (paidCodex ? gateway.probe("gemini", probeMs, true) : gateway.probe(kind, probeMs)) : { reachable: false, hop: "relay", detail: "no time left to probe" } as const;
   if (!reach.reachable) {
@@ -501,7 +501,7 @@ export const PAID_ROUTE_REFUSAL = "A paid key runs only on this machine's Claude
 const PAID_CODEX_ROUTE_REFUSAL = "A paid Codex key needs this machine's Gemini gateway route.";
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
-  if (reach.detail === GEMINI_NO_UPSTREAM) return "model-not-served";
+  if (reach.detail === GEMINI_NO_UPSTREAM || reach.detail === MUSE_NO_UPSTREAM) return "model-not-served";
   return reach.detail === GEMINI_KEY_REJECTED ? "key-rejected" : "gateway-unreachable";
 }
 

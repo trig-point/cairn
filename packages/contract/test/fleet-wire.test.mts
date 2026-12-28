@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -2666,6 +2666,54 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "resume-unavailable": "Gemini gateway resume unavailable",
     "acp-unavailable": "Gemini gateway ACP unavailable",
     "route-changed": "Gemini gateway route changed",
+    "receipt-unavailable": "Gemini gateway launch receipt unavailable",
+    "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
+    "agy-unavailable": "Gemini gateway agy executable unavailable",
+    "agy-script": "Gemini gateway agy resolved to a script",
+    "conversation-on-gateway": "Conversation runs on the gateway.",
+    "conversation-on-own-sign-in": "Conversation runs on its own sign-in.",
+    "conversation-unrecorded": "Gateway conversation was not recorded.",
+    "conversations-unreadable": "Conversation records cannot be read.",
+  });
+});
+
+void test("the Muse gateway refusal table holds exactly these reasons and sentences", () => {
+  assert.deepEqual(MUSE_GATEWAY_REFUSALS, {
+    "route-missing": "Gateway route missing.",
+    "choice-unknown": "Fleet gateway choice is not known.",
+    "kinds-unreadable": "Gateway agent kinds are unreadable.",
+    "route-mismatch": "Gateway route does not match fleet mode.",
+    "record-pending": "Fleet mode change pending.",
+    "record-unreadable": "Fleet mode record unreadable.",
+    "gateway-unreachable": "Model gateway unreachable.",
+    "port-not-ready": "Muse gateway port not ready.",
+    "balancer-missing": "Gateway lacks gemini; rerun the gateway install with gemini.",
+    "model-not-served": "Muse is not served by the gateway.",
+    "key-rejected": "Gateway rejected this machine's key.",
+    "start-refused": "Gateway refused the Muse start.",
+    "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+    "agy-option-unsupported": "Update Cairn to use this agy version.",
+    "agy-unregistered": "agy path is not registered.",
+    "agy-never-opened": "agy was never opened on this machine.",
+    "gateway-key-missing": "Gateway key missing.",
+    "gateway-key-unsafe": "Gateway key file is not private.",
+    "herdr-native-restore-unverified": "Herdr still restores agents itself.",
+    "herdr-config-unverified": "Herdr's restore setting could not be checked.",
+    "gemini-marked-platform-unsupported": "Muse gateway needs macOS, Linux or Windows.",
+    "pane-shell-unsupported": "This pane's shell can't take Muse's settings.",
+    "agy-location-unsupported": "Install Antigravity in its default folder.",
+    "missing-route-key": "Gateway route missing.",
+    "unknown-route-key": "Gemini gateway start refused.",
+    "bad-label": "Gemini gateway start refused.",
+    "bad-provider-name": "Gemini gateway start refused.",
+    "route-target-not-absolute": "Gemini gateway start refused.",
+    "route-target-missing": "Gemini gateway start refused.",
+    "route-target-not-file": "Gemini gateway start refused.",
+    "route-target-unreadable": "Gemini gateway start refused.",
+    "route-target-invalid": "Gemini gateway start refused.",
+    "resume-unavailable": "Gemini gateway resume unavailable",
+    "acp-unavailable": "Gemini gateway ACP unavailable",
+    "route-changed": "Muse gateway route changed.",
     "receipt-unavailable": "Gemini gateway launch receipt unavailable",
     "marked-launch-unavailable": "Gemini gateway marked launch unavailable",
     "agy-unavailable": "Gemini gateway agy executable unavailable",

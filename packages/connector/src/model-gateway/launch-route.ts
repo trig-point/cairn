@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { request } from "node:http";
 import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
-import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
+import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
   type ManagedRoute } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -373,16 +373,22 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private async museLaunchArgs(): Promise<LaunchRouteOutcome> {
+    const local = await this.geminiLocalRefusal(undefined, "muse");
+    if (local !== undefined) return local;
+    const refuse = (reason: GeminiGatewayRefusalReason) => this.refuseGemini(reason, undefined, "muse");
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    if (key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity)) return this.refuseGemini("gateway-key-unsafe", undefined, "muse");
-    const problem = this.museProblem();
+    if (key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity)) return refuse("gateway-key-unsafe");
     const baseUrl = this.geminiBaseUrl;
     const route = this.managedRoute("muse");
-    if (problem !== undefined) return this.refuseGemini(problem, undefined, "muse");
-    if (baseUrl === undefined) return this.refuseGemini("port-not-ready", undefined, "muse");
-    if (route === undefined) return this.refuseGemini("gateway-key-unsafe", undefined, "muse");
+    if (baseUrl === undefined) return refuse("port-not-ready");
+    if (route === undefined) return refuse("gateway-key-unsafe");
     const muse = museLaunch(baseUrl);
-    return { accepted: true, flags: muse.flags, muse, managedRoute: route };
+    return { accepted: true, flags: muse.flags, muse, managedRoute: route,
+      verify: () => {
+        const problem = this.unusable("gemini") ?? (baseUrl !== this.geminiBaseUrl ? "port-not-ready" as const : undefined)
+          ?? (sameManagedRoute(this.managedRoute("muse"), route) ? undefined : "route-changed" as const);
+        return Promise.resolve(problem === undefined ? undefined : this.refusedAtLaunch(problem, "muse"));
+      } };
   }
 
   private geminiAgyProblem(): "agy-never-opened" | "agy-unregistered" | undefined {
@@ -395,19 +401,26 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return gate === undefined ? "herdr-config-unverified" : gate.report();
   }
 
-  /** What this machine itself can refuse a Gemini start for; only the port check waits for the connector. */
-  public async geminiLocalRefusal(waitForPort?: () => Promise<void>): Promise<LaunchRouteOutcome | undefined> {
-    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return this.refuseGemini("gemini-marked-platform-unsupported");
-    const agy = this.geminiAgyProblem();
-    if (agy !== undefined) return this.refuseGemini(agy);
+  /** What this machine itself can refuse a Gemini or Muse start for; only the port check waits for the connector. */
+  public async geminiLocalRefusal(waitForPort?: () => Promise<void>, kind: "gemini" | "muse" = "gemini"): Promise<LaunchRouteOutcome | undefined> {
+    const refuse = (reason: GeminiGatewayRefusalReason) => this.refuseGemini(reason, undefined, kind);
+    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return refuse("gemini-marked-platform-unsupported");
+    const agy = kind === "gemini" ? this.geminiAgyProblem() : undefined;
+    if (agy !== undefined) return refuse(agy);
     const unusable = this.unusable("gemini");
-    if (unusable !== undefined) return this.refuseGemini(unusable);
-    const gate = this.gatewayOptions.geminiRestoreGate;
-    if (gate === undefined) return this.refuseGemini("herdr-config-unverified");
-    const restore = await gate.verify();
-    if (restore !== undefined) return this.refuseGemini(this.restoreRefusal(restore));
+    if (unusable !== undefined) return refuse(unusable);
+    // The restore gate is about agy, which Herdr would bring back without its gateway.
+    const restore = kind === "gemini" ? await this.geminiRestoreRefusal() : undefined;
+    if (restore !== undefined) return refuse(restore);
     await waitForPort?.();
-    return this.geminiBaseUrl === undefined ? this.refuseGemini("port-not-ready") : undefined;
+    return this.geminiBaseUrl === undefined ? refuse("port-not-ready") : undefined;
+  }
+
+  private async geminiRestoreRefusal(): Promise<GeminiGatewayRefusalReason | undefined> {
+    const gate = this.gatewayOptions.geminiRestoreGate;
+    if (gate === undefined) return "herdr-config-unverified";
+    const restore = await gate.verify();
+    return restore === undefined ? undefined : this.restoreRefusal(restore);
   }
 
   public refuseGemini(reason: GeminiGatewayRefusalReason, detail?: string, kind: "gemini" | "muse" = "gemini"): LaunchRouteOutcome {
@@ -469,9 +482,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       ? "herdr-config-unverified" : reason;
   }
 
-  private refusedAtLaunch(reason: GeminiGatewayRefusalReason): (typeof GEMINI_GATEWAY_REFUSALS)[GeminiGatewayRefusalReason] {
-    this.gatewayOptions.onDiagnostic?.(`Gemini gateway start refused: ${reason}`);
-    return GEMINI_GATEWAY_REFUSALS[reason];
+  private refusedAtLaunch(reason: GeminiGatewayRefusalReason,
+    kind: "gemini" | "muse" = "gemini"): (typeof GEMINI_GATEWAY_REFUSALS | typeof MUSE_GATEWAY_REFUSALS)[GeminiGatewayRefusalReason] {
+    this.gatewayOptions.onDiagnostic?.(`${kind === "muse" ? "Muse" : "Gemini"} gateway start refused: ${reason}`);
+    return (kind === "muse" ? MUSE_GATEWAY_REFUSALS : GEMINI_GATEWAY_REFUSALS)[reason];
   }
 
   /** The key is read on every model request, so a replaced or unsafe key file takes effect at once. */

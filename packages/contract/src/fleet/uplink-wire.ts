@@ -590,7 +590,7 @@ export const MUSE_GATEWAY_REFUSALS = Object.freeze({
   "port-not-ready": "Muse gateway port not ready.",
   "model-not-served": "Muse is not served by the gateway.",
   "start-refused": "Gateway refused the Muse start.",
-  "route-changed": "Muse gateway route changed",
+  "route-changed": "Muse gateway route changed.",
   "pane-shell-unsupported": "This pane's shell can't take Muse's settings.",
   "gemini-marked-platform-unsupported": "Muse gateway needs macOS, Linux or Windows.",
 } as const);

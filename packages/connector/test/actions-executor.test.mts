@@ -73,6 +73,7 @@ import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
 import { museLaunch } from "../src/muse-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
 import { shellArguments } from "../src/managed-pane-launch.ts";
@@ -1713,6 +1714,22 @@ void test("a muse agent.start without a gateway is refused with the reason and w
   await flushActionWork();
   assert.equal(client.calls.length, 0);
   assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { code: "gateway-unreachable", cause: "Model gateway unreachable." } });
+});
+
+void test("a muse start whose route changed, before the start or at the launch, is refused in Muse's words", async () => {
+  for (const [expectedRevision, atLaunch] of [["b".repeat(64), undefined], ["a".repeat(64), "Muse gateway route changed."]] as const) {
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    const world = actionWorld(client, { ...lane, agentCliPresence: () => ({ muse: "present" }), launchRoute: (...request) => {
+      const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+      return { ...route, verify: () => Promise.resolve(atLaunch) } as LaunchRouteOutcome;
+    } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [],
+      expectedRoute: { label: "Muse gateway", revision: expectedRevision } }, "muse-changed"), world.link);
+    await until(() => replies(world.link).length > 0);
+    assert.equal(client.calls.some(call => call.method === "agent.start"), false);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
 });
 
 void test("agent.start refuses missing Muse and missing Gemini before daemon writes", async () => {

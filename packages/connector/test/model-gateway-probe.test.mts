@@ -467,7 +467,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   let body = '{"models":[]}';
   let catalogOnly = true;
   const server = createHttpServer((request, response) => {
-    catalogOnly &&= request.method === "GET" && request.url === "/v1beta/models";
+    catalogOnly &&= request.method === "GET" && (request.url === "/v1beta/models" || request.url === "/muse-code/models");
     const key = request.headers["x-goog-api-key"] ?? request.headers.authorization?.replace(/^Bearer /u, "");
     response.writeHead(key === undefined ? keylessStatus : key === canary ? status : 403);
     response.end(body);
@@ -524,6 +524,23 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
         }
       }
     }
+    for (const attempt of [
+      { keylessStatus: 200, status: 200, body: '{"data":[{"id":"muse-spark-1.1"}]}', detail: /HTTP 200|balancer-unreachable/u },
+      { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
+      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"gemini-4-neon"}]}', detail: /Muse has no upstream credential/u },
+      { keylessStatus: 401, status: 200, body: canary, detail: /invalid Muse model catalog/u },
+      { keylessStatus: 401, status: 200, body: '{"data":[{"name":"muse-spark-1.1"}]}', detail: /invalid Muse model catalog/u },
+      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"muse-spark-1.1"}]}', detail: undefined },
+    ]) {
+      ({ keylessStatus, status, body } = attempt);
+      for (const instance of [gateway, member]) {
+        const reading = await instance.probe("muse", WAIT_MS);
+        assert.equal(JSON.stringify(reading).includes(canary), false);
+        assert.equal(reading.reachable, attempt.detail === undefined);
+        if (!reading.reachable && attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);
+      }
+    }
+    body = '{"models":[{"name":"models/gemini-4-neon"}]}';
     assert.equal(catalogOnly, true);
     assert.deepEqual(await member.sampleHealth(), { gemini: { reachable: true, ageMs: 0 } });
     member.daemonGenerationChanged(2);
