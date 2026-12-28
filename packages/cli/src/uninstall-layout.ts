@@ -20,7 +20,7 @@ import { contains, directoryNames, entryAt, isGitCheckout, plainRealpath, qualif
 import { keptLine, refusedPath, type KeptPath, type StateEntry, type StateLayout, type RetainedOwnership } from "./uninstall-state.ts";
 
 export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?: string; APPDATA?: string; ZDOTDIR?: string; CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string;
-  PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; SystemRoot?: string }>;
+  PATH?: string | undefined; Path?: string | undefined; CAIRN_LAUNCHER?: string; CAIRN_REVIEW_DB?: string; SystemRoot?: string }>;
 type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
 // The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
