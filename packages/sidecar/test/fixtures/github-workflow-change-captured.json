@@ -1,0 +1,73 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 1,
+      "limit": 5000,
+      "remaining": 4894,
+      "resetAt": "2026-12-28T03:18:00Z"
+    },
+    "repository": {
+      "nameWithOwner": "trig-point/workflow-push-proof-20261227",
+      "databaseId": 1514000921,
+      "defaultBranchRef": {
+        "name": "main",
+        "target": {
+          "oid": "a2b47fbf9885d2c299bf9b124f881829520ec4cb"
+        }
+      },
+      "ref": {
+        "target": {
+          "oid": "cfe811e4e874bf58ffc34fdee75b09a6bf64af6e"
+        }
+      },
+      "headGithub": {
+        "entries": [
+          {
+            "name": "workflows",
+            "type": "tree"
+          }
+        ]
+      },
+      "mainGithub": {
+        "entries": [
+          {
+            "name": "workflows",
+            "type": "tree"
+          }
+        ]
+      },
+      "headWorkflows": {
+        "entries": [
+          {
+            "name": "proof.yml",
+            "type": "blob",
+            "mode": 33188,
+            "oid": "2827b6bfb2a6f4a506e6ff726b1d343818f76122",
+            "object": {
+              "text": "name: Proof\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n",
+              "isBinary": false,
+              "isTruncated": false
+            }
+          }
+        ]
+      },
+      "headActions": null,
+      "mainWorkflows": {
+        "entries": [
+          {
+            "name": "proof.yml",
+            "type": "blob",
+            "mode": 33188,
+            "oid": "2827b6bfb2a6f4a506e6ff726b1d343818f76122",
+            "object": {
+              "text": "name: Proof\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n",
+              "isBinary": false,
+              "isTruncated": false
+            }
+          }
+        ]
+      },
+      "mainActions": null
+    }
+  }
+}
