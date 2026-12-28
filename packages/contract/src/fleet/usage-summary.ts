@@ -52,7 +52,9 @@ function poolSummary(name: string, accounts: readonly UsageAccount[], now: numbe
     parts.push(`Week used: ${least === most ? `${most}%` : `${least}% to ${most}%`}.`);
   }
   const full = rooms.filter(({ room }) => room === 0);
-  const next = full.length > 0 ? firstAfter(now, full.map(({ account }) => freeAt(account)))
+  const freeTimes = full.map(({ account }) => freeAt(account));
+  // A full account with no reset still to come could be the first one free, so no time is given.
+  const next = full.length > 0 ? freeTimes.every(time => time !== undefined && time > now) ? firstAfter(now, freeTimes) : undefined
     : firstAfter(now, rooms.filter(({ room }) => room !== null).map(({ account }) => resetTime(account.weekly)));
   if (next !== undefined) parts.push(`${full.length > 0 ? "Next one free" : "First week resets"}: ${format(next)}`);
   return parts.join(" ");

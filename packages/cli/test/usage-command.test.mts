@@ -83,6 +83,10 @@ void test("the usage summary counts the accounts that can take requests and give
       "Claude: 0 of 2 accounts can take requests. Week used: 66% to 100%. Next one free: 2:10 PM",
       "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
       "  Claude 2  5 hours 100%, resets 1:00 PM · week 100%, resets Jan 2, 8:00 AM"]],
+    ["all full, one with no reset", [work, account(null, used(100), used(40))], [
+      "Claude: 0 of 2 accounts can take requests. Week used: 40% to 66%.",
+      "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
+      "  Claude 2  5 hours 100% · week 40%"]],
     ["missing and old readings", [weekOnly, account(null, unread, unread), account(null, used(3), used(99, null, true))], [
       "Claude: 1 of 3 accounts can take requests. 2 not known. Week used: 23%. First week resets: Jan 3, 7:12 PM",
       "  Claude 1  5 hours not reported · week 23%, resets Jan 3, 7:12 PM",
