@@ -18,7 +18,7 @@ const fields = (value: unknown): Fields | undefined => typeof value === "object"
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
 
 const CONTEXTS = `pageInfo { hasNextPage endCursor } nodes { __typename
-  ... on CheckRun { name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
+  ... on CheckRun { databaseId name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
   ... on StatusContext { context state } }`;
 const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $after: String) {
   rateLimit { cost limit remaining resetAt }
@@ -48,13 +48,13 @@ function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses
       continue;
     }
     const answer = answerOf(context?.status === "COMPLETED" ? context.conclusion : context?.status);
-    if (answer === undefined || typeof context?.name !== "string") return false;
+    if (answer === undefined || typeof context?.name !== "string" || typeof context.databaseId !== "number") return false;
     const suite = fields(context.checkSuite);
     const app = fields(suite?.app)?.databaseId;
     const made = fields(suite?.workflowRun);
     const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
     if (made !== undefined && run === undefined) return false;
-    runs.push({ name: context.name, app: typeof app === "number" ? app : null, answer, ...run === undefined ? {} : { run } });
+    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...run === undefined ? {} : { run } });
   }
   return true;
 }
@@ -83,6 +83,38 @@ async function readWorkflowRuns(source: ReadinessSource, { owner, name, head }: 
   }
 }
 
+/**
+ * Marks the checks an attempt replaced. A rerun copies each job it didn't run again, old result and old times
+ * included, so only the run's latest job list says which check runs belong to its newest attempt.
+ */
+async function markSuperseded(source: ReadinessSource, { owner, name }: CommitAddress, runs: readonly CommitCheckRun[], workflowRuns: CommitFacts["workflowRuns"]): Promise<readonly CommitCheckRun[] | UnreadCommit> {
+  if ("failure" in workflowRuns) return runs;
+  const latest = new Map<number, ReadonlySet<number>>();
+  for (const { id, attempt } of workflowRuns) {
+    if (attempt === 1 || !runs.some(({ run }) => run?.id === id)) continue;
+    const jobs = new Set<number>();
+    for (let page = 1; ; page++) {
+      const reply = await source.rest(`/repos/${owner}/${name}/actions/runs/${id}/jobs?filter=latest&per_page=100&page=${page}`);
+      if ("failure" in reply) return { failure: `jobs:${reply.failure}` };
+      const body = fields(reply.body);
+      const items = list(body?.jobs);
+      if (typeof body?.total_count !== "number" || !Array.isArray(body.jobs)) return { failure: "jobs:malformed-response" };
+      for (const item of items) {
+        const job = fields(item)?.id;
+        if (typeof job !== "number") return { failure: "jobs:malformed-response" };
+        jobs.add(job);
+      }
+      if (jobs.size >= body.total_count) break;
+      if (items.length === 0) return { failure: "jobs:incomplete" };
+    }
+    latest.set(id, jobs);
+  }
+  return runs.map((check) => {
+    const jobs = check.run === undefined ? undefined : latest.get(check.run.id);
+    return { ...check, superseded: jobs !== undefined && !jobs.has(check.id) };
+  });
+}
+
 export async function readCommitFacts(source: ReadinessSource, address: CommitAddress): Promise<CommitFacts | UnreadCommit> {
   const { owner, name, number, head } = address;
   const runs: CommitCheckRun[] = [];
@@ -107,10 +139,13 @@ export async function readCommitFacts(source: ReadinessSource, address: CommitAd
     after = info.hasNextPage ? String(info.endCursor) : null;
   } while (after !== null);
   const merged = fields(fields(fields(pull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
+  const workflowRuns = await readWorkflowRuns(source, address);
+  const marked = await markSuperseded(source, address, runs, workflowRuns);
+  if ("failure" in marked) return marked;
   return {
-    runs,
+    runs: marked,
     statuses,
-    workflowRuns: await readWorkflowRuns(source, address),
+    workflowRuns,
     mergeCommit: {
       names: new Set(list(merged?.nodes).flatMap((node) => {
         const found = fields(node)?.name ?? fields(node)?.context;
@@ -128,5 +163,7 @@ export async function readReadinessChecks(source: ReadinessSource, address: Comm
   const commit = await readCommitFacts(source, address);
   const answer = judgeRequiredChecks(required, commit, ownApp);
   if (answer.answer !== "passed" || "failure" in commit) return answer;
-  return judgeRequiredChecks(required, { ...commit, workflowRuns: await readWorkflowRuns(source, address) }, ownApp);
+  const workflowRuns = await readWorkflowRuns(source, address);
+  const marked = await markSuperseded(source, address, commit.runs, workflowRuns);
+  return judgeRequiredChecks(required, "failure" in marked ? marked : { ...commit, runs: marked, workflowRuns }, ownApp);
 }

@@ -4,8 +4,11 @@ import { newestRunIds } from "./github-check-runs.ts";
 import type { BranchChecks, RequiredCheck } from "./tracked-work-store.ts";
 
 export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: number; event: string }>;
-/** A check run of the head commit; `run` only for one that a workflow made. */
-export type CommitCheckRun = Readonly<{ name: string; app: number | null; answer: RequiredCheckAnswer; run?: WorkflowRunRef }>;
+/**
+ * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
+ * among the latest jobs of its run.
+ */
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; run?: WorkflowRunRef; superseded?: boolean }>;
 export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
 
 export type CommitFacts = Readonly<{
@@ -57,8 +60,7 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
     const current = later.find(({ id }) => newest.has(id));
     // The newest run the list does not hold is newer than the list: its own checks are all there is to go by.
     const id = current?.id ?? Math.max(...group.map(({ run }) => run!.id));
-    const attempt = current?.attempt ?? Math.max(...group.flatMap(({ run }) => run!.id === id ? [run!.attempt] : []));
-    const results = group.filter(({ run }) => run!.id === id && run!.attempt === attempt).map(({ answer }) => answer);
+    const results = group.filter(({ run, superseded }) => run!.id === id && superseded !== true).map(({ answer }) => answer);
     if (results.length > 0) return results;
     return [current !== undefined && !current.ended ? "running" : "missing"];
   };

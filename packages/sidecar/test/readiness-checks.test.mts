@@ -11,18 +11,19 @@ const required = (...checks: readonly (readonly [string, number | null])[]): Bra
 const CI = required(["ci-result", ACTIONS]);
 
 /** A check run; with `run`, one a workflow made. */
-const check = (name: string, conclusion: string | null, run?: readonly [id: number, attempt?: number, workflow?: number], app = ACTIONS) => ({
-  __typename: "CheckRun", name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
+let checkIds = 100;
+const check = (name: string, conclusion: string | null, run?: readonly [id: number, attempt?: number, workflow?: number], app = ACTIONS, databaseId = ++checkIds) => ({
+  __typename: "CheckRun", databaseId, name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
   checkSuite: { app: { databaseId: app }, workflowRun: run === undefined ? null : { databaseId: run[0], runAttempt: run[1] ?? 1, event: "pull_request", workflow: { databaseId: run[2] ?? 1 } } },
 });
 const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
 const workflowRun = (id: number, state: "completed" | "queued" = "completed", attempt = 1, workflow = 1) =>
   ({ id, run_attempt: attempt, workflow_id: workflow, event: "pull_request", status: state });
 
-type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeable?: string; queue?: boolean; errors?: readonly Fields[]; head?: string }>;
+type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; jobs?: readonly number[]; mergeable?: string; queue?: boolean; errors?: readonly Fields[]; head?: string }>;
 
 /** `contexts` and `runs` are answered one page or one read at a time, the last one again after that. */
-function source({ contexts = [[]], runs = [[]], merge = [], mergeable = "MERGEABLE", queue = false, errors = [], head = "abc" }: Commit): ReadinessSource {
+function source({ contexts = [[]], runs = [[]], merge = [], jobs = [], mergeable = "MERGEABLE", queue = false, errors = [], head = "abc" }: Commit): ReadinessSource {
   let runsRead = 0;
   return {
     query: ({ variables }) => {
@@ -34,7 +35,8 @@ function source({ contexts = [[]], runs = [[]], merge = [], mergeable = "MERGEAB
         commits: { nodes: [{ commit: { oid: head, statusCheckRollup: rollup } }] } };
       return Promise.resolve({ data: { repository: { pullRequest } }, errors: [...errors], readAt: new Date(0) });
     },
-    rest: () => {
+    rest: (path) => {
+      if (path.includes("/jobs?")) return Promise.resolve({ body: { total_count: jobs.length, jobs: jobs.map((id) => ({ id })) } });
       const items = runs[Math.min(runsRead++, runs.length - 1)]!;
       return Promise.resolve({ body: { total_count: items.length, workflow_runs: items } });
     },
@@ -50,6 +52,7 @@ const named = async (commit: Commit, list: BranchChecks = CI) => {
 const OLD_PASS = check("ci-result", "SUCCESS", [1]);
 const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a rerun of all jobs, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1, "queued", 2)]] }, "running"],
+  ["a rerun of one failed job, where the passed job is a copy", { contexts: [[check("ci-result", "SUCCESS", [1, 2], ACTIONS, 10), check("ci-result", "SUCCESS", [1, 2], ACTIONS, 20)]], runs: [[workflowRun(1, "completed", 2)]], jobs: [20, 21] }, "passed"],
   ["draft to ready, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1), workflowRun(2, "queued")]] }, "running"],
   ["two workflows with a job of one name, one red", { contexts: [[OLD_PASS, check("ci-result", "FAILURE", [2, 1, 2])]], runs: [[workflowRun(1), workflowRun(2, "completed", 1, 2)]] }, "failed"],
   ["a check and a status that disagree", { contexts: [[OLD_PASS, status("ci-result", "FAILURE")]], runs: [[workflowRun(1)]] }, "failed", required(["ci-result", null])],
