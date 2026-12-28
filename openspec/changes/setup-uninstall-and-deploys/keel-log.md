@@ -194,3 +194,8 @@
 - 2026-12-27 | 12.21, 12.22 | added | split | Two halves of tasks for the host move that were too large for one pull request
 - 2026-12-27 | 23.10 | added | bug | The smoke test failed once without a word
 - 2026-12-27 | 21.2, 12.23, 12.11, 11.6, 11.10, 12.9, 12.20 | dependency | missed | The blockers that stood only on the tickets
+- 2026-12-28 | 2.5, 2.10, 2.34, 2.35, 3.22, 5.9, 6.11, 16.6, 17.6, 17.7, 17.8, 18.3, 19.6, 19.9, 21.3, 23.5, 23.6 | removed | operator | Its ticket stands in the project Known issues, which has no plan
+- 2026-12-28 | 1.9, 1.10, 2.20, 3.5, 5.7, 5.6, 5.14, 6.15, 11.39, 14.13, 14.18, 15.10, 18.1, 19.1, 19.2, 19.3, 19.4, 19.5, 19.8, 20.6, 20.7, 22.2, 23.8, 23.10, 5.4, 5.5 | removed | operator | It waits for an event, so its ticket moved to the project Known issues
+- 2026-12-28 | 11.23, 11.24 | removed | operator | It waits for version 1.0.0, so its ticket moved to the project Known issues
+- 2026-12-28 | 22.1 | dependency | missed | The Linux machine comes after the host move
+- 2026-12-28 | 18.2 | dependency | operator | Its helper 18.1 waits for an event and left the plan

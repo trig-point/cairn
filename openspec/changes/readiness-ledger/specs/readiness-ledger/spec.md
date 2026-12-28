@@ -262,7 +262,7 @@ For each covered repository the page SHALL say whether GitHub requires the ledge
 
 ### Requirement: The ledger shows before it stops
 
-The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. The one exception is work against a design decision, which SHALL stop from the first day. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
+The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Two things SHALL stop from the first day: work against a design decision, and a review for a pull request that no agent works on. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
 
 #### Scenario: Cairn is installed for the first time
 
@@ -302,12 +302,12 @@ While reviewers of only one company are set up, Cairn SHALL say so in one plain 
 
 ### Requirement: The operator's design decisions stand in the ledger
 
-A decision of the operator about how a product is built SHALL be an entry of its own in the ledger's store: their words, when they said them, what it covers, the tickets that build it, what proves that it was built this way, and which agent wrote it down. The agent that hears the decision SHALL be able to write the entry without the operator accepting anything. After that, agents SHALL only be able to add tickets that build it. Only the operator's own signed-in session SHALL end an entry or change its words, what it covers or its proof. An agent that wants to go another way SHALL bring four things: what was tried, what it showed, a link to the evidence, and what it would do instead. The host SHALL put them to the operator as one question, and the decision SHALL stay in force until the answer. An entry SHALL read as built only when no ticket that builds it is open and each merged one has the reading "follows" for its commit.
+A decision of the operator about how a product is built SHALL be an entry of its own on the host: their words, when they said them, the receipt for them, what it covers, the tickets that build it, what proves that it was built this way, and which agent wrote it down. The agent that hears the decision SHALL be able to write the entry without the operator accepting anything. After that, agents SHALL only be able to add tickets that build it. Only the operator's own signed-in session SHALL end an entry or change its words, what it covers or its proof. An agent that wants to go another way SHALL bring four things: what was tried, what it showed, a link to the evidence, and what it would do instead. The host SHALL put them to the operator as one question, and the decision SHALL stay in force until the answer. An entry SHALL read as built only when no ticket that builds it is open and each merged one has the reading "follows" for its commit.
 
 #### Scenario: An agent writes down what it heard
 
 - **WHEN** an agent adds a decision with the operator's words, their time and what it covers
-- **THEN** the entry is in force at once, and the operator is asked nothing
+- **THEN** the entry is in force at once, its receipt says "not checked yet", and the operator is asked nothing
 
 #### Scenario: An agent tries to end a decision
 
@@ -331,12 +331,17 @@ A decision of the operator about how a product is built SHALL be an entry of its
 
 ### Requirement: Work against a design decision stops from the first day
 
-The host SHALL have a model that isn't the author read a ticket before its agent starts, and a pull request before it merges, against the design decisions in force. The model SHALL answer "follows", "against" or "unrelated" for each decision, and "against" SHALL quote the line that goes against it. The host SHALL refuse only when that line is in the text it sent and a second model, from another company where one is set up, agrees. It SHALL then refuse the start, and Cairn's merge command SHALL refuse the merge, also while every other stop only watches. The refusal SHALL show the operator's words with their date beside the quoted line, and SHALL name both ways on: change the work, or bring the pivot to the operator. Only the operator SHALL be able to lift it. When a start can't be read in time, it SHALL go on and be recorded as not read; a merge SHALL wait and name the cause. The same text SHALL NOT be read twice while it and the decisions stay the same.
+The host SHALL have a model that isn't the author read a ticket before its agent starts, and a pull request before it merges, against the design decisions in force. The model SHALL answer "follows", "against" or "unrelated" for each decision, and "against" SHALL quote the line that goes against it. The host SHALL refuse only when the receipt for the operator's words was found, that line is in the text it sent and a second model, from another company where one is set up, agrees. It SHALL then refuse the start, and Cairn's merge command SHALL refuse the merge, also while every other stop only watches. The refusal SHALL show the operator's words with their date beside the quoted line, and SHALL name both ways on: change the work, or bring the pivot to the operator. Only the operator SHALL be able to lift it. When a start can't be read in time, it SHALL go on and be recorded as not read; a merge SHALL wait and name the cause. The same text SHALL NOT be read twice while it and the decisions stay the same.
 
 #### Scenario: A ticket goes against a decision
 
 - **WHEN** two models say "against" for a ticket and the quoted line is in its text
 - **THEN** the host refuses the start and shows the operator's words beside that line, also when the stops for starts are off
+
+#### Scenario: The operator's words were not found
+
+- **WHEN** two models say "against" and the decision's receipt says anything but "found"
+- **THEN** nothing stops, and the page shows the reading and what is wrong with the receipt
 
 #### Scenario: The models disagree
 
@@ -352,3 +357,66 @@ The host SHALL have a model that isn't the author read a ticket before its agent
 
 - **WHEN** the ticket follows the decision and the pull request goes against it
 - **THEN** Cairn's merge command refuses, and the check on GitHub says what it would have stopped, or fails once it is required
+
+### Requirement: The operator's words need a receipt
+
+Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. The host SHALL find that message, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. Spacing and line ends SHALL NOT count as a difference. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
+
+#### Scenario: The message holds the words
+
+- **WHEN** an entry names a message that the operator sent and the words are in it
+- **THEN** the entry shows "found" with the time of the check
+
+#### Scenario: An agent wrote more than the operator said
+
+- **WHEN** the operator sent the named message and the words are not in it
+- **THEN** the entry shows "words not in it", and nothing stops because of it
+
+#### Scenario: The words come from another agent
+
+- **WHEN** the named message was sent by a director, an orchestrator or a program that quotes the operator
+- **THEN** the entry shows "not from the operator"
+
+#### Scenario: The machine with the conversation is off
+
+- **WHEN** the machine that received the message isn't connected, or the conversation is gone
+- **THEN** the entry shows "could not be read", never that the words weren't said, and the check runs again when the machine is back
+
+#### Scenario: An agent sends a result along
+
+- **WHEN** an agent adds an entry and says itself that the receipt was found
+- **THEN** the host refuses
+
+#### Scenario: A new ruling has no receipt
+
+- **WHEN** an agent adds a ruling, or ends one, and the operator's message can't be found
+- **THEN** the host refuses and names what is missing
+
+### Requirement: A review starts only for a pull request that an agent works on
+
+For an open pull request, named by repository and number, the host SHALL answer who works on it: a worker lane, an orchestrator, nobody, or not known with its reason. Only an agent that runs SHALL count, and one that waits runs. A lane SHALL count when its ticket is linked with the pull request, and any lane or orchestrator SHALL count once it was named for it. One agent MAY work on several pull requests. Before any reviewer of a pull request starts, the review command SHALL ask the host. When the answer is nobody, it SHALL start no reviewer and SHALL name the command that puts an agent on the pull request. When the answer is not known, the review SHALL start. The answer or its reason SHALL be stored with the round, and the director's daily report SHALL count the rounds that started without knowing. "Nobody" SHALL need a fresh read of GitHub and of the agents: a host, a machine or a GitHub read that is missing SHALL give "not known".
+
+#### Scenario: Nobody works on the pull request
+
+- **WHEN** a review is asked for an open pull request without a running agent
+- **THEN** no reviewer starts, nothing is paid, and the answer names the command that puts an agent on it
+
+#### Scenario: A lane opens a pull request and asks for its review at once
+
+- **WHEN** a lane that Cairn started pushes, opens the pull request and asks for a review
+- **THEN** the review starts, and its round says that a worker lane works on it, without anybody having typed that
+
+#### Scenario: One lane builds two tickets
+
+- **WHEN** a lane works on the pull requests of two tickets
+- **THEN** it counts for both, and the board asks for no second lane
+
+#### Scenario: The lane's machine is off
+
+- **WHEN** the machine of the agent that was named for the pull request isn't connected
+- **THEN** the answer is "not known", the review starts, and the round keeps the reason
+
+#### Scenario: Only an orchestrator is there
+
+- **WHEN** an orchestrator was named for the pull request and no lane works on it
+- **THEN** the review starts, and the round says that it was an orchestrator

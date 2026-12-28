@@ -69,6 +69,14 @@ function send(db: DatabaseSync, operation: Extract<Operation, { action: "send" }
   });
 }
 
+/** The bytes go with the change; only its names are kept. */
+function markWithdrawn(db: DatabaseSync, before: StoredWorkflowChange, now: Date): StoredWorkflowChange {
+  const gone: StoredWorkflowChange = { ...before, state: "withdrawn", updatedAt: now.toISOString(),
+    files: before.files.map(({ path, change }) => ({ path, change })) };
+  db.prepare("UPDATE changes SET record = ? WHERE id = ?").run(JSON.stringify(gone), before.id);
+  return gone;
+}
+
 function withdraw(db: DatabaseSync, id: string, owner: Owner, now: Date): Result {
   return inTransaction(db, () => {
     const row = db.prepare("SELECT record FROM changes WHERE id = ? AND owner IN (SELECT value FROM json_each(?))")
@@ -76,10 +84,7 @@ function withdraw(db: DatabaseSync, id: string, owner: Owner, now: Date): Result
     if (row === undefined) return refuse("not-found", "You have no change with that ID");
     const before = parse(row.record);
     if (before.state === "withdrawn") return { kind: "saved", change: summary(before) };
-    const gone: StoredWorkflowChange = { ...before, state: "withdrawn", updatedAt: now.toISOString(),
-      files: before.files.map(({ path, change }) => ({ path, change })) };
-    db.prepare("UPDATE changes SET record = ? WHERE id = ?").run(JSON.stringify(gone), id);
-    return { kind: "saved", change: summary(gone) };
+    return { kind: "saved", change: summary(markWithdrawn(db, before, now)) };
   });
 }
 
@@ -87,6 +92,8 @@ export function workflowChangeDisposition(options: Options): Handler & {
   /** The open change with all its bytes, only while it is still at that version. */
   read(id: string, version: number): StoredWorkflowChange | undefined;
   listOpen(): readonly StoredWorkflowChange[];
+  /** The operator's withdrawal of the version they were shown, whoever handed it in. */
+  discard(id: string, version: number): boolean;
   close(): void;
 } {
   let db: DatabaseSync | undefined;
@@ -130,6 +137,14 @@ export function workflowChangeDisposition(options: Options): Handler & {
       return listOpen().find(change => change.id === id && change.version === version);
     },
     listOpen,
+    discard(id, version) {
+      if (closed) return false;
+      return inTransaction(store(), () => {
+        const before = listOpen().find(change => change.id === id && change.version === version);
+        if (before !== undefined) markWithdrawn(store(), before, now());
+        return before !== undefined;
+      });
+    },
     close() { closed = true; db?.close(); db = undefined; },
   };
 }

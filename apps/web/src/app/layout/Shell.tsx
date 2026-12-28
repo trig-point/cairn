@@ -5,6 +5,7 @@ import { DropdownMenu } from "radix-ui";
 import { useOptionalAuth } from "../auth.js";
 import { useAskSession } from "../operator-asks.tsx";
 import { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 import { useOptionalBuildRevisionNotice } from "../BuildRevisionProvider.tsx";
 import { webConfig } from "../config.ts";
 import { BuildRevisionNotice } from "../components/BuildRevisionNotice.tsx";
@@ -260,6 +261,9 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter ? <Link to={OPERATOR_ANSWERS_PATH}>{answersLabel}</Link> : <a href={OPERATOR_ANSWERS_PATH}>{answersLabel}</a>}
+          </DropdownMenu.Item>
+          <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
+            {hasRouter ? <Link to={WORKFLOW_CHANGES_PAGE_PATH}>Workflow changes</Link> : <a href={WORKFLOW_CHANGES_PAGE_PATH}>Workflow changes</a>}
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild className="cairn-app-bar__menu-item">
             {hasRouter

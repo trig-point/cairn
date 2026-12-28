@@ -1,3 +1,5 @@
+import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 export type GatewayMoveRefusal = Readonly<{ code: string; message: string }>;
@@ -15,11 +17,24 @@ export function noteStop(what: string, signal: AbortSignal | undefined, refusals
 }
 
 /** Removes one throwaway thing, also after the operator stopped the run. What stays is named in a refusal. */
-export async function removeThrowaway(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], what: string, refusals: GatewayMoveRefusal[]): Promise<void> {
+export async function removeThrowaway(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], what: string, refusals: GatewayMoveRefusal[],
+  clock: Pick<AdmissionClock, "schedule"> = admissionClock,
+  // Big images and volumes go through here, so the default is the limit for a hung local tool.
+  milliseconds = LOCAL_TOOL_HANG_CEILING_MS): Promise<void> {
+  const once = () => removeOnce(adapter, argumentsList, clock, milliseconds);
+  const problem = await once() && await once();
+  if (problem) refusals.push(refusal("cleanup-failed", `Could not remove ${what}: ${problem}`));
+}
+
+/** Answers why the thing may still be there. A Docker that never answers would keep the caller's lock. */
+async function removeOnce(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], clock: Pick<AdmissionClock, "schedule">, milliseconds: number): Promise<string | undefined> {
+  const limit = new AbortController();
+  const cancel = clock.schedule(() => limit.abort(), milliseconds);
   try {
-    const result = await (adapter.runCleanup ?? adapter.run)(argumentsList, "capture");
-    if (result.exitCode !== 0 && !/\bNo such (?:container|volume|image)\b/iu.test(result.stderr ?? "")) refusals.push(refusal("cleanup-failed", `Could not remove ${what}: Docker exit code ${result.exitCode}.`));
+    const result = await (adapter.runCleanup ?? adapter.run)(argumentsList, "capture", limit.signal);
+    if (result.exitCode === 0 || /\bNo such (?:container|volume|image)\b/iu.test(result.stderr ?? "")) return undefined;
+    return `Docker exit code ${result.exitCode}.`;
   } catch (error) {
-    refusals.push(refusal("cleanup-failed", `Could not remove ${what}: ${error instanceof Error ? error.message : String(error)}`));
-  }
+    return error instanceof Error ? error.message : String(error);
+  } finally { cancel(); }
 }

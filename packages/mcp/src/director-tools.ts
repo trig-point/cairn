@@ -6,13 +6,13 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -32,6 +32,7 @@ const ROLES = ["director"] as const;
 const LANE_STARTERS = ["director", "orchestrator"] as const;
 const EVERY_AGENT = ["director", "orchestrator", "lane"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
+const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
@@ -185,6 +186,17 @@ function startupAsksAnswer(reply: ServerMessage) {
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
+
+type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>["operation"];
+
+function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
+	return readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
+		{type: "repository.rename.request", requestId: randomUUID(), operation}, reply => {
+		if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+		if (reply.type !== "repository.rename.result") return failure("invalid-reply");
+		return reply.outcome === "done" ? line(reply.reason) : {...line(reply.reason), isError: true as const};
+	}, "unconfirmed");
+}
 
 type AgentCommandInput = ReturnType<typeof agentCommandToolInputSchema.parse>;
 
@@ -347,21 +359,59 @@ function waitsOf({readyWaits}: RailEntry): string[] {
 	return [readyWaits.judged === "no-plan" ? "Cairn has no plan for this project" : "No ready ticket seen waiting"];
 }
 
-function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: SummaryDetail) {
+const inDoubt = ({readyWaits}: RailEntry): boolean => readyWaits !== undefined && (readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan"));
+
+/** The reads that decide which tickets there are and what the plans name; a ticket's own links and pull requests are told on its line. */
+const decidingReads = ({failedReads = []}: SummaryDetail) => failedReads.filter(({read}) => read === "project" || read === "membership" || read === "keel");
+
+function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
+	const {readyTickets = [], members, keel} = detail;
+	const failed = inDoubt(entry) ? decidingReads(detail).map(failedReadText) : [];
 	const rows = readyTickets.map(ticket => {
 		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
-	return {project: projectName(entry), waits: waitsOf(entry), waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+	return {project: projectName(entry), waits: waitsOf(entry), ...(failed.length === 0 ? {} : {failedReads: failed}),
+		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+}
+
+/**
+ * The reads that put projects in doubt. The host names them only in a project's detail, so two doubted projects of each
+ * Linear workspace are read: the second names the first, if that one is a cause.
+ */
+async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) {
+	const names = rail.map(projectName);
+	const causes = new Set<string>();
+	let notRead = false;
+	const taken = new Map<string, number>();
+	const sample = rail.filter(entry => {
+		if (!inDoubt(entry)) return false;
+		const workspace = entry.project?.url.split("/")[3] ?? "";
+		taken.set(workspace, (taken.get(workspace) ?? 0) + 1);
+		return taken.get(workspace)! <= 2;
+	});
+	for (const {itemId} of sample) {
+		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
+		if (typeof read === "string" || read.selection.kind !== "project") {
+			notRead = true;
+			continue;
+		}
+		for (const failed of decidingReads(read.selection.detail)) {
+			if (names.some(name => failed.subject === name || failed.subject?.startsWith(`${name}: `) === true)) causes.add(failedReadText(failed));
+		}
+	}
+	return {...(causes.size === 0 ? {} : {failedReads: [...causes]}), ...(notRead ? {failedReadsNotRead: true} : {})};
 }
 
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, {connection, signal}: Link, name: string | undefined) {
+async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined) {
+	const {connection, signal} = link;
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)})),
+		...await causesOf(board, link)}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -713,6 +763,22 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
+	registrar.registerTool("repository_renamed", {
+		roles: ROLES,
+		title: "Record that a repository was renamed on GitHub",
+		description: `Keeps one review history under both names, the same as cairn repository renamed. ${LINK_FOR_WHOM} ` +
+			"from and to are owner/name. Run it right after the rename, before a configured name changes and before the old name is used again. " +
+			"Whoever takes the old name later shares the history of reviews that are written by name.",
+		inputSchema: noArguments.extend({from: githubRepositoryNameSchema, to: githubRepositoryNameSchema}),
+	}, ({from, to}) => changeLink(options, {action: "renamed", from, to}));
+	registrar.registerTool("repository_forget", {
+		roles: ROLES,
+		title: "Take a former name out of a repository's history",
+		description: `Removes one recorded former name, the same as cairn repository forget. ${LINK_FOR_WHOM} ` +
+			"name is owner/name. The repository's other names stay one history. Reviews keep the name they were written under, and a saved correction stays.",
+		inputSchema: noArguments.extend({name: githubRepositoryNameSchema}),
+		annotations: {destructiveHint: true},
+	}, ({name}) => changeLink(options, {action: "forget", name}));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",
@@ -733,7 +799,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Give an agent the role Orchestrator, or take it back",
 		description: `Sets or clears an agent's role, the same as cairn director role. ${FOR_WHOM} It gives Orchestrator only, ` +
-			"never to yourself, and a role the operator set stays. A running agent's rights change at once and its MCP tools only after a new start. " +
+			`never to yourself, and a role the operator set stays. ${ROLE_TOOLS_NOTE} ` +
 			"agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));

@@ -1427,6 +1427,7 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.relayed === undefined ? {} : { relayed: options.relayed }),
     ...(options.paidKey === undefined ? {} : { paidKey: options.paidKey }),
     ...(options.agentRole === undefined ? {} : { agentRole: options.agentRole }),
+    ...(options.resumeRoles === undefined ? {} : { resumeRoles: options.resumeRoles }),
     ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };
 }

@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
-import { connect } from "node:net";
 import { homedir } from "node:os";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
-import { CAIRN_CREATED_LABEL, gatewayName } from "./model-gateway-record.ts";
+import { gatewayName } from "./model-gateway-record.ts";
+import { answersOnLoopback, isSshDocker, PROBE_PORT, probeArguments } from "./gateway-port-probe.ts";
 import { gatewayMoveOwns } from "./gateway-move-plan.ts";
 import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
@@ -15,7 +15,6 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 const run = promisify(execFile);
 const PROBE_CEILING_MILLISECONDS = 15_000;
-const PROBE_PORT = 8080;
 /** The probe's own end, for a check that is killed before it can remove it. */
 const PROBE_LIFETIME_SECONDS = 2 * PROBE_CEILING_MILLISECONDS / 1000;
 
@@ -105,7 +104,7 @@ async function checkNames({ adapter, signal }: CheckNewMachineInputs, container:
 
 async function readDrive({ adapter, platform = process.platform, driveFreeBytes }: CheckNewMachineInputs): Promise<number | string | undefined> {
   // A Linux engine reads its own drive, and an ssh engine's drive is not on this machine.
-  if (driveFreeBytes === undefined && (platform === "linux" || adapter.commandPrefix?.startsWith("docker --host ssh://"))) return undefined;
+  if (driveFreeBytes === undefined && (platform === "linux" || isSshDocker(adapter))) return undefined;
   try { return await (driveFreeBytes ?? (() => dockerDriveFreeBytes(platform)))(); }
   catch (error) { return error instanceof Error ? error.message : String(error); }
 }
@@ -164,40 +163,22 @@ async function probeEngine(inputs: CheckNewMachineInputs, requiredBytes: number,
   }
 }
 
-/** Everything that uses a gateway dials it on 127.0.0.1 of its own machine, so that is where the port must answer. */
 async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[]): Promise<void> {
   const nonce = randomUUID();
   try {
-    const started = await adapter.run(["run", "--detach", "--rm", "--init", "--name", name, "--label", CAIRN_CREATED_LABEL, "--publish", `127.0.0.1:${port}:${PROBE_PORT}`,
-      "--entrypoint", "timeout", CLIPROXY_CURL_IMAGE, String(PROBE_LIFETIME_SECONDS), "sh", "-c", `while true; do echo ${nonce} | nc -l -p ${PROBE_PORT}; done`], "capture", signal);
+    const started = await adapter.run(probeArguments(name, `127.0.0.1:${port}:${PROBE_PORT}`, "timeout", CLIPROXY_CURL_IMAGE,
+      [String(PROBE_LIFETIME_SECONDS), "sh", "-c", `while true; do echo ${nonce} | nc -l -p ${PROBE_PORT}; done`]), "capture", signal);
     if (started.exitCode !== 0) {
       refusals.push(/port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
         ? refusal("port-taken", `Port ${port} is not free in the new machine's Docker.`)
         : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`));
       return;
     }
-    const end = clock.now() + PROBE_CEILING_MILLISECONDS;
-    do {
-      if (await reads(port, nonce)) return;
-      signal?.throwIfAborted();
-      await clock.wait(250);
-    } while (clock.now() < end);
+    if (await answersOnLoopback(port, nonce, clock, clock.now() + PROBE_CEILING_MILLISECONDS, () => signal?.throwIfAborted())) return;
     refusals.push(refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`));
   } finally {
     await removeThrowaway(adapter, ["rm", "--force", name], `container ${name}`, refusals);
   }
-}
-
-function reads(port: number, expected: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    let text = "";
-    const socket = connect(port, "127.0.0.1");
-    // A forwarder can accept and then say nothing.
-    socket.setTimeout(1_000, () => socket.destroy());
-    socket.on("data", (chunk) => { text += chunk.toString("utf8"); if (text.includes(expected)) socket.destroy(); });
-    socket.on("error", () => socket.destroy());
-    socket.on("close", () => resolve(text.includes(expected)));
-  });
 }
 
 /** What the plan shows and the yes screen asks about. It holds names and sizes, never a value. */
