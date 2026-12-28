@@ -791,8 +791,11 @@ function workersText({ state, agents }: NonNullable<BoardEntryRow["pullRequests"
   return state === "nobody" ? "No lane" : "Lane not known";
 }
 /** One line for each open pull request, named by its number when the ticket has more than one. */
-export const boardWorkerLines = ({ pullRequests = [] }: BoardEntryRow): string[] => pullRequests.map((each) =>
-  pullRequests.length === 1 ? workersText(each) : `${each.pullRequest.slice(each.pullRequest.lastIndexOf("#"))}: ${workersText(each)}`);
+export const boardWorkerLines = ({ action, pullRequests = [] }: BoardEntryRow): string[] => {
+  // That action already says that there is no lane.
+  if (pullRequests.length === 1 && pullRequests[0]!.state === "nobody" && action === "start-fix-lane") return [];
+  return pullRequests.map((each) => pullRequests.length === 1 ? workersText(each) : `${each.pullRequest.slice(each.pullRequest.lastIndexOf("#"))}: ${workersText(each)}`);
+};
 export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
   `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
 export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest, laterCommits }: BoardStepRow, formatTime: FormatTime): string =>

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import type { PullRequestWorkers } from "./pull-request-agents.ts";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
 import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
@@ -31,7 +32,7 @@ type Facts = BoardFacts & Readonly<{ isReviewed: boolean; order: ReadyOrder }>;
 /** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or may still have, which stay as they are, and `finished` those that ended. */
 type Run = { readonly setting: number; readonly settings: Omit<BoardSettings, "clearedCauses">; readonly mayClear: boolean; readonly held: Set<string>; readonly judged: Set<string>;
   readonly nothingLeft: Set<string>; readonly finished: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean;
-  readonly outsideTickets: (connectionId: string) => OutsideEntries };
+  readonly outsideTickets: (connectionId: string) => OutsideEntries; readonly workersOf: BoardSources["workersOf"] };
 
 /** The last pass of an unbroken row of passes over a project, and the first one of that row. */
 type Span = Readonly<{ last: number; from: number }>;
@@ -96,7 +97,7 @@ export class BoardPasses {
     this.#listedNow = listedNow;
     const run: Run = { setting: setting.sequence ?? 0, settings: { operatorFromRound: setting.operatorFromRound, operatorSteps: new Set() }, mayClear: !setting.unreadable.includes("operatorFromRound"),
       held: new Set(), judged: new Set(), nothingLeft: new Set(), finished: new Set(), counted: [], complete: true, saved: false,
-      outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)) };
+      outsideTickets: readOncePerConnection((connectionId) => store.outsideTickets(connectionId)), workersOf: this.#workers() };
     for (const item of listed) {
       await yieldToEventLoop();
       if (signal.aborted) return;
@@ -222,16 +223,21 @@ export class BoardPasses {
     };
     const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
-    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: this.#workers(), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
+    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: run.workersOf, staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
       policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 
-  /** A failed read leaves that pull request out, so it counts as not known. */
+  /** One reader for a pass, so the links are scanned once. What cannot be read is not known, never "nobody". */
   #workers(): BoardSources["workersOf"] {
-    const read = this.#read("pull request agents", () => this.#options.agents?.());
-    return read && ((pull) => this.#read("pull request agents", () => read(pull)) ?? { state: "not-known", agents: [] });
+    const { agents } = this.#options;
+    if (agents === undefined) return undefined;
+    const unread = (): PullRequestWorkers => ({ state: "not-known", agents: [] });
+    const made = this.#read("pull request agents", () => ({ read: agents() }));
+    if (made === undefined) return unread;
+    const { read } = made;
+    return read && ((pull) => this.#read("pull request agents", () => read(pull)) ?? unread());
   }
 
   #read<Value>(what: string, read: () => Value): Value | undefined {
