@@ -20,7 +20,7 @@ import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from ".
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
 import { geminiCommandLineHolder, geminiRefusalVerdict } from "./gemini-restart.ts";
-import { SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
+import { REFUSALS_BEFORE_STOPPING, SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
 /** One agent that was running and is not back. */
@@ -74,6 +74,8 @@ const FIRST_PAUSE_MS = 2_000;
 const LONGEST_PAUSE_MS = 60_000;
 /** A failing Herdr config check is a new process each time it is asked. */
 const GATE_RETRY_MS = 10_000;
+/** The page's words for a saved switch's "Prompt not proved", which apps/web switchWords owns. */
+const NOT_READY = "terminal not ready, start it in a new pane";
 
 /** Refusals that pass by themselves: Herdr slow or busy, the host or gateway not up, a moved fence or pane. */
 const PASSING_REFUSALS: ReadonlySet<UplinkRefusalCode> = new Set([
@@ -132,6 +134,7 @@ export class RestartSweep {
   private kept: RestartLists | undefined;
   private readonly attempts = new Map<string, Attempt>();
   private readonly pauses = new Map<string, number>();
+  private readonly resets = new Map<string, number>();
   private readonly starts = new Map<Promise<void>, string>();
   private readonly logged = new Set<string>();
   private readonly refusedIds = new Set<string>();
@@ -328,6 +331,7 @@ export class RestartSweep {
     this.attempts.clear();
     this.switchStarts?.reset();
     this.pauses.clear();
+    this.resets.clear();
     this.logged.clear();
     this.refusedIds.clear();
     this.worked = false;
@@ -745,7 +749,7 @@ export class RestartSweep {
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
-      next = await this.refused(record, terminalId, error);
+      next = await this.unreset(record, terminalId, error) ?? await this.refused(record, terminalId, error);
     }
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
@@ -810,6 +814,16 @@ export class RestartSweep {
     }
     await this.markTried(cairnAgentId, undefined, terminalId);
     return this.pause(cairnAgentId, terminalId, gemini?.reason);
+  }
+
+  /** Each try types into the pane, so the tries end. Undefined for any other refusal. */
+  private async unreset({ cairnAgentId }: AgentIdentityRecord, terminalId: string, error: unknown): Promise<Attempt | undefined> {
+    if (!(error instanceof LocalResumeRefusal) || !error.unwritten || error.refusalCause !== TERMINAL_NOT_RESET) return undefined;
+    const tries = (this.resets.get(cairnAgentId) ?? 0) + 1;
+    this.resets.set(cairnAgentId, tries);
+    if (tries >= REFUSALS_BEFORE_STOPPING) return { terminalId, phase: "refused", reason: NOT_READY };
+    await this.markTried(cairnAgentId, undefined, terminalId);
+    return this.pause(cairnAgentId, terminalId);
   }
 
   private pause(cairnAgentId: string, terminalId: string, reason?: RestartReason): Attempt {

@@ -3584,8 +3584,8 @@
       "reason": "userEnvironmentValue in windowsUserEnvironment"
     },
     "packages/connector/src/actions/executor.ts": {
-      "count": 20,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); commandShell in constructor; commandShell in executeTerminalOpen; endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
+      "count": 21,
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); commandShell in constructor; commandShell in executeTerminalOpen; endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; shellPrompt in readShellState; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,

@@ -2203,10 +2203,25 @@ void test("a Windows PowerShell prompt in a console an ended agent left says lef
 
 void test("a saved switch whose pane could not be reset says the terminal is not ready", async (context) => {
   const made = await switchRig(context, goneSwitch(), { platform: "win32" });
-  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, true, false, false,
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, false, false, false,
     "Could not reset the pane's terminal."));
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.stored()).switch?.detail], [5, "Prompt not proved"]);
+});
+
+void test("a restart whose pane cannot be reset is tried five times and then says the terminal is not ready", async (context) => {
+  const made = await rig(context, [record(1)]);
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, false, false, false,
+    "Could not reset the pane's terminal."));
+  for (let tries = 0; tries < 9; tries += 1, made.state.now += 120_000) await made.list([pane(1)]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [5, ["terminal not ready, start it in a new pane"]]);
+});
+
+void test("a saved switch starts into a pane an ended agent left", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { platform: "win32" });
+  made.state.prompt = () => Promise.resolve("left");
   await made.list([shellPane()]);
-  assert.equal((await made.stored()).switch?.detail, "Prompt not proved");
+  assert.equal(made.state.started.length, 1);
 });
 
 void test("a saved switch knows its folder in a restored Windows pane that names it with a closing backslash", async (context) => {
