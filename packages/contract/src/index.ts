@@ -201,7 +201,7 @@ export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
-export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -236,6 +236,7 @@ export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
 export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
+export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,

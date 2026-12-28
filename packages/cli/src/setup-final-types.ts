@@ -1,6 +1,6 @@
 import { setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
-import { SetupInputError } from "./setup-answer-schema.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import type { SetupCheckFault } from "./setup-check-fault.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
