@@ -496,7 +496,7 @@ export const configSchemaForHome = (home?: string) => zod
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
         // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
         readyTicketNotices: zod.enum(["log", "send"]).optional(),
-        // Below the larger of the two a machine's disk counts as low.
+        // Below the larger of the two, a machine's disk counts as low.
         lowDisk: zod.object({
           freeGigabytes: zod.number().min(0).default(DEFAULT_LOW_DISK_LIMIT.freeGigabytes),
           freePercent: zod.number().min(0).max(100).default(DEFAULT_LOW_DISK_LIMIT.freePercent),

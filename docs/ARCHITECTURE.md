@@ -22,8 +22,8 @@ watchdog.
 
 The watchdog also sends one alert when a fleet machine's disk is low, with the machine's name and its
 free space. The host reads the disks and applies the limit; the watchdog only reads the result from
-`/fleet-occupancy`. The next alert for that disk comes only after its free space was 10 percent above
-the limit. A disk that was not read neither sends an alert nor ends one. Without a watchdog, Fleet
+`/fleet-occupancy`. The next alert for that disk comes only after its free space rises to 10 percent
+above the limit. An unread disk neither sends an alert nor ends one. Without a watchdog, Fleet
 Health and the director still show the low disk, but no phone alert is sent.
 
 The watchdog's machine file requires `alertCommand` for phone alerts and accepts an optional

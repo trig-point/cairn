@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Watches the Windows host after a host update, and each fleet machine's disk as the host reads it, and only alerts. It runs from a machine that is not the host,
+ * Watches the Windows host after a host update, plus each fleet machine's disk as the host reads it, and only alerts. It runs from a machine that is not the host,
  * reads the state file host-deploy-go.mts writes, and never changes that file or the host.
  *
  * node scripts/deploy-watchdog.mts --config <machine file>

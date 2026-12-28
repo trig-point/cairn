@@ -21,7 +21,7 @@ The web app SHALL offer an operator-only Fleet Health page from Fleet and from e
 
 ### Requirement: Fleet Health shows each machine's free disk space
 
-Each connector SHALL report the free space and size of the disk that holds its state, and of the disk its lanes work on when that is another one. It SHALL send no folder path. Fleet Health SHALL show the space of every admitted machine and mark a disk below the limit as **Low**. The limit SHALL be the larger of a fixed size and a share of the disk, 20 GB and 5 percent unless the host's config says otherwise. A machine that is offline, a connector that reports no disk, a disk that cannot be read and a reading that is too old SHALL show **Not read**. The director's `machines_read` tool SHALL give the same values.
+Each connector SHALL report the free space and size of the disk that holds its state, and of the disk its lanes work on when that is a separate disk. It SHALL send no folder path. Fleet Health SHALL show the space of every admitted machine and mark a disk below the limit as **Low**. The limit SHALL be the larger of a fixed size and a share of the disk, 20 GB and 5 percent unless the host's config says otherwise. A machine that is offline, a connector that reports no disk, a disk that cannot be read, and a reading that is too old SHALL show **Not read**. The director's `machines_read` tool SHALL give the same values.
 
 #### Scenario: A disk is below the limit
 
