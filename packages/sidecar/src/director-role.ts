@@ -1,4 +1,4 @@
-import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type FleetResolvableAgent } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type FleetResolvableAgent, type ServerMessage } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, matchNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
@@ -108,4 +108,40 @@ export function directorRoleDisposition(options: Options): RouterDispositionTabl
     }
     context.send({ type: "director.role.result", requestId, ...answer });
   } };
+}
+
+type StartRoleOptions = Readonly<{
+  feed: Pick<FeedConsumer, "getRoster">;
+  identities: Pick<SenderIdentityStore, "setRole">;
+  published: () => void;
+  onError: (error: Error) => void;
+}>;
+
+/** The role the operator chose for one start, as their own write. */
+export function operatorStartRole({ feed, identities, published, onError }: StartRoleOptions) {
+  let failed = false;
+  const store = (refs: readonly AgentRoleRef[]) => {
+    try {
+      for (const ref of refs) identities.setRole(ref, "orchestrator");
+      published();
+    } catch (error: unknown) {
+      failed = true;
+      onError(new Error("The role chosen for a new agent was not saved", { cause: error }));
+    }
+  };
+  return {
+    minted: (nodeId: string, cairnAgentId: string): void => {
+      store([{ kind: "cairn", node: nodeId, value: cairnAgentId }]);
+    },
+    /** An agent listed without a recorded Cairn ID is looked up under its other ref too. */
+    answered: (reply: ServerMessage): ServerMessage => {
+      if (reply.type !== "agent.spawned" && reply.type !== "agent.spawn.pending") return reply;
+      if (reply.type === "agent.spawned") {
+        const listed = feed.getRoster({ completedOnly: true })
+          .find(entry => entry.nodeId === reply.nodeId && entry.message.occurrenceId === reply.occurrenceId);
+        if (listed !== undefined) store(agentRefs(toGroupable(listed)));
+      }
+      return failed ? { ...reply, orchestratorRole: "not-set" } : reply;
+    },
+  };
 }

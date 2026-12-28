@@ -149,8 +149,10 @@ export type SpawnRequester = Readonly<{
   /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
   placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
-  /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
+  /** A new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
+  /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
+  onCairnAgentId?: (nodeId: string, cairnAgentId: string) => void;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
@@ -1933,6 +1935,8 @@ export class SpawnHandler {
     delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     let dispatch: string | undefined;
+    const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
+    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,
@@ -1944,7 +1948,7 @@ export class SpawnHandler {
       ...this.startPlacement(message, parentResolution, requester),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
-      ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
       ...(requester.fromLane === true ? { relayed: true as const } : {}),
       ...(message.paidKey === undefined ? {} : { paidKey: message.paidKey }),

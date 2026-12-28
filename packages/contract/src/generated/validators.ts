@@ -2119,6 +2119,7 @@ export const agentSpawnSchema = zod.object({
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
+  "orchestrator": zod.literal(true).optional(),
   "numberTakenName": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
   "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
@@ -2137,6 +2138,7 @@ export const agentSpawnManagedSchema = zod.object({
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
+  "orchestrator": zod.literal(true).optional(),
   "numberTakenName": zod.boolean().optional(),
   "ticket": zod.string().optional(),
   "placement": zod.discriminatedUnion("mode", [zod.object({
@@ -3878,6 +3880,7 @@ export const agentSpawnedSchema = zod.object({
   "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),
   "cairnAgentIdReason": zod.enum(["session-already-listed", "no-store"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
+  "orchestratorRole": zod.literal("not-set").optional(),
 }).strip().superRefine((message, context) => {
   if (message["cairnAgentIdStatus"] === "unrecorded" && (message["cairnAgentIdReason"] === null || message["cairnAgentIdReason"] === undefined)) {
     context.addIssue({
@@ -3909,6 +3912,7 @@ export const agentSpawnPendingSchema = zod.object({
   "name": zod.string().min(1),
   "paneId": zod.string().min(1),
   "waitedMs": zod.number().int().min(0),
+  "orchestratorRole": zod.literal("not-set").optional(),
 }).strip();
 export const agentSpawnReleaseResultSchema = zod.object({
   "type": zod.literal("agent.spawn.release.result"),
