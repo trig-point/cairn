@@ -2465,9 +2465,16 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return reading === undefined ? {} : { corpusHelper: reading };
   }
 
+  private modelFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "launchModels" | "codexModelEfforts"> {
+    const launchModels = this.options.launchModelsFor?.(nodeId);
+    const codexModelEfforts = this.options.codexModelEffortsFor?.(nodeId);
+    return {
+      ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
+      ...(codexModelEfforts === undefined ? {} : { codexModelEfforts: codexModelEfforts.map(({ model, efforts }) => ({ model, efforts: [...efforts] })) }),
+    };
+  }
+
   private statusMessage(machine: MachineState, harnessFor = this.options.harnessFor): AttributedAgentFeedStatusMessage {
-    const launchModels = this.options.launchModelsFor?.(machine.source.nodeId);
-    const codexModelEfforts = this.options.codexModelEffortsFor?.(machine.source.nodeId);
     const agentCliPresence = this.options.agentCliPresenceFor?.(machine.source.nodeId);
     const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
     const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
@@ -2481,8 +2488,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           ...(this.options.sessionCommandsFor?.(machine.source.nodeId) === true ? { sessionCommands: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
-          ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
-          ...(codexModelEfforts === undefined ? {} : { codexModelEfforts: codexModelEfforts.map(({ model, efforts }) => ({ model, efforts: [...efforts] })) }),
+          ...this.modelFields(machine.source.nodeId),
           ...(agentCliPresence === undefined ? {} : { agentCliPresence: { ...agentCliPresence } }),
           ...(launchRoutes === undefined ? {} : { launchRoutes }),
           ...(launchEnvironment === undefined ? {} : { launchEnvironment }),

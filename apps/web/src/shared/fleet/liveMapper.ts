@@ -658,8 +658,7 @@ function reduceFeedStatus(
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
-    ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
-    ...(message.codexModelEfforts === undefined ? {} : { codexModelEfforts: message.codexModelEfforts }),
+    ...modelFields(message),
     ...agentPresenceField(message.agentCliPresence),
     ...(message.launchRoutes === undefined ? {} : { launchRoutes: message.launchRoutes }),
     ...(message.launchEnvironment === undefined ? {} : { launchEnvironment: message.launchEnvironment }),
@@ -712,6 +711,13 @@ function requireMachineId(nodeId: string | undefined): string {
     throw new Error("Fleet feed messages require nodeId attribution");
   }
   return nodeId;
+}
+
+function modelFields({ launchModels, codexModelEfforts }: AgentFeedStatusMessage): Pick<MachineFeed, "launchModels" | "codexModelEfforts"> {
+  return {
+    ...(launchModels === undefined ? {} : { launchModels: launchModelsOf(launchModels) }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
+  };
 }
 
 function launchModelsOf(

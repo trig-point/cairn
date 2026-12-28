@@ -39,26 +39,26 @@ export const CODEX_CATALOG_TIMEOUT_REASON = `no answer within ${String(CODEX_CAT
 export const CODEX_CATALOG_KILL_GRACE_MS = 2_000;
 const CODEX_CATALOG_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
- * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
- */
-export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+function catalogModels(stdout: string): readonly unknown[] | undefined {
   let catalog: unknown;
   try {
     catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
   } catch {
     return undefined;
   }
-  if (typeof catalog !== "object" || catalog === null || !("models" in catalog)) {
-    return undefined;
-  }
-  const models: unknown = catalog.models;
-  if (!Array.isArray(models)) {
-    return undefined;
-  }
+  const models = (catalog as { models?: unknown } | null)?.models;
+  return Array.isArray(models) ? models as readonly unknown[] : undefined;
+}
+
+/**
+ * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
+ * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
+ */
+export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
   const listed: Array<{ slug: string; priority: number }> = [];
-  for (const model of models as readonly unknown[]) {
+  for (const model of models) {
     if (typeof model !== "object" || model === null) {
       return undefined;
     }
@@ -79,15 +79,9 @@ export function parseCodexCatalog(stdout: string): readonly string[] | undefined
 
 /** Levels for every model in the catalog, hidden ones too, since a person can type such a name. */
 export function parseCodexEfforts(stdout: string): CodexModelEfforts | undefined {
-  let catalog: unknown;
-  try {
-    catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
-  } catch {
-    return undefined;
-  }
-  const models = (catalog as { models?: unknown } | null)?.models;
-  if (!Array.isArray(models)) return undefined;
-  const read = (models as readonly unknown[]).flatMap((model) => {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
+  const read = models.flatMap((model) => {
     const { slug, supported_reasoning_levels: levels } = (model ?? {}) as Record<string, unknown>;
     const efforts = Array.isArray(levels) ? (levels as readonly unknown[])
       .map((level) => (level as { effort?: unknown } | null)?.effort)
