@@ -962,6 +962,35 @@ void test("every way out of a start is recorded, a repeat adds no row, and the s
   ]);
 });
 
+void test("a start refused for its own copy reads not sent, and its repeat goes on in that row", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-copy-"));
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  open.push(starts, pool);
+  let refused = true;
+  const port = new class extends FakeSpawnPort {
+    public laneCopy(_nodeId: string, payload: { op: string }) {
+      if (payload.op === "remove") return Promise.resolve({ kind: "removed" as const });
+      return Promise.resolve(refused ? { kind: "refused" as const, line: "No room for a copy" } : { kind: "as-today" as const, line: "Runs in the folder it named" });
+    }
+  }();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  const start = () => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "copied", name: "lane" }, { ownerId: "operator", admissionOwner: "operator", ticket: "CAI-1" });
+  const rows = () => { starts.drain(); const database = new DatabaseSync(path);
+    try { return database.prepare("SELECT start_id, outcome FROM readiness_starts").all().map(row => Object.values(row)); } finally { database.close(); } };
+  assert.equal((await start()).type, "error");
+  assert.deepEqual([rows(), port.calls.filter(call => call.startsWith("start:")).length], [[["copied", "not-sent"]], 0]);
+  refused = false;
+  assert.equal((await start()).type, "agent.spawned");
+  await start();
+  assert.deepEqual(rows(), [["copied", "started"]]);
+});
+
 void test("after a pane exists a start reads failed or not sent only when that is proven, and a later proof of started wins", async context => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-proof-"));
   // Hooks run in the order added, and Windows cannot delete an open SQLite file, so one hook closes and then removes.

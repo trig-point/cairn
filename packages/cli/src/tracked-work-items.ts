@@ -274,6 +274,7 @@ function mayStartText(answer: MayStartAnswer): string {
     case "ready": return answer.first === undefined ? "ready" : `ready, but ${answer.first.ticket} comes first (${answer.first.title})`;
     case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
     case "waits-for-event": return `waits for: ${answer.event}`;
+    case "waits-for-blocker": return `waits for ${answer.blockers.join(", ")}`;
     case "not-in-plan": return `not in the plan: ${answer.repository} ${answer.file} on ${answer.ref ?? "the default branch"}`;
     case "no-project": return "has no project";
     case "project-not-on-board": return "project is not on the board";

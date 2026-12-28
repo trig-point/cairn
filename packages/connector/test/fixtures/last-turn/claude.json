@@ -1,0 +1,200 @@
+{
+ "refused": [
+  {
+   "type": "user",
+   "uuid": "c9578a01-92c9-40bc-9feb-08824d16a55c",
+   "timestamp": "2026-12-28T08:06:42.142Z",
+   "isSidechain": false,
+   "message": {
+    "role": "user",
+    "content": "Reply with the single word ok."
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "187d695b-7968-42df-bfea-4324f77f4b69",
+   "timestamp": "2026-12-28T08:06:45.732Z",
+   "isSidechain": false,
+   "isApiErrorMessage": true,
+   "error": "server_error",
+   "message": {
+    "id": "7a121521-3ddc-475a-bff6-1203eb47106c",
+    "role": "assistant",
+    "model": "<synthetic>",
+    "stop_reason": "stop_sequence",
+    "content": [
+     {
+      "type": "text",
+      "text": "API Error: Connection dropped (ECONNRESET). Check the proxy set in https_proxy, then try again."
+     }
+    ]
+   }
+  }
+ ],
+ "cutMidAnswer": [
+  {
+   "type": "user",
+   "uuid": "ae3120e1-53ef-4611-a894-8b488dffb738",
+   "timestamp": "2026-12-28T08:06:51.547Z",
+   "isSidechain": false,
+   "message": {
+    "role": "user",
+    "content": "Write the numbers 1 to 600 in English words, one per line."
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "0ec52d73-ac60-4196-9abf-9a1c2a1b4b8d",
+   "timestamp": "2026-12-28T08:06:57.747Z",
+   "isSidechain": false,
+   "message": {
+    "id": "msg_011CiTnCEDfVQmR3AP8sYN89",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": "end_turn",
+    "content": []
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "87b4db61-eebf-4283-a107-3dd12acf5086",
+   "timestamp": "2026-12-28T08:06:57.981Z",
+   "isSidechain": false,
+   "isApiErrorMessage": false,
+   "message": {
+    "id": "msg_cut_msg_011CiTnCEDfVQmR3AP8sYN89",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": null,
+    "content": [
+     {
+      "type": "text",
+      "text": "ok\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\n"
+     }
+    ]
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "198b9e26-a5f6-47ba-bc5a-919f80d3cb65",
+   "timestamp": "2026-12-28T08:06:57.981Z",
+   "isSidechain": false,
+   "isApiErrorMessage": true,
+   "error": "server_error",
+   "message": {
+    "id": "5718fb7c-54f8-4c0b-8140-d91409813654",
+    "role": "assistant",
+    "model": "<synthetic>",
+    "stop_reason": "stop_sequence",
+    "content": [
+     {
+      "type": "text",
+      "text": "API Error: Connection lost mid-response. The response above may be incomplete."
+     }
+    ]
+   }
+  }
+ ],
+ "completed": [
+  {
+   "type": "user",
+   "uuid": "b93b8af8-0b97-4e0e-9866-cef860f28244",
+   "timestamp": "2026-12-28T08:07:10.516Z",
+   "isSidechain": false,
+   "message": {
+    "role": "user",
+    "content": "Reply with the single word ok."
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "423be928-1f23-4d47-bb4e-daf36fedd0df",
+   "timestamp": "2026-12-28T08:07:14.825Z",
+   "isSidechain": false,
+   "message": {
+    "id": "msg_011CiTnDapvtycj7pUHB7AAc",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": "end_turn",
+    "content": []
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "4922db03-5fa1-4277-9ecc-4fd6befac93d",
+   "timestamp": "2026-12-28T08:07:14.826Z",
+   "isSidechain": false,
+   "message": {
+    "id": "msg_011CiTnDapvtycj7pUHB7AAc",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": "end_turn",
+    "content": [
+     {
+      "type": "text",
+      "text": "ok"
+     }
+    ]
+   }
+  }
+ ],
+ "interrupted": [
+  {
+   "type": "user",
+   "uuid": "98786d2a-5938-46ab-9205-33a9a108c64c",
+   "timestamp": "2026-12-28T08:07:52.018Z",
+   "isSidechain": false,
+   "message": {
+    "role": "user",
+    "content": "Write the numbers 1 to 600 in English words, one per line."
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "750ef888-c1e2-4150-a48a-ec35e53639a0",
+   "timestamp": "2026-12-28T08:08:00.555Z",
+   "isSidechain": false,
+   "message": {
+    "id": "msg_011CiTnGw6fY76HoZ6wg3Vkm",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": null,
+    "content": []
+   }
+  },
+  {
+   "type": "assistant",
+   "uuid": "63f5845c-c243-47ae-ad42-e4eca5a71c1c",
+   "timestamp": "2026-12-28T08:08:00.734Z",
+   "isSidechain": false,
+   "message": {
+    "id": "msg_011CiTnGw6fY76HoZ6wg3Vkm",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "stop_reason": null,
+    "content": [
+     {
+      "type": "text",
+      "text": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnine"
+     }
+    ]
+   }
+  },
+  {
+   "type": "user",
+   "uuid": "b6c248d4-bdb0-409e-a1be-fb21cf2aa0f6",
+   "timestamp": "2026-12-28T08:08:00.735Z",
+   "isSidechain": false,
+   "interruptedMessageId": "msg_011CiTnGw6fY76HoZ6wg3Vkm",
+   "message": {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "[Request interrupted by user]"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,6 +1,7 @@
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
+import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import type { ReadinessStartStore, StartFacts, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
 /**
@@ -143,6 +144,10 @@ export type StartAgentOptions = Readonly<{
 export type StartSource = Readonly<{ via: StartVia; machine?: string | undefined; agent?: string | undefined; ticket?: string | undefined }>;
 
 export type SpawnRequester = Readonly<{
+  /** What a relayed request has left for its own copy, counted from where it arrived. */
+  copyTimeLeft?: () => number;
+  /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
+  placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
@@ -306,6 +311,16 @@ function startFacts(message: AgentSpawnMessage, requester: SpawnRequester, reser
   };
 }
 
+/** "unknown": a terminal was asked for and nothing says whether it opened. */
+type PaneState = "none" | "unknown" | "open";
+
+/** "failed" and "not sent" need proof; anything less stays unconfirmed until one comes. */
+function startOutcome(result: ServerMessage | undefined, pane: PaneState, maybeSent: boolean, paneClosed: boolean): StartOutcomeName {
+  if (result?.type === "agent.spawned") return "started";
+  if (result?.type === "agent.spawn.pending" || pane === "unknown") return "unconfirmed";
+  return !maybeSent ? "not-sent" : paneClosed ? "failed" : "unconfirmed";
+}
+
 function legacyReserve(claim: ReturnType<SpawnHandler["claimReservation"]>, message: AgentSpawnMessage): (() => LaneReservation) | undefined {
   return claim === undefined || "reply" in claim ? undefined : () => claim.reserve(undefined, undefined, message.numberTakenName);
 }
@@ -431,6 +446,8 @@ function workingDirectoryFailureMessage(
 }
 
 export interface DaemonSpawnPort {
+  /** Makes or takes away the start's own Git worktree on the machine. */
+  laneCopy?(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester, budgetMs: number): Promise<LaneCopyAnswer>;
   createPane(
     nodeId: string,
     workingDirectory: string,
@@ -1034,7 +1051,7 @@ export class SpawnHandler {
       if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
     };
     const result = await this.spawn(candidate.message,
-      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace }, progress,
+      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace, placementStartId: offer.startId }, progress,
       () => reservation, candidate.preflight);
     if (changedRoute !== undefined && !reservation.dispatched()) {
       return response("confirm", { offer: { ...offer, route: changedRoute } });
@@ -1209,55 +1226,107 @@ export class SpawnHandler {
   ): Promise<ServerMessage> {
     // The one place every start passes, new or resumed; it only queues, so nothing here can hold the start up.
     const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
-    let outcome: StartOutcomeName = "unconfirmed";
-    let paneExists = false;
+    let pane: PaneState = "none";
     let paneClosed = false;
     let maybeSent = false;
+    let result: ServerMessage | undefined;
     const { onPaneClosed } = spawnRequester;
     spawnRequester = { ...spawnRequester, onStartMaybeSent: () => { maybeSent = true; },
-      onPaneClosed: (pane) => { paneClosed = true; onPaneClosed?.(pane); } };
-    // "failed" and "not sent" need proof; anything less stays unconfirmed until one comes.
-    const unstarted = (): StartOutcomeName => !maybeSent ? "not-sent" : paneClosed ? "failed" : "unconfirmed";
+      onPaneClosed: (closed) => { paneClosed = true; onPaneClosed?.(closed); } };
     try {
-      let createdPane: CreatedPane;
-      try {
-        createdPane = await this.#port.createPane(
-          message.nodeId,
-          resolvedWorkingDirectory,
-          withCodexResume(message, spawnRequester),
-        );
-      } catch (error: unknown) {
-        const failure = this.createPaneFailure(message, error, spawnRequester);
-        if (failure.dispatch === NOT_DISPATCHED) outcome = "not-sent";
-        return failure;
-      }
-      paneExists = true;
-      const result = await this.startInPane(message, parentResolution, createdPane, spawnRequester, resolvedWorkingDirectory, progress);
-      outcome = result.type === "agent.spawned" ? "started" : result.type === "agent.spawn.pending" ? "unconfirmed" : unstarted();
+      result = await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
+        state => { pane = state; });
       return result;
-    } catch (error: unknown) {
-      if (paneExists) outcome = unstarted();
-      throw error;
     } finally {
-      recorded?.ended(outcome);
+      recorded?.ended(startOutcome(result, pane, maybeSent, paneClosed));
     }
   }
 
-  private async startInPane(
+  private async startInCopy(
     message: AgentSpawnMessage,
     parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    createdPane: CreatedPane,
     spawnRequester: SpawnRequester,
     resolvedWorkingDirectory: string,
     progress: SpawnProgress | undefined,
+    startId: string | undefined,
+    onPane: (pane: PaneState) => void,
   ): Promise<ServerMessage> {
+    const ask = this.copyAsker(message.nodeId, spawnRequester);
+    // Not the reservation's ID: the machine never frees one of those that it refused, and a repeat needs the same copy.
+    const copyId = requestAttemptId(spawnRequester.admissionOwner ?? spawnRequester.ownerId, spawnRequester.placementStartId ?? message.requestId);
+    // One deadline for the copy, the start and, after a failure, the removal.
+    const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
+    const left = spawnRequester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
+    const copy = await this.ownCopy(ask, copyId, message, spawnRequester, resolvedWorkingDirectory, left);
+    if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
+    const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
+    if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
+    // After a copy the start gets what the answer's time leaves, so its reason still arrives.
+    // Read before the terminal opens, so that opening it counts against the same time.
+    const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
+    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy, onPane);
+    return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
+  }
+
+  private copyAsker(nodeId: string, requester: SpawnRequester): AskForCopy {
+    return async (payload, budgetMs) => await this.#port.laneCopy?.(nodeId, payload, requester, budgetMs) ?? "unoffered";
+  }
+
+  /** Only a fresh start with a ticket gets its own copy; every other start runs in the folder it named. */
+  private async ownCopy(ask: AskForCopy, copyId: string, message: AgentSpawnMessage, requester: SpawnRequester,
+    workingDirectory: string, left: () => number): Promise<OwnCopy> {
+    const { ticket, startOnly } = requester;
+    if (ticket === undefined || startOnly !== undefined || message.resumeSessionId !== undefined) return { kind: "none" };
+    try {
+      requester.checkPlacement?.();
+    } catch (error) {
+      if (!(error instanceof ReservationRefused)) throw error;
+      return { kind: "refused", line: error.message };
+    }
+    // The start that follows keeps its own limit.
+    return await makeOwnCopy(ask, { attemptId: copyId, lane: message.name, ticket, kind: message.kind, workingDirectory },
+      Math.max(1, Math.min(left(), Math.max(COPY_MAKE_MIN_MS, left() - this.#startTimeoutMs))), left, requester.reservation?.id);
+  }
+
+  private async withOwnCopy(result: ServerMessage, copy: Exclude<OwnCopy, { kind: "refused" }>, ask: AskForCopy,
+    copyId: string, left: () => number, startId: string | undefined): Promise<ServerMessage> {
+    if (copy.kind === "none") return result.type === "agent.spawned" && copy.line !== undefined ? { ...result, ownCopyLine: copy.line } : result;
+    const { folder, branch, mainCheckout, others } = copy;
+    if (result.type === "agent.spawned") return { ...result, ownCopy: { folder, branch, mainCheckout, others: [...others] } };
+    if (result.type !== "error") return result;
+    const stayed = await dropOwnCopy(ask, copyId, folder, left(), startId);
+    return stayed === undefined ? result : { ...result, message: `${result.message} ${stayed.line}` };
+  }
+
+  private async spawnInPane(message: AgentSpawnMessage, parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startBy: number | undefined,
+    onPane: (pane: PaneState) => void): Promise<ServerMessage> {
+    let createdPane: CreatedPane;
+    onPane("unknown");
+    try {
+      createdPane = await this.#port.createPane(
+        message.nodeId,
+        workingDirectory,
+        withCodexResume(message, spawnRequester),
+      );
+    } catch (error: unknown) {
+      const failure = this.createPaneFailure(message, error, spawnRequester);
+      if (failure.dispatch === NOT_DISPATCHED) onPane("none");
+      return failure;
+    }
+    onPane("open");
+
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
-    const spawnDeadline = postCreateStartTime + this.#startTimeoutMs;
+    const spawnDeadline = startBy ?? postCreateStartTime + this.#startTimeoutMs;
     const readinessDeadline = Math.min(
       spawnDeadline,
       postCreateStartTime + this.#readinessTimeoutMs,
     );
+    if (startBy !== undefined && postCreateStartTime >= startBy) {
+      return await this.failureAfterReadiness(message, createdPane, spawnRequester, { kind: "expired", dispatch: NOT_DISPATCHED },
+        "No time was left to start an agent after the terminal opened.").finally(createdPane.finishLaunch);
+    }
     const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
     if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
       return await this.failureAfterReadiness(message, createdPane, spawnRequester,
@@ -1271,7 +1340,7 @@ export class SpawnHandler {
       spawnRequester,
       spawnDeadline,
       readinessDeadline,
-      resolvedWorkingDirectory,
+      workingDirectory,
       progress,
     ).finally(createdPane.finishLaunch);
   }
@@ -2004,15 +2073,16 @@ export class SpawnHandler {
     createdPane: CreatedPane,
     requester: SpawnRequester,
     readiness: Extract<PaneReadiness, { kind: "expired" | "failed" }>,
+    words?: string,
   ): Promise<ErrorMessage> {
     const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
     const reason = readiness.kind === "expired"
       ? `did not become an available shell within ${this.#readinessTimeoutMs}ms`
       : describeFailure(readiness.error);
     const logPrefix = `spawn ${message.requestId}: pane ${createdPane.paneId} on machine ${message.nodeId} ${reason}; occupancy is ${describePaneOccupancy(occupancy)}`;
-    const shortLine = readiness.kind === "expired"
+    const shortLine = words ?? (readiness.kind === "expired"
       ? withDispatchDetail(`The shell on ${message.nodeId} took too long to start.`, readiness.dispatch === NOT_DISPATCHED ? undefined : readiness.dispatch)
-      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`;
+      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`);
     if (occupancy.status !== "empty" && occupancy.agentRecord !== "absent") {
       this.#onDiagnostic(`${logPrefix}; the pane was left open.`);
       const line = readiness.kind === "failed" ? `${shortLine} Pane ${createdPane.paneId} was left open because readiness was not established.` : shortLine;

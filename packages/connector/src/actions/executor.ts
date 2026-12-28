@@ -4408,7 +4408,8 @@ export class ActionExecutor {
           || this.admit(entry).kind !== "ok";
         const line = "The host no longer waits for this.";
         if (givenUp()) return line;
-        if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
+        const startId = payload.op === "remove" ? payload.startId ?? payload.attemptId : payload.attemptId;
+        if (this.startAttempts?.launchMayBeWritten(startId) === true) return "An agent may have started there.";
         const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
         if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
         const standing = listed.panes.some(value => {
