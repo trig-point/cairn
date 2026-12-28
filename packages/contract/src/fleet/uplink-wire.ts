@@ -1435,6 +1435,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   text: string | null;
   clip: TranscriptClip;
   abandoned: boolean;
+  /** The reader of this conversation serves no full output. */
+  noFullOutput?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -3918,6 +3920,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         text,
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
+        ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
       };
     }
     case "divider":

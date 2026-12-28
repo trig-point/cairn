@@ -1654,7 +1654,7 @@ export type TranscriptReadMessage = {
   requestId: string;
   nodeId: string;
   sessionId: string;
-  vendor: "claude" | "codex" | "gemini";
+  vendor: "claude" | "codex" | "gemini" | "muse";
   cursor?: string | undefined;
   direction: "before" | "after";
   limit: number;
@@ -1665,7 +1665,7 @@ export type TranscriptItemReadMessage = {
   requestId: string;
   nodeId: string;
   sessionId: string;
-  vendor: "claude" | "codex" | "gemini";
+  vendor: "claude" | "codex" | "gemini" | "muse";
   itemId: string;
   offset: number;
 };
@@ -2938,6 +2938,7 @@ export type TranscriptPageMessage = {
       totalBytes?: number | undefined;
     };
     abandoned: boolean;
+    noFullOutput?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;

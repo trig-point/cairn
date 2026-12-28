@@ -33,19 +33,20 @@ void test("the browser transcript read carries the uplink read's fields, bounded
   assert.deepEqual(Object.keys(wireMessageTable["transcript.read"].fields).sort(), [
     "cursor", "direction", "limit", "nodeId", "requestId", "sessionId", "type", "vendor",
   ]);
-  assert.deepEqual(enumValues(wireMessageTable["transcript.read"].fields.vendor), ["claude", "codex", "gemini"]);
+  assert.deepEqual(enumValues(wireMessageTable["transcript.read"].fields.vendor), ["claude", "codex", "gemini", "muse"]);
   assert.deepEqual(enumValues(wireMessageTable["transcript.read"].fields.direction), ["before", "after"]);
   for (const invalid of [
     { ...read, limit: 0 },
     { ...read, limit: 201 },
     { ...read, cursor: "" },
     { ...read, sessionId: "" },
-    { ...read, vendor: "muse" },
+    { ...read, vendor: "no-such-agent" },
     { ...read, direction: "sideways" },
   ]) {
     assert.equal(clientMessageSchema.safeParse(invalid).success, false, JSON.stringify(invalid));
   }
   assert.equal(clientMessageSchema.parse({ ...read, vendor: "gemini" }).type, "transcript.read");
+  assert.equal(clientMessageSchema.parse({ ...read, vendor: "muse" }).type, "transcript.read");
   assert.equal(clientMessageSchema.parse({ ...read, limit: 200 }).type, "transcript.read");
 });
 
