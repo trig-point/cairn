@@ -28,7 +28,7 @@ import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame,
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
-import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
+import { gatewayHealthBinding, type FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
@@ -40,7 +40,6 @@ import { ReviewHistoryClient, type ReviewHistoryRoute } from "./uplink/review-hi
 import { GATEWAY_HEALTH_TTL_MS, type GatewayHealth, type ManagedRoutes } from "@cairn/contract/fleet";
 import { StartAttempts, type LaunchProofTarget } from "./actions/start-attempts.ts";
 import { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
-import { pushCheckSampler, type ReadPushChecks } from "./push-checks.ts";
 import { machineLoadSampler } from "./machine-load.ts";
 import { AgentProfileReconciler, type ReconcileCodexHook } from "./agent-profile-reconciler.ts";
 import { AgentProfileStore } from "./agent-profile-store.ts";
@@ -124,7 +123,7 @@ import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
 import { shellPrompt } from "./shell-prompt.ts";
-import { geminiIsBack } from "./gemini-restart.ts";
+import { geminiIsBack, geminiRunningHerdr } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -291,7 +290,6 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveIntervalMs?: number;
   keepaliveTimeoutMs?: number;
   keepaliveTimer?: UplinkTimer;
-  readPushChecks?: ReadPushChecks;
   /** Read once at start: the update that changes the answer also restarts the connector. */
   updateNeedsPassword?: boolean;
   /**
@@ -443,6 +441,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
+  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "moveHeard" | "starting">;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -503,8 +503,8 @@ function reviewReceiptLookupHello(checkpoint: boolean, supported: true | undefin
   return checkpoint && supported ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } as const : {};
 }
 
-function corpusApprovalHello(control: boolean, options: FleetConnectorOptions): Pick<ConnectorHelloFrame, "corpusPublishApprovalAccess"> {
-  return control && process.platform !== "win32" && options.corpusApproval !== undefined
+export function corpusApprovalHello(control: boolean, options: FleetConnectorOptions): Pick<ConnectorHelloFrame, "corpusPublishApprovalAccess"> {
+  return control && options.corpusApproval !== undefined
     && options.corpusApprovalVerifier !== undefined ? { corpusPublishApprovalAccess: true } : {};
 }
 
@@ -640,7 +640,6 @@ export class FleetConnector {
   private gatewayHealthInFlight = false;
   private gatewayAck: { link: OwnedSocket; binding: string; gemini: boolean } | undefined;
   private lastGatewayProbeAt = Number.NEGATIVE_INFINITY;
-  private pushChecks: ReturnType<typeof pushCheckSampler> | undefined;
   private usageHeartbeat: ProviderUsageHeartbeat | undefined;
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
@@ -820,6 +819,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
@@ -1000,7 +1000,6 @@ export class FleetConnector {
     const judgeCancellation = this.reviewHistory.judgeCancellation;
     this.localReviewStop.abort();
     this.usageHeartbeat?.close();
-    this.pushChecks?.close();
     budget.attempt(() => this.options.reviewCapacity?.close?.());
     // Admission closes before callbacks can re-enter stop or submit another key action.
     let keyDrain: Promise<void> = Promise.resolve();
@@ -1152,6 +1151,7 @@ export class FleetConnector {
     return new RestartSweep({
       ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
       ...(switches === undefined ? {} : { switches }),
+      gatewaysMoving: () => this.gatewaysMoving(),
       takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
@@ -1164,11 +1164,14 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
-        daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions() }, pane, info, sessionId),
+        daemonIdentity: geminiRunningHerdr(process.platform, () => daemonClient.readSocketIdentity?.(), () => this.actionExecutor,
+          () => this.daemonGeneration), lock: this.geminiLockOptions() }, pane, info, sessionId),
       geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      agyCommandLines: async () => await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES,
+        this.localReviewStop.signal, message => this.onDiagnostic(message), "agy"),
       commandLines: async () => process.platform === "win32"
         ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
           message => this.onDiagnostic(message))
@@ -1242,6 +1245,14 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
+  private moveHeardField(currentControl: boolean): { gatewaysMovingHeard?: true } {
+    return currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {};
+  }
+
+  public gatewaysMoving(): boolean {
+    return this.options.gatewayMove?.gatewaysMoving() === true;
+  }
+
   public resumeReady(): boolean {
     return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
       && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
@@ -1273,6 +1284,11 @@ export class FleetConnector {
   }
 
   public async resumeInPane(target: LocalResume): Promise<void | LocalResumeNotice> {
+    const resume = async () => await this.startResume(target);
+    return await (this.options.gatewayMove?.starting(resume) ?? resume());
+  }
+
+  private async startResume(target: LocalResume): Promise<void | LocalResumeNotice> {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
       if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
@@ -1654,8 +1670,6 @@ export class FleetConnector {
       heartbeatFields: (nonce, sentAt) => {
         const currentControl = token !== undefined && token === this.activeControlToken;
         const gatewayHealth = currentControl ? readGatewayHealth() ?? {} : undefined;
-        const pushChecks = currentControl ? this.pushChecks?.current()?.sample : undefined;
-        if (currentControl) void this.pushChecks?.refresh();
         const laneCalibration = token === this.activeControlToken ? calibration?.sample() : undefined;
         const reviewCanPublish = token !== undefined && token === this.activeControlToken
           && this.controlLink !== undefined && this.receiptAdmittedLink === this.controlLink
@@ -1672,12 +1686,12 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
+          ...this.moveHeardField(currentControl),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
           ...(currentControl ? { machineLoad: sampleLoad() } : {}),
-          ...(pushChecks === undefined ? {} : { pushChecks }),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1737,8 +1751,6 @@ export class FleetConnector {
     }
     this.activeControlToken = token;
     this.usageHeartbeat = usage;
-    const pushChecks = this.options.readPushChecks === undefined ? undefined : pushCheckSampler(this.options.readPushChecks);
-    this.pushChecks = pushChecks;
     const link = this.book.ownSocket(socket, "machine control connection");
     if (this.controlLink !== undefined) this.localReviewJudge.linkGone(this.controlLink);
     this.controlLink = link;
@@ -1752,6 +1764,8 @@ export class FleetConnector {
       try {
         const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
         if (frame.type !== "connector.heartbeat.ack") return;
+        // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
+        this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
@@ -1779,8 +1793,6 @@ export class FleetConnector {
         else link.release(this.revocationAwaitingReceipt);
         return;
       }
-      void pushChecks?.refresh();
-
       const hello = this.helloFrame(true);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
@@ -1808,7 +1820,6 @@ export class FleetConnector {
     });
     socket.onClose((close) => {
       usage?.close();
-      pushChecks?.close();
       link.noteClosed();
       this.localReviewJudge.linkGone(link);
       this.corpusRelay?.linkGone(link);
@@ -1850,7 +1861,6 @@ export class FleetConnector {
       this.scheduleReconnect(close.reason);
     });
     socket.onUnexpectedResponse((refusal) => {
-      pushChecks?.close();
       if (this.controlLink !== link) {
         return;
       }
@@ -2756,6 +2766,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -2790,9 +2801,6 @@ export class FleetConnector {
       return;
     }
     switch (frame.type) {
-      case "connector.heartbeat.ack":
-        this.reconcileAgentProfile(originatingLink);
-        return;
       case "connector.agent.spawn.reply":
         this.spawnRelay.reply(frame, originatingLink);
         return;
@@ -2821,7 +2829,8 @@ export class FleetConnector {
       this.selfRevoke.reply(frame, originatingLink);
       return;
     }
-    this.closeObservation(frame.observationId);
+    // The keepalive takes every heartbeat echo before this router.
+    if (frame.type !== "connector.heartbeat.ack") this.closeObservation(frame.observationId);
   }
 
   private receiveLaneAttemptsReply(frame: LaneAttemptsReplyFrame, link: OwnedSocket): void {

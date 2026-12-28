@@ -869,7 +869,7 @@ cases.push(suite.test("the way back needs only the saved set, also when the fail
 }));
 
 cases.push(suite.test("a key that changed after the save stays, and a missing one comes back", async (context) => {
-  const kept = ["github-access", "linear-connections", "linear-webhooks", "connector-gateway-keys"];
+  const kept = ["github-access", "linear-connections", "linear-webhooks", "github-apps", "connector-gateway-keys"];
   for (const missing of [false, true]) {
     const { live, lines, folder, host: saved } = host(context);
     assert.equal(await saveHostState(saved, folder), 0);

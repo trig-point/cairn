@@ -35,11 +35,7 @@ An operator-authorized maintenance window SHALL permit bounded trials on at most
 - **AND** if no compatible valid measurement exists, the associated limit is unknown
 
 ### Requirement: Fleet observations retain their source and freshness
-The sidecar SHALL report each node's live lanes, live agents, active agents, idle lanes, CPU and RAM, running review panels, research fan-outs, Actions runners and jobs, GitHub CI and push checks using the sources in the design. Each source SHALL independently distinguish verified zero from unknown. Within the current publisher session for a node and source, an older or duplicate observation MUST NOT replace a newer accepted observation. A newly admitted publisher session starts a new ordering sequence and superseded publishers cannot send observations. GitHub jobs outside the Cairn fleet SHALL appear only as fleet-level CI activity.
-
-#### Scenario: A local source fails while the fleet feed is current
-- **WHEN** the live lane inventory answers completely and the push-check ledger cannot be read
-- **THEN** the lane count remains known and the push-check count is unknown with a reason
+The sidecar SHALL report each node's live lanes, live agents, active agents, idle lanes, CPU and RAM, running review panels, research fan-outs, Actions runners and jobs, and GitHub CI using the sources in the design. Each source SHALL independently distinguish verified zero from unknown. Within the current publisher session for a node and source, an older or duplicate observation MUST NOT replace a newer accepted observation. A newly admitted publisher session starts a new ordering sequence and superseded publishers cannot send observations. GitHub jobs outside the Cairn fleet SHALL appear only as fleet-level CI activity.
 
 #### Scenario: A connector reconnects before its first full inventory
 - **WHEN** the previous connector session ends and the new session has yet to deliver a complete inventory
@@ -55,7 +51,7 @@ The sidecar SHALL report each node's live lanes, live agents, active agents, idl
 - **THEN** the lane remains in the known live count and the affected activity totals are unknown
 
 ### Requirement: Managed starts use the same capacity guard
-Cairn SHALL guard CLI lane start, web spawn and bulk-move destination reservations at the shared managed admission boundary. Automatic placement SHALL choose the eligible node with the most spare lane slots, with an ascending stable node-ID tie break. Explicit placement SHALL either admit the requested node or refuse it. An ineligible node includes any node with an unknown applicable lane limit, live occupancy or load decision, a refused load check, no spare slot, a maintenance or evacuation hold, or unmet launch prerequisites. A machine that is switched off counts as held. A light machine SHALL be chosen only when no normal one is eligible. While measured enforcement is disabled and no lane limit is configured on any node, a bulk move places by the load rule of bulk-agent-move instead. Panel, research, Actions and push-check readings alone SHALL NOT determine lane admission.
+Cairn SHALL guard CLI lane start, web spawn and bulk-move destination reservations at the shared managed admission boundary. Automatic placement SHALL choose the eligible node with the most spare lane slots, with an ascending stable node-ID tie break. Explicit placement SHALL either admit the requested node or refuse it. An ineligible node includes any node with an unknown applicable lane limit, live occupancy or load decision, a refused load check, no spare slot, a maintenance or evacuation hold, or unmet launch prerequisites. A machine that is switched off counts as held. A light machine SHALL be chosen only when no normal one is eligible. While measured enforcement is disabled and no lane limit is configured on any node, a bulk move places by the load rule of bulk-agent-move instead. Panel, research and Actions readings alone SHALL NOT determine lane admission.
 
 #### Scenario: Reservations change the selected node
 - **WHEN** one node has a limit of six, three live lanes and two reservations, and another eligible node has a limit of four and two live lanes
