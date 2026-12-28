@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using FileTime = System.Runtime.InteropServices.ComTypes.FILETIME;
 public static class CairnFileHolders {
+  public class Holder { public string name; public int pid; public string started; }
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct Info {
     public int Id; public FileTime Started;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string Name;
@@ -18,17 +19,17 @@ public static class CairnFileHolders {
   [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] Info[] processes, ref uint reasons);
   [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
   static void Check(int result) { if (result != 0) throw new Exception("Restart Manager error " + result); }
-  public static string[] Find(string path) {
+  public static Holder[] Find(string path) {
     uint session, needed, count = 64, reasons = 0;
     Check(RmStartSession(out session, 0, new System.Text.StringBuilder(33)));
     try {
       Check(RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero));
       var processes = new Info[count];
       Check(RmGetList(session, out needed, ref count, processes, ref reasons));
-      var found = new List<string>();
+      var found = new List<Holder>();
       for (int index = 0; index < count; index++) {
         long started = ((long)processes[index].Started.dwHighDateTime << 32) | (uint)processes[index].Started.dwLowDateTime;
-        found.Add(processes[index].Name + " (PID " + processes[index].Id + ", started " + DateTime.FromFileTimeUtc(started).ToString("o") + ")");
+        found.Add(new Holder { name = processes[index].Name, pid = processes[index].Id, started = DateTime.FromFileTimeUtc(started).ToString("o") });
       }
       return found.ToArray();
     } finally { RmEndSession(session); }
@@ -37,22 +38,42 @@ public static class CairnFileHolders {
 '@
 `;
 
-async function holdersOf(path: string): Promise<string> {
+type Holder = Readonly<{ name: string; pid: number; started: string }>;
+
+async function holdersOf(path: string): Promise<readonly Holder[]> {
   const outcome = await runScript(undefined, "name file holders", `${QUERY}Emit @{ holders = @([CairnFileHolders]::Find(${quote(path)})) }`);
-  if ("failure" in outcome) return `holder question failed: ${outcome.failure.message}`;
-  const holders = outcome.answer.holders as string[];
-  return holders.length === 0 ? "no holder found" : `held by ${holders.join(", ")}`;
+  if ("failure" in outcome) throw new Error(outcome.failure.message);
+  return outcome.answer.holders as Holder[];
 }
 
-/** Removes a case's scratch folder. EBUSY names the program that holds the file, then fails the case as before. */
+function describe(holders: readonly Holder[]): string {
+  if (holders.length === 0) return "no holder found";
+  return `held by ${holders.map(({ name, pid, started }) => `${name} (PID ${pid}, started ${started})`).join(", ")}`;
+}
+
+// A program already running when this test process began cannot be one the test started.
+// Windows dates this process a little before timeOrigin, so its own PID never counts as older.
+function allPredateThisTest(holders: readonly Holder[]): boolean {
+  return holders.length > 0 && holders.every(({ pid, started }) => pid !== process.pid && Date.parse(started) < performance.timeOrigin);
+}
+
+/** Removes a case's scratch folder. EBUSY names the holders, and fails the case unless all of them predate this test process. */
 export async function removeScratch(root: string, remove = rm, ask = holdersOf): Promise<void> {
   try {
     await remove(root, { recursive: true, force: true });
   } catch (error) {
     const { code, path = root } = error as NodeJS.ErrnoException;
     if (code !== "EBUSY") throw error;
-    const answer = await ask(path).catch((failure: unknown) => `holder question failed: ${String(failure)}`);
-    process.stderr.write(`EBUSY on ${path}: ${answer.replace(/[\r\n]+/gu, " ")}\n`);
-    throw error;
+    const report = (line: string) => process.stderr.write(`EBUSY on ${path}: ${line.replace(/[\r\n]+/gu, " ")}\n`);
+    let holders: readonly Holder[];
+    try {
+      holders = await ask(path);
+    } catch (failure) {
+      report(`holder question failed: ${String(failure)}`);
+      throw error;
+    }
+    report(describe(holders));
+    if (!allPredateThisTest(holders)) throw error;
+    process.stderr.write(`The folder stays: ${root}\n`);
   }
 }
