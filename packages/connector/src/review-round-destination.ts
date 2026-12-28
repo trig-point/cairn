@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { absentPathIdentity } from "@cairn/contract/config";
+import { absentPathIdentity, accountStateFolder } from "@cairn/contract/config";
 
 export { absentPathIdentity } from "@cairn/contract/config";
 
 export function reviewRoundDirectory(environment: NodeJS.ProcessEnv, home = environment.HOME || homedir()): string {
-  return environment.CAIRN_REVIEW_ROUND_TOKEN_DIR ?? join(home, ".local", "state", "cairn", "review-round-overrides");
+  return environment.CAIRN_REVIEW_ROUND_TOKEN_DIR ?? join(accountStateFolder(home), "review-round-overrides");
 }
 
 export type ReviewRoundDestination =

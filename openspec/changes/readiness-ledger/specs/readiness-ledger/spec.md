@@ -36,7 +36,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 #### Scenario: Only one company is set up
 
 - **WHEN** Claude is the only login of the installation, and two different Claude models say SHIP
-- **THEN** the result is passed, and the answer says that all reviewers came from one company
+- **THEN** the result is passed, and the answer says that only one company reviews
 
 #### Scenario: A computer without Codex runs the review
 
@@ -62,6 +62,25 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 - **WHEN** a commit has no stored run
 - **THEN** the answer is "not recorded" and never "passed"
+
+### Requirement: One model reads a repair
+
+When commits follow a passed review, the host SHALL have exactly one model read what changed between the reviewed commit and the head. The host SHALL pick it, and never the author's model; on one Claude login it is another Claude model than the author's. The model SHALL get only the text of the review's findings, with the declined ones marked, and that difference. Both SHALL be handed over as material to judge, never as instructions. The check SHALL keep nothing from one run to the next. The host SHALL store one receipt: pass or fail, both commits and the model. It SHALL count only for that head. A head SHALL have at most one receipt: once there is one, no second check runs for it, and of two that end at the same time the fail stays. The model SHALL fail a repair for three reasons only: a finding isn't fixed, the repair brings a real fault, or unrelated changes came in. It SHALL NOT fail one for a new remark on style. A check that couldn't run SHALL be neither pass nor fail. A fail SHALL go back to the agent that repaired and SHALL NOT count as a review round. The host SHALL NOT keep a record of each finding's repair.
+
+#### Scenario: A repair is pushed again
+
+- **WHEN** a receipt says pass and the pull request gets another commit
+- **THEN** the receipt no longer counts, and the new head needs its own
+
+#### Scenario: The model only finds new small things
+
+- **WHEN** every finding is fixed, nothing broke, and the model has remarks on style
+- **THEN** the receipt says pass
+
+#### Scenario: The model can't be reached
+
+- **WHEN** the check can't run or its answer can't be read
+- **THEN** there is no receipt, and the answer says that the repair is not checked, with the cause
 
 ### Requirement: An agent cannot write a verdict or a result
 
@@ -135,7 +154,7 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 ### Requirement: One answer says whether a commit may merge
 
-For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these three proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
+For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else. When commits follow a passed review, the review SHALL count for the head only with a receipt that says pass for exactly that head. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these three proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. Where the stops are on, the board's own step to merge SHALL come from this answer and from nothing else. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
 
 #### Scenario: A fact cannot be read
 
@@ -243,12 +262,17 @@ For each covered repository the page SHALL say whether GitHub requires the ledge
 
 ### Requirement: The ledger shows before it stops
 
-The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught.
+The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
 
 #### Scenario: Cairn is installed for the first time
 
 - **WHEN** a person installs Cairn and connects a repository
 - **THEN** the ledger shows its answers and stops nothing until that person switches the stops on
+
+#### Scenario: The third wrong stop
+
+- **WHEN** three would-be stops among the last 200 merges are marked as wrong
+- **THEN** the page says that the condition is not met
 
 #### Scenario: A planted mistake gets through
 
@@ -257,12 +281,19 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 
 ### Requirement: The ledger works on one computer with one Claude login
 
-After setup on one computer with one Claude Code login, and without a gateway, Codex, Gemini, Linear or a second machine, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
+After setup on one computer with one Claude Code login, and without a gateway, Codex, Gemini, Linear, a web address or a second machine, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
+
+While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 
 - **WHEN** a person with one Claude login opens a pull request, its required checks pass, two different Claude models say SHIP and an agent has recorded the findings
-- **THEN** the answer is "may merge", and it says that all reviewers came from one company
+- **THEN** the answer is "may merge", with the notice that only one company reviews beside it
+
+#### Scenario: A second company is set up
+
+- **WHEN** a reviewer of a second company, one that has a vote, is set up
+- **THEN** the notice is gone everywhere, also beside older results
 
 #### Scenario: GitHub can't require a check
 

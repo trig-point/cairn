@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { chromium, type Page } from "playwright";
+import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
@@ -1049,4 +1050,27 @@ void test("Remove names a Google account as its row does and takes away the acco
   await page.getByText("Removed", { exact: true }).waitFor();
   assert.deepEqual(await names(), ["Google account"]);
   assert.deepEqual(removed, ["a".repeat(43), "b".repeat(43)]);
+});
+
+void test("with no shared account set up the Usage page is one line, and with one gateway it keeps a line for every provider", async () => {
+  const unconfigured = { status: "unconfigured" } as const;
+  const browser = await chromium.launch();
+  const shown = async (usage: UsageReading) => {
+    const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route: "/usage", usage });
+    try {
+      await page.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+      return (await page.locator("main h2, main [role=status]").allInnerTexts()).map((line) => line.split("\n")[0]);
+    } finally {
+      await closeDashboardPage(page);
+    }
+  };
+  try {
+    assert.deepEqual(await shown({ kind: "ready", providers: { claude: unconfigured, codex: unconfigured },
+      gemini: { status: "not-installed" } }), ["No shared accounts in use"]);
+    assert.deepEqual(await shown({ kind: "ready", providers: {
+      claude: { status: "fresh", observedAt, accounts: [] }, codex: unconfigured } }),
+    ["Claude", "No accounts", "Codex", "Usage not configured", "Gemini", "Not installed"]);
+  } finally {
+    await browser.close();
+  }
 });
