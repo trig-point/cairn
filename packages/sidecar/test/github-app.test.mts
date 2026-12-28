@@ -36,6 +36,7 @@ function fakeGitHub() {
     account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
     conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
     installations: ((): Response => Response.json([])) as (page: string) => Response,
+    app: (): Response => Response.json({}),
     token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }], permissions: { checks: "write", metadata: "read" } }, { status: 201 }),
   };
   const request: typeof fetch = async (input, options) => {
@@ -43,6 +44,7 @@ function fakeGitHub() {
     calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), type: new Headers(options?.headers).get("content-type"), body: typeof options?.body === "string" ? options.body : "" });
     if (url.pathname.startsWith("/users/")) return answers.account();
     if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
+    if (url.pathname === "/app") return answers.app();
     if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
     if (url.pathname.endsWith("/installation")) return Response.json({ id: 9 });
     return answers.token();
@@ -368,6 +370,21 @@ void test("a short-lived key finds the app of a renamed account by its number", 
   await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, dependencies);
   const payload = github.calls.at(-1)!.authorization!.split(".")[1]!;
   assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");
+}));
+
+void test("GitHub app status carries GitHub's own page address for the app, and no other address", () => using({}, async ({ begin, finish, send, github }) => {
+  await finish(await begin());
+  const url = async () => ((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0] as { url?: string }).url;
+  for (const [answer, expected] of [
+    [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/apps/renamed` }), `${GITHUB_WEB_ORIGIN}/apps/renamed`],
+    [() => Response.json({ html_url: "https://elsewhere.example/apps/renamed" }), undefined],
+    [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/settings` }), undefined],
+    [() => new Response("", { status: 500 }), undefined],
+  ] as const) {
+    github.answers.app = answer;
+    assert.equal(await url(), expected);
+  }
+  assert.ok(github.calls.find(call => call.path === "/app")!.authorization!.startsWith("Bearer "));
 }));
 
 void test("a planted key, code and short-lived key appear in no answer, log or error", () => using({}, async ({ begin, finish, send, github, saved, answers, logged }) => {

@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
+import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
+import { chromium } from "playwright";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+
+const ORIGIN = "https://cairn.test";
+const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+const TYPES: Readonly<Record<string, string>> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
+const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
+
+type Answer = Readonly<{ status: number; body: object }>;
+
+/** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[] }) {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const tab = await browser.newPage();
+  const posts: { origin: string | undefined; authorization: string | undefined; body: Record<string, unknown> }[] = [];
+  const forms: { url: string; method: string; body: string }[] = [];
+  const violations: string[] = [];
+  tab.on("console", (message) => { if (message.text().includes("form-action")) violations.push(message.text()); });
+  await tab.routeWebSocket(/./u, () => undefined);
+  await tab.route(`${GITHUB_WEB_ORIGIN}/**`, async (route) => {
+    forms.push({ url: route.request().url(), method: route.request().method(), body: route.request().postData() ?? "" });
+    await route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Create GitHub App</title>" });
+  });
+  await tab.route(`${ORIGIN}/**`, async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === GITHUB_APP_STATUS_PATH) return json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
+    if (path === GITHUB_APPS_PATH) {
+      if (request.method() === "GET") return json(200, { apps: host.apps });
+      const headers = await request.allHeaders();
+      const body = request.postDataJSON() as Record<string, unknown>;
+      posts.push({ origin: headers.origin, authorization: headers.authorization, body });
+      if (body.operation === "begin") return json(200, { action: host.action ?? `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new?state=mark`, manifest: { name: app.name } });
+      if (body.operation === "remove") { host.apps = []; return json(200, { apps: [] }); }
+      const answer = host.finishes!.shift()!;
+      if (answer.status === 200) host.apps = [app];
+      return json(answer.status, answer.body);
+    }
+    if (extname(path) !== "") {
+      return route.fulfill({ contentType: TYPES[extname(path)] ?? "application/octet-stream", body: await readFile(join(dist, path)) });
+    }
+    return route.fulfill({
+      contentType: "text/html",
+      headers: { "content-security-policy": WEB_CONTENT_SECURITY_POLICY, "referrer-policy": WEB_REFERRER_POLICY },
+      body: await readFile(join(dist, "index.html")),
+    });
+  });
+  const section = tab.locator("#github-apps");
+  const create = async () => {
+    await section.getByLabel("Owner").fill("Trig-Point");
+    await section.getByRole("button", { name: "Create GitHub app" }).click();
+  };
+  return { tab, section, create, posts, forms, violations };
+}
+
+void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, create, posts, forms } = await open(context, { apps: [] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await section.getByText("No GitHub apps").waitFor();
+  await create();
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  assert.deepEqual(posts.map(({ authorization, body }) => ({ authorization, body })), [{ authorization: undefined, body: { operation: "begin", kind: "checks", owner: "Trig-Point" } }]);
+  assert.equal(forms.length, 1);
+});
+
+void test("the page sends GitHub's form to GitHub only, also after coming to Settings from Home", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const host: Parameters<typeof open>[1] = { apps: [] };
+  const { tab, section, create, forms, violations } = await open(context, host);
+  const settingsFromHome = async () => {
+    await tab.goto(ORIGIN);
+    await tab.getByRole("button", { name: "Menu" }).click();
+    await tab.getByRole("menuitem", { name: "Settings" }).click();
+    await section.getByText("No GitHub apps").waitFor();
+  };
+  const sent = [{
+    url: `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new?state=mark`, method: "POST",
+    body: new URLSearchParams({ manifest: JSON.stringify({ name: app.name }) }).toString(),
+  }];
+  await settingsFromHome();
+  await create();
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  assert.deepEqual(forms, sent);
+  assert.deepEqual(violations, []);
+  // Last, since a blocked form leaves Playwright waiting for a navigation.
+  host.action = "https://elsewhere.test/new";
+  await settingsFromHome();
+  const refused = tab.waitForEvent("console", (message) => message.text().includes("form-action"));
+  await create();
+  await refused;
+  assert.deepEqual(forms, sent);
+});
+
+void test("GitHub's way back leaves the address before the router starts, and its request names the page's origin", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, posts } = await open(context, { apps: [], finishes: [{ status: 200, body: { app } }] });
+  // The router writes history when it is created, so no write may leave the code in the address.
+  await tab.addInitScript(() => {
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (...args: Parameters<History["replaceState"]>) => {
+      replace(...args);
+      document.documentElement.dataset.writes = `${document.documentElement.dataset.writes ?? ""} ${location.search || "clean"}`;
+    };
+  });
+  await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
+  await section.getByText("GitHub app saved").waitFor();
+  await section.getByText(app.name).waitFor();
+  await section.getByText("Installed on chosen repositories").waitFor();
+  assert.equal(tab.url(), `${ORIGIN}/settings`);
+  const writes = (await tab.locator("html").getAttribute("data-writes"))!.trim().split(" ");
+  assert.ok(writes.length > 1 && writes.every(write => write === "clean"), writes.join(" "));
+  assert.deepEqual(posts.map(({ origin, body }) => ({ origin, body })), [{ origin: ORIGIN, body: { operation: "finish", state: "mark", code: "made-up" } }]);
+});
+
+void test("a failed return links the owner's app settings and saves on Try again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, create, posts } = await open(context, { apps: [], finishes: [
+    { status: 503, body: { error: "GitHub did not answer. Try again" } }, { status: 200, body: { app } },
+    { status: 409, body: { error: "Start the GitHub app again" } },
+  ] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await create();
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
+  await section.getByRole("alert").filter({ hasText: "The app may already exist on GitHub" }).waitFor();
+  assert.equal(await section.getByRole("link", { name: "Open GitHub app settings" }).getAttribute("href"), `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps`);
+  await section.getByRole("button", { name: "Try again" }).click();
+  await section.getByText("GitHub app saved").waitFor();
+  assert.equal(posts.length, 3);
+  // A repeated answer: the code is used up and the app is saved, so the link is the app's own page.
+  await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
+  await section.getByRole("link", { name: "Open the app on GitHub" }).waitFor();
+  assert.equal(await section.getByRole("link", { name: "Open the app on GitHub" }).getAttribute("href"), page);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
+});
+
+void test("a saved app installs from GitHub's address, shows its reach and is removed after a warning", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, posts } = await open(context, { apps: [app] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await section.getByText("Installed on chosen repositories").waitFor();
+  await section.getByText("Sends checks that a GitHub rule can require").waitFor();
+  assert.equal(await section.getByRole("link", { name: "Install on GitHub" }).getAttribute("href"), `${page}/installations/new`);
+  await section.getByRole("button", { name: "Check again" }).click();
+  await section.getByRole("button", { name: "Remove" }).click();
+  await section.getByText("The app stays on GitHub").waitFor();
+  await section.getByText("New commits wait where a rule requires its check").waitFor();
+  await section.getByRole("button", { name: "Confirm removal" }).click();
+  await section.getByText("No GitHub apps").waitFor();
+  assert.deepEqual(posts.map(({ body }) => body), [{ operation: "remove", appId: 77 }]);
+});
