@@ -612,7 +612,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
-  const outside = { tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
+  const outside = { askedAt: new Map<string, string>(), tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
   /** Descriptions by issue id, or a failure's reason. */
   const descriptions = { texts: new Map<string, string | Readonly<{ reason: string }>>(), asked: [] as string[][] };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
@@ -623,7 +623,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
       return [key, typeof found === "object" && found !== null ? { kind: "failed", ...found } : { kind: "answered",
         ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null } }] as const;
     }));
-    return { reads, cost: { requests: 1, points: 1 } };
+    return { reads, cost: { requests: 1, points: 1 }, askedAt: outside.askedAt };
   };
   const driver: TrackerDriver = {
     ...options.teams === undefined ? {} : { readTickets, readTeamKeys: async (signal: AbortSignal) => {
@@ -2091,6 +2091,35 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   await run.pass(61);
   assert.equal(run.store.outsideTickets("linear-work").size, 0, "an entry no plan names goes");
   await run.refresher.stop();
+});
+
+void test("each outside answer is stored with the start of its own request", async () => {
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
+  run.link("1", [], X, "unstarted");
+  planOf(run, [...OUTSIDE_PLAN, { task: "1.3", ticket: "PER-2" }]);
+  const later = new Date(NOW.getTime() + 5_000).toISOString();
+  run.outside.askedAt.set("PER-1", NOW.toISOString()).set("PER-2", later);
+  await run.pass(0);
+  assert.deepEqual(["PER-1", "PER-2"].map((key) => run.store.outsideTickets("linear-work").get(key)?.answer?.readAt), [NOW.toISOString(), later]);
+  await run.refresher.stop();
+});
+
+void test("a key no plan names any more hands its newer answer to the key that stays", async (context) => {
+  const answered = (minutes: number, category: "unstarted" | "completed") => ({ failure: null, answer: { readAt: new Date(NOW.getTime() + minutes * 60_000).toISOString(),
+    ticket: { issueId: "uuid-9", key: "PER-9", url: "https://localhost/issue/PER-9", statusName: category, category, blockedBy: [], descriptionWait: null } } });
+  // With no team list nothing is asked, so one key goes, one is filled, and the number of entries stays.
+  const rows = [["with a request in that pass", ["PER-9", "PER-1"], [["PER-1"]], true], ["with no request in that pass", ["PER-9"], [], false]] as const;
+  for (const [name, plan, asked, teams] of rows) await context.test(name, async () => {
+    const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
+    run.link("1", [], X, "unstarted");
+    planOf(run, plan.map((ticket, index) => ({ ...OUTSIDE_PLAN[0]!, task: `1.${index + 1}`, ticket, dependsOn: [] })));
+    if (!teams) run.outside.readTeams = () => Promise.resolve({ kind: "failed", reason: "unreachable" });
+    run.store.saveOutsideTickets("linear-work", new Map([["OLD-9", answered(0, "completed")], ...teams ? [["PER-9", answered(-1, "unstarted")] as const] : []]));
+    await run.pass(0);
+    const entries = run.store.outsideTickets("linear-work");
+    assert.deepEqual([run.outside.asked, entries.get("PER-9")?.answer?.ticket?.category, entries.has("OLD-9")], [asked, "completed", false]);
+    await run.refresher.stop();
+  });
 });
 
 void test("a refused or failed outside read keeps the last answer over a restart, is asked first on the next pass, and fails no project's read", async () => {

@@ -1106,6 +1106,19 @@ void test("a hold under the key the ticket has now, which Linear was not asked f
   assert.deepEqual(pageDetail(run, itemId).keel?.tasks.map(({ state }) => state), ["not-read", "not-read"]);
 });
 
+void test("an older answer that there is no such ticket under an issue's new key yields to the answer that gave it that key", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.membership("board", {});
+  run.keel("board", [{ ticket: "OLD-1" }, { ticket: "NEW-1", waitsFor: "A release." }]);
+  run.store.saveOutsideTickets("linear", new Map<string, OutsideEntry>([
+    ["NEW-1", { failure: null, answer: { readAt: at(NOW - 60_000), ticket: null } }],
+    ["OLD-1", { failure: null, answer: { readAt: at(NOW), ticket: { issueId: "uuid-9", key: "NEW-1", url: `${LINEAR}/cai/issue/NEW-1`, statusName: "unstarted", category: "unstarted", blockedBy: [], descriptionWait: null } } }],
+  ]));
+  run.pass();
+  assert.deepEqual(pageDetail(run, itemId).keel?.tasks.map(({ state }) => state), ["not-read", "not-read"]);
+});
+
 void test("a ticket another plan names under its new key, reopened since, blocks what comes after it", (context) => {
   const run = host(context);
   const itemId = run.register("board");

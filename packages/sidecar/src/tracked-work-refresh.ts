@@ -24,7 +24,7 @@ import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, encodeOutsideEntries, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { KEEL_BEHIND_MEMBERSHIP_MS } from "./tracked-work-keel-notes.ts";
@@ -1164,16 +1164,18 @@ export class TrackedWorkRefresher {
     const hasTeam = (key: string) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-")));
     const due = teamKeys.list([connectionId]).unread ? [] : wanted;
     const reads = new Map<string, NonNullable<ReturnType<OutsideReads["reads"]["get"]>>>();
+    const askedAt = new Map<string, string>();
     let cost = NO_COST;
     for (const batch of [due.filter(hasTeam), ...due.filter((key) => !hasTeam(key)).map((key) => [key])]) {
       if (batch.length === 0) continue;
       const answered = await driver.readTickets(batch, signal);
       if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
       for (const [key, read] of answered.reads) reads.set(key, read);
+      for (const [key, at] of answered.askedAt ?? []) askedAt.set(key, at);
       cost = addCost(cost, answered.cost);
     }
-    const next = withOutsideReads(stored, named, reads, startedAt);
-    if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
+    const next = withOutsideReads(stored, named, reads, startedAt, askedAt);
+    if (encodeOutsideEntries(next) !== encodeOutsideEntries(stored) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
       this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
     }
     if (due.length === 0) return;

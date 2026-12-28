@@ -568,15 +568,17 @@ export class LinearDriver implements TrackerDriver {
    * Plan tickets by key, archived ones included, never from the share of the hour kept for the polls. The whole
    * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
    */
-  readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
-    return this.#readNow(TICKET_BATCH_SHAPE, keys, async (reply, session) => {
+  async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
+    const askedAt = new Map<string, string>();
+    const read = await this.#readNow(TICKET_BATCH_SHAPE, keys, async (reply, session) => {
       if (reply instanceof ReadFailure) throw reply;
       if (reply === MISSING || reply.trashed === true) return { kind: "answered", ticket: null } as const;
       const issueId = text(reply.id);
       const relations = await this.#morePages(session, issueId, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations);
       const blockedBy = this.#blockedBy(relations).map(({ issueRef, identifier, category }): OutsideBlocker => ({ issueId: issueRef.externalId, identifier, category }));
       return { kind: "answered", ticket: outsideTicket(reply, issueId, blockedBy) } as const;
-    }, signal);
+    }, signal, askedAt);
+    return { ...read, askedAt };
   }
 
   /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
@@ -596,7 +598,7 @@ export class LinearDriver implements TrackerDriver {
     }, signal)).reads;
   }
 
-  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal) {
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>) {
     const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
@@ -611,7 +613,7 @@ export class LinearDriver implements TrackerDriver {
       const batch = keys.slice(start, start + shape.size);
       const replies: BatchReplies = new Map();
       try {
-        await this.#batch(session, shape, batch, {}, replies);
+        await this.#batch(session, shape, batch, {}, replies, askedAt);
       } catch (error) {
         for (const key of batch) reads.set(key, failed(error));
       }
@@ -966,12 +968,16 @@ export class LinearDriver implements TrackerDriver {
   }
 
   /** One aliased request for a batch; a failure of the request itself fails the whole batch by throwing. `results` keeps the replies that came before a throw. */
-  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields, results: BatchReplies = new Map()): Promise<BatchReplies> {
+  async #batch(session: Session, shape: BatchShape, batch: readonly string[], variables: Fields, results: BatchReplies = new Map(), askedAt?: Map<string, string>): Promise<BatchReplies> {
     const { entity = "Issue" } = shape;
     const root = entity.toLowerCase();
+    const sentAt = this.#readAt();
     const reply = await this.#post(session, batchQuery(shape, batch.length), { ...Object.fromEntries(batch.map((id, index) => [`id${index}`, id])), ...variables });
     if (reply.errors.length === 0 || batch.length === 1) {
-      batch.forEach((id, index) => results.set(id, single(reply, `${root}${index}`, entity)));
+      batch.forEach((id, index) => {
+        results.set(id, single(reply, `${root}${index}`, entity));
+        askedAt?.set(id, sentAt);
+      });
       return results;
     }
     // One alias error nulls the whole reply, so the tickets are asked again in smaller groups to tell a missing one from its siblings.
@@ -979,7 +985,7 @@ export class LinearDriver implements TrackerDriver {
     for (let start = 0; start < batch.length; start += size) {
       const group = batch.slice(start, start + size);
       try {
-        await this.#batch(session, shape, group, variables, results);
+        await this.#batch(session, shape, group, variables, results, askedAt);
       } catch (error) {
         if (!(error instanceof ReadFailure)) throw error;
         for (const id of group) if (!results.has(id)) results.set(id, error);

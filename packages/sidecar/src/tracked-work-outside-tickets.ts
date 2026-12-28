@@ -27,8 +27,8 @@ export type OutsideEntry = Readonly<{ answer: OutsideAnswer | null; failure: Rea
 export type OutsideEntries = ReadonlyMap<string, OutsideEntry>;
 
 type TicketAnswer = Readonly<{ kind: "answered"; ticket: OutsideTicket | null }> | Readonly<{ kind: "failed"; reason: string }>;
-/** One answer per asked key, so one key's failure leaves the others' answers. */
-export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost }>;
+/** One answer per asked key, so one key's failure leaves the others' answers. `askedAt` is when each answer's own request began. */
+export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost; askedAt?: ReadonlyMap<string, string> }>;
 export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> }>;
 
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
@@ -37,7 +37,7 @@ const isFinished = (category: WorkflowCategory): boolean => category === "comple
 
 /**
  * One answer for each issue: the one whose read began last, with its own failure, under every key that was answered
- * with the issue and under the key it has now. A key that says something else keeps it.
+ * with the issue and under the key it has now. A key that says something else keeps it only while that is as new.
  */
 export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
   const latest = new Map<string, OutsideEntry>();
@@ -46,10 +46,10 @@ export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
     if (ticket && Date.parse(readAt!) > Date.parse(latest.get(ticket.issueId)?.answer!.readAt ?? "1970-01-01T00:00:00Z")) latest.set(ticket.issueId, entry);
   }
   const merged = new Map([...entries].map(([key, entry]) => [key, latest.get(entry.answer?.ticket?.issueId ?? "") ?? entry]));
-  for (const [issueId, entry] of latest) {
+  for (const entry of latest.values()) {
     const key = entry.answer!.ticket!.key.toUpperCase();
     const there = merged.get(key);
-    if (there === undefined || there.answer === null || there.answer.ticket?.issueId === issueId) merged.set(key, entry);
+    if (there?.answer == null || Date.parse(entry.answer!.readAt) > Date.parse(there.answer.readAt)) merged.set(key, entry);
   }
   return merged;
 }
@@ -112,10 +112,15 @@ export function dueOutsideKeys(outside: ReadonlySet<string>, entries: OutsideEnt
     .sort((left, right) => left.order - right.order).map(({ key }) => key);
 }
 
-/** The entries after a read that began at `at`, without the keys that no plan names any more. */
-export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], at: string): OutsideEntries {
-  const next = new Map([...entries].filter(([key]) => named.has(key)));
+/**
+ * The entries after a read pass that began at `passAt`, without the keys that no plan names any more. A key that stays
+ * takes the newest answer about its issue first, so dropping the key it was asked under loses nothing.
+ */
+export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], passAt: string, askedAt: ReadonlyMap<string, string>): OutsideEntries {
+  const next = new Map([...oneAnswerPerIssue(entries)].filter(([key]) => named.has(key))
+    .map(([key, { answer }]): [string, OutsideEntry] => [key, { answer, failure: entries.get(key)?.failure ?? null }]));
   for (const [key, read] of reads) {
+    const at = askedAt.get(key) ?? passAt;
     next.set(key, read.kind === "answered" ? { answer: { readAt: at, ticket: read.ticket }, failure: null }
       : { answer: next.get(key)?.answer ?? null, failure: { at, reason: read.reason } });
   }
