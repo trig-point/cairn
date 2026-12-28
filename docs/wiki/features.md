@@ -37,8 +37,8 @@ shows the departure page.
 - **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
   marker you can click. A clipped tool result offers **Show full output**.
 - Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
-- Chat works for Claude Code, Codex and Gemini (`agy`) agents. The tab reads `Chat · unavailable`
-  for a Muse agent, when the machine's feed isn't live, or when the machine's connector is too old
+- Chat works for Claude Code, Codex, Gemini (`agy`) and Muse agents. The tab reads
+  `Chat · unavailable` when the machine's feed isn't live, or when the machine's connector is too old
   to serve conversations. It also appears when the agent kind is missing or a non-Codex pane has
   no reported session. Use Terminal in those cases (`apps/web/src/features/chat/availability.ts`).
 - The page remembers which view you picked and whether tool calls are shown.
