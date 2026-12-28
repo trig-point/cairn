@@ -874,12 +874,16 @@ void test("a retry whose write got no answer is reported as unknown, not as refu
 
 void test("a retry over queued messages or an unreadable turn file says so, and the log says what it read", hang, async () => {
   const unread = new Error("turn file gone");
-  for (const [screen, readTurn, code, guard] of [
+  const gone = () => Promise.resolve(FAILED);
+  for (const [screen, readTurn, code, guard, agentFailure] of [
     [[RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[22m", RULE].join("\n"), () => Promise.resolve(FAILED), "prompt-messages-queued", "queued"],
     [AFTER_ERROR_SCREEN, () => Promise.reject(unread), "prompt-pane-unread", "not-reached"],
+    [AFTER_ERROR_SCREEN, gone, "prompt-pane-unread", "not-reached", unread],
+    [unread, gone, "prompt-pane-unread", "not-reached"],
   ] as const) {
     const daemon = new GuardDaemon("claude", screen);
     daemon.status = "idle";
+    daemon.agentFailure = agentFailure;
     const diagnostics: string[] = [];
     const causes: unknown[] = [];
     const reply = await sendPrompt(daemon, false, { requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" },

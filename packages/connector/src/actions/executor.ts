@@ -1,6 +1,5 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
-import { stripVTControlCharacters } from "node:util";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
@@ -220,7 +219,6 @@ import {
   promptStandsInLine,
   readComposer,
   codexComposerRows,
-  readAgentInputLine,
   readDeliveryScreen,
   readClaudeStopScreen,
   readIdleEmptyComposer,
@@ -4131,7 +4129,7 @@ export class ActionExecutor {
   ): Promise<void> {
     const refuse = (code: UplinkRefusalCode, why: string): never => { throw new ActionRefusalError(code, why); };
     await this.resizesSettled(entry, paneId);
-    const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
+    const agent = asOptionalRecord(await this.readBeforeRetry(() => this.paneAgent(entry, paneId, { readOnly: true })));
     const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
     if ((kind !== "claude" && kind !== "codex") || this.failedTurns === undefined) return refuse("unsupported-action", "no failed turn is read for this agent");
     if (asOptionalRecord(agent?.agent_session)?.value !== sessionId) refuse("not-found", "the pane does not hold that session");
@@ -4141,13 +4139,23 @@ export class ActionExecutor {
     });
     if (turn?.id !== turnId || turn.error === undefined) refuse("failed-turn-changed", "that failed turn is not the last one");
     // Read last, so it is the newest thing known at the write.
-    const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
+    const screen = await this.readBeforeRetry(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
     const reading = retryScreenReading(kind, screen);
     const idle = agent?.agent_status === "idle" || agent?.agent_status === "done";
     const shown = !idle && (reading === "ready" || reading === "unconfirmed") ? "busy" : reading;
     entry.composerReads += 1;
     entry.composerReading = shown;
     if (shown !== "ready") refuse(RETRY_SCREEN_REFUSALS.get(shown) ?? "prompt-composer-unconfirmed", `the retry's check reads ${shown}`);
+  }
+
+  private async readBeforeRetry<Result>(read: () => Promise<Result>): Promise<Result> {
+    try {
+      return await read();
+    } catch (error: unknown) {
+      if (error instanceof ActionRefusalError) throw error;
+      this.onDiagnostic("Could not read the pane before a retry", error);
+      throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+    }
   }
 
   /** Waits for the command's own output: Claude writes it only once the command ends. */
