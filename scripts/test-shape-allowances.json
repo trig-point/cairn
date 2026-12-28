@@ -569,6 +569,10 @@
         "count": 3,
         "reason": "runScript: execFile launches a child process in a unit test.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed.; child: Cannot analyze generated source: child_process in it: child_process is reached other than by a named import of its launchers, so its launches cannot be followed."
       },
+      "scripts/push-checks.test.mts": {
+        "count": 9,
+        "reason": "Boundary file: real pushes through the hook to a throwaway bare repository, and the git setup they need."
+      },
       "scripts/run-script-tests.test.mts": {
         "count": 1,
         "reason": "runRunnerFixture: spawnSync(...) (child launch)."

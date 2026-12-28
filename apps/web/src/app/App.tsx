@@ -541,7 +541,8 @@ function AppContent({
     claimLease: claimLease ?? (() => false),
     releaseLease: releaseLease ?? (() => false),
     ...(renewLease === undefined ? {} : { renewLease }),
-  }), [activeLeaseStore, claimLease, releaseLease, renewLease]);
+    ...(takeoverAvailable === undefined ? {} : { takeoverAvailable }),
+  }), [activeLeaseStore, claimLease, releaseLease, renewLease, takeoverAvailable]);
   const sendTransport = useMemo<SendTransportContextValue>(() => ({
     store: activeSendStore,
     keyboardStore: activeKeyboardStore,

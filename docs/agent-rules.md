@@ -43,7 +43,7 @@ Existing violations are counted per file in `scripts/no-swallowed-error-allowanc
 
 What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`, a checked map. Read it for a question across programs; skip it when you know the file.
 
-A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. The nightly `checks` job runs `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`; a lane does not run it before a push. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
+A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. The nightly `checks` job runs `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`. Keep the file at one field per line. A lane runs `node apps/web/test/support/check-architecture-model.mts --write apps/web/src/features/architecture/cairn-architecture.json` only to restore that form. The check refuses any other form, checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
 
 ## CI runners
 
@@ -75,7 +75,7 @@ These rules apply now. A named ticket that has not landed adds its automated che
 
 Agent tooling lives in `agent-config/codex/cairn-tooling/`. Set `CAIRN_CHECKOUT` to an absolute built Cairn checkout and invoke tools through that directory's `run.mts`; `scripts/lane-allowlist.json` stays in Cairn.
 
-**A push starts no check on the machine.** A lane runs locally the test files it touched, what must be built for them, and the red proof on those files. Everything else is GitHub's, and a merge needs green `ci-result` on the exact head. Private install runs, and Windows or Mac behaviour that GitHub cannot show, stay as they are.
+**A push runs only light checks on the machine.** `pnpm install` switches on `.githooks/pre-push`, which runs the config guard and ESLint without type rules on the changed files; its findings stop the push, and `NOT CHECKED` lets it through. Run locally the test files you touched, what must be built for them, and the red proof on those files. Everything else is GitHub's, and a merge needs green `ci-result` on the exact head. Private install runs, and Windows or Mac behaviour that GitHub cannot show, stay as they are.
 
 **Lanes work only an approved ticket.** Findings outside its scope become proposed tickets, not work. Every start, resumption and fix-round prompt uses the shared approval through `run.mts lane-ticket-check.mts --ticket <KEY>`. Before merge, `run.mts merge-check.mts --ticket <KEY> --opened <pull request created_at> --path <changed-path>` (one `--path` for each changed file, a renamed file's old path included) verifies approval and that every path is on the `Package:` line of the ticket's description, under a folder on it, or in the fixed shared files. Checked by the ticket and merge checks and review.
 
