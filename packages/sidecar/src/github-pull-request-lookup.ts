@@ -18,7 +18,7 @@ const QUERY = `query PullRequestLookup($owner: String!, $name: String!, $number:
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
     nameWithOwner databaseId
-    pullRequest(number: $number) { number title state isDraft reviewDecision headRefOid
+    pullRequest(number: $number) { number title state isDraft reviewDecision headRefOid headRefName
       commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } } }
   }
 }`;
@@ -52,6 +52,7 @@ function interpretPullRequest(entry: unknown, errors: readonly Fields[], reposit
   const open = pull.isDraft === true ? "draft" : pull.isDraft === false ? "open" : undefined;
   const parsed = githubPullRequestSchema.safeParse({
     title: pull.title,
+    ...typeof pull.headRefName === "string" ? { headBranch: pull.headRefName } : {},
     state: pull.state === "OPEN" ? open : pull.state === "CLOSED" ? "closed" : pull.state === "MERGED" ? "merged" : undefined,
     checks: headChecks(pull, errors.filter(rollupError)),
     reviewDecision: REVIEW_DECISIONS.get(pull.reviewDecision),

@@ -1,6 +1,6 @@
 import type { RoleHolder, RoleReport } from "@cairn/contract/fleet";
 import type { RoleFaultAskPost } from "./operator-asks.ts";
-import { roleFaultAskId } from "./role-fault-alerts.ts";
+import { roleFaultAskId } from "./host-ask-id.ts";
 
 const CERTIFICATE_WAIT_MILLISECONDS = 10 * 60_000;
 const RETRY_MILLISECONDS = 60_000;

@@ -14,6 +14,7 @@ import { commandRepositories, repoFlag } from "./github-lane-target.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
 import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
 import { forwardFiltered } from "./github-lane-output.ts";
+import { reportOpenedPullRequest, watchForPullRequest } from "./github-pull-request-report.ts";
 
 const commands = new Set(["pr", "issue", "repo", "api", "run", "workflow", "release", "label", "search"]);
 const urlPrefix = /^(?:[a-z][a-z0-9+.-]*:)?\/\//iu;
@@ -149,7 +150,7 @@ function windowsGitHubCliVariables(home: string, environment: NodeJS.ProcessEnv)
 
 export async function runGitHubCli(args: readonly string[], options: CommandOptions,
   environment = process.env, output: { stdout: Writable; stderr: Writable } = { stdout: process.stdout, stderr: process.stderr },
-  clock: TokenReadClock = tokenReadClock,
+  clock: TokenReadClock = tokenReadClock, report: typeof reportOpenedPullRequest = reportOpenedPullRequest,
 ): Promise<number> {
   try {
     const [command, ...parameters] = args;
@@ -186,9 +187,12 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         const basic = bytes.toString("base64");
         return [basic, basic.replace(/=+$/u, ""), bytes.toString("base64url")];
       })];
+      const openedPullRequest = watchForPullRequest(command, parameters, child.stdout);
       forwardFiltered(child.stdout, output.stdout, secrets);
       forwardFiltered(child.stderr, output.stderr, secrets);
       const [status] = await once(child, "close") as [number | null];
+      const opened = status === 0 ? openedPullRequest?.() : undefined;
+      if (opened !== undefined) await report(opened, environment, output.stderr);
       return status ?? 1;
     } finally {
       await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() =>
