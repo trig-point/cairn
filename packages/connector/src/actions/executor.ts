@@ -1,5 +1,6 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
+import { stripVTControlCharacters } from "node:util";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
@@ -217,6 +218,7 @@ import {
   promptBaseline,
   promptStandsInLine,
   readComposer,
+  codexComposerRows,
   readAgentInputLine,
   readDeliveryScreen,
   readClaudeStopScreen,
@@ -724,8 +726,12 @@ const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COM
 function retryScreenReading(kind: "claude" | "codex", screen: string): string {
   if (readAgentInputLine(kind, screen).state === "text") return "draft";
   if (kind === "claude") return readIdleEmptyComposer(screen);
+  // The delivery reader has no busy state for Codex; its stop reader sees a running turn.
+  const stop = readCodexStopScreen(stripVTControlCharacters(screen).split(/\r?\n/u));
+  if (stop !== "unclear") return stop === "working" ? "busy" : "menu";
   const { state } = readDeliveryScreen(kind, screen);
-  return state === "blocked" ? "menu" : state === "empty" ? "ready" : "unconfirmed";
+  if (state === "blocked") return "menu";
+  return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
 }
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.

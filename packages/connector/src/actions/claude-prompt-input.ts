@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   ATTACHMENT_LINE_PREFIX,
   codexPasteMarker,
@@ -290,6 +291,12 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
   return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
+}
+
+/** How many rows Codex's input box holds; typed blank lines are rows with nothing in them. */
+export function codexComposerRows(screen: string): number | undefined {
+  const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()), "codex");
+  return box === undefined ? undefined : box.bottomRuleIndex - box.topRuleIndex - 1;
 }
 
 function lowestAgentBox(

@@ -799,6 +799,9 @@ void test("a command's proof is waited for, and none within Claude's start limit
 const AFTER_ERROR_SCREEN = ["❯ go on", "", "⏺ API Error: 500", "", RULE, "❯\u00a0\u001b[2mSend a message to try again\u001b[22m", RULE, "  cwd │ Ctx: 3%"].join("\n");
 const CODEX_EMPTY_SCREEN = [RULE, "\u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
 const CODEX_DRAFT_SCREEN = [RULE, "\u001b[1m›\u001b[0m half a codex draft", RULE].join("\n");
+const promptFixture = (name: string) => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
+const CODEX_WORKING_SCREEN = promptFixture("codex-0.174.0-working-ansi");
+const CODEX_QUESTION_SCREEN = promptFixture("codex-0.162.1-queued-question-collapsed-ansi");
 const FAILED = { id: "turn-1", at: "2026-12-28T08:00:00.000Z", error: { code: "server_error", curable: true, message: "500" } };
 
 async function retry(kind: string, screen: string, status: string, turn: typeof FAILED | { id: string; at: string } | null = FAILED,
@@ -834,6 +837,9 @@ void test("a retry types nothing and names what failed", hang, async () => {
     ["another turn", "claude", AFTER_ERROR_SCREEN, "idle", { ...FAILED, id: "turn-2" }, SESSION_ID, "failed-turn-changed"],
     ["a clean end", "codex", CODEX_EMPTY_SCREEN, "idle", { id: "turn-1", at: FAILED.at }, SESSION_ID, "failed-turn-changed"],
     ["a turn begun", "claude", AFTER_ERROR_SCREEN, "idle", null, SESSION_ID, "failed-turn-changed"],
+    ["codex turn still shown", "codex", CODEX_WORKING_SCREEN, "idle", FAILED, SESSION_ID, "busy"],
+    ["codex queued question", "codex", CODEX_QUESTION_SCREEN, "idle", FAILED, SESSION_ID, "prompt-menu-open"],
+    ["codex blank typed lines", "codex", [RULE, "\u001b[1m›\u001b[0m ", "", RULE].join("\n"), "idle", FAILED, SESSION_ID, "prompt-composer-unconfirmed"],
     ["another kind", "gemini", CODEX_EMPTY_SCREEN, "idle", FAILED, SESSION_ID, "unsupported-action"],
   ] as const;
   for (const [name, kind, screen, status, turn, sessionId, code] of cases) {
