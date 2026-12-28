@@ -7,7 +7,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 1.3 CAI-7439: `review_record` refuses a typed verdict or result (review-service-orch)
 - [ ] 1.5 CAI-7518: after a repair, one model that isn't the author's reads what changed since the review, and the host stores one receipt, pass or fail (review-service-orch)
 - [ ] 1.6 CAI-7455: agent-config's review scripts send only what an agent decided about findings, and read the result from the host's count (review-service-orch)
-- [ ] 1.7 CAI-7450: a review leaves named files out of the patch and still runs on the pull request's real commit (review-service-orch)
+- [x] 1.7 CAI-7450: a review leaves named files out of the patch and still runs on the pull request's real commit (review-service-orch)
 
 ## 2. Checks and fresh reads
 
@@ -116,7 +116,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.8", "ticket": "CAI-7595", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-7596", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.1", "ticket": "CAI-4138", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "9.1", "ticket": "CAI-4138", "noPr": "OPS", "dependsOn": ["1.3", "3.2", "3.4", "5.3", "5.4", "6.3", "8.4", "8.8", "8.9", "8.10"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
