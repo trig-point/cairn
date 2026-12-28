@@ -222,7 +222,8 @@ reply target if Herdr confirms that the command runs in it. The command says whe
 will be typed in.
 
 At the start of a session, Cairn's MCP server tells an agent when to ask you something.
-`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
+`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking. The one
+for [reviews](reviews.md) is `cairn guide review`.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 

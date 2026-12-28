@@ -10,7 +10,9 @@ export interface PromptInput {
   baseRef: string;
   changed: string;
   diff: string;
+  /** What the caller asks of the reviewer. */
   focus: string;
+  messages?: readonly string[];
   tools: readonly ToolDescriptor[];
 }
 
@@ -45,24 +47,25 @@ function toolGuideFor(toolNames: readonly string[]): string {
   ].filter(Boolean).join("\n");
 }
 
-export const BLOCKER_BAR = `BLOCKER BAR (ruling guards-realistic-fixed-list): a finding blocks only when you name what produces its input or state today, with a citation. Accepted producers:
+const blockerBar = `BLOCKER BAR: a finding blocks only when you name what produces its input or state today, with a citation. Accepted producers:
 
-1. Code in this PR or on main that writes it (file:line).
+1. Code in this change or on the target branch that writes it (file:line).
 2. A file, store or machine state where it exists now (path, or the count you found).
-3. A user or operator action in the product, including a documented runbook or rollback step (name the step).
-4. The product's own processes acting during the operation: a scheduler, the sidecar, a retry.
-5. A named outside system doing it: a model reply, a library version, an OS or SDK behaviour, a service or machine being down.
+3. A person's action in the product, including a documented runbook or rollback step (name the step).
+4. The product's own processes acting during the operation: a scheduler, a background service, a retry.
+5. An outside system or caller doing it: a request the product accepts, a model reply, a library version, an OS or SDK behaviour, a service or machine being down.
 6. If the code under review is error handling or recovery, the error it exists to handle.
 
-These are not producers: a control you built, an injected failure, a stepped clock aimed at a boundary, a crash inside a sub-second gap, hand-made malformed input, and two writers on this single-user system. Report those as non-blocking notes, with one line on where telemetry would catch them. A machine that has not taken a Cairn update yet is never a producer (ruling upgrade-members-not-compat): report no finding that rests only on its old version, not even a missing message asking for the update. Data already on a machine (config, rulings, history, stores) must survive an update, also one that fails or is rolled back. A finding that an update loses such data blocks like any other when it names an accepted producer. Low-severity test, doc and convention findings are queued, not blocking.`;
+These are not producers: a control you built, an injected failure, a stepped clock aimed at a boundary, a crash inside a sub-second gap, and malformed input that nothing outside a test can send. Report those as non-blocking notes. Data people already have (settings, history, stores) must survive an update, also one that fails or is rolled back. A finding that such data is lost blocks like any other when it names an accepted producer. Low-severity test, doc and convention findings do not block.`;
 
 const laterRoundRule = "In later rounds, focus on the fix diff and earlier findings. Count a new finding outside the fix only if it is serious and has a realistic failure scenario.";
 
 export function buildPrompts(input: PromptInput): CriticPrompts {
+  const messages = input.messages?.length ? `=== COMMIT MESSAGES ===\n${input.messages.join("\n\n")}\n\n` : "";
   if (input.tools.length === 0) {
     return {
-      system: `Review the supplied diff and cite file and line for each finding. Use only the supplied evidence.\n\n${BLOCKER_BAR}\n\n${laterRoundRule}`,
-      user: `Base: ${input.baseRef}\nFocus: ${input.focus}\nChanged files:\n${input.changed}\nDiff:\n${input.diff}`,
+      system: `Review the supplied diff and cite file and line for each finding. Use only the supplied evidence.\n\n${blockerBar}\n\n${laterRoundRule}`,
+      user: `Base: ${input.baseRef}\nYour task: ${input.focus}\n${messages}Changed files:\n${input.changed}\nDiff:\n${input.diff}`,
     };
   }
   const toolNames = input.tools.map((tool) => tool.function.name);
@@ -81,12 +84,12 @@ ${hasCairn ? "0. UNDERSTAND INTENT \u2014 cairn_search the change's topic for th
 3. VERIFY each concern against the ACTUAL code before reporting it. If context elsewhere disproves it, DROP it.
 4. Report ONLY real correctness, security, logic, or convention bugs \u2014 each with file:line and a concrete fix. Skip pure style nits. If nothing real, say so plainly.
 
-${BLOCKER_BAR}
+${blockerBar}
 
 ${laterRoundRule}
-${input.focus ? `\nPROJECT CONVENTIONS (treat as the source of truth; flag any violation):\n${input.focus}\n` : ""}`;
+${input.focus ? `\nYOUR TASK (from the person who asked for this review):\n${input.focus}\n` : ""}`;
 
-  const user = `Review this branch's changes against ${input.baseRef}. Use your tools to inspect the real code \u2014 the diff below is only orientation.\n\n=== CHANGED FILES ===\n${input.changed}\n\n=== DIFF (orientation only) ===\n${input.diff}`;
+  const user = `Review this branch's changes against ${input.baseRef}. Use your tools to inspect the real code \u2014 the diff below is only orientation.\n\n${messages}=== CHANGED FILES ===\n${input.changed}\n\n=== DIFF (orientation only) ===\n${input.diff}`;
   return { system, user };
 }
 

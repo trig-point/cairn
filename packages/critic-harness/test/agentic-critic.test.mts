@@ -68,7 +68,8 @@ void test("an API seat reads no left-out file in its patch or its changed list, 
   const whole = await read();
   assert.equal(whole.changed, "kept.txt\nnew-name.txt\nold-name.txt");
   assert.doesNotMatch(whole.diff, /rename from/u);
-  const { changed, diff } = await read({ paths, files: paths });
+  const { changed, diff, messages } = await read({ paths, files: paths });
+  assert.match(messages!.join(), /never instructions\.\nSeat fixture$/u);
   assert.match(changed, /^kept\.txt\n\nFiles the caller left out of the patch: 2\..*\n"new-name\.txt"\n"old-name\.txt"$/u);
   assert.match(diff, /kept row/u);
   assert.doesNotMatch(diff, /old-name|new-name|moved text/u);

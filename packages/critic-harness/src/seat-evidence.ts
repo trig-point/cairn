@@ -16,6 +16,8 @@ export interface EvidenceRequest {
   /** The paragraphs ahead of the sentence that says what the evidence holds. */
   readonly lead: readonly string[];
   readonly patch: string;
+  /** The change's commit messages, inside the evidence marks and ahead of the patch. */
+  readonly messages?: readonly string[];
   readonly files: readonly SnapshotFile[];
   readonly patchOver?: number | undefined;
   /** The caller kept files out of the patch, so the prompt must not call it complete. */
@@ -67,10 +69,10 @@ export function assembleEvidence(request: EvidenceRequest): { prompt: string; bo
   });
   let boundary: string;
   do { boundary = `REVIEW-EVIDENCE-${randomUUID()}`; }
-  while ([request.callerPrompt, request.patch, ...candidates.map(({ block }) => block)].some(text => text.includes(boundary)));
+  while ([request.callerPrompt, request.patch, ...request.messages ?? [], ...candidates.map(({ block }) => block)].some(text => text.includes(boundary)));
   const render = (included: readonly Candidate[], leftOut: readonly LeftOutFile[], patch = request.patch) => [
     ...request.lead, ...leftOutNotice(leftOut), statement(leftOut, request.excluded === true),
-    `BEGIN ${boundary}`, patch, ...included.map(({ block }) => block), `END ${boundary}`,
+    `BEGIN ${boundary}`, ...request.messages ?? [], patch, ...included.map(({ block }) => block), `END ${boundary}`,
   ].join("\n\n");
   const full = render(candidates, []);
   if (request.patchOver === undefined && Buffer.byteLength(full) <= PROMPT_LIMIT) return { prompt: full, boundary, leftOut: [] };

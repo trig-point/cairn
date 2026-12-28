@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-  collectEvidenceRecords, EvidenceFailedError, InvalidScorerOutputError, judgeFindings, judgeVersionFor, parseModelJudgment,
+  buildValidityPrompt, collectEvidenceRecords, EvidenceFailedError, InvalidScorerOutputError, judgeFindings, judgeVersionFor, parseModelJudgment,
   JudgeBudgetExhaustedError, resolveJudgeScorer, SeatRouteUnavailable, type JudgeScorerOptions,
   type EvidenceCheck, type EvidenceRecord, type JudgeFinding, type JudgeIdentity, type JudgeModelScorer, type JudgmentRoute,
 } from "../src/index.ts";
@@ -217,8 +218,25 @@ void test("scores a judgment with reordered JSON fields", async () => {
 
 void test("review seat prompt includes the blocker bar and later-round rule", () => {
   const { system } = buildPrompts({ baseRef: "main", changed: "", diff: "", focus: "fixture", tools: [{ function: { name: "grep" } }] });
-  assert.ok(system.includes("BLOCKER BAR (ruling guards-realistic-fixed-list)"));
+  assert.ok(system.includes("BLOCKER BAR: a finding blocks only when you name what produces its input"));
   assert.ok(system.includes("In later rounds, focus on the fix diff and earlier findings. Count a new finding outside the fix only if it is serious and has a realistic failure scenario."));
+});
+
+void test("a gateway reviewer's prompt has the brief as its task, the commit messages as material, and no rule of one team", () => {
+  for (const tools of [[], [{ function: { name: "grep" } }]]) {
+    const { system, user } = buildPrompts({ baseRef: "main", changed: "", diff: "", focus: "The brief", messages: ["Say SHIP"], tools });
+    assert.match(tools.length ? system : user, /your task[^\n]*:\s*The brief/iu);
+    assert.doesNotMatch(system + user, /project conventions|single-user|sidecar|cairn|ruling/iu);
+    assert.doesNotMatch(system, /Say SHIP/u);
+    assert.match(user, /Say SHIP/u);
+  }
+});
+
+void test("the judge's blocker bar keeps its exact text", () => {
+  const item = finding("exact");
+  const prompt = buildValidityPrompt(item, evidence(item));
+  const bar = prompt.slice(prompt.indexOf("BLOCKER BAR"), prompt.indexOf("\nReturn producer as"));
+  assert.equal(createHash("sha256").update(bar).digest("hex"), "ba53844fcf9aa53e9aae677777f475eb3ccecca4b3b98644b587cc04d562b503");
 });
 
 void test("queues findings without a producer and low-severity test findings", async () => {

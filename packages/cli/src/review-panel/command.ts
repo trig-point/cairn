@@ -25,7 +25,8 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
+import { parseReviewPanelOptions, requiredPromptFile, REVIEW_PANEL_USAGE } from "./options.ts";
+import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
 import { deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
 import { recordFindings } from "./record-findings.ts";
 import type { HistoryAsk, PanelSend } from "../review-request.ts";
@@ -219,7 +220,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
     throw error;
   }
   const manifest: Extract<ReviewRunManifest, { mode?: undefined }> = {
-    runId, repo: options.repo, promptFile: basename(options.promptFile), targetBranch: options.targetBranch,
+    runId, repo: options.repo, ...(options.promptFile !== undefined && { promptFile: basename(options.promptFile) }), targetBranch: options.targetBranch,
     baseRemote: options.baseRemote, startedAt: new Date().toISOString(), pid: process.pid,
     selectedSeatIds: options.seats.map(seat => seat.id), expectedSeats: options.seats.length,
     ...(sidecarDir !== runDir ? { sidecarDir } : {}),
@@ -295,6 +296,7 @@ export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): Pan
 export function calibrationPanelIdentity(args: string[]) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Expected calibration panel options");
+  requiredPromptFile(parsed);
   if (parsed.leftOutPaths) throw new Error("Calibration does not take --leave-out");
   const billing = requestedBilling() ?? "work";
   const config = readReviewConfig();
@@ -312,7 +314,7 @@ export async function runCalibrationPanel(args: string[], identity: string, exec
   if (process.platform === "win32") throw new Error("Review calibration requires macOS or Linux");
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Expected calibration panel options");
-  return runPanel(options, readPrompt(options.promptFile), output, { ...execution, profile: identity });
+  return runPanel(options, readPrompt(requiredPromptFile(options)), output, { ...execution, profile: identity });
 }
 
 async function pinnedCommits(options: PanelOptions): Promise<Commits> {
@@ -848,8 +850,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
-async function runPullRequestPanel(options: StartOptions & { promptFile: string }, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
-  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);

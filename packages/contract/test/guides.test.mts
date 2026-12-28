@@ -13,7 +13,7 @@ void test("the start text fits its limits and says the essentials first", () => 
   const text = agentInstructions();
   assert.ok(text.length <= INSTRUCTIONS_LIMIT, `${text.length} characters`);
   const head = text.slice(0, INSTRUCTIONS_HEAD_LIMIT);
-  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "own rules and skills come first"]
+  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "Asked to review a change, read `guide_read` with `review` first", "own rules and skills come first"]
     .map(phrase => head.indexOf(phrase));
   assert.ok(places.every(place => place >= 0), `missing from the first ${INSTRUCTIONS_HEAD_LIMIT} characters: ${places.join()}`);
   assert.deepEqual(places, [...places].sort((left, right) => left - right));

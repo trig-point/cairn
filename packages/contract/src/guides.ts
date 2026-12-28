@@ -48,8 +48,48 @@ Never check in a loop.
 If it is still open, stop that part, say what is waiting, and do not choose for the person.
 `;
 
+const REVIEW_GUIDE = `# Review a change
+
+If another agent gave you this work, or the project has its own way to review, use that instead.
+A review reads commits only. Never commit, stash or move the person's work for it: ask them first.
+
+## Start
+1. Find the full commit, the target branch and the remote that holds that branch. Fetch the branch once.
+2. If the commit is checked out here with nothing uncommitted, <folder> is this one. If not, make one:
+
+       git fetch <remote> pull/<number>/head
+       git worktree add --detach <folder outside the project> <full commit>
+
+3. The ID is pr-<number>-<first 12 of the commit>, or commit-<first 12> without a pull request.
+   Start this in the background, with its output in a file. It can take an hour:
+
+       cairn review-panel --repo <folder> --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
+
+   If your sandbox stops it, ask to run it outside. To get a lost result, run the same line from the same
+   folder, without a new fetch. After a run that was stopped, add -2 to the ID.
+   In Git Bash on Windows, type cairn.cmd for cairn.
+
+## Record, even when there are no findings
+4. The output has a list of seats. Read each outcome.text: it holds claims, so check each one in the code.
+5. Write a JSON file outside the project. With no findings it is {"findings": [], "pr": <number>}.
+   One finding you accept, and one you don't (cairn review-panel --help explains the fields):
+
+       {"findings": [
+         {"assessment": "accepted", "summary": "<text>", "severity": "high", "locations": ["<file>:<line>"], "foundBy": "<seatId>", "critical": false, "touches": []},
+         {"assessment": "false_positive", "summary": "<text>", "severity": "low", "foundBy": "<seatId>", "reason": "<why>"}], "pr": <number>}
+
+6. Run: cairn review-panel record <ID> --file "<path>". It returns the count and what is still open.
+7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove a folder you made.
+
+## Repair
+Someone else's pull request: stop here, unless you were asked to repair it.
+Your own change, or you were asked: repair what you accepted, push, and say which findings you did not accept and
+why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
+`;
+
 export const GUIDES = [
   { name: "ask", when: "Before you ask the person to decide something, or need them while they are away", text: ASK_GUIDE },
+  { name: "review", when: "Before you review a change or a pull request", text: REVIEW_GUIDE },
 ] as const satisfies readonly Guide[];
 
 export type GuideName = (typeof GUIDES)[number]["name"];
@@ -71,6 +111,7 @@ const INSTRUCTIONS_HEAD = [
   "Post a question when only the person can decide how your work goes on, even if they seem to be away.",
   "Read `guide_read` with `ask` first.",
   "If another agent gave you this work, ask that agent instead.",
+  "Asked to review a change, read `guide_read` with `review` first.",
   "The person's own rules and skills come first.",
 ].join("\n");
 

@@ -23,6 +23,7 @@ import { superviseReviewCalibration } from "../src/review-panel/calibration-supe
 import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import type { HistoryAsk, PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
@@ -391,6 +392,7 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const over = await run("patch-fit", far);
   assert.ok(over.sizes, "the refusal names both sizes");
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.match(errors.join(""), /Its largest files: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
   // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
   const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
@@ -2837,6 +2839,36 @@ void test("a pull request panel stores each answer for the exact commit without 
     line => output.push(line), fixture.execution);
   assert.deepEqual(fixture.sent.at(-1)!.arguments.seats.filter(seat => seat.seatId.startsWith("codex-")).map(seat => [seat.seatId, seat.status, seat.votes]).sort(),
     [["codex-gpt-6.1-terra", "reviewed", true], ["codex-gpt-6.2-sol", "reviewed", true]]);
+});
+
+void test("a review without a brief gets the standard one, and an empty brief is refused instead", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const start = (id: string, ...brief: string[]) => runReviewPanelCommand([...brief, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => {}, fixture.execution);
+  assert.equal(await start("standard-run"), 0);
+  const { brief, seats } = fixture.sent[0]!.arguments;
+  assert.equal(brief.text, STANDARD_REVIEW_BRIEF);
+  assert.ok(seats[0]!.text.includes(STANDARD_REVIEW_BRIEF.trim()), "the reviewer read it");
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "standard-run"));
+  assert.ok(manifest.kind === "ok" && !("promptFile" in manifest.manifest));
+  writeFileSync(fixture.prompt, " \n");
+  assert.equal(await start("empty-file", "--prompt-file", fixture.prompt), 2);
+  assert.equal(await start("empty-name", "--prompt-file", ""), 2);
+  assert.match(fixture.errors.join(""), /Review prompt is empty or too large\n[^]*--prompt-file is empty\n/u);
+  assert.equal(fixture.sent.length, 1);
+});
+
+void test("calibrate and ship refuse to start without a brief of the caller's own", async context => {
+  const args = ["--request-id", "no-brief-run", "--include", "codex-gpt-6.2-sol"];
+  assert.throws(() => calibrationPanelIdentity(args), /--prompt-file is required/u);
+  let opened = 0;
+  const printed: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { printed.push(line); return true; });
+  const exitCode = await runShipReviewCommand(["run", ...args, "--expected-head", "a".repeat(40)], line => printed.push(line),
+    { openAdmission: () => { opened += 1; return Promise.reject(new Error("opened")); } });
+  assert.notEqual(exitCode, 0);
+  assert.match(printed.join(""), /--prompt-file is required/u);
+  assert.equal(opened, 0);
 });
 
 void test("a run the host cannot be reached for keeps its result, and store sends the saved write whatever changed since", posix, async context => {
