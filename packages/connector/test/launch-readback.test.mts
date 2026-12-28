@@ -729,7 +729,10 @@ void test("the first answer after a switch settles the model, whatever model it 
   await session.write(prompted(1_000), answered("running", "xhigh"));
   await session.until((row) => row.live_launch !== undefined);
   session.readback.effortKeySent("wM4:pC4");
-  assert.equal((await session.readsReach(session.reads() + 1)).live_launch?.switching, undefined);
+  // An unchanged session file is not read again, so each step writes before it waits.
+  const keyed = session.reads();
+  await session.write(prompted(1_200), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(keyed + 1)).live_launch?.switching, undefined);
   session.readback.modelSwitched("wM4:pC4");
   const before = session.reads();
   await session.write(prompted(1_500), answered("running", "xhigh"));

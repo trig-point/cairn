@@ -90,13 +90,13 @@ const codex = (levels: string) => (key: MenuKey, screen: string): string => {
   return key === "escape" ? PROMPT : `${PROMPT}• Model changed to gpt-6.1-terra medium for this session only\n`;
 };
 
-for (const [footer, choose] of [["enter default · s session · esc back", "s"], ["enter session · esc back", "enter"]] as const) {
-  void test(`Codex: under the footer "${footer}" the key for this session only is ${choose}`, async () => {
+void test("Codex: the footer decides which key picks for this session only", async () => {
+  for (const [footer, choose] of [["enter default · s session · esc back", "s"], ["enter session · esc back", "enter"]] as const) {
     const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", footer)));
-    assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "switched");
-    assert.deepEqual(fake.keys, ["up", "up", "up", "enter", choose]);
-  });
-}
+    assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "switched", footer);
+    assert.deepEqual(fake.keys, ["up", "up", "up", "enter", choose], footer);
+  }
+});
 
 void test("Codex: a footer it does not know gets no choosing key", async () => {
   const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", "enter save · esc back")));
