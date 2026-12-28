@@ -153,6 +153,25 @@ void test("the same decision added again with a readable source gives the old en
   assert.equal((await listed()).length, 1);
 });
 
+void test("an entry that is still not checked takes the receipt of the same decision added again", { timeout }, async (context) => {
+  const { add, ask, identities, database } = await fixture(context);
+  const first = await add();
+  database().prepare("UPDATE design_decision_checks SET result = ? WHERE id = ?").run(JSON.stringify({ result: "not-checked" }), first.id);
+  const message = "b".repeat(32);
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: MUSE.words });
+  const again = (await ask({ ...MUSE, message }, "same")).decision;
+  assert.deepEqual([again.check.result, again.receipt], ["found", { kind: "message", id: message, machine: "jetragon" }]);
+});
+
+void test("the list still answers when a check cannot be saved", { timeout }, async (context) => {
+  const { add, listed, database, errors } = await fixture(context);
+  await add();
+  database().exec("DELETE FROM design_decision_checks");
+  database().exec("CREATE TRIGGER no_checks BEFORE INSERT ON design_decision_checks BEGIN SELECT RAISE(ABORT, 'full'); END");
+  assert.deepEqual((await listed()).map(({ check }) => check.result), ["not-checked"]);
+  assert.equal(errors.length, 1);
+});
+
 void test("the host reads a result that can still change again when it starts", { timeout }, async (context) => {
   const { add, database, start } = await fixture(context);
   await add();

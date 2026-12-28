@@ -84,13 +84,18 @@ const canChange = ({ result, reason }: ReceiptCheck) => result === "not-checked"
 
 /** Reads again each result that can still change. A source that is gone leaves the result as it was. */
 export function recheckReceipts(options: ReceiptCheckOptions): void {
-  const inForce = readDesignDecisionsInForce(options.database, options.onError);
-  const db = options.database();
-  if (inForce.kind === "unreadable" || db === undefined) return;
-  for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
-    const next = checkReceipt(options, entry.receipt, entry.words);
-    if ("refused" in next || (next.result === check.result && next.reason === check.reason)) continue;
-    saveReceiptCheck(db, entry.id, next, (options.now ?? (() => new Date()))());
+  // A result that cannot be saved must not stop the entries from being read.
+  try {
+    const inForce = readDesignDecisionsInForce(options.database, options.onError);
+    const db = options.database();
+    if (inForce.kind === "unreadable" || db === undefined) return;
+    for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
+      const next = checkReceipt(options, entry.receipt, entry.words);
+      if ("refused" in next || (next.result === check.result && next.reason === check.reason)) continue;
+      saveReceiptCheck(db, entry.id, next, (options.now ?? (() => new Date()))());
+    }
+  } catch (error) {
+    options.onError(error);
   }
 }
 

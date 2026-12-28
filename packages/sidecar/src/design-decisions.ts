@@ -56,8 +56,7 @@ export function designDecisionDisposition(options: Options): Handler {
 
   const receipts: ReceiptCheckOptions = { database: options.database, identities: options.identities, onError: options.onError, now };
   // At each host start, for results that can still change.
-  try { recheckReceipts(receipts); }
-  catch (error) { options.onError(error); }
+  recheckReceipts(receipts);
 
   async function ticket(key: string, timeIsUp: () => boolean, again = false): Promise<Ticket> {
     try {
@@ -166,7 +165,7 @@ export function designDecisionDisposition(options: Options): Handler {
     if (db === undefined) return UNREADABLE;
     const repeat = request.different === true ? undefined : findDesignDecision(db, draft);
     if (repeat === undefined) return { kind: "saved", decision: view(addDesignDecision(db, draft, writer, check, now()), read) };
-    const readable = repeat.check.result === "unreadable" && check.result === "found" ? checkReceipt(receipts, draft.receipt, repeat.entry.words) : undefined;
+    const readable = repeat.check.result !== "found" && check.result === "found" ? checkReceipt(receipts, draft.receipt, repeat.entry.words) : undefined;
     const kept = readable === undefined || "refused" in readable || readable.result !== "found"
       ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
     return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };
