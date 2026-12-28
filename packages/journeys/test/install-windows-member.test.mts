@@ -9,15 +9,16 @@ import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { joinArtifactReady, memberCleanup, memberCommandEnvironment, memberKeyPaths, memberLifecycle, memberUninstallReceipt, memberVerify, requireWindowsMemberHandoff, runWindowsMemberBootstrap, verifyWindowsMemberReinstall,
   waitForJoinArtifact, WINDOWS_MEMBER_FINISH_CEILING_MS, windowsMemberFailure, workerFailureText, writeWindowsMemberHandoff } from "../support/install-windows-member.mts";
 
 import { openMemberAdmitLine } from "../support/install-member.mts";
-import { prepareWindowsGuestAgents, type GuestCommand } from "../support/install-windows-claude.mts";
+import { prepareWindowsGuestAgents, type GuestCommand } from "../support/install-windows-agents.mts";
 import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
 
-const NEW_CLAUDE = "\\.local\\bin\\claude.exe";
-async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean }) {
+const NEW_CLAUDE = "\\.local\\bin\\claude.exe", NEW_CODEX = "\\Programs\\OpenAI\\Codex\\bin\\codex.exe";
+async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean; codex?: { path?: string; version?: string; code?: number } }) {
   const home = await mkdtemp(join(tmpdir(), "windows-guest-")), pathFile = join(home, "github-path"), steps: string[] = [];
   context.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, ".claude"));
@@ -28,6 +29,15 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
   // A folder that isn't empty at the new name makes the move fail, as a locked file does on Windows.
   if (answers.stuck) await mkdir(join(`${claude}.before-install`, "in use"), { recursive: true });
   const run: GuestCommand = async source => {
+    if (source.includes("CODEX_RELEASE")) {
+      steps.push("codex install"); assert.match(source, /^\$env:CODEX_RELEASE='\d+\.\d+\.\d+'; \$env:CODEX_NON_INTERACTIVE='1'; irm https:\/\/\S+\/install\.ps1 \| iex$/u);
+      return { code: answers.codex?.code ?? 0, stdout: "", output: "Release metadata unavailable" };
+    }
+    if (source.includes("Get-Command codex")) {
+      steps.push("codex in a new shell");
+      const stdout = JSON.stringify({ path: `${home.toUpperCase().replaceAll("/", "\\")}${NEW_CODEX}`, version: `codex-cli ${MANAGED_CODEX_VERSION}`, ...answers.codex });
+      return { code: 0, stdout, output: stdout };
+    }
     if (source.includes("| iex")) {
       steps.push("install"); assert.match(source, /irm https:\/\/\S+\/install\.ps1 \| iex$/u);
       await writeFile(join(home, ".claude.json"), JSON.stringify({ installMethod: "native" }));
@@ -39,25 +49,26 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
     const stdout = `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n`;
     return { code: 0, stdout, output: `${answers.warning ?? ""}${stdout}` };
   };
-  const prepare = () => prepareWindowsGuestAgents({ home, agents: ["claude", "codex"], pathFile }, () => { steps.push("stand-in"); return Promise.resolve(true); }, run);
+  const prepare = () => prepareWindowsGuestAgents({ home, localAppData: home, agents: ["claude", "codex"], pathFile }, () => { steps.push("stand-in"); return Promise.resolve(true); }, run);
   const text = (name: string) => readFile(join(home, name), "utf8").catch(() => undefined);
   return { home, steps, prepare, text };
 }
 
-void test("a Windows guest gets the newest Claude Code before its stand-in model, and keeps its saved sign-in", async context => {
+void test("a Windows guest gets the newest Claude Code and Cairn's Codex before its stand-in model, and keeps its saved sign-in", async context => {
   const log = context.mock.method(console, "log", () => undefined), guest = await preparedGuest(context, { warning: "WARNING: a module is out of date\r\n" });
   await guest.prepare();
-  assert.deepEqual(guest.steps, ["install", "path", "new shell", "stand-in"]);
+  assert.deepEqual(guest.steps, ["install", "path", "new shell", "codex install", "codex in a new shell", "stand-in"]);
   assert.equal(await guest.text(".local/bin/claude.exe"), "new");
   assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe"]);
   assert.match(String(log.mock.calls[0]?.arguments[0]), /^Claude Code in a new shell: \S+\\claude\.exe, 2\.1\.340 \(Claude Code\)$/iu);
-  assert.match((await guest.text("github-path"))!, /\\\.local\\bin\n$/u);
+  assert.equal(String(log.mock.calls[1]?.arguments[0]).endsWith(`codex.exe, codex-cli ${MANAGED_CODEX_VERSION}`), true);
+  assert.match((await guest.text("github-path"))!, /\\\.local\\bin\n\S+\\OpenAI\\Codex\\bin\n$/u);
   assert.deepEqual(JSON.parse((await guest.text(".claude.json"))!), { installMethod: "native", hasCompletedOnboarding: true });
   assert.equal((JSON.parse((await guest.text(".claude/settings.json"))!) as { env: Record<string, string> }).env.ANTHROPIC_AUTH_TOKEN, STAND_IN_TOKEN);
   assert.equal(await guest.text(".claude/.credentials.json"), "saved sign-in");
 });
 
-void test("a Windows member that chose Codex alone gets its stand-in model and no Claude Code", async context => {
+void test("a Windows member that chose Codex alone gets Cairn's Codex before its stand-in model, and no Claude Code", async context => {
   const directory = await mkdtemp(join(tmpdir(), "windows-member-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const identity = { account: "GUEST\\tester", computer: "guest-member", session: 1, runnerId: 123, accountSid: "S-1-5-21-100-1001" };
@@ -69,6 +80,7 @@ void test("a Windows member that chose Codex alone gets its stand-in model and n
     import { EventEmitter } from "node:events";
     import { syncBuiltinESMExports } from "node:module";
     import { PassThrough } from "node:stream";
+    let version = "codex-cli 0.167.0";
     const home = ${JSON.stringify(directory)}, identity = ${JSON.stringify(identity)}, { computer } = identity;
     Object.defineProperty(process, "platform", { value: "win32" });
     os.homedir = () => home;
@@ -80,7 +92,10 @@ void test("a Windows member that chose Codex alone gets its stand-in model and n
       else if (line.includes("IMAGENAME eq")) output = '"explorer.exe","2","Console","1","1 K"';
       else if (line.includes("/user")) output = '"' + identity.account + '","' + identity.accountSid + '"';
       else if (line.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
-      else if (!/gh --version|\\/groups|codex login/.test(line)) throw new Error("Unexpected fixture command");
+      else if (line.includes("CODEX_RELEASE")) { version = "codex-cli " + line.split("'").at(-4); console.log("Codex install"); }
+      else if (line.includes("Get-Command codex")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + ${JSON.stringify(NEW_CODEX)}, version });
+      else if (line.includes("codex login")) console.log("Stand-in sign-in");
+      else if (!/gh --version|\\/groups/.test(line)) throw new Error("Unexpected fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       queueMicrotask(() => { child.stdout.end(output); child.stderr.end(); setImmediate(() => child.emit("close", 0, null)); });
       return child;
@@ -94,6 +109,7 @@ void test("a Windows member that chose Codex alone gets its stand-in model and n
   });
   assert.equal(await readFile(join(directory, "output"), "utf8").catch(() => undefined), "ready=true\n", result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /Claude Code/u);
+  assert.match(result.stdout, new RegExp(`Codex install\\nCodex in a new shell: \\S+codex\\.exe, codex-cli ${MANAGED_CODEX_VERSION.replaceAll(".", "\\.")}\\nStand-in sign-in\\n`, "u"));
   assert.match(await readFile(join(directory, ".codex/config.toml"), "utf8"), /127\.0\.0\.1/u);
 });
 
@@ -288,6 +304,20 @@ void test("member finish waits out the worker's install, reinstall, uninstall an
   assert.equal(WINDOWS_MEMBER_FINISH_CEILING_MS, 107 * 60_000);
 });
 
+void test("a Windows guest never goes on with an old Codex", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const claude = ["install", "path", "new shell"];
+  for (const [codex, message, steps] of [
+    [{ code: 1 }, /^Codex \d+\.\d+\.\d+ install failed in the guest: exit 1, Release metadata unavailable$/u, [...claude, "codex install"]],
+    [{ path: "C:\\Tools\\npm\\codex.cmd" }, /^A new shell finds C:\\Tools\\npm\\codex\.cmd before the installed \S+\\OpenAI\\Codex\\bin\\codex\.exe$/u, [...claude, "codex install", "codex in a new shell"]],
+    [{ version: "codex-cli 0.167.0" }, /^A new shell finds codex-cli 0\.167\.0, not Codex \d+\.\d+\.\d+$/u, [...claude, "codex install", "codex in a new shell"]],
+  ] as const) {
+    const guest = await preparedGuest(context, { codex });
+    await assert.rejects(guest.prepare(), { message });
+    assert.deepEqual(guest.steps, steps);
+  }
+});
+
 void test("an installer that hangs in a Windows guest is ended with everything it started", async context => {
   const stopped: string[][] = [], platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
@@ -299,7 +329,7 @@ void test("an installer that hangs in a Windows guest is ended with everything i
   context.after(() => { Object.defineProperty(process, "platform", platform); context.mock.restoreAll(); syncBuiltinESMExports(); });
   const home = await mkdtemp(join(tmpdir(), "windows-hang-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  const refused = assert.rejects(prepareWindowsGuestAgents({ home, agents: ["claude"], pathFile: join(home, "path") }, () => Promise.resolve(true)), { message: "Claude Code install failed in the guest: timed out, Downloading" });
+  const refused = assert.rejects(prepareWindowsGuestAgents({ home, localAppData: home, agents: ["claude"], pathFile: join(home, "path") }, () => Promise.resolve(true)), { message: "Claude Code install failed in the guest: timed out, Downloading" });
   await spawned;
   child.stdout.emit("data", Buffer.from("Downloading"));
   context.mock.timers.tick(10 * 60_000);

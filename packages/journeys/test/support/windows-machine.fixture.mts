@@ -41,6 +41,7 @@ export async function fakeWindowsMachine(context: TestContext) {
       throw new Error("Unexpected fixture request");
     };
     const installedCodex = join(home, "codex.cmd"), claude = join(home, ".local", "bin", "claude.exe");
+    let codexVersion = "codex-cli 0.167.0";
     childProcess.execFile = (program, args, _options, callback) => {
       if (program.toLowerCase().endsWith("powershell.exe")) {
         const found = existsSync(installedCodex) ? "C:\\\\guest\\\\npm\\\\codex.cmd" : null;
@@ -76,12 +77,18 @@ export async function fakeWindowsMachine(context: TestContext) {
       } else if (source.includes("GetFolderPath")) output = join(home, "profile.ps1");
       else if (source.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: process.env.FIXTURE_RUNNING ? ["cairn-fixture"] : [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
       else if (source.includes("uninstall --yes")) output = process.env.FIXTURE_UNINSTALL_FAILED ? "Unconfirmed uninstall\\nHarness exit code: 0" : "Cairn uninstall completed.\\nHarness exit code: 0";
+      else if (source.includes("CODEX_RELEASE")) {
+        const release = source.split("'").at(-4);
+        console.log("Fixture: codex install " + release);
+        codexVersion = "codex-cli " + release;
+      }
       else if (source.includes("| iex")) {
         console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")) + ", old copy there: " + existsSync(claude) + ", token: " + Object.keys(options.env).some(name => /TOKEN$/u.test(name)));
         mkdirSync(join(home, ".local", "bin"), { recursive: true });
         writeFileSync(claude, "new");
         output = "Installation complete!";
       }
+      else if (source.includes("Get-Command codex")) output = JSON.stringify({ path: process.env.LOCALAPPDATA.replaceAll("/", "\\\\") + "\\\\Programs\\\\OpenAI\\\\Codex\\\\bin\\\\codex.exe", version: codexVersion });
       else if (source.includes("Get-Command claude")) if (!existsSync(claude)) code = 1; else output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
       else if (!source.includes("codex login") && !source.includes("DoNotExpandEnvironmentNames")) throw new Error("Unexpected PowerShell fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });

@@ -19,7 +19,7 @@ import { fetchPublished, publishedBuild } from "./install-download.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 import { isEntry } from "./driver-entry.mts";
 import { STAND_IN_TOKEN } from "./stand-in-model.mts";
-import { prepareWindowsGuestAgents } from "./install-windows-claude.mts";
+import { prepareWindowsGuestAgents } from "./install-windows-agents.mts";
 import { machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { isWindowsMemberError, readWindowsPairEvidence, windowsPairEvidence } from "../../../ci/installed-product.mts";
 import { readReceiptFile, writeInstallJson } from "./install-stage-receipts.mts";
@@ -361,8 +361,8 @@ async function memberPreflight(): Promise<void> {
   if (await present(controlDirectory())) throw new Error("Windows member attempt already has a work directory");
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
-  // Meant: a failure here reads "not tested", because no member can choose Claude yet and nothing of Cairn has run.
-  await prepareWindowsGuestAgents({ home, agents: input.agents, pathFile: required("GITHUB_PATH") }, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
+  // Meant: a failed agent install reads "not tested", because nothing of Cairn has run yet. Without its member the pair can't pass.
+  await prepareWindowsGuestAgents({ home, localAppData: required("LOCALAPPDATA"), agents: input.agents, pathFile: required("GITHUB_PATH") }, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
 }
 
 async function runMember(key: Buffer): Promise<void> {

@@ -2,10 +2,12 @@ import { spawn } from "node:child_process";
 import { appendFile, rename, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { captureCommandOutput } from "./install-download.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { existingPaths } from "./install-inventory.mts";
 import { bootstrapEnvironment } from "./install-macos.mts";
+import { managedCodexWindowsInstall } from "./managed-codex.mts";
 import { stopProcessTree } from "./journey-sign-in-status.mts";
 import { pointAgentsAtStandIn, type SaveCodexKey } from "./stand-in-model.mts";
 
@@ -20,13 +22,13 @@ const PATH_FIRST = `$bin=Join-Path $env:USERPROFILE '.local\\bin'; $key=[Microso
   + `$key.SetValue('Path',((@($bin)+$others) -join ';'),[Microsoft.Win32.RegistryValueKind]::ExpandString) } finally { $key.Dispose() }; `
   + `[Environment]::SetEnvironmentVariable('CAIRN_PATH_CHANGED',$null,'User')`;
 /** Windows builds a new shell's PATH from the machine's entries, then the user's. */
-const NEW_SHELL = `$env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User'); `
-  + `$path=@(Get-Command claude -CommandType Application)[0].Source; $version=(& $path --version | Out-String).Trim(); `
+const newShell = (command: string) => `$env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User'); `
+  + `$path=@(Get-Command ${command} -CommandType Application)[0].Source; $version=(& $path --version | Out-String).Trim(); `
   + `if ($LASTEXITCODE -ne 0) { throw "$path --version exited $LASTEXITCODE" }; @{ path=$path; version=$version } | ConvertTo-Json -Compress`;
 
 export type GuestCommand = (source: string) => Promise<{ code: number | null; stdout: string; output: string; timedOut?: boolean }>;
 
-/** The installer is public code, so it gets none of the run's tokens. At the ceiling everything it started ends too. */
+/** The installers are public code, so they get none of the run's tokens. At the ceiling everything they started ends too. */
 const guestPowerShell: GuestCommand = source => new Promise((settle, reject) => {
   const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${source}`],
     { env: bootstrapEnvironment(["--downloads"]), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -58,7 +60,9 @@ async function replaceClaude(current: string, install: () => Promise<unknown>): 
   if (moved) await rm(aside).catch((error: Error) => { console.log(`The old Claude Code is still at ${aside}: ${reason(error)}`); });
 }
 
-async function installClaudeCode(home: string, pathFile: string, run: GuestCommand): Promise<void> {
+export type WindowsGuest = { home: string; localAppData: string; agents: readonly string[]; pathFile: string };
+
+async function installAgents({ home, localAppData, agents, pathFile }: WindowsGuest, run: GuestCommand): Promise<void> {
   const step = async (name: string, source: string) => {
     const { code, stdout, output, timedOut } = await run(source).catch((error: Error) => { throw new Error(`${name} failed in the guest: ${error.message}`, { cause: error }); });
     if (code === 0) return stdout.trim();
@@ -66,18 +70,28 @@ async function installClaudeCode(home: string, pathFile: string, run: GuestComma
     const reason = stripVTControlCharacters(output).split(/\r?\n/u).map(line => safeDiagnosticLine(line, [])).filter(Boolean).join(" ").slice(-600);
     throw new Error(`${name} failed in the guest: ${timedOut ? "timed out" : `exit ${code}`}${reason ? `, ${reason}` : ""}`);
   };
-  await replaceClaude(join(home, ".local", "bin", "claude.exe"), () => step("Claude Code install", CLAUDE_INSTALL));
-  await step("Claude Code PATH entry", PATH_FIRST);
-  const found = JSON.parse(await step("Claude Code in a new shell", NEW_SHELL)) as { path: string; version: string };
-  const directory = win32.join(home, ".local", "bin"), installed = win32.join(directory, "claude.exe");
-  console.log(`Claude Code in a new shell: ${found.path}, ${found.version}`);
-  if (found.path.toLowerCase() !== installed.toLowerCase()) throw new Error(`A new shell finds ${found.path} before the installed ${installed}`);
-  // The runner started before the PATH changed, so its later steps need the folder too.
-  await appendFile(pathFile, `${directory}\n`);
+  const versionInNewShell = async (name: string, installed: string) => {
+    const found = JSON.parse(await step(`${name} in a new shell`, newShell(win32.basename(installed, ".exe")))) as { path: string; version: string };
+    console.log(`${name} in a new shell: ${found.path}, ${found.version}`);
+    if (found.path.toLowerCase() !== installed.toLowerCase()) throw new Error(`A new shell finds ${found.path} before the installed ${installed}`);
+    // The runner started before the PATH changed, so its later steps need the folder too.
+    await appendFile(pathFile, `${win32.dirname(installed)}\n`);
+    return found.version;
+  };
+  if (agents.includes("claude")) {
+    await replaceClaude(join(home, ".local", "bin", "claude.exe"), () => step("Claude Code install", CLAUDE_INSTALL));
+    await step("Claude Code PATH entry", PATH_FIRST);
+    await versionInNewShell("Claude Code", win32.join(home, ".local", "bin", "claude.exe"));
+  }
+  if (agents.includes("codex")) {
+    await step(`Codex ${MANAGED_CODEX_VERSION} install`, managedCodexWindowsInstall());
+    const version = await versionInNewShell("Codex", win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
+    if (version !== `codex-cli ${MANAGED_CODEX_VERSION}`) throw new Error(`A new shell finds ${version}, not Codex ${MANAGED_CODEX_VERSION}`);
+  }
 }
 
-/** Gives a Windows guest the agents it chose. The stand-in comes last, because the installer may write Claude's own settings. */
-export async function prepareWindowsGuestAgents(guest: { home: string; agents: readonly string[]; pathFile: string }, saveCodexKey: SaveCodexKey, run = guestPowerShell): Promise<void> {
-  if (guest.agents.includes("claude")) await installClaudeCode(guest.home, guest.pathFile, run);
+/** Gives a Windows guest the agents it chose. The stand-in comes last, because an installer may write its agent's own settings. */
+export async function prepareWindowsGuestAgents(guest: WindowsGuest, saveCodexKey: SaveCodexKey, run = guestPowerShell): Promise<void> {
+  await installAgents(guest, run);
   await pointAgentsAtStandIn(guest.home, saveCodexKey);
 }
