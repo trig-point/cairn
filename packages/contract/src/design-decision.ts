@@ -42,7 +42,7 @@ export type DesignDecisionDraft = Readonly<{
 }>;
 
 /**
- * An entry as the host keeps it. Only the list of tickets ever changes. An entry from an answered question has the
+ * An entry as the host keeps it. The words never change; tickets are added, and a receipt that was not found can be replaced. An entry from an answered question has the
  * option the operator chose and the agent's proposal, and `words` holds only what the operator typed.
  */
 export type StoredDesignDecision = DesignDecisionDraft & Readonly<{

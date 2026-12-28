@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionDraft, type DesignDecisionLinks, type DesignDecisionReceipt,
+  comparedQuote, DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionDraft, type DesignDecisionLinks, type DesignDecisionReceipt,
   type ReceiptCheck, type StoredDesignDecision,
 } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
@@ -96,8 +96,8 @@ export function saveReceiptCheck(db: DatabaseSync, id: string, check: ReceiptChe
   return { ...check, at: now.toISOString() };
 }
 
-/** An answer can hold a chosen option and no typed words. */
-export const checkedWords = ({ words, chose }: StoredDesignDecision) => words === "" ? chose ?? "" : words;
+/** An answer can hold a chosen option and no typed word, such as only a thumb. */
+export const checkedWords = ({ words, chose }: StoredDesignDecision) => chose !== undefined && comparedQuote(words) === "" ? chose : words;
 
 /** Entry and result are saved together, unless an entry already records these words. */
 export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean,

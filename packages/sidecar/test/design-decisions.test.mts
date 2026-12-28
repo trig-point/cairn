@@ -533,11 +533,12 @@ void test("end ends the entry, keeps the typed words out of the list and takes t
 });
 
 void test("the second form of a pivot asks with the new words and their receipt", { timeout }, async (context) => {
-  const said = { words: "Muse goes direct", saidAt: "2027-02-01T10:00:00Z", message: "a".repeat(32), machine: "m1",
+  // The fixture's message, whose text the host never confirmed, so any words go on to the question.
+  const said = { words: "Muse goes direct", saidAt: "2027-02-01T10:00:00Z", message: MUSE.message, machine: "m1",
     tried: undefined, showed: undefined, evidence: undefined, instead: undefined };
   const { askId, question } = await asked(context, said);
   const { body } = await question(askId);
-  assert.ok(body.includes("Muse goes direct") && body.includes("a".repeat(32)), body);
+  assert.ok(body.includes("Muse goes direct") && body.includes(MUSE.message!), body);
 });
 
 void test("a normal question with the same option names changes no decision", { timeout }, async (context) => {
@@ -624,11 +625,13 @@ void test("an ended entry whose receipt was not found takes no new receipt", { t
 });
 
 void test("the entry of an answered question reads back with its result", { timeout }, async (context) => {
-  const { askId, answer, database } = await asked(context);
-  assert.equal(await answer(askId, "Change it"), undefined);
-  // Read from the store, because a list checks again whatever has no result.
-  const inForce = readDesignDecisionsInForce(database, () => undefined);
-  assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry, check }) => [entry.words, check.result, check.how]), [["", "found", "chosen"]]);
+  for (const typed of ["", "👍"]) {
+    const { askId, answer, database } = await asked(context);
+    assert.equal(await answer(askId, "Change it", typed), undefined);
+    // Read from the store, because a list checks again whatever has no result.
+    const inForce = readDesignDecisionsInForce(database, () => undefined);
+    assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry, check }) => [entry.words, check.result, check.how]), [[typed, "found", "chosen"]]);
+  }
 });
 
 void test("a key in any text of a pivot is refused before the question is posted", { timeout }, async (context) => {
@@ -643,5 +646,19 @@ void test("a key in any text of a pivot is refused before the question is posted
   const said = { tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
     words: key, saidAt: "2027-02-01T10:00:00Z", noMessageReason: "typed", conversation: "m1" };
   assert.match(await refusal(pivotOfId(id, said)), /text holds a key/u);
+  assert.deepEqual(rows(), before);
+});
+
+void test("a pivot with words that the receipt does not show as the operator's asks nobody", { timeout }, async (context) => {
+  const { add, refusal, rows, identities } = await fixture(context);
+  const { id } = await add();
+  identities.recordDelivery({ deliveryId: "b".repeat(32), nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: "Muse goes direct" });
+  identities.recordDelivery({ deliveryId: "c".repeat(32), nodeId: host, sessionId: "session", sender: { kind: "agent", name: "director" } });
+  const before = rows();
+  const said = { tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: "Muse is dropped", saidAt: "2027-02-01T10:00:00Z", machine: "m1" };
+  for (const [letter, expected] of [["b", /not in that message/u], ["c", /operator did not send/u], ["d", /no message with that ID/u]] as const) {
+    assert.match(await refusal(pivotOfId(id, { ...said, message: letter.repeat(32) })), expected);
+  }
   assert.deepEqual(rows(), before);
 });

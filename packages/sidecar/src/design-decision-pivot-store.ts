@@ -4,7 +4,7 @@ import { DESIGN_DECISION_KEEP, type DesignDecisionPivot, type DesignDecisionSumm
 import { answeredCheck } from "./answer-words.ts";
 import { allOf, checkedWords, endingOf, entryOf, saveReceiptCheck, type Ending } from "./design-decision-store.ts";
 
-/** Questions about an entry, and what ended entries. Both stand beside the entries, which never change. */
+/** Questions about an entry, and what ended entries. Both stand beside the entries, whose words never change. */
 export const DESIGN_DECISION_PIVOTS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decision_pivots (ask_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, record TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS design_decision_endings (id TEXT PRIMARY KEY, record TEXT NOT NULL);";
 

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   DESIGN_DECISION_CHANGE, DESIGN_DECISION_END, DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE,
   DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, OPERATOR_ASKS_PATH, quoted, readDesignDecisionDraft, readDesignDecisionPivot,
-  type AskOperation, type DesignDecisionPivot, type StoredDesignDecision,
+  type AskOperation, type DesignDecisionPivot, type DesignDecisionReceipt, type StoredDesignDecision,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { pivotStanding, tiePivot, type PivotStanding } from "./design-decision-pivot-store.ts";
@@ -213,6 +213,14 @@ export function designDecisionDisposition(options: Options): Handler {
     return add(request, writer, readChecked, readTickets);
   }
 
+  /** Refuses words that the receipt shows are not the operator's. What cannot be read is passed on with its result. */
+  function checkSaid(receipt: DesignDecisionReceipt, words: string): Refusal | Exclude<ReturnType<typeof checkReceipt>, { refused: string }> {
+    const check = checkReceipt(receipts, receipt, words);
+    if ("refused" in check) return refuse("invalid", check.refused);
+    if (check.result === "not-in-words") return refuse("invalid", "The words are not in that message");
+    return check.result === "not-from-operator" ? refuse("invalid", "The operator did not send that message") : check;
+  }
+
   /** Asks for the receipt before anything is saved. Words that are not the operator's there are refused. */
   async function add(request: DesignDecisionRequestMessage, writer: Parameters<typeof addDesignDecision>[2],
     readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>, readTickets: ReadTickets): Promise<Result> {
@@ -223,10 +231,8 @@ export function designDecisionDisposition(options: Options): Handler {
     const keyed = keyProblem({ covers: draft.covers, proof: draft.proof, machine: request.machine,
       noMessageReason: request.noMessageReason, conversation: request.conversation });
     if (keyed !== undefined) return refuse("invalid", keyed);
-    const check = checkReceipt(receipts, draft.receipt, draft.words);
-    if ("refused" in check) return refuse("invalid", check.refused);
-    if (check.result === "not-in-words") return refuse("invalid", "The words are not in that message");
-    if (check.result === "not-from-operator") return refuse("invalid", "The operator did not send that message");
+    const check = checkSaid(draft.receipt, draft.words);
+    if ("kind" in check) return check;
     const read = await readChecked(draft.tickets);
     if ("kind" in read) return read;
     const db = options.database();
@@ -258,6 +264,9 @@ export function designDecisionDisposition(options: Options): Handler {
     if (earlier === undefined) return UNREADABLE;
     const before = pivotStanding(earlier, given.pivot);
     if (before.kind === "repeat") return withoutAsking(before, given.pivot.decisionId);
+    // Before the question, which would otherwise quote words the operator never wrote.
+    const said = given.pivot.basis.kind === "words" ? checkSaid(given.pivot.basis.receipt, given.pivot.basis.words) : undefined;
+    if (said !== undefined && "kind" in said) return said;
     const read = await readChecked(given.pivot.change?.tickets ?? []);
     if ("kind" in read) return read;
     const db = options.database();
