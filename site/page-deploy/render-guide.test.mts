@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { GITHUB_HOST } from "../../packages/contract/src/config.ts";
 import { renderGuide, stageDownloadPage } from "./render-guide.mts";
+import { INTERNAL_CLOSE, INTERNAL_OPEN } from "../../scripts/release-notes.mts";
 // CI names only this file in this folder, so the front page cases run through it.
 import "./publish-home.test.mts";
 
@@ -115,4 +117,19 @@ void test("staging ships Mermaid only for diagram pages and rejects a missing re
   assert.match(onboarding, /href="features\.html#managed-lanes">Features/u);
   assert.match(readFileSync(join(guide, "install-with-an-agent.html"), "utf8"), /href="onboarding\.html">Install overview/u);
   assert.match(readFileSync(join(guide, "features.html"), "utf8"), /id="managed-lanes"/u);
+});
+
+void test("the release page folds internal changes and drops other HTML", context => {
+  const directory = mkdtempSync(join(tmpdir(), "release-page-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const body = `### New\n\n- A button ([#2](https://${GITHUB_HOST}/trig-point/cairn/pull/2))\n\n<div>raw</div>\n\n${INTERNAL_OPEN}\n\n- A watcher\n\nEvery change on GitHub: [v1...v2](https://${GITHUB_HOST}/trig-point/cairn/compare/v1...v2)\n\n${INTERNAL_CLOSE}`;
+  stageDownloadPage(directory, "base", "trig-point/cairn", "downloads", args => {
+    const path = args.at(-1)!;
+    if (path.includes("/docs/wiki/install?")) return JSON.stringify([{ type: "file", path: "docs/wiki/install/start.md" }]);
+    return path.includes("index.html") ? "<main>Downloads</main>" : "# Page";
+  }, template => template, () => "", [{ tag_name: "v2", target_commitish: "base", body }]);
+  const page = readFileSync(join(directory, "releases", "index.html"), "utf8");
+  assert.match(page, /<details>\n<summary>Changes with nothing new for users<\/summary>[\s\S]*<li>A watcher<\/li>[\s\S]*Every change on GitHub: v1\.\.\.v2<\/p>\n<\/details>/u);
+  assert.match(page, /<li>A button \(#2\)<\/li>/u);
+  assert.doesNotMatch(page, /<div>|raw/u);
 });

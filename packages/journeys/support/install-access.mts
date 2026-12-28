@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { helperFailureLine, isSafeAccessCode, safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { captureTargets, saveCapture, startReadinessCapture } from "./install-failure-evidence.mts";
@@ -602,7 +603,7 @@ export async function requireAuthenticatedHealth(origin: string, secret: Service
   }
   const html = await app.text().catch(() => fail("ACCESS_APP_RESPONSE"));
   // A run can test a build from before the rename, so the old title is accepted too.
-  if (!/<title>(?:Tidewaiter|Cairn)<\/title>/u.test(html) || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
+  if (!PRODUCT_NAMES.some((name) => html.includes(`<title>${name}</title>`)) || !html.includes('<div id="root">')) fail("ACCESS_APP_RESPONSE");
 }
 
 export async function probeInstalledAccessHealth(directory: string, replica: Replica, run: string, apiFile: string, configFile: string, confirmed: () => Promise<void>): Promise<void> {

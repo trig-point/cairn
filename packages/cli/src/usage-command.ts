@@ -1,5 +1,5 @@
 import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
-import type { UsageSnapshot } from "@cairn/contract/fleet";
+import { usageSummary, type UsageSnapshot } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
@@ -39,7 +39,7 @@ async function usageResult(args: readonly string[], context: UsageContext): Prom
     return 1;
   }
 
-  context.print(JSON.stringify(snapshot));
+  context.print(args.length === 1 ? JSON.stringify(snapshot) : usageSummary(snapshot, Date.now()));
   const { claude, codex } = snapshot.providers;
   return claude.status === "unavailable" || codex.status === "unavailable" ? 2 : 0;
 }

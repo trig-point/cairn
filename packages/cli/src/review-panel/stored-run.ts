@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } 
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
-import { sendPanelRun, type PanelSend } from "../review-request.ts";
+import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
 import { repositoryOf } from "./repository-of.ts";
 import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
@@ -54,7 +54,9 @@ function storedSeat({ askedModel, votes, cannotRunHere, result }: PanelRunFacts[
   const { outcome } = result;
   const observedModel = "observedModel" in outcome ? outcome.observedModel : undefined;
   return { seatId: result.seat.id, askedModel, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
-    status: outcome.status, text: "text" in outcome ? outcome.text ?? "" : "", startedAt: result.startedAt, durationMs: result.durationMs };
+    status: outcome.status, text: "text" in outcome ? outcome.text ?? "" : "", startedAt: result.startedAt, durationMs: result.durationMs,
+    durationSource: result.durationSource, timedOut: result.timedOut, ...("reason" in outcome && outcome.reason && { reason: outcome.reason }),
+    ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };
 }
 
 /** Everything the store keeps that the run's end cannot change, read right after the last reviewer settled. */
@@ -115,22 +117,48 @@ function unsentRunIds(): string[] {
   }
 }
 
-/** This run first, then the waiting ones, until the host cannot be reached or the time is up. */
-export async function deliverPanelRuns(runId: string, send: PanelSend = sendPanelRun): Promise<void> {
+/**
+ * This run first, then the waiting ones, until the host cannot be reached or the time is up.
+ * Answers whether this run is stored or waiting; undefined where no saved copy of it was found.
+ */
+export async function deliverPanelRuns(runId: string, send: PanelSend = sendPanelRun): Promise<boolean | undefined> {
   const signal = AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS);
   const saved = unsentRunIds();
+  let kept: boolean | undefined;
   for (const id of [...saved.filter(id => id === runId), ...saved.filter(id => id !== runId)]) {
     try {
       const answer = await sendSaved(id, send, signal);
+      if (id === runId) kept = answer.kind !== "refused";
       if (answer.kind === "refused") warn(`The review store refused run ${id}, so it is not sent again: ${answer.why}`);
       if (answer.kind !== "unreached") continue;
       warn(`Run ${id} is not stored yet: ${answer.why}\nStore it with: cairn review-panel store ${id}`);
-      return;
+      return kept;
     } catch (error) {
       // Another panel on this machine sent it first.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`Saved run ${id} could not be sent: ${words(error)}`);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (id === runId) kept = true;
+      warn(`Saved run ${id} could not be sent: ${words(error)}`);
     }
   }
+  return kept;
+}
+
+/** Says how to record the findings, once the run is stored or waiting. The host is asked where no saved copy was found: an earlier call or another one may have sent it. */
+export async function nameRecordCommand(runId: string, kept: boolean | undefined, isStored = isRunStored): Promise<void> {
+  try {
+    if (!(kept ?? await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)))) return;
+    process.stderr.write(`Record what you decided about the findings: cairn review-panel record ${runId} --file <path>\n` +
+      "The file's form is in cairn review-panel --help.\n");
+  } catch (error) { warn(`It is not known whether run ${runId} is stored: ${words(error)}`); }
+}
+
+/** Sends a run that is still waiting here, before its findings are recorded. A run without a saved copy is the host's to judge. */
+export async function storeWaitingRun(runId: string, send: PanelSend): Promise<void> {
+  if (existsSync(join(unsentRunsRoot(), `${runId}${REFUSED}`))) throw new Error(`The review store refused run ${runId}, so nothing was recorded`);
+  if (!existsSync(join(unsentRunsRoot(), `${runId}.json`))) return;
+  const answer = await sendSaved(runId, send, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS));
+  if (answer.kind === "refused") throw new Error(`The review store refused run ${runId}, so nothing was recorded: ${answer.why}`);
+  if (answer.kind === "unreached") throw new Error(`Run ${runId} is not confirmed as stored, so nothing was recorded: ${answer.why}`);
 }
 
 /** `cairn review-panel store <run-id>`: sends the saved write and needs nothing else. */

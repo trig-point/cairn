@@ -56,6 +56,20 @@ export type FleetHealthSnapshotMessage = {
     ageMs: number;
     expiresInMs: number;
   }> | undefined;
+  disks?: Array<{
+    nodeId: string;
+    name: string;
+    use: "state" | "lanes";
+    space?: {
+      freeBytes: number;
+      totalBytes: number;
+      limitBytes: number;
+      low: boolean;
+      recovered: boolean;
+    } | undefined;
+    ageMs: number;
+    expiresInMs: number;
+  }> | undefined;
   gatewayKeyFailures?: Array<{
     nodeId: string;
     balancer: "claude" | "codex" | "gemini";
@@ -1309,6 +1323,17 @@ export type UsageSnapshotMessage = {
   type: "usage.snapshot";
   requestId: string;
   snapshot: string;
+  balancers?: {
+    claude?: {
+      machine?: string | undefined;
+    } | undefined;
+    codex?: {
+      machine?: string | undefined;
+    } | undefined;
+    gemini?: {
+      machine?: string | undefined;
+    } | undefined;
+  } | undefined;
 };
 
 export type TrackedWorkPageGetMessage = {
@@ -1670,6 +1695,7 @@ export type TrackedWorkDirectorResultMessage = {
       connected: boolean;
       build?: string | undefined;
       update?: string | undefined;
+      disk: string;
     }>;
   } | {
     kind: "error";

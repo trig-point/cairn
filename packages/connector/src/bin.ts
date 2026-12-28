@@ -136,6 +136,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
   clearDispatchRosterParent,
@@ -693,6 +694,7 @@ export async function buildConnector(
       async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, { ...options, held: () => modelGateway?.held() })), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
+    readDisks: machineDiskReader({ state: connectorConfig.paths.stateRoot, lanes: connectorConfig.paths.spawnRoot ?? homedir() }, onDiagnostic),
     shutdown,
     slashCommands,
     stopReviewGateway,
