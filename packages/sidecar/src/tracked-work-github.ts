@@ -1,7 +1,7 @@
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
-import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
@@ -180,7 +180,7 @@ export class GitHubMergeReader {
 
   async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
     const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
-    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: keelExpression(source) } }, signal);
+    const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: keelExpression(source), revision: keelRevision(source) } }, signal);
     if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
     return { result: interpretKeel(source, reply.data.repository, reply.errors, reply.readAt), record: true };
   }
@@ -580,24 +580,27 @@ const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) { nameWithOwner }
   }`;
 
-const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!) {
+const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!, $revision: String!) {
     rateLimit { cost limit remaining resetAt }
     repository(owner: $owner, name: $name) {
       nameWithOwner
+      revision: object(expression: $revision) { oid }
       object(expression: $expression) { ... on Blob { text isTruncated } }
     }
   }`;
 
 export const keelFilePath = (source: KeelSource): string => `${KEEL_CHANGES_PATH}/${source.changeId}/tasks.md`;
-const keelExpression = (source: KeelSource): string => `${source.ref ?? "HEAD"}:${keelFilePath(source)}`;
+const keelRevision = (source: KeelSource): string => source.ref ?? "HEAD";
+const keelExpression = (source: KeelSource): string => `${keelRevision(source)}:${keelFilePath(source)}`;
 
 function plansCall(owner: string, sources: readonly KeelSource[]): SingleCall {
-  const parameters = sources.map((_source, index) => `, $name${index}: String!, $expression${index}: String!`);
+  const parameters = sources.map((_source, index) => `, $name${index}: String!, $expression${index}: String!, $revision${index}: String!`);
   const aliases = sources.map((_source, index) => `plan${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner
+      revision: object(expression: $revision${index}) { oid }
       object(expression: $expression${index}) { ... on Blob { text isTruncated } }
     }`);
-  const variables = sources.flatMap((source, index) => [[`name${index}`, source.repository.toLowerCase().split("/")[1]], [`expression${index}`, keelExpression(source)]]);
+  const variables = sources.flatMap((source, index) => [[`name${index}`, source.repository.toLowerCase().split("/")[1]], [`expression${index}`, keelExpression(source)], [`revision${index}`, keelRevision(source)]]);
   return { query: `query KeelPlans($owner: String!${parameters.join("")}) {
     rateLimit { cost limit remaining resetAt }
     ${aliases.join("\n    ")}
@@ -680,7 +683,11 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
   if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : "repository-unreadable");
   if (String(repository.nameWithOwner).toLowerCase() !== source.repository.toLowerCase()) return fail("repository-mismatch");
   const file = record(repository.object);
-  if (file === undefined || !("isTruncated" in file)) return fail(KEEL_NOT_FOUND);
+  if (file === undefined || !("isTruncated" in file)) {
+    // A file counts as missing only when GitHub answered without an error for a ref that exists.
+    if (errors.length > 0) return fail(errors.some(isForbidden) ? "forbidden" : "read-error");
+    return fail(record(repository.revision) === undefined ? KEEL_REF_NOT_FOUND : KEEL_NOT_FOUND);
+  }
   if (file.isTruncated !== false || typeof file.text !== "string") return fail("keel-truncated");
   const read = parseKeel(file.text, null);
   // The reader's reason reaches the page, so a ticket in two tasks reads as keel-rejected:duplicate-ticket.

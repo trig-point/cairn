@@ -336,6 +336,7 @@ export type PageMember = zod.output<typeof memberSchema>;
 export const KEEL_NOT_READ_WORDS = {
   "never-read": "not read yet",
   "project-not-read": "project not read",
+  "named-twice": "two tasks name this ticket",
   "no-connection": "connection doesn't read this team",
   "hourly-limit": "Linear's hourly limit reached",
   failed: "read failed",
