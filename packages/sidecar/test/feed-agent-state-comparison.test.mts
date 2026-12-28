@@ -140,9 +140,11 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   // Test contract corrected because: CAI-6962 adds reviewPullRequest, which no mapped row holds.
   reviewPullRequest: {
     compared: false,
-    why: "added at delivery, and setReviewPullRequests re-sends the rows it changes",
+    why: "added at delivery, and setTicketStamps re-sends the rows it changes",
     changed: 798,
   },
+  // Test contract corrected because: CAI-7664 adds ticketFinished, which no mapped row holds.
+  ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.
   oneShot: { compared: false, why: "added at delivery from the saved start, which is fixed before the lane appears", changed: true },
   state: { compared: true, changed: "waiting" },

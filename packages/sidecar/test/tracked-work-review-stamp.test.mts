@@ -7,6 +7,7 @@ import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { ScriptedFeedSource } from "./kill-harness.mts";
+import { TICKET_FINISHED_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { startReviewStamps } from "../src/tracked-work-review-stamp.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
@@ -28,7 +29,7 @@ function stamps(store: () => TrackedWorkStore, ready: ReadonlySet<string> = NONE
   const answers: ReadonlyMap<string, number>[] = [];
   let tick: (() => void) | undefined;
   startReviewStamps({ store, ready: () => ready, now: () => now, onError: assert.ifError,
-    feed: { setReviewPullRequests: (next) => answers.push(next) }, timer: (callback) => { tick = callback; return () => undefined; } });
+    feed: { setTicketStamps: (next) => answers.push(next.reviewPullRequests) }, timer: (callback) => { tick = callback; return () => undefined; } });
   const last = () => [...answers.at(-1)!].sort();
   return { last, next: () => { tick!(); return last(); } };
 }
@@ -54,7 +55,8 @@ function tracked(context: TestContext) {
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: keys.map((key) => member(key, category)) } });
   };
   const unstarted = () => members(PROJECT, ["CAI-1"], "unstarted");
-  return { store, pullRequest, members, unstarted, path: join(directory, "tracked-work.sqlite") };
+  const commitMembers = (list: readonly object[], readAt: number) => commit(PROJECT, { role: "membership" }, { outcome: "read", snapshot: { members: list } }, readAt);
+  return { store, pullRequest, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
 }
 
 void test("only an open pull request with a recent status read names a ticket in review", async (context) => {
@@ -145,7 +147,40 @@ void test("the lane's row is sent again when its pull request opens and when it 
 void test("a store that can't be read clears the labels", () => {
   const answers: ReadonlyMap<string, number>[] = [];
   const errors: unknown[] = [];
-  startReviewStamps({ store: () => { throw new Error("closed"); }, ready: () => NONE, feed: { setReviewPullRequests: (next) => answers.push(next) },
+  startReviewStamps({ store: () => { throw new Error("closed"); }, ready: () => NONE, feed: { setTicketStamps: (next) => answers.push(next.reviewPullRequests) },
     timer: () => () => undefined, onError: (error) => errors.push(error) });
   assert.deepEqual([answers.map((answer) => answer.size), errors.length], [[0], 1]);
+});
+
+/** A lane on each key, and what the consumer sends about its ticket. */
+function lanes(context: TestContext, keys: Readonly<Record<string, string>>) {
+  const source = new ScriptedFeedSource("node");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
+  context.after(() => consumer.close());
+  source.open();
+  const list = (tickets: Readonly<Record<string, string>>) => source.list(Object.entries(tickets).map(([name, key]): RawAgentSnapshot => ({ terminal_id: `terminal-${name}`,
+    agent_status: "idle", agent: "claude", name, agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: `session-${name}` },
+    pane_id: `pane-${name}`, workspace_id: "workspace", role: "lane", lane_ticket: key })));
+  list(keys);
+  const finished = () => Object.fromEntries(consumer.getRoster().map(({ message }) => [message.name, message.ticketFinished]));
+  return { consumer, list, finished };
+}
+
+void test("a lane's row says whether its ticket is finished, and says nothing of a ticket that is not known", (context) => {
+  const run = tracked(context);
+  run.commitMembers([{ ...member("CAI-41", "completed"), completedAt: at(NOW) }, member("CAI-72", "canceled"), member("CAI-43", "started")], NOW);
+  const agents = lanes(context, { done: "CAI-41", dropped: "CAI-72", open: "CAI-43", outside: "CAI-900" });
+  let now = NOW;
+  let tick: (() => void) | undefined;
+  context.after(startReviewStamps({ store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => now, onError: assert.ifError,
+    timer: (callback) => { tick = callback; return () => undefined; } }));
+  assert.deepEqual(agents.finished(), { done: true, dropped: true, open: false, outside: undefined });
+
+  // The value belongs to the ticket, not to the lane.
+  agents.list({ done: "CAI-43", dropped: "CAI-900", open: "CAI-41", outside: "CAI-900" });
+  assert.deepEqual(agents.finished(), { done: false, dropped: undefined, open: true, outside: undefined });
+
+  now = NOW + TICKET_FINISHED_MAX_AGE_MS + 1;
+  tick!();
+  assert.deepEqual(agents.finished(), { done: undefined, dropped: undefined, open: undefined, outside: undefined });
 });
