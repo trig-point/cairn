@@ -45,7 +45,7 @@ its own.
 | Count | What it means |
 |---|---|
 | `passed` | Enough reviewers say to ship. |
-| `held` | At least as many reviewers say not to ship as say to ship, or a critical finding is open. |
+| `held` | Enough reviewers answered, and at least as many say not to ship as say to ship. Or a critical finding is open. |
 | `no-result` | Too few reviewers gave an answer, or nobody read a file that needs a reader. |
 | `findings-not-recorded` | The agent hasn't recorded what it decided about the findings. Ask it to. |
 
@@ -69,7 +69,7 @@ main branch, use a new ID.
 |---|---|
 | A pull request into a branch other than `main` | `--target-branch <name>` |
 | A pull request from a fork | `--base-remote <remote>`, the remote that has the target branch. Fetch it first. |
-| Your own questions to the reviewers | `--prompt-file <path>`. End the file by asking for one last line, `VERDICT: SHIP` or `VERDICT: HOLD`. |
+| Your own questions to the reviewers | `--prompt-file <path>`. Put the file next to the project folder, not in it. End it by asking for one last line, `VERDICT: SHIP` or `VERDICT: HOLD`. |
 | To keep generated files out | `--leave-out <path>`, once for each file |
 
 If the change is too large for a Claude or Codex reviewer, the review doesn't start and names the

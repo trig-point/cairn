@@ -3312,7 +3312,7 @@ void test("a repair's difference holds the author's work only, and what git cann
   const { repo, commit, push } = repairCheckout(scratch, "difference");
   const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
   const reviewed = commit({ "app.ts": appLines("reviewed") });
-  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
+  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, "origin", 7, head,
     { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: [], ...from });
 
   const main = commit({ "main.ts": "main moved\n" }, base);
@@ -3370,6 +3370,36 @@ void test("a repair's difference holds the author's work only, and what git cann
   await assert.rejects(read(older, { mergeBase: main }), /older place/u);
   push(older, older);
   await assert.rejects(read(older), /already in main/u);
+});
+
+void test("a repair in a checkout of a fork is read through the remote of the pull request's repository", posix, async context => {
+  const { scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) =>
+    void response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, "REPAIR: PASS")));
+  const { repo, commit, push } = repairCheckout(scratch, "fork");
+  const fork = `git@${BACKUP_GITHUB_SSH_HOST}:Someone/Repo.git`;
+  gitIn(repo, ["remote", "rename", "origin", "upstream"]);
+  gitIn(repo, ["remote", "add", "origin", fork]);
+  gitIn(repo, ["config", `url.${join(scratch, "no-fork")}.insteadOf`, fork]);
+  gitIn(repo, ["remote", "add", "elsewhere", join(scratch, "elsewhere")]);
+  const base = commit({ "app.ts": appLines("start") });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired") });
+  push(base, head);
+  const ask: RepairAsk = operation => Promise.resolve(operation.name === "review_repair_record" ? { receipt: { result: "pass" } }
+    : { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: ["gemini-4-neon"] });
+  const run = async (id: string, repository: string) => {
+    const printed: string[] = [];
+    await runReviewRepairCommand(["--pr", "7", "--pr-repo", repository, "--head", head, "--repo", repo, "--request-id", id, "--author", "claude-opus-5-6"],
+      text => printed.push(text), { openAdmission, ask });
+    return JSON.parse(printed[0]!) as { result: string; cause?: string };
+  };
+  const checked = await run("repair-of-fork", "owner/repo");
+  assert.equal(checked.result, "pass", checked.cause);
+  assert.match(JSON.stringify(gemini.requests[0]?.body.messages), /\+repaired/u);
+  const other = await run("repair-no-remote", "owner/other");
+  assert.deepEqual([other.result, other.cause], ["not-checked", "no remote of this checkout is owner/other: origin is someone/repo"]);
+  assert.equal(gemini.requests.length, 1, "a refused checkout asks no model");
 });
 
 void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {

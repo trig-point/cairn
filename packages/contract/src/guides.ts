@@ -97,10 +97,10 @@ A review reads commits only. Never commit, stash or move the person's work for i
 
 ## Start
 1. Find the full commit, the target branch and the remote that holds that branch. Fetch the branch once.
-2. Always make a folder of its own for the review. Skip the first line if you have the commit already:
+2. Always make a folder of its own for the review, at this fixed place. Skip the first line if you have the commit already:
 
        git fetch <remote> pull/<number>/head
-       git worktree add --detach "<folder outside the project>" <full commit>
+       git worktree add --detach "<folder that holds the project>/review-<first 12 of the commit>" <full commit>
 
 3. The ID is pr-<number>-<first 12 of the commit>, or commit-<first 12> without a pull request.
    Start this in the background, with its output in a file outside the project. It can take an hour:
@@ -108,8 +108,8 @@ A review reads commits only. Never commit, stash or move the person's work for i
        cairn review-panel --repo "<folder>" --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
 
    If your sandbox stops it, ask to run it outside. In Git Bash on Windows, type cairn.cmd for cairn.
-   The same line with the same ID, without a new fetch, only gets the earlier result. To review the same commit
-   again, after a stopped run or when the target branch moved, add -2 to the ID, then -3.
+   The same line with the same ID, without a new fetch, only gets the earlier result; if you removed the folder, make it again at the same place.
+   To review the same commit again, after a stopped run or when the target branch moved, use a new ID. If the ID is refused as used, add -2, -3.
    If no reviewer started, the output says why and what to run. If that is refused too, give the person that line.
 
 ## Record, even when there are no findings
@@ -126,9 +126,9 @@ A review reads commits only. Never commit, stash or move the person's work for i
 7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove the folder you made.
 
 ## Repair only a change you wrote yourself in this session, or one you were asked to repair
-Asked only to review: stop here, edit nothing and push nothing. Otherwise repair what you accepted, push, and say which findings you
-did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
-If it passed, don't review again. Run: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <full commit> --author <model> --request-id <new ID>. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail or not-checked: tell the person which, and why.
+Asked only to review: tell the person the findings too, then stop. Edit nothing and push nothing.
+Otherwise repair what you accepted, push, and say which findings you did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
+If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail, not-needed (nothing was changed) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
 `;
 
 export const GUIDES = [
