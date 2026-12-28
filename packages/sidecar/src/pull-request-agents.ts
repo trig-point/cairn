@@ -15,7 +15,6 @@ import { displayNameOf } from "./sender-identity.ts";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
-import { ticketPrReads } from "./tracked-work-pr-status.ts";
 import { laneDoubt, type LaneDoubt } from "./tracked-work-ready-waits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -79,11 +78,12 @@ function keysOf({ nodeId, message: { agentKind, sessionId, cairnAgentId, cairnAg
   return { cairnId: lasting?.kind === "cairn" ? lasting.value : null, session: stableAgentRef({ nodeId, agentKind, sessionId })?.value ?? null };
 }
 const hasKey = ({ cairnId, session }: Keys): boolean => cairnId !== null || session !== null;
-/** The stored machine first, then wherever the agent moved. */
+/** A Cairn ID wins over a session, and the stored machine decides among equals. */
 function listed(entry: Entry, roster: Roster): Agent | undefined {
-  const matches = roster.filter((agent) => {
+  const byCairnId = entry.cairnId === null ? [] : roster.filter((agent) => keysOf(agent).cairnId === entry.cairnId);
+  const matches = byCairnId.length > 0 ? byCairnId : roster.filter((agent) => {
     const { cairnId, session } = keysOf(agent);
-    return cairnId !== null && cairnId === entry.cairnId || session !== null && session === entry.session;
+    return session !== null && session === entry.session && (cairnId === null || entry.cairnId === null);
   });
   return matches.find(({ nodeId }) => nodeId === entry.node) ?? matches[0];
 }
@@ -180,15 +180,19 @@ export class PullRequestAgents {
     const store = this.#options.tracked()?.store();
     if (store === undefined) return { keys, shown };
     const wanted = `${oneCase(pull.repository)}#${pull.number}`;
-    for (const { projectRef } of store.listItems()) {
-      const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
-      for (const { issueRef, identifier } of members ?? []) {
-        const match = ticketPrReads(store, issueRef).confirmed?.pullRequests.find(({ prRef }) => oneCase(prRef.externalId) === wanted);
-        if (match === undefined) continue;
-        keys.add(identifier.toUpperCase());
-        shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
+    store.withObservationRows(() => {
+      for (const { projectRef } of store.listItems()) {
+        const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
+        for (const { issueRef, identifier } of members ?? []) {
+          // A completed ticket keeps its pull requests under "links".
+          const match = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]
+            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(prRef.externalId) === wanted);
+          if (match === undefined) continue;
+          keys.add(identifier.toUpperCase());
+          shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
+        }
       }
-    }
+    });
     return { keys, shown };
   }
 
@@ -197,15 +201,17 @@ export class PullRequestAgents {
     if (entry !== undefined && fleet.notReporting.has(entry.node)) {
       return `${entry.name}'s machine ${fleet.notReporting.get(entry.node)!.machine} is not connected`;
     }
+    const renewed = entry === undefined ? undefined : fleet.roster.find((agent) => agent.nodeId === entry.node && nameOf(agent) === entry.name);
+    if (renewed !== undefined) return `${entry!.name} on ${renewed.nodeId} may run with a new session`;
     const input = { fleet, issueOf: () => undefined, isNameOf: () => false, now: this.#now(), startedAt: this.#startedAt };
     const general = laneDoubt(NO_TICKET, undefined, input);
     if (general !== null) return DOUBTS[general];
+    if (keys.size === 0) return null;
     const sessions = this.#options.sessions.sessionsOf([...keys]);
     if (sessions.kind !== "read") return "the ticket's last lane was not read";
-    for (const [key, rows] of Map.groupBy(sessions.sessions, (session) => session.key)) {
-      const last = rows.reduce((newest, row) => row.lastSeenMs > newest.lastSeenMs ? row : newest);
-      const running = last.sessionId === null ? undefined : fleet.roster.find(({ message }) => message.sessionId === last.sessionId);
-      const cover = { kind: "lane" as const, node: running?.nodeId ?? last.nodeId, name: running?.message.name ?? "" };
+    for (const { key, nodeId, sessionId } of sessions.sessions.filter((session) => session.open)) {
+      const running = sessionId === null ? undefined : fleet.roster.find(({ message }) => message.sessionId === sessionId);
+      const cover = { kind: "lane" as const, node: running?.nodeId ?? nodeId, name: running?.message.name ?? "" };
       const doubt = laneDoubt(NO_TICKET, { issueRef: NO_TICKET, planKey: key, since: null, cover }, input);
       if (doubt !== null) return DOUBTS[doubt];
     }
@@ -242,7 +248,7 @@ export class PullRequestAgents {
     // gh read the name from GitHub's own address.
     const shown = operation.action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
     const since = same ? entry!.since : new Date(this.#now()).toISOString();
-    this.#remember(pull, { shown, saidBy, since, node: target.nodeId, name: nameOf(target), ...keys });
+    this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keys, node: target.nodeId, name: nameOf(target) }, shown, saidBy, since });
     return { kind: "named", repository: shown, name: nameOf(target), node: target.nodeId };
   }
 
@@ -277,20 +283,19 @@ export class PullRequestAgents {
   #refreshListed(nodeId: string): void {
     if (this.#closed || this.#database === undefined) return;
     try {
-      const { roster } = this.#options.fleet();
-      const here = roster.filter((agent) => agent.nodeId === nodeId);
+      const { roster, notReporting } = this.#options.fleet();
       const changed: [Pull, Entry][] = [];
       const gone: [Pull, Entry][] = [];
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
         const entry = entryOf(row);
-        const agent = listed(entry, here);
+        const agent = listed(entry, roster);
         if (agent === undefined) {
-          if (entry.node === nodeId && listed(entry, roster) === undefined) gone.push([pull, entry]);
+          // A list the fleet reading doesn't have yet proves nobody gone.
+          if (entry.node === nodeId && !notReporting.has(nodeId)) gone.push([pull, entry]);
           continue;
         }
-        // A copy on another machine doesn't take over from the one that still runs where it was.
-        if (entry.node !== nodeId && listed(entry, roster)?.nodeId === entry.node) continue;
+        if (agent.nodeId !== nodeId) continue;
         const next = seenAs(entry, agent);
         if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
       }
@@ -315,6 +320,7 @@ export class PullRequestAgents {
   }
 
   #store(): DatabaseSync {
+    if (this.#closed) throw new Error("Pull request agents are closed");
     return this.#database ??= openWalStore(this.#options.path, "pull request agents", schema);
   }
 

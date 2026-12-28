@@ -31,7 +31,7 @@ void test("cairn lane pull-request names an agent as the pane's session, or as t
     [[{ action: "name", agent: "builder", machine: "m1" }, undefined, "acme/widgets"]]);
   assert.deepEqual((await run(["7", "--opened", ...repository], { HERDR_PANE_ID: "p1" })).sent, [[{ action: "opened" }, "p1", "acme/widgets"]]);
   assert.deepEqual((await run(["7", "--self", ...repository], { HERDR_PANE_ID: "p1" }, true)).lines,
-    ["cairn: The host did not confirm; the same command is safe to run again"]);
+    ["cairn: The host did not confirm (closed); the same command is safe to run again"]);
   const background = await run(["7", "--self", ...repository], { CLAUDE_JOB_DIR: "/jobs/1" });
   assert.deepEqual([background.code, background.sent], [1, []]);
   for (const args of [[], ["seven"], ["7", "builder", "--self"], ["7", "--machine", "m1"]]) assert.equal((await run(args)).code, 2, args.join(" "));

@@ -74,6 +74,12 @@ function host(context: TestContext) {
     assert.ok(result.kind === "answer");
     return [result.state, ...result.agents.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`), ...result.reason === undefined ? [] : [result.reason]];
   };
+  const stop = () => agents.close();
+  const completed = (number: number) => {
+    const completion = { sourceChangedAt: new Date(NOW).toISOString(), sequence: 1, startedAt: new Date(NOW).toISOString() };
+    commit({ connectionId: "linear", externalId: "id-CAI-2" }, { role: "links", completion },
+      { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${REPOSITORY}#${number}` } }] } });
+  };
   const restart = () => { agents.close(); agents = build(); };
   const name = async (number: number, caller: string | undefined, target?: string) =>
     (await ask(number, { action: "name", ...target === undefined ? {} : { agent: target } }, caller)).kind;
@@ -85,7 +91,7 @@ function host(context: TestContext) {
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  return { world, ask, read, name, restart, watch, emptyProject };
+  return { world, ask, read, name, restart, watch, emptyProject, stop, completed };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -225,6 +231,7 @@ void test("an entry whose agent is gone goes without anybody asking, once GitHub
   world.listed(NODE);
   await new Promise((resolve) => { setImmediate(resolve); });
   assert.deepEqual(world.asked, [70], "once an hour");
+  world.roster = [agent("ended")];
   world.github = open();
   assert.deepEqual(await read(70), ["nobody"]);
 });
@@ -267,4 +274,71 @@ void test("an agent list that changes nothing about a named agent writes nothing
   assert.notEqual(version(), before);
   world.off = [NODE];
   assert.deepEqual(await read(70), ["not-known", "renamed's machine m1 is not connected"]);
+});
+
+void test("any session still open on a machine that went off leaves a doubt, an ended one none", async (context) => {
+  const { world, read } = host(context);
+  world.off = ["m5"];
+  world.last = [{ key: "CAI-2", nodeId: "m5", sessionId: "first", open: true, lastSeenMs: NOW - HOUR },
+    { key: "CAI-2", nodeId: NODE, sessionId: "second", open: false, lastSeenMs: NOW }];
+  assert.deepEqual(await read(3), ["not-known", "the machine of the ticket's last lane is not connected"]);
+  world.last = [{ key: "CAI-2", nodeId: "m5", sessionId: "first", open: false, lastSeenMs: NOW }];
+  assert.deepEqual(await read(3), ["nobody"]);
+});
+
+void test("a completed ticket's links still hold its pull request", async (context) => {
+  const { world, read, completed } = host(context);
+  completed(90);
+  world.roster = [agent("late", { ticket: "CAI-2" })];
+  assert.deepEqual(await read(90), ["worker", "late:CAI-2"]);
+});
+
+void test("a Cairn ID wins over a session, and another bound ID is not the same agent", async (context) => {
+  const { world, read, name } = host(context);
+  const owner = agent("owner");
+  world.roster = [owner];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  const other = agent("other");
+  const copy = { ...other, message: { ...other.message, sessionId: "session-owner" } };
+  world.roster = [copy, agent("owner", { node: "m5" })];
+  assert.deepEqual(await read(70), ["worker", "owner:named"]);
+  world.roster = [copy];
+  assert.deepEqual(await read(70), ["nobody"]);
+});
+
+void test("an agent of the entry's name with a new session is not known, never nobody", async (context) => {
+  const { world, read, name } = host(context);
+  const owner = agent("owner");
+  world.roster = [owner];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.roster = [{ ...owner, message: { ...owner.message, sessionId: "after-clear", cairnAgentId: "cairn-new" } }];
+  assert.deepEqual(await read(70), ["not-known", "owner on m1 may run with a new session"]);
+});
+
+void test("naming the same agent again keeps a Cairn ID that is unbound for a moment", async (context) => {
+  const { world, read, name } = host(context);
+  const owner = agent("owner");
+  world.roster = [owner];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.roster = [{ ...owner, message: { ...owner.message, cairnAgentIdStatus: undefined } }];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.roster = [{ ...owner, message: { ...owner.message, sessionId: "after-clear" } }];
+  assert.deepEqual(await read(70), ["worker", "owner:named"]);
+});
+
+void test("a machine whose list isn't in the fleet reading counts nobody as gone", async (context) => {
+  const { world, name } = host(context);
+  world.roster = [agent("owner")];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.off = [NODE];
+  world.asked.length = 0;
+  world.listed(NODE);
+  assert.deepEqual(world.asked, []);
+});
+
+void test("a read that outlasts the host does not open the file again", async (context) => {
+  const { read, stop } = host(context);
+  const pending = read(70);
+  stop();
+  await assert.rejects(pending, /closed/u);
 });

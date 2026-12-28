@@ -43,6 +43,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["machines_read", []],
 	["paid_agents_read", []],
+	["pull_request_agent", ["number"]],
 	["review_report_read", ["date"]],
 	["startup_asks_read", []],
 	["tracked_work_add_project", ["url"]],
@@ -52,7 +53,6 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 	["workflow_change", ["action"]],
-	["pull_request_agent", ["number"]],
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */

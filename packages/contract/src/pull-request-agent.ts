@@ -13,6 +13,9 @@ export const pullRequestAgentToolInputSchema = z.object({
 });
 export type PullRequestAgentToolInput = z.infer<typeof pullRequestAgentToolInputSchema>;
 
+export const nameAgentCommand = (repository: string, number: number): string =>
+  `cairn lane pull-request ${number} <agent> --repository ${repository}`;
+
 /** The command that reports the caller as the one that opened the pull request. */
 export const namePullRequestCommand = (repository: string, number: number): string =>
   `cairn lane pull-request ${number} --opened --repository ${repository}`;
@@ -25,7 +28,7 @@ export function pullRequestAgentLines(number: number, result: PullRequestAgentRe
   if (result.state === "not-open") return [`${pull}: not open`];
   if (result.state === "not-known") return [`${pull}: not known: ${result.reason ?? "no reason given"}`];
   if (result.state === "nobody") {
-    return [`${pull}: nobody works on it`, `Name an agent: cairn lane pull-request ${number} <agent> --repository ${repository}`];
+    return [`${pull}: nobody works on it`, `Name an agent: ${nameAgentCommand(repository, number)}`];
   }
   const role = result.state === "worker" ? "worker lane" : "orchestrator";
   return result.agents.map(({ name, node, ticket }) =>

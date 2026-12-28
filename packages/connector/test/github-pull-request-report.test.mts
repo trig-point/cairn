@@ -20,5 +20,5 @@ void test("gh says the exact retry when the host did not take the report, and no
   assert.equal(await run(() => Promise.reject(new Error("host away"))), `${failed}host away\n${RETRY}`);
   assert.equal(await run(() => Promise.resolve({ kind: "error", code: "refused", detail: "x is already named" })), `${failed}x is already named\n${RETRY}`);
   assert.equal(await run(() => Promise.resolve({ kind: "error", code: "already-named", detail: "y is already named" })), `${failed}y is already named\n`);
-  assert.equal(await run(() => assert.fail("asked without a pane"), {}), `${failed}this session has no pane Cairn can trust\n${RETRY}`);
+  assert.equal(await run(() => assert.fail("asked without a pane"), {}), `${failed}this session has no pane Cairn can trust\nRetry: cairn lane pull-request 7 <agent> --repository First/Repo\n`);
 });

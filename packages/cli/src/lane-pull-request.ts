@@ -3,6 +3,7 @@ import { githubPullRequestRequestSchema, pullRequestAgentLines, type PullRequest
 import { askPullRequestAgent, originRepository, PullRequestAgentError } from "@cairn/host-service/pull-request-agent-client";
 import { CALLER_PANE_REFUSALS, callerPane, type PaneCheck } from "@cairn/host-service/plane-client";
 import { admissionClock } from "./admission-probe.ts";
+import { emitCommandRun } from "./command-telemetry.ts";
 
 export const LANE_PULL_REQUEST_USAGE = [
   "  cairn lane pull-request <number> [<agent> | --self | --opened] [--machine <node>] [--repository <owner>/<name>]",
@@ -44,6 +45,11 @@ export async function runLanePullRequestCommand(args: readonly string[], runtime
     return 2;
   }
   const { environment } = runtime;
+  const began = process.hrtime.bigint();
+  const ended = async (exitCode: number) => {
+    await emitCommandRun("lane-pull-request.ts", began, exitCode, environment);
+    return exitCode;
+  };
   const budget = AbortSignal.timeout(COMMAND_MILLISECONDS);
   const signal = runtime.signal === undefined ? budget : AbortSignal.any([runtime.signal, budget]);
   try {
@@ -70,13 +76,13 @@ export async function runLanePullRequestCommand(args: readonly string[], runtime
       result = await (runtime.ask ?? askPullRequestAgent)({ environment, ...asked.data, operation, paneId, signal, checkPane: runtime.checkPane });
     } catch (error) {
       if (operation.action === "read" || error instanceof PullRequestAgentError) throw error;
-      throw new PullRequestAgentError("The host did not confirm; the same command is safe to run again", { cause: error });
+      throw new PullRequestAgentError(`The host did not confirm (${error instanceof Error ? error.message : String(error)}); the same command is safe to run again`, { cause: error });
     } finally { progress(); }
     for (const line of pullRequestAgentLines(number, result)) (result.kind === "error" ? runtime.warn : runtime.print)(line);
-    return result.kind === "error" ? 1 : 0;
+    return await ended(result.kind === "error" ? 1 : 0);
   } catch (error) {
     runtime.warn(error instanceof PullRequestAgentError ? `cairn: ${error.message}`
       : `cairn: pull-request failed: ${error instanceof Error ? error.message : String(error)}`);
-    return 1;
+    return await ended(1);
   }
 }

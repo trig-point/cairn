@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { namePullRequestCommand } from "@cairn/contract";
+import { nameAgentCommand, namePullRequestCommand } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { askPullRequestAgent } from "@cairn/host-service/pull-request-agent-client";
 import { callerPane } from "@cairn/host-service/plane-client";
@@ -45,7 +45,9 @@ export async function reportOpenedPullRequest(opened: OpenedPullRequest, environ
     problem = error instanceof Error ? error.message : String(error);
   }
   if (problem !== undefined) {
+    // Without a pane the host can't tell who opened it, so the retry has to name the agent.
+    const command = "refusal" in caller ? nameAgentCommand : namePullRequestCommand;
     stderr.write(`Cairn did not record who works on this pull request: ${problem}\n`
-      + (retry ? `Retry: ${namePullRequestCommand(opened.repository, opened.number)}\n` : ""));
+      + (retry ? `Retry: ${command(opened.repository, opened.number)}\n` : ""));
   }
 }
