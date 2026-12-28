@@ -270,3 +270,13 @@ void test("after a stop between the yes and the first entry the yes has to hold 
   await saveMachines({ old: true, new: false });
   assert.equal((await agreed(6, 60 * MINUTE)).at, entry.at);
 });
+
+void test("after a stop a machine that wasn't on the yes's list of missing ones ends it by name, and one that has reported since doesn't", async (context) => {
+  const { step, agreed, sayYes, saveMachines } = await realHost(context, async (seconds) => { if (seconds === 5) await sayYes(); });
+  await saveMachines({ old: true, new: true, third: false, fourth: true });
+  await step.run();
+  await saveMachines({ old: true, new: true, third: true, fourth: true });
+  assert.equal((await agreed(5)).number, 5);
+  await saveMachines({ old: false, new: true, third: false, fourth: false });
+  await assert.rejects(agreed(5), { message: "Not heard from since the yes: Old, fourth." });
+});

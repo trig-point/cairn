@@ -156,6 +156,7 @@ export async function agreedEntry(number: number, { statePath, environment, now 
   const entry: MoveEntry = { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
   if ((await readRecordEntries(environment)).some((recorded) => isSameMove(recorded, entry))) return entry;
   if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
-  await askMachines(shown.plan, statePath, environment);
+  const unseen = (await askMachines(shown.plan, statePath, environment)).filter((name) => !shown.plan.notReported.includes(name));
+  if (unseen.length > 0) throw new Error(`Not heard from since the yes: ${unseen.join(", ")}.`);
   return entry;
 }
