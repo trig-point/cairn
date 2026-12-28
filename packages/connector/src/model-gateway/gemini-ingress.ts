@@ -1,8 +1,9 @@
 import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { finished, Transform, type Duplex } from "node:stream";
+import { finished, Readable, Transform, type Duplex } from "node:stream";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { GEMINI_CATALOG_PATH } from "./acceptance.ts";
+import { checkedBody, PAID_CODEX_BODY_LIMIT, read } from "./paid-codex-port.ts";
 
 const MODELS = new Set<string>(GEMINI_GATEWAY_MODELS);
 const METHODS = {
@@ -14,6 +15,14 @@ const METHODS = {
 } as const;
 const MODEL_PATH = /^\/v1beta\/models\/([a-z0-9.-]{1,64})(?::(generateContent|streamGenerateContent|countTokens))?$/u;
 
+const MUSE_METHODS = new Map([["/muse-code/models", "GET"], ["/v1/responses", "POST"], ["/muse-code/search", "POST"]]);
+const MUSE_TARGET = /^\/(?:muse-code\/|v1\/responses)/u;
+
+/** Exactly the calls Muse makes. The gateway's end asks this too. */
+export function musePathAllowed(method: string | undefined, path: string): boolean {
+  return method !== undefined && MUSE_METHODS.get(path) === method;
+}
+
 // Inline media is part of the Gemini JSON API. Cap the decoded HTTP body at 16 MiB.
 export const GEMINI_BODY_LIMIT = 16 * 1024 * 1024;
 
@@ -24,10 +33,14 @@ export function geminiPathAllowed(method: string | undefined, path: string): boo
   return model !== null && MODELS.has(model[1] ?? "") && method === METHODS[(model[2] ?? "model") as keyof typeof METHODS];
 }
 
+// A Muse model call carries the whole conversation, images included, as a paid Codex one does.
+const bodyLimit = ({ url = "" }: IncomingMessage): number => url.split("?", 1)[0] === "/v1/responses" ? PAID_CODEX_BODY_LIMIT : GEMINI_BODY_LIMIT;
+
 function targetOf({ method, url }: IncomingMessage): string | undefined {
   if (url === undefined || /[\r\n#\\]/u.test(url)) return;
   const queryAt = url.indexOf("?");
   const path = queryAt < 0 ? url : url.slice(0, queryAt);
+  if (musePathAllowed(method, path)) return path;
   if (!geminiPathAllowed(method, path)) return;
   const alt = new URLSearchParams(queryAt < 0 ? "" : url.slice(queryAt + 1)).getAll("alt");
   return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
@@ -36,15 +49,16 @@ function targetOf({ method, url }: IncomingMessage): string | undefined {
 // Node closes the socket as soon as a reply ends, and unread upload bytes then reset the lane before it reads
 // it. So the close waits for the body. `body.read` counts body bytes only: headers and framing are not upload.
 function closeAfterUpload(incoming: IncomingMessage, body: Readonly<{ read: number }>): void {
-  if (Number(incoming.headers["content-length"] ?? 0) > GEMINI_BODY_LIMIT) return;
+  const limit = bodyLimit(incoming);
+  if (Number(incoming.headers["content-length"] ?? 0) > limit) return;
   const { socket } = incoming;
   const close = socket.destroySoon.bind(socket);
   // Node calls this once the reply is written; until then nothing here acts on the socket.
   socket.destroySoon = () => {
-    if (body.read > GEMINI_BODY_LIMIT) return close();
+    if (body.read > limit) return close();
     finished(incoming, close);
     incoming.on("data", function stopAtLimit() {
-      if (body.read > GEMINI_BODY_LIMIT) { incoming.off("data", stopAtLimit); close(); }
+      if (body.read > limit) { incoming.off("data", stopAtLimit); close(); }
     });
   };
 }
@@ -72,8 +86,12 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     // Paused, so no byte flows until a pipe or resume() takes the upload.
     const body = { read: 0 };
     incoming.on("data", (chunk: Buffer) => { body.read += chunk.length; }).pause();
+    const asker = MUSE_TARGET.test(incoming.url ?? "") ? "Muse" : "Gemini";
     const path = targetOf(incoming);
-    if (path === undefined) return refuse(incoming, response, 403, "Gemini request refused", expectContinue, body);
+    // A web page can send here without asking first; Muse never sends an origin.
+    if (path === undefined || (asker === "Muse" && incoming.headers.origin !== undefined)) {
+      return refuse(incoming, response, 403, `${asker} request refused`, expectContinue, body);
+    }
     const connection = incoming.headers.connection?.toLowerCase().split(",").map(token => token.trim()) ?? [];
     const length = incoming.headers["content-length"];
     const encoding = incoming.headers["transfer-encoding"];
@@ -82,17 +100,17 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       || (length !== undefined && encoding !== undefined)
       || (encoding !== undefined && encoding.toLowerCase() !== "chunked")
       || (incoming.method === "GET" && (encoding !== undefined || Number(length ?? 0) !== 0))) {
-      return refuse(incoming, response, 400, "Invalid Gemini request framing", expectContinue, body);
+      return refuse(incoming, response, 400, `Invalid ${asker} request framing`, expectContinue, body);
     }
-    if (length !== undefined && Number(length) > GEMINI_BODY_LIMIT) {
-      return refuse(incoming, response, 413, "Gemini request too large", expectContinue, body);
+    if (length !== undefined && Number(length) > bodyLimit(incoming)) {
+      return refuse(incoming, response, 413, `${asker} request too large`, expectContinue, body);
     }
-    if (transportDebugEnabled()) return refuse(incoming, response, 503, "Disable NODE_DEBUG for Gemini", expectContinue, body);
+    if (transportDebugEnabled()) return refuse(incoming, response, 503, `Disable NODE_DEBUG for ${asker}`, expectContinue, body);
 
     let key: string | undefined;
     try { key = readKey(); } catch { /* A failed read and a missing key have the same outcome here. */ }
     if (key === undefined || !/^[!-~]{1,1024}$/u.test(key)) {
-      return refuse(incoming, response, 503, "Gemini client key unavailable", expectContinue, body);
+      return refuse(incoming, response, 503, `${asker} client key unavailable`, expectContinue, body);
     }
     const headers: OutgoingHttpHeaders = { "x-goog-api-key": key, connection: "close" };
     for (const name of ["content-type", "accept"]) {
@@ -100,6 +118,30 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     }
     if (length !== undefined) headers["content-length"] = length;
     if (encoding !== undefined) headers["transfer-encoding"] = "chunked";
+    if (path !== "/v1/responses") return send(incoming, response, path, key, headers, body, expectContinue);
+    if (expectContinue) response.writeContinue();
+    // Read whole, so the model is checked before anything is sent on.
+    read(incoming, bodyLimit(incoming)).then((raw) => {
+      if (response.destroyed) return;
+      if (raw === undefined) return refuse(incoming, response, 413, `${asker} request too large`, false, body);
+      const checked = checkedBody(raw, "muse-");
+      if (checked === undefined) return refuse(incoming, response, 403, "Only muse- models run for Muse", false, body);
+      // Invalid UTF-8 grows when written anew, so the limit holds for what is sent too.
+      if (Buffer.byteLength(checked) > bodyLimit(incoming)) return refuse(incoming, response, 413, `${asker} request too large`, false, body);
+      delete headers["transfer-encoding"];
+      headers["content-length"] = Buffer.byteLength(checked);
+      send(Readable.from([Buffer.from(checked)]), response, path, key, headers, body, false, incoming);
+    }).catch((error: unknown) => {
+      // Only the code: a message can quote the request. A cut alone would read as a gateway that is down.
+      refuse(incoming, response, 502, `${asker} request failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`, false, body);
+    });
+  }
+
+  function send(source: Readable, response: ServerResponse, path: string, key: string, headers: OutgoingHttpHeaders,
+    body: Readonly<{ read: number }>, expectContinue: boolean, incoming = source as IncomingMessage): void {
+    const asker = MUSE_TARGET.test(path) ? "Muse" : "Gemini";
+    const encoding = headers["transfer-encoding"];
+    const length = headers["content-length"];
     const hasBody = encoding !== undefined || Number(length ?? 0) > 0;
     if (hasBody) headers.expect = "100-continue";
     const credential = Buffer.from(key);
@@ -115,9 +157,9 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     const limited = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         if (exceeded) return done();
-        if (body.read > GEMINI_BODY_LIMIT) {
+        if (body.read > bodyLimit(incoming)) {
           exceeded = true;
-          refuse(incoming, response, 413, "Gemini request too large", false, body);
+          refuse(incoming, response, 413, `${asker} request too large`, false, body);
           cancel();
           return done();
         }
@@ -130,11 +172,11 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       uploadDraining = true;
       limited.unpipe(upstream);
       limited.resume();
-      if (!uploadStarted) incoming.pipe(limited);
+      if (!uploadStarted) source.pipe(limited);
     };
     const badGateway = (): void => {
       drainUpload();
-      refuse(incoming, response, 502, "Gemini upstream unavailable", awaitsContinue(), body);
+      refuse(incoming, response, 502, `${asker} upstream unavailable`, awaitsContinue(), body);
     };
     upstream.on("error", () => {
       if (receivedReply) return;
@@ -176,7 +218,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
         || response.headersSent || response.destroyed || response.writableEnded) return;
       uploadStarted = true;
       if (expectContinue) response.writeContinue();
-      incoming.pipe(limited).pipe(upstream);
+      source.pipe(limited).pipe(upstream);
     };
     if (hasBody) {
       // The relay can reset when the balancer closes with upload bytes still in flight.
