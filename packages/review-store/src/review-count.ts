@@ -5,11 +5,11 @@ import type { ReviewCompany } from "@cairn/contract/review-panel";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
 
 /** Raise it with every change that can count the same stored runs another way. */
-export const REVIEW_COUNT_VERSION = 1;
+const REVIEW_COUNT_VERSION = 1;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
-export const REVIEWERS: Readonly<Record<string, Reviewer>> = {
+const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   codex: { company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"] },
   "codex-terra": { company: "openai", commit: ["codex-gpt-6.1-terra"] },
   sonnet: { company: "anthropic", commit: ["sonnet"] },
@@ -37,14 +37,14 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 }
 
 /** The model's name without its effort, tier, date and contributor mark. */
-export function modelName(model: string): string {
+function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
   let name = model.toLowerCase();
   while (mark.test(name)) name = name.replace(mark, "");
   return name;
 }
 
-export type CountKey = Readonly<{ machine: string; runId: string }>;
+type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{
   commit: string; targetBranch: string; mergeBase: string; receivedAt: string;
   changedFiles: readonly string[]; filesNotInPatch: readonly string[]; cleanBefore: boolean; cleanAfter: boolean;
