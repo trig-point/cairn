@@ -567,7 +567,7 @@ void test("tracked-work show says that a listed project is over the limit, and t
 // Purpose: a recorded start says what holds it and when the facts were read.
 void test("tracked-work starts prints what holds a start and the time of its facts", SOCKET, async context => {
   const row = { startId: "start-1", requestId: null, startedAt: "2026-12-25T18:06:00.000Z", endedAt: null, via: "web", requesterNode: null, requesterName: null, nodeId: "box", agentName: "lane",
-    agentKind: "claude", resumed: false, ticket: "CAI-1", ticketFrom: "named", outcome: "started", answer: "waits", wouldRefuse: true, unreadCauses: [], factsAt: "2026-12-25T18:07:00.000Z",
+    agentKind: "claude", resumed: false, ticket: "CAI-1", ticketFrom: "named", outcome: "started", answer: "waits", wouldRefuse: true, unreadCauses: [{ kind: "plan" }], factsAt: "2026-12-25T18:07:00.000Z",
     reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }] };
   const list = { readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [row], leftOut: 0, lost: 0, waiting: 0, recordingSince: [] };
   const secret = randomBytes(32).toString("base64url");
@@ -575,5 +575,5 @@ void test("tracked-work starts prints what holds a start and the time of its fac
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.slice.snapshot", requestId: message.requestId, slice: JSON.stringify(list) }] });
   context.after(plane.close);
   const { out } = await (await member(context, plane.endpoint.url, secret))("starts");
-  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  facts Dec 25, 1:07 PM ET  by web"]);
+  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  facts Dec 25, 1:07 PM ET  by web"]);
 });
