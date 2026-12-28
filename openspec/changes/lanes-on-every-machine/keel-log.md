@@ -143,3 +143,8 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 8.14 | dependency | split | It needs the command, which is now 8.13.
 - 2026-12-27 | 5.25 | added | bug | On Windows, Start did not bring back a Claude that was ended from outside.
 - 2026-12-28 | 2.28 | dependency | review | The row said in words that it also waited for CAI-6529; it now says so as a dependency on 1.23.
+- 2026-12-28 | 1.26 | removed | operator | It waits for 1.0.0, so it stands only in the project Known issues.
+- 2026-12-28 | 3.37 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 6.34 | removed | operator | It waits for 1.0.0, so it stands only in the project Known issues.
+- 2026-12-28 | 7.20 | removed | operator | It waits for 1.0.0, so it stands only in the project Known issues.
+- 2026-12-28 | 15.1 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.

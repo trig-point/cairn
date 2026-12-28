@@ -52,8 +52,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 1.23 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 6.3)
 - [x] 1.24 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
-- [ ] 1.26 CAI-7253 A lane started with the same folder and parent as a running lane joins that lane's tab
-  - Waits for: Version 1.0.0 is released.
 
 ## 2. A new agent opens without a question and takes its brief
 
@@ -201,8 +199,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
 - [x] 3.34 CAI-6903 The connector's gateway probe test ends on a Mac instead of spinning at exit
   - It has to answer whether a running connector can do the same.
-- [ ] 3.37 CAI-5311 On the Windows host, a lane's commands run without console windows on the desktop
-  - Waits for: The window log on the Windows host shows a new window. A day without one closes the ticket.
 
 ## 4. Gemini agents work like Claude and Codex
 
@@ -330,9 +326,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Closing that pane would take the agent off the list of 6.22, with its resume command.
 - [x] 6.31 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 6.30)
   - The installer skips every file named herdr-*, so the fix of 6.30 reaches no machine.
-- [ ] 6.33 CAI-7535 After a restart on Windows, Gemini agents come back by themselves too
-- [ ] 6.34 CAI-7558 After a restart, a Claude agent that worked in a worktree doesn't go on in the main checkout without knowing it
-  - Waits for: Version 1.0.0 is released.
+- [x] 6.33 CAI-7535 After a restart on Windows, Gemini agents come back by themselves too
 
 ## 7. An orchestrator hears from its lanes and answers their questions
 
@@ -372,8 +366,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt alerts its orchestrator) and CAI-5195 (Codex profile hook trust); both moved to Web V1 fast follows on Dec 19. CAI-5417 is back in this project as 7.14.
 - [x] 7.16 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 - [x] 7.17 CAI-6962 The fleet list says "In review" with the pull request number for a lane whose pull request is being reviewed
-- [ ] 7.20 CAI-7264 An orchestrator answers its lane's on-screen question on another machine from the command line, by naming the option
-  - Waits for: Version 1.0.0 is released.
 
 ## 8. Messages and commands reach the right agent
 
@@ -425,7 +417,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Closed without a change: such a lane no longer gets the wrapper that refused, and uses the machine's own `gh`.
 - [x] 10.8 CAI-7510 A refusal for a missing GitHub token gives the address of the host's Settings, in the same words from git and gh
 - [x] 10.9 CAI-7625 A push to this repository starts no build on the machine: the push hook and everything that served it go
-- [ ] 10.10 CAI-7626 Cairn no longer counts running push checks
+- [x] 10.10 CAI-7626 Cairn no longer counts running push checks
 
 ## 11. A lane closes when it is done and leaves nothing behind
 
@@ -561,11 +553,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 14.8 CAI-6283 The lanes-on-every-machine keel groups its tickets by workstream, not by the day they were added, and ticks every merged row
   - Standard. Done (cairn #3196 merged, f191a79cd). Linear lists only related links; no edge.
 
-## 15. OpenCode is an agent kind like the others
-
-- [ ] 15.1 CAI-7356 Spec: OpenCode as an agent kind in Cairn, like Claude Code, Codex, Gemini and Muse
-  - Waits for: Muse lanes work on every machine, and there is room beside the work for 1.0.0.
-
 ## Keel
 
 ```json keel
@@ -596,7 +583,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "1.22", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["1.21"], "complexity": "standard", "gate": "none" },
     { "task": "1.23", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["6.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.24", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
-    { "task": "1.26", "ticket": "CAI-7253", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5717", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-5663", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5789", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -667,7 +653,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "3.32", "ticket": "CAI-6251", "noPr": null, "dependsOn": ["3.30", "3.31"], "complexity": "standard", "gate": "none" },
     { "task": "3.33", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.34", "ticket": "CAI-6903", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.37", "ticket": "CAI-5311", "noPr": null, "dependsOn": [], "waitsFor": "The window log on the Windows host shows a new window. A day without one closes the ticket.", "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5837", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-5838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5850", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -740,7 +725,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "6.30", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["6.20"], "complexity": "standard", "gate": "none" },
     { "task": "6.31", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["6.30"], "complexity": "standard", "gate": "none" },
     { "task": "6.33", "ticket": "CAI-7535", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.34", "ticket": "CAI-7558", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5711", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5719", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.3", "ticket": "CAI-4728", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -758,7 +742,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "7.15", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["2.1", "2.2", "2.5", "3.18", "2.7", "2.11", "2.12", "2.13", "2.15", "3.28"], "complexity": "standard", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.17", "ticket": "CAI-6962", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "7.20", "ticket": "CAI-7264", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-5909", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-5642", "noPr": "SPIKE", "dependsOn": ["3.23"], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-6672", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -842,8 +825,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "14.5", "ticket": "CAI-6252", "noPr": null, "dependsOn": ["14.4"], "complexity": "standard", "gate": "none" },
     { "task": "14.6", "ticket": "CAI-6166", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.7", "ticket": "CAI-6240", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "14.8", "ticket": "CAI-6283", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "15.1", "ticket": "CAI-7356", "noPr": null, "dependsOn": [], "waitsFor": "Muse lanes work on every machine, and there is room beside the work for 1.0.0.", "complexity": "judgment", "gate": "none" }
+    { "task": "14.8", "ticket": "CAI-6283", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
