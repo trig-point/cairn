@@ -150,7 +150,7 @@ leftover files the refusal names, and only while nothing is signing or updating 
 
 ### Known issues and workarounds
 
-- At the root of the folder browser, **Use this folder** can leave the working directory empty.
+- At the root of the folder browser, **use this folder** can leave the working directory empty.
   Type the full path into the spawn form instead, such as `C:\Users\yourname\project`.
 - **Behind master** means the agent config installed on a machine is not the newest one. The hourly sync
   installs it; check that the sync runs on that machine.
@@ -322,6 +322,23 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 `Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
 
+## This machine doesn't run the gateways
+
+A gateway machine stops serving when your record names another machine for the gateways. Agents
+and review seats on it then refuse to start with `<machine> runs the gateways.`,
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. There is
+no alert yet, and machines that only use the gateways aren't affected.
+
+The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
+names another gateway machine at a contact, and keeps that in `gateway-fault.json` beside the record,
+so it stays stopped after a restart. It serves again once the record has that move or a newer one.
+
+An old disk that was put back and can't reach the host is noticed only at its next contact with the
+host.
+
+If the record can't be read when the connector starts, nothing of the gateways opens until it can.
+After you repair the file, the gateways open within five minutes, without a restart.
+
 ## No move can start
 
 The sidecar log has a line such as:
@@ -414,11 +431,11 @@ it was removed.
 If cleanup reports no observed gateway key, check the gateway machine:
 
 ```text
-docker ps --filter name=teamclaude --filter name=codex-lb
+docker ps --filter name=teamclaude --filter name=codex-lb --filter name=cliproxyapi
 ```
 
-Expect a running container for each gateway kind: `teamclaude` for Claude and `codex-lb`
-for Codex. Start Docker Desktop if needed and rerun that machine's install. For a host gateway:
+Expect a running container for each gateway kind: `teamclaude` for Claude, `codex-lb`
+for Codex and `cliproxyapi` for Gemini. Start Docker Desktop if needed and rerun that machine's install. For a host gateway:
 
 ```text
 cairn install --role host --node-id <host node> --model-gateway-machine <host node> --relay-hostname <relay hostname>

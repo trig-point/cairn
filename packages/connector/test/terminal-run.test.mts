@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readTerminalRun, terminalRunLine } from "../src/actions/terminal-run.ts";
+import { commandShell, readTerminalRun, terminalRunLine } from "../src/actions/terminal-run.ts";
 
 const NONCE = "abc123def456";
 const curly = String.fromCodePoint(0x2019);
@@ -16,6 +16,13 @@ void test("the typed line quotes the folder and the command for each shell", () 
     `builtin printf '\\n%s:start:\\n' '${NONCE}'; ( builtin setopt noerrexit noerrreturn; `
     + `( builtin cd -- '/w/it'\\''s ${curly}d' || builtin exit 1; eval -- 'echo '\\''a'\\'' "b" $c \`d %e%; ${curly}f' ); `
     + `builtin printf '\\n%s:done:%s:\\n' '${NONCE}' "$?" )`);
+});
+
+void test("a command's terminal starts zsh or Windows PowerShell, and nothing where zsh is missing", () => {
+  assert.deepEqual(commandShell("darwin", () => true), ["/bin/zsh", "-l"]);
+  assert.deepEqual(commandShell("linux", () => true), ["/bin/zsh"]);
+  for (const platform of ["darwin", "linux"] as const) assert.equal(commandShell(platform, () => false), undefined, platform);
+  assert.match(commandShell("win32", () => false)?.join(" ") ?? "", /^(?:[A-Z]:\\.*\\WindowsPowerShell\\v1\.0\\)?powershell\.exe$/iu);
 });
 
 void test("a marker counts only as a whole line", () => {

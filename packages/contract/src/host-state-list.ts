@@ -27,11 +27,13 @@ export type HostStateEntry = Readonly<{
   kind: "sqlite" | "file" | "folder";
   /**
    * What a way back does with a change made after the save.
-   * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
+   * `refuses`: a person's or an agent's words can be in it, so nothing goes back unless a person asks for it.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
+   * `kept`: the live one is never written back, even if it is missing or the update changed its form. A saved row
+   * could make a program repeat what it already did.
    * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
-  after: "refuses" | "stays" | Readonly<{ goesBack: string; hostOnly?: true }>;
+  after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
   /** Holds keys: written back for this account only. */
@@ -58,7 +60,10 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
+  // A saved waiting message would be typed a second time.
+  { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
+  { name: "pinned-sizes", root: "fleet", path: ".pinned-sizes.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
   { name: "webhooks", root: "fleet", path: ".webhooks", kind: "sqlite", after: "stays" },
@@ -83,6 +88,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-identities", root: "besideRoster", path: "agent-identities.json", kind: "file", after: "stays" },
   { name: "agent-parent-links", root: "besideRoster", path: "agent-parent-links.json", kind: "file", after: "stays" },
   { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", after: "stays" },
+  { name: "lane-copies", root: "connector", path: "lane-copies-*.sqlite", kind: "sqlite", after: "stays" },
   { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", after: "stays" },
   // These three are known from the code only: no machine has shown them yet.
   { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", after: "stays", keys: true },
@@ -118,6 +124,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
+  ...leftAlone("It keeps this machine's gateways closed.", { state: ["gateway-fault.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {
     state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", `${CORPUS_STAGING_FOLDER_PREFIX}*`], publisher: ["id_ed25519*", "bin"],
   }),
@@ -146,6 +153,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
+  ...leftAlone("Pictures that a restore kept with a changed store.", { fleet: ["*.changed-*.sent-images"] }),
   ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
   ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
   ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),

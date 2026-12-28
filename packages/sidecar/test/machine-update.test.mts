@@ -73,7 +73,7 @@ function world(context: TestContext) {
     const told: boolean[] = [];
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
-      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals,
+      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.add(fire);

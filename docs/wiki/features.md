@@ -142,11 +142,18 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
   still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
-  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+  command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
+  old role until it restarts.
+
+When a running agent's role differs from the one it was started with, its row says **Restart to apply**.
+Nothing restarts by itself. To apply the role, end the agent and resume its conversation from the page
+or with `cairn lane start --resume`. A resume takes the role set for the agent. Switching a Claude or
+agy agent's permissions applies it too.
+An agent whose starting role Cairn does not know shows no note.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
-so under the agent's row and in **Set role**, with the time, and you change it there.
+so in **Set role**, with the time, and you change it there.
 
 ### The director adds a crew it started
 
@@ -163,6 +170,13 @@ so under the agent's row and in **Set role**, with the time, and you change it t
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
@@ -170,6 +184,7 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  It runs in zsh, or in Windows PowerShell on Windows, whatever your own shell is.
   While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
   there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
   until the run ends.
@@ -197,14 +212,19 @@ Before you select **Run**:
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
 
-When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
-you omit `--pane`.
+When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses that pane as the
+reply target if Herdr confirms that the command runs in it. The command says whether the answer
+will be typed in.
+
+At the start of a session, Cairn's MCP server tells an agent when to ask you something.
+`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
     [--command-file <path> --machine <node> --folder <path>]
+cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
 cairn ask get <id> [--delivery]
@@ -213,7 +233,8 @@ cairn answer post --crew <crew> --title <title> --question <text> --body-file <p
 cairn answer get <id>
 ```
 
-`--command-file` holds the one command line, with LF line endings. `--machine` names the machine
+`--file` is a JSON file with `crew`, `title`, `options`, `body` and `id`, so no text of the question
+passes through a shell. `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
@@ -233,7 +254,8 @@ its status. Run it from the director's pane. A Claude background session is refu
 pane can be another session's. So is a session whose pane was moved to another workspace: resume it
 through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
-Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
+Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
+in it; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 
@@ -314,6 +336,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+It also refuses a section with an open task whose name is a date or a catch-all such as `Later` or
+`The rest`, and names the line: put each ticket into the section of the work it is part of.
 
 ### Keel log
 
@@ -361,6 +385,28 @@ To read a day's report yourself:
 cairn review-report              # yesterday
 cairn review-report 2026-12-23
 ```
+
+## After a repository is renamed
+
+Right after you rename a repository on GitHub, record the rename so its reviews stay one history:
+
+```sh
+cairn repository renamed old-owner/old-name new-owner/new-name
+```
+
+Do it before you change a name in your configuration and before the old name is used again. The host
+asks GitHub for both names with its access for the new owner, and records nothing unless both give
+the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
+review data host (`reviewHistory.dataHostNodeId`).
+
+Reviews are then found under every recorded name, and reports show the present one. A new review is
+filed under the name it was given. No stored review changes. Whoever takes the old name later shares
+the history of reviews that are written by name. Tracked work and the architecture pages do not yet
+follow the link, so wait before renaming a repository they use.
+
+`cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
+other names stay one history. Reviews keep the name they were written under, and a saved correction
+stays.
 
 ## Managed lanes
 

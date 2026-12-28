@@ -251,6 +251,7 @@ type ActionEvidenceKind = "workspace" | "readiness" | "none";
 const ACTION_AUTHORITY = {
   "bulk-move.hold": { mutation: true, scope: "spawn", evidence: "none" },
   "agent.start.attempt": { mutation: true, scope: "spawn", evidence: "none" },
+  "lane.copy": { mutation: true, scope: "spawn", evidence: "none" },
   "workspace.create": { mutation: true, scope: "spawn", evidence: "workspace" },
   "agent.start": { mutation: true, scope: "spawn", evidence: "none" },
   "pane.input": { mutation: true, scope: "lease", evidence: "none" },
@@ -320,7 +321,8 @@ const ACTION_AUTHORITY = {
   >
 >;
 
-// A plain terminal has no session to lease, so the operator's grant stands in for one. Only sidecar code passes it.
+// The operator's grant stands in for a lease: for a plain terminal, which has no session, and for a pane
+// the operator set to keep one size. Only sidecar code passes it.
 const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
 export const ACTION_AUTHORITY_TABLE: Readonly<

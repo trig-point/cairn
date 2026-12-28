@@ -10,11 +10,13 @@ import { ASK_RECEIPT_EXIT, ASK_RECEIPT_WRITE_FAILED, askReceiptDirectory, paneFo
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PaneCheck, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",
-  "  Answers go to --pane or HERDR_PANE_ID. With neither, the ask is alert-only.",
+  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it. With neither, the ask is alert-only.",
+  "  cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]",
+  "  --file is a JSON file with crew, title, options, body and id. It replaces --crew, --title, --option, --body-file and --id.",
   "  --ticket names the Linear ticket the ask is about, so Tracked work shows it.",
   "  Review asks take --review-round <owner/repo>#<pr>:<round> and three --review-answer flags in gate order.",
   "  --command-file <path> --machine <node> --folder <path> adds one command that the operator can run once.",
@@ -75,7 +77,58 @@ async function commandField(flags: CommandFlags, review: boolean): Promise<Pick<
   return { command: { nodeId: machine, folder, text } };
 }
 
-async function readOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
+type AskText = Readonly<{ crew: string; title: string; options: string[]; body: string; id: string }>;
+const ASK_FILE_FIELDS = ["crew", "title", "options", "body", "id"];
+
+/** `--file`: the question's text comes from a file, so none of it passes through a shell. */
+async function readAskFile(path: string): Promise<AskText> {
+  const text = await readBody(path, "Ask file");
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); }
+  catch (error) { throw new Error(`Ask file is not JSON: ${(error as Error).message}`, { cause: error }); }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("Ask file must hold a JSON object");
+  const unknown = Object.keys(parsed).find(key => !ASK_FILE_FIELDS.includes(key));
+  if (unknown !== undefined) throw new Error(`Ask file has an unknown field: ${unknown}`);
+  const { id, options = [] } = parsed as Partial<AskText>;
+  if (typeof id !== "string") throw new Error("Invalid id: expected a UUID");
+  // The rest is checked by the request schema, like the same values from flags.
+  return { ...parsed as AskText, id, options };
+}
+
+type AskTextFlags = { "body-file"?: string | undefined; crew?: string | undefined; title?: string | undefined; option?: string[] | undefined; id?: string | undefined; file?: string | undefined };
+
+async function postText({ "body-file": bodyFile, crew, title, option, id, file }: AskTextFlags): Promise<AskText | undefined> {
+  if (file !== undefined) return readAskFile(file);
+  if (!bodyFile || !crew || !title) return undefined;
+  return { crew, title, options: option ?? [], body: await readBody(bodyFile), id: id ?? randomUUID() };
+}
+
+/** The session's own pane, only once Herdr confirms it: a shared agent server hands out another session's pane. */
+async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<string | undefined> {
+  const caller = callerPane(process.env);
+  if ("refusal" in caller) {
+    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[caller.refusal]}`);
+    return undefined;
+  }
+  const refused = await installWait({ progress, elapsed: true }, "checking the pane", admissionClock, () => checkPane(caller.paneId));
+  if (refused === undefined) return caller.paneId;
+  console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+  return undefined;
+}
+
+type UpdateFlags = AskTextFlags & CommandFlags & { "review-round"?: string | undefined; "review-answer"?: string[] | undefined; ticket?: string | undefined; pane?: string | undefined };
+
+async function updateOperation(values: UpdateFlags, positionals: readonly string[]): Promise<LaneOperation | undefined> {
+  const { "body-file": bodyFile, crew, title, option, id, pane } = values;
+  if (values["review-round"] !== undefined || values["review-answer"] !== undefined) throw new Error("Review options require ask post");
+  if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
+  if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
+  const [askId] = positionals;
+  if (!bodyFile || positionals.length !== 1 || !askId || [crew, title, option, id, pane].some(value => value !== undefined)) return undefined;
+  return { action: "update", id: normalizeAskId(askId), body: await readBody(bodyFile) };
+}
+
+async function readOperation(args: readonly string[], checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<LaneOperation | undefined> {
   const [action, ...rest] = args;
   if (action === "get" || action === "withdraw") {
     const [id] = rest;
@@ -86,24 +139,21 @@ async function readOperation(args: readonly string[]): Promise<LaneOperation | u
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     "review-round": { type: "string" }, "review-answer": { type: "string", multiple: true },
     "body-file": { type: "string" }, crew: { type: "string" }, title: { type: "string" }, option: { type: "string", multiple: true }, id: { type: "string" }, pane: { type: "string" },
-    ticket: { type: "string" }, "command-file": { type: "string" }, machine: { type: "string" }, folder: { type: "string" },
+    ticket: { type: "string" }, "command-file": { type: "string" }, machine: { type: "string" }, folder: { type: "string" }, file: { type: "string" },
   } });
-  const { "body-file": bodyFile, crew, title, option, id, "review-round": scope, "review-answer": reviewAnswers } = values;
-  if (!bodyFile) return undefined;
-  if (action === "update") {
-    if (scope !== undefined || reviewAnswers !== undefined) throw new Error("Review options require ask post");
-    if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
-    if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
-    const [askId] = positionals;
-    if (positionals.length !== 1 || !askId || crew !== undefined || title !== undefined || option !== undefined || id !== undefined || values.pane !== undefined) return undefined;
-    return { action, id: normalizeAskId(askId), body: await readBody(bodyFile) };
+  const { "body-file": bodyFile, crew, title, option, id, file, "review-round": scope, "review-answer": reviewAnswers } = values;
+  if (file !== undefined && (action !== "post" || [bodyFile, crew, title, option, id].some(value => value !== undefined))) {
+    throw new Error("--file goes with ask post, without --crew, --title, --option, --body-file and --id");
   }
+  if (!bodyFile && file === undefined) return undefined;
+  if (action === "update") return updateOperation(values, positionals);
   const review = reviewPostFields(scope, reviewAnswers);
   const ticket = ticketField(values.ticket);
-  if (positionals.length !== 0 || !crew || !title) return undefined;
-  const pane = (values.pane ?? process.env.HERDR_PANE_ID)?.trim();
-  return { action, id: normalizeAskId(id ?? randomUUID()), crew, title, options: option ?? [], body: await readBody(bodyFile),
-    pane: values.pane === undefined && pane === "" ? undefined : pane, ...ticket, ...review, ...await commandField(values, scope !== undefined) };
+  const text = positionals.length === 0 ? await postText(values) : undefined;
+  if (text === undefined) return undefined;
+  const command = await commandField(values, scope !== undefined);
+  const pane = values.pane === undefined ? await inheritedPane(checkPane, progress) : values.pane.trim();
+  return { action, ...text, id: normalizeAskId(text.id), pane, ...ticket, ...review, ...command };
 }
 
 async function readAnswerOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
@@ -180,6 +230,13 @@ function checkStoredCommand(operation: AskOperation, reply: Extract<AskResult, {
   if (stored.nodeId !== nodeId || stored.folder !== folder || stored.text !== text) throw new Error(`The host stored a different command in ask ${operation.id}`);
 }
 
+function reportDelivery(operation: AskOperation, reply: Extract<AskResult, { kind: "detail" | "answer" }>): void {
+  if (operation.action !== "post" || reply.kind !== "detail" || reply.ask.status !== "open") return;
+  console.error(reply.ask.deliveryPane === undefined
+    ? `cairn ask: the answer will not be typed in. Read it with: cairn ask get ${reply.ask.id}`
+    : `cairn ask: the answer may be typed into pane ${reply.ask.deliveryPane}. Check with: cairn ask get ${reply.ask.id}`);
+}
+
 async function checkReceiptDirectory(operation: AskOperation): Promise<void> {
   if (operation.action !== "update" && (operation.action !== "post" || operation.pane === undefined)) return;
   const problem = await probeReceiptDirectory(process.env);
@@ -202,9 +259,19 @@ async function recordReceipt(action: AskOperation["action"], reply: Extract<AskR
   }
 }
 
-function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean): void {
+// The limits are the request schema's; these name them.
+const ASK_FIELD_LIMITS = {
+  title: "title must be one line of 1 to 120 characters",
+  crew: "crew must be one line of 1 to 120 characters",
+  options: "Choices: at most 12, each one line of 1 to 120 characters",
+};
+
+function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean, fromFile: boolean): void {
+  const limited = Object.entries(ASK_FIELD_LIMITS).find(([field]) => invalidField(field));
   if (operation?.action === "post" && invalidField("id")) {
-    console.error("Invalid --id: expected a UUID");
+    console.error(`Invalid ${fromFile ? "id" : "--id"}: expected a UUID`);
+  } else if (command === "ask" && limited !== undefined) {
+    console.error(limited[1]);
   } else if (invalidField("text")) {
     console.error("Remove tabs and invisible characters from the command");
   } else if (invalidField("nodeId")) {
@@ -219,21 +286,23 @@ function printInvalidAsk(command: "ask" | "answer", usage: string, operation: As
 }
 
 export async function runAskCommand(args: readonly string[], progress: ProgressContext["progress"], command: "ask" | "answer" = "ask",
-  plane: Pick<PlaneRetryOptions, "clock" | "open"> = {}): Promise<number> {
+  plane: Pick<PlaneRetryOptions, "clock" | "open"> & Readonly<{ checkPane?: PaneCheck }> = {}): Promise<number> {
   if (command === "ask" && args[0] === "receipt") return runReceiptRead(args.slice(1));
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let retryId: string | undefined;
+  const fromFile = args.some(arg => arg === "--file" || arg.startsWith("--file="));
   try {
     const usage = command === "ask" ? ASK_USAGE : ANSWER_USAGE;
     if (args.length === 1 && args[0] === "--help") {
       console.log(usage);
       return exitCode = 0;
     }
-    const operation = await (command === "ask" ? readOperation : readAnswerOperation)(args);
+    const { checkPane = createPaneCheck(process.env), ...connect } = plane;
+    const operation = command === "ask" ? await readOperation(args, checkPane, progress) : await readAnswerOperation(args);
     const request = operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: randomUUID(), operation });
     if (!request.success) {
-      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.at(-1) === field));
+      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.includes(field)), fromFile);
       return exitCode = 2;
     }
     await checkReceiptDirectory(request.data.operation);
@@ -245,7 +314,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
       const endpoint = await loadLanePlaneEndpoint(process.env, signal, 256 * 1024).catch(() => {
         throw new Error("Could not load the Cairn connection");
       });
-      const connection = await openPlaneConnectionWithRetry(endpoint, signal, { clock: admissionClock, ...plane, report: line => {
+      const connection = await openPlaneConnectionWithRetry(endpoint, signal, { clock: admissionClock, ...connect, report: line => {
         endLine();
         try { progress?.write(`${line}\n`); } catch { /* Progress is advisory. */ }
       } });
@@ -286,6 +355,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     retryId = undefined;
     checkStoredCommand(request.data.operation, reply);
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
+    reportDelivery(request.data.operation, reply);
     const posted = request.data.operation.action === "post" ? request.data.operation.command : undefined;
     if (posted !== undefined && reply.kind === "detail" && reply.folderUnchecked === true) console.error(`cairn ask: folder not checked on ${posted.nodeId}`);
     exitCode = 0;
@@ -293,7 +363,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     return exitCode;
   } catch (error) {
     console.error(`cairn ${command}: ${error instanceof Error ? error.message : String(error)}`);
-    if (retryId !== undefined) console.error(`Post unconfirmed. Retry with the same input and --id ${retryId}.`);
+    if (retryId !== undefined) console.error(fromFile ? "Post unconfirmed. Run the same command again." : `Post unconfirmed. Retry with the same input and --id ${retryId}.`);
     return exitCode;
   } finally { await emitCommandRun("ask-command.ts", started, exitCode, process.env); }
 }

@@ -18,6 +18,7 @@ import {
   type UiZoomPercent,
 } from "../../features/settings/index.ts";
 import { GitHubAccessSection } from "../../features/settings/github-access/GitHubAccessSection.tsx";
+import { GitHubAppsSection } from "../../features/settings/github-apps/GitHubAppsSection.tsx";
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
 import { FleetSettingsSection } from "../../features/settings/fleet/FleetSettingsSection.tsx";
 import { ProviderSettingsSection } from "../../features/settings/providers/ProviderSettingsSection.tsx";
@@ -132,6 +133,7 @@ export interface SettingsPageContentProps {
   /** Absent until the fleet snapshot has loaded. */
   readonly fleetSettings?: FleetSettingsView | undefined;
   readonly githubAccess?: React.JSX.Element | undefined;
+  readonly githubApps?: React.JSX.Element | undefined;
   readonly linearAccess?: React.JSX.Element | undefined;
   readonly providers?: React.JSX.Element | undefined;
   readonly versionFooter?: React.JSX.Element | undefined;
@@ -151,6 +153,7 @@ export function SettingsPageContent({
   onThemeChange = () => undefined,
   fleetSettings,
   githubAccess,
+  githubApps,
   linearAccess,
   providers,
   versionFooter,
@@ -271,6 +274,7 @@ export function SettingsPageContent({
         <TextSizeSettings />
         {providers}
         {githubAccess}
+        {githubApps}
         {linearAccess}
         {fleetSettings === undefined ? null : <FleetSettingsSection view={fleetSettings} />}
         {versionFooter}
@@ -300,6 +304,7 @@ export function SettingsPage(): React.JSX.Element {
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
+      githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
       providers={auth === null ? undefined : <ProviderSettingsSection accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       versionFooter={<VersionFooter />}
@@ -395,7 +400,7 @@ export function SettingsPage(): React.JSX.Element {
           onGroupToggle={(groupId) => toggleGroup(groupId)}
           rows={snapshot.agents}
           renderStuckActions={stuckRailActions(snapshot.feeds)}
-          renderRowShell={railRowShell(snapshot.feeds)}
+          renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
           terminals={<TerminalGroup feeds={snapshot.feeds} />}
           railNotices={<RestartNotices rows={snapshot.agents} />}
           railGroups={railGroups}

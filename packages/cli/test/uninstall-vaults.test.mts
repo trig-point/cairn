@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
-import { put, sandbox, uninstall, windowsServices, type Fixture } from "./support/uninstall-fixture.mts";
+import { runUninstallCommand } from "./support/isolated-install-commands.mts";
+import { put, sandbox, uninstall, uninstallContext, windowsServices, type Fixture } from "./support/uninstall-fixture.mts";
 
 const SAVED = "made-up-saved-key";
 const FILES = ["github-access/tokens.dpapi", "linear-connections/connections.dpapi", "linear-webhooks/webhooks.dpapi",
@@ -14,6 +15,10 @@ const HOSTS = ["cairn-github-access.invalid", "cairn-linear-connections.invalid"
   "cairn-github-apps-probe.invalid", "cairn-github-workflow-push.invalid", "cairn-github-workflow-push-probe.invalid"];
 const NEIGHBOURS = ["cairn-github-access.invalid another-state-folder", "github.com person"];
 
+const LOST = ["  Saved GitHub and Linear keys", "  GitHub app keys"];
+
+/** The lines under "Deleted for good:", which end the preview. */
+const listed = (output: readonly string[]) => output.includes("Deleted for good:") ? output.slice(output.indexOf("Deleted for good:") + 1).filter((line) => line.startsWith("  ")) : [];
 const accountOf = (fixture: Fixture) => createHash("sha256").update(fixture.paths.cairnState).digest("hex");
 const foldersIn = (fixture: Fixture) => FOLDERS.map((folder) => join(fixture.paths.cairnState, folder));
 async function plantFolders(fixture: Fixture) { for (const folder of foldersIn(fixture)) await put(join(folder, "write.sqlite"), ""); }
@@ -48,6 +53,28 @@ void test("uninstall erases every saved key from the Keychain with its folder, a
   assert.deepEqual([...keychain.entries], NEIGHBOURS);
   assert.deepEqual([...keychain.asked].sort(), HOSTS.map((host) => `${host} ${accountOf(fixture)}`).sort());
   await assertGone(foldersIn(fixture));
+  assert.ok(fixture.output.indexOf("Deleted for good:") < fixture.output.indexOf("Erased the saved GitHub and Linear keys from the Keychain."), fixture.output.join("\n"));
+}));
+
+void test("the preview names the saved keys as deleted for good before its one question, and a no changes nothing", async () => sandbox(async (fixture) => {
+  await plantFolders(fixture);
+  const keychain = fakeKeychain(fixture);
+  const asked: string[][] = [];
+  const ask = () => { asked.push([...fixture.output]); return Promise.resolve(false); };
+  assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), ask, eraseVaultEntries: keychain.eraseVaultEntries }), 1);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(listed(asked[0]!), LOST);
+  assert.equal(asked[0]!.includes("Kept:"), false, asked[0]!.join("\n"));
+  assert.equal(keychain.asked.size, 0);
+  for (const folder of foldersIn(fixture)) assert.equal((await lstat(folder)).isDirectory(), true, folder);
+}));
+
+void test("CAI-7539: a key folder with nothing in it is on neither list, and its Keychain entry is still erased", async () => sandbox(async (fixture) => {
+  for (const folder of foldersIn(fixture)) await mkdir(folder, { recursive: true });
+  const keychain = fakeKeychain(fixture);
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Kept:") && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
+  assert.deepEqual([...keychain.entries], NEIGHBOURS);
 }));
 
 void test("uninstall names each key that stays in the Keychain, erases the others, and a second run finishes", async () => sandbox(async (fixture) => {
@@ -83,6 +110,7 @@ void test("one vault folder is enough to erase its key, and without any folder t
     const keychain = fakeKeychain(fixture, [["cairn-github-access.invalid", "cairn-linear-connections.invalid", "cairn-linear-webhooks.invalid", "cairn-github-apps.invalid", "cairn-github-workflow-push.invalid"][index]!]);
     assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
     assert.deepEqual([...keychain.entries], NEIGHBOURS, folder);
+    assert.deepEqual(listed(fixture.output), [folder.startsWith("github-apps") || folder === "github-workflow-push" ? LOST[1] : LOST[0]], folder);
   });
   await sandbox(async (fixture) => {
     const keychain = fakeKeychain(fixture);
@@ -99,5 +127,6 @@ void test("uninstall removes every saved key's file on Windows", async () => san
   assert.equal(await uninstall(fixture, { ...windows.context, eraseVaultEntries: (state) => { asked.push(state); return Promise.resolve([]); } }), 0, fixture.output.join("\n"));
   await assertGone([...files, ...foldersIn(fixture)]);
   assert.deepEqual(asked, []);
+  assert.deepEqual(listed(fixture.output), LOST);
   assert.equal(fixture.output.join("\n").includes(SAVED), false);
 }));

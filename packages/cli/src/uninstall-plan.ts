@@ -34,6 +34,7 @@ import type { TunnelStraySweeper } from "./tunnel-strays.ts";
 import { selectServices, serviceTargets, type UninstallService } from "./uninstall-services.ts";
 import { bootstrapPaths, corpusRecordFacts, firstCheckout, installedConfigFiles, keptNotices, keptProofs, ownedLaunchers, stateLayout, type CorpusRecordFacts, type UninstallEnvironment } from "./uninstall-layout.ts";
 import { launcherKey } from "./launcher-source.ts";
+import { configuredPlaces, keptNote, personalData, personalPaths, type PersonalData } from "./uninstall-lost.ts";
 import { loginsInside, planState, retainedOwnership, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AfterExitStart } from "./uninstall-after-exit.ts";
@@ -98,6 +99,8 @@ export type UninstallPlan = Readonly<{
   gateway: ModelGatewayInstallRecord | undefined;
   keptGateways?: readonly KeptGateway[];
   bootstrap: BootstrapPlan | undefined;
+  /** Absent for a CLI-only install, which plans no removal of its own. */
+  personal?: PersonalData;
   /** Nothing is left to remove, but named things remain that the user removes by hand. */
   namedOnly: boolean;
   /** Deleted through gh when the plan has no problems; each stands for a line in `left`, which the preview and the fallback replace. */
@@ -130,7 +133,7 @@ type ArtifactInputs = Readonly<{
   publisherKeyMaterial: string | undefined;
   savedServices: InstallRecord["services"];
   protectedRoots: string[]; keptPaths: string[]; left: string[]; problems: string[];
-  retained: RetainedOwnership;
+  retained: RetainedOwnership; personal: PersonalData;
   bootstrap: BootstrapPlan | undefined; logins: readonly string[];
   /** Kept beside a kept corpus checkout for a reinstall to adopt (keptProofs); never removed or named for deletion. */
   proofs: ReadonlyMap<string, KeptPath>;
@@ -278,13 +281,14 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
-  const kept = [...layout.kept];
+  // A restore's copy of a person's store is named in the "Kept:" list.
+  const kept = [...layout.kept.map((entry): KeptPath => inputs.personal.guarded.includes(entry.path) ? { ...entry, listed: true } : entry), ...await keptNote(inputs.personal, layout.entries)];
   const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
   for (const held of await heldCodexLogins(inputs.paths.cairnState, dockers)) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
-  const state = await planState({ ...layout, kept, retained: inputs.retained, entries: layout.entries.filter(({ path }) => path !== heldHelperRecord) });
+  const state = await planState({ ...layout, kept, retained: inputs.retained, personal: personalPaths(inputs.personal, kept), entries: layout.entries.filter(({ path }) => path !== heldHelperRecord) });
   await reportProtectedRoots(inputs, state);
   return state;
 }
@@ -515,6 +519,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const parsedPublisher = publisherText === undefined ? null : parseCorpusConfig(publisherText);
   const publisherInvalid = publisherText !== undefined && parsedPublisher === null;
   if (publisherInvalid) problems.push(`invalid publisher config ${paths.publisherConfigPath}`);
+  const personal = await personalData(context.environment, paths.home, configuredPlaces(configText));
   const transcripts = transcriptHomes(config);
   protectedRoots.push(...transcripts);
   const corpusRoot = config?.paths.corpusRoot ?? paths.corpusHome;
@@ -552,7 +557,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const savedServices = { ...record.services };
   if (record.corpusSyncService !== undefined) savedServices[serviceName(record.corpusSyncService.target)] = record.corpusSyncService;
   const logins = [join(paths.home, ".claude"), join(paths.home, ".claude.json"), join(paths.home, ".codex"), ...movedLogins, ...transcripts];
-  const inputs: ArtifactInputs = { environment: context.environment, platform: context.platform, paths, config, configInvalid, publisher, publisherInvalid, standaloneCorpusHome, publisherKeyMaterial, record, savedServices, retained,
+  const inputs: ArtifactInputs = { environment: context.environment, platform: context.platform, paths, config, configInvalid, publisher, publisherInvalid, standaloneCorpusHome, publisherKeyMaterial, record, savedServices, retained, personal,
     protectedRoots, keptPaths, left, problems, bootstrap: bootstrapPlan, logins, proofs, corpus, heldKey: held?.key, deletion };
   gatewayKeyNotice(inputs);
   const targets = await serviceTargets(inputs, agents, join(paths.cairnState, "launchers"));
@@ -564,7 +569,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
-  return { ...withOutsideState({ ...plan, cloudflare }, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
+  return { ...withOutsideState({ ...plan, cloudflare }, mcp, herdrSigning, context.platform), protectedRoots: [...plan.protectedRoots, ...personal.guarded], retained, knownHosts, personal, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
     corpusRemote: listedRemote(proofs, deletion.remoteUrl) };
 }
 

@@ -20,6 +20,8 @@ On Windows, `~` means the home folder of the user who installed Cairn. Read corp
 
 The list of repositories your agents have worked in is the `.architecture.json` file beside the fleet state file, so the Cairn state row above covers it unless you set `sidecar.fleet.statePath`.
 
+The review history is `reviews.db` in Cairn's cache folder, unless you set `reviewHistory.databasePath`. Back up its `-wal` and `-shm` files with it. Uninstall keeps it, wherever your config or `CAIRN_REVIEW_DB` puts it, as it keeps asks, rulings, tracked work and the other agent records beside them. Both must be full paths, or uninstall stops before it changes anything. It keeps the `.changed-1` copies that a restore left of them, too. A copy of the history that you made in the cache folder goes with that folder, so keep copies elsewhere.
+
 The `.sent-images` folder beside the fleet state file holds the host's copies of chat images, up to 2 GB. Keep its `ask-answers` subfolder with your ask history. It holds up to 1 GiB of answer images. After a restore without those files, the answers are still readable and retries that need the missing images are refused.
 
 Also keep any files you changed outside these folders. Gateway sign-ins can be done again too, but to keep them, save the Docker volumes `teamclaude-data` and `codex-lb-data`. If you attached a SQLite enrichment database, back up the file named by `corpus.databasePath` in the machine config.
@@ -40,7 +42,7 @@ What to do depends on what you lost. In both cases, close your agents first so n
 
 Put the configs, state and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
 
-If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, but it removes the configs and state, and its preview says which. Put those back before you run setup.
+If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, review history, asks, rulings and tracked work. It deletes the configs, other state, chat and answer images, the GitHub and Linear keys you saved in Settings, the keys of Cairn's GitHub apps and the model gateway sign-ins. Put the configs, state and images back before you run setup, and add the keys and sign-ins again in Settings. If Cairn's cache folder holds a file `kept-by-uninstall.json`, uninstall left it: it names your review history or fleet files that lie at a custom path inside Cairn's folders, and it goes with the first uninstall after they are gone.
 
 ### The corpus folder or the whole host is gone
 
