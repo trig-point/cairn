@@ -16,10 +16,10 @@ function reportUnreadable(program: string, pid: unknown, onDiagnostic: (message:
  * Their command lines, or undefined where they cannot be read. They can hold keys, so only match them.
  * For agy the caller's own children are left out: they are its readers, not agents.
  */
-export async function readWindowsCommandLines(
+async function readWindowsProcessLines(
   timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, onDiagnostic: (message: string) => void = () => undefined,
   program: "Codex" | "agy" = "Codex",
-): Promise<readonly string[] | undefined> {
+): Promise<readonly ProcessLine[] | undefined> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const filter = program === "agy" ? `Name='agy.exe' AND ParentProcessId<>${process.pid}`
     : CODEX_PROGRAMS.map((name) => `Name='${name}'`).join(" OR ");
@@ -29,12 +29,33 @@ Emit @{ status = 'done'; rows = (ConvertTo-Json -InputObject $rows -Compress) }`
     undefined, [], AbortSignal.any([signal, timeout]));
   if (timeout.aborted || signal.aborted || "failure" in outcome) return undefined;
   const { rows } = outcome.answer;
-  return typeof rows === "string" ? parseWindowsCommandLines(rows, maxBufferBytes, onDiagnostic, program) : undefined;
+  return typeof rows === "string" ? parseWindowsProcessLines(rows, maxBufferBytes, onDiagnostic, program) : undefined;
+}
+
+export type ProcessLine = Readonly<{ pid: number; line: string }>;
+
+/** The command lines alone, of every process of the program. */
+export async function readWindowsCommandLines(
+  ...read: Parameters<typeof readWindowsProcessLines>
+): Promise<readonly string[] | undefined> {
+  return (await readWindowsProcessLines(...read))?.map(({ line }) => line);
+}
+
+/** Every agy but the connector's own, with its process ID. */
+export async function readWindowsAgyProcesses(timeoutMs: number, maxBufferBytes: number, signal: AbortSignal,
+  onDiagnostic: (message: string) => void): Promise<readonly ProcessLine[] | undefined> {
+  return await readWindowsProcessLines(timeoutMs, maxBufferBytes, signal, onDiagnostic, "agy");
 }
 
 export function parseWindowsCommandLines(
   text: string, maxBufferBytes: number, onDiagnostic: (message: string) => void, program: "Codex" | "agy" = "Codex",
 ): readonly string[] | undefined {
+  return parseWindowsProcessLines(text, maxBufferBytes, onDiagnostic, program)?.map(({ line }) => line);
+}
+
+function parseWindowsProcessLines(
+  text: string, maxBufferBytes: number, onDiagnostic: (message: string) => void, program: "Codex" | "agy",
+): readonly ProcessLine[] | undefined {
   if (Buffer.byteLength(text) > maxBufferBytes) return undefined;
   let rows: unknown;
   try {
@@ -45,9 +66,9 @@ export function parseWindowsCommandLines(
     return undefined;
   }
   if (!Array.isArray(rows)) return undefined;
-  const lines: string[] = [];
+  const lines: ProcessLine[] = [];
   for (const row of rows as readonly ({ name?: unknown; pid?: unknown; line?: unknown } | null)[]) {
-    if (typeof row?.line === "string" && row.line !== "") lines.push(row.line);
+    if (typeof row?.line === "string" && row.line !== "") lines.push({ pid: Number(row.pid), line: row.line });
     // Another user's or an elevated Codex shows no command line, so whether it runs the session was not read.
     else if (typeof row?.name !== "string" || row.name.toLowerCase() === `${program.toLowerCase()}.exe`) {
       reportUnreadable(program, row?.pid, onDiagnostic);

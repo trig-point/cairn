@@ -1092,8 +1092,8 @@
     "reason": "listPage: catch without a binding; findCodexSession: caught error not rethrown, returned or recorded; findCodexSession: silent rejection handler."
   },
   "packages/connector/src/sessions/muse.ts": {
-    "count": 2,
-    "reason": "findMuseSession: caught error not rethrown, returned or recorded; findGeminiSession: catch without a binding."
+    "count": 1,
+    "reason": "findMuseSession: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/settings-reset.ts": {
     "count": 2,
