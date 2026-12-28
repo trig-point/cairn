@@ -20,7 +20,7 @@ try {
   await writeFile(join(root, ".nvmrc"), "22.23.4\n");
   const lines: string[] = [];
   const questions: string[] = [];
-  const responses = ["setup-test-member", "no", "yes", "no", "no"];
+  const responses = ["setup-test-member", "no", "yes", "no", "no", "no"];
   const destination = { hostNodeId: "setup-test-host", uplinkUrl: "ws://127.0.0.1:8422/connector", reviewResearchHost: "setup-test-host", corpusRepository: "git@github.com:tester/corpus.git", modelGatewayMachine: null };
   const options = { environment, repositoryRoot: root, platform: process.platform, docker: createModelGatewayDockerAdapter(process.platform), isTTY: true, print: (line: string) => lines.push(line),
     prompt: (question: string) => {

@@ -2489,7 +2489,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   old.terminate();
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
-  assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+  assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "checking"]);
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

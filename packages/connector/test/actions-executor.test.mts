@@ -74,6 +74,8 @@ import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
+import { museLaunch } from "../src/muse-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
 import { shellArguments } from "../src/managed-pane-launch.ts";
 import { codexCorpusMcpFlags, codexMcpRegistrationReader, resolveCorpusMcpFlags } from "../src/actions/launch-flags.ts";
@@ -500,6 +502,16 @@ function replayHorizonRequestIdCount(executor: ActionExecutor): number {
 async function flushActionWork(rounds = 12): Promise<void> {
   for (let round = 0; round < rounds; round += 1) {
     await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// A wait can begin after any number of turns, so the clock moves whenever one is pending, until the reply is there.
+async function repliedOnSteppedClock(world: ActionWorld): Promise<void> {
+  while (replies(world.link).length === 0) {
+    await flushActionWork(1);
+    if (!world.clock.hasTimerWithin(READINESS_SAMPLE_INTERVAL_MS)) continue;
+    world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+    world.clock.runDueTimers();
   }
 }
 
@@ -1350,7 +1362,7 @@ void test("reserved busy retries only with proof and seals known exhaustion befo
     const writes = scenario === "busy exhausted" ? 4 : 2;
     const scripts = ambiguous === undefined ? writes : writes + 1;
     enqueueBusyRetry(client, fence, attempt.terminalId, scenario, scripts, busy, ambiguous);
-    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "muse", args: [], attempt }, "busy-retry");
+    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "claude", args: [], attempt }, "busy-retry");
     world.executor.receive(request, world.link);
     await flushActionWork();
     if (scenario === "stale before backoff" || scenario === "queued fence raise") {
@@ -1388,7 +1400,7 @@ void test("a fallback refusal write failure logs its redacted cause and keeps th
     client.enqueue("agent.start", { error: busy });
   }
 
-  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "muse", args: [], attempt }, "seal-failure"), world.link);
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "claude", args: [], attempt }, "seal-failure"), world.link);
   await flushActionWork();
   for (let index = 1; index < 4; index++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
@@ -1761,19 +1773,82 @@ void test("agent.start refuses an unavailable presence report before daemon writ
   assert.deepEqual(replies(world.link)[0], { type: "connector.action.reply", requestId: "unknown-cli", action: "agent.start", outcome: "refused", reason: { code: "agent-presence-unavailable" } });
 });
 
-void test("agent.start names a signed-out Muse before writing to the daemon", async () => {
+const MUSE_GATEWAY_PORT_URL = "http://127.0.0.1:18317";
+
+const museRoute: NonNullable<ActionExecutorOptions["launchRoute"]> = (_account, kind) => {
+  if (kind !== "muse") return { accepted: true, flags: [] };
+  const muse = museLaunch(MUSE_GATEWAY_PORT_URL);
+  return { accepted: true, flags: muse.flags, muse, managedRoute: { label: "Muse gateway", revision: "a".repeat(64) } };
+};
+
+/** What a Muse start needs besides its route: an idle shell that takes the lane setup and confirms it. */
+function museLane(client: FakeDaemonClient) {
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const ready = /: > '([^']+ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("No ready marker");
+    writeFileSync(ready, "");
+  } });
+  return { launchRoute: museRoute, platform: "darwin" as const, githubLane: { githubLaneCommands: tmpdir(), supportsStartRefusalCause: () => true } };
+}
+
+void test("a muse agent.start without a gateway is refused with the reason and writes nothing", async () => {
   const client = new FakeDaemonClient();
-  const world = actionWorld(client, { agentCliPresence: () => ({ muse: "present" }),
-    isAdmittedLink: () => true, probeAgentSignedOut: () => Promise.resolve(true) });
-  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse"), world.link);
+  const world = actionWorld(client, { githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => ({ accepted: false, code: "gateway-unreachable", reason: "Model gateway unreachable.", startCause: "Model gateway unreachable.", geminiGateway: true }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "no-gateway"), world.link);
   await flushActionWork();
-  assert.partialDeepStrictEqual({ writes: client.calls.length, reply: replies(world.link)[0] }, { writes: 0, reply: { outcome: "refused", reason: { code: "muse-signed-out" } } });
+  assert.equal(client.calls.length, 0);
+  assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { code: "gateway-unreachable", cause: "Model gateway unreachable." } });
+});
+
+void test("a muse start whose route changed, before the start or at the launch, is refused in Muse's words", async () => {
+  for (const [expectedRevision, atLaunch] of [["b".repeat(64), undefined], ["a".repeat(64), "Muse gateway route changed."]] as const) {
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    const world = actionWorld(client, { ...lane, agentCliPresence: () => ({ muse: "present" }), launchRoute: (...request) => {
+      const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+      return { ...route, verify: () => Promise.resolve(atLaunch) };
+    } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [],
+      expectedRoute: { label: "Muse gateway", revision: expectedRevision } }, "muse-changed"), world.link);
+    await repliedOnSteppedClock(world);
+    assert.equal(client.calls.some(call => call.method === "agent.start"), false);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
+});
+
+void test("a muse start is checked before the pane is typed and before each try", async context => {
+  for (const refusedFrom of [1, 3]) {
+    const root = mkdtempSync(join(tmpdir(), "cairn-muse-retry-"));
+    const store = new StartAttempts(root, NODE_ID);
+    context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const attempt = { id: "attempt", terminalId: "terminal-a" };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, { paneId: "pane-a", terminalId: attempt.terminalId, workspaceId: "workspace-a" });
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    for (let index = 0; index < 6; index++) client.enqueue("pane.get", { result: { pane: { terminal_id: attempt.terminalId } } });
+    for (let index = 0; index < 2; index++) client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
+    let checks = 0;
+    const world = actionWorld(client, { ...lane, startAttempts: store, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} }, agentCliPresence: () => ({ muse: "present" }),
+      launchRoute: (...request) => {
+        const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+        return { ...route, verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) };
+      } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", kind: "muse", name: "lane", args: [], attempt }, "muse-retry"), world.link);
+    await repliedOnSteppedClock(world);
+    const written = client.calls.filter(call => call.method === "agent.start" && call.written).length;
+    assert.equal(written, refusedFrom === 1 ? 0 : 1, `refused from check ${refusedFrom}`);
+    assert.equal(client.calls.some(call => call.method === "pane.send_input"), refusedFrom !== 1);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
 });
 
 void test("agent.start refuses missing Muse and missing Gemini before daemon writes", async () => {
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
-  const world = actionWorld(client, { diagnostics, agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "missing", gemini: "missing" }) });
+  const world = actionWorld(client, { diagnostics, launchRoute: museRoute, agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "missing", gemini: "missing" }) });
   for (const kind of ["muse", "gemini"]) world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind, args: [] }, kind), world.link);
   await flushActionWork();
   assert.equal(client.calls.length, 0);
@@ -1798,9 +1873,9 @@ void test("agent.start re-probes unreported Muse in a defined presence report", 
   const client = new FakeDaemonClient();
   client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
   const probed: string[] = [];
-  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
+  const world = actionWorld(client, { ...museLane(client), agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
   world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "unreported-muse"), world.link);
-  await flushActionWork();
+  await until(() => replies(world.link).length > 0);
   assert.deepEqual(probed, ["muse"]);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
 });
@@ -1936,13 +2011,18 @@ void test("a muse agent.start with no Cairn agent ID launches plain through the 
   client.enqueue("agent.start", {
     result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
   });
-  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
+  const world = actionWorld(client, { ...museLane(client), agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
   world.executor.receive(
     actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-start"),
     world.link,
   );
-  await flushActionWork();
-  assert.deepEqual(client.calls[0]?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a", args: [] });
+  await until(() => replies(world.link).length > 0);
+  const typed = String(client.calls.find(call => call.method === "pane.send_input")?.params.text);
+  assert.match(typed, /export META_API_KEY='cairn-gateway-placeholder'; unset META_AI_KEY; export MUSE_NO_AUTO_UPDATE='1'/u);
+  assert.doesNotMatch(typed, /unset META_API_KEY/u);
+  assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a",
+    args: ["--base-url", `${MUSE_GATEWAY_PORT_URL}/v1`, "-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"] });
+  assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result: { route: "gateway" } });
 });
 
 void test("agent.start returns null when the daemon acknowledgement has no session", async () => {

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { exactTableExists } from "./judge-owner.ts";
-import type { RepoLink, RepoLinks } from "./repo-key.ts";
+import type { RepoLink } from "./repo-key.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
 const table = "review_repository_link";
@@ -32,7 +32,7 @@ function entries(database: DatabaseSync): Entry[] {
 }
 
 /** Read in the caller's transaction, with the rows the links join. A database without the table has none. */
-export function readRepoLinks(database: DatabaseSync): RepoLinks {
+export function readRepoLinks(database: DatabaseSync): readonly (RepoLink & Readonly<{ githubId: number }>)[] {
   return entries(database);
 }
 

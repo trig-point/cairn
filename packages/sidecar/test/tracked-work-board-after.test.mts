@@ -357,3 +357,17 @@ void test("it reads only the commits of the record, and nothing beyond the steps
   run.openRows().exec("DROP TABLE board_orders");
   assert.equal(linesAt(6)[0], "  CAI-1  Start the build, first seen 12:05, until now");
 });
+
+void test("what happened after a step names a renamed repository by its present name and finds its last round", (context) => {
+  const { run, on, pass, step, status, reviews, linesAt } = board(context);
+  pass(0);
+  pass(5, { answers: [step(5, "CAI-1", "clear-to-merge", { pullRequest: "o/r#7", commit: HEAD })] });
+  on(10, () => run.links("CAI-1", 7));
+  status(10, 7, "open");
+  reviews(10, { links: [{ githubId: 7, present: "new/engine", first: "o/r", names: ["o/r", "new/engine"] }], tickets: [{ ticket: "CAI-1", check: null }],
+    pullRequests: [{ repository: "o/r", number: 7, round: { number: 1, result: "SHIP", commit: HEAD, at: time(8), worst: "none", touches: [] } }] });
+  run.see(fleetOf());
+  const lines = linesAt(20).join("\n");
+  assert.match(lines, /Clear to merge \(new\/engine#7, commit/u);
+  assert.doesNotMatch(lines, /o\/r#/u);
+});
