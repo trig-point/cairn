@@ -17,6 +17,7 @@ export type LanePullRequestRuntime = Readonly<{
   warn(line: string): void;
   signal?: AbortSignal | undefined;
   checkPane?: PaneCheck;
+  ask?: typeof askPullRequestAgent;
 }>;
 
 function parsed(args: readonly string[]) {
@@ -53,7 +54,7 @@ export async function runLanePullRequestCommand(args: readonly string[], runtime
       if ("refusal" in caller && caller.refusal !== "no-pane-id") throw new PullRequestAgentError(CALLER_PANE_REFUSALS[caller.refusal]);
       paneId = "paneId" in caller ? caller.paneId : undefined;
     }
-    const result = await askPullRequestAgent({ environment, ...asked.data, operation, paneId, signal, checkPane: runtime.checkPane });
+    const result = await (runtime.ask ?? askPullRequestAgent)({ environment, ...asked.data, operation, paneId, signal, checkPane: runtime.checkPane });
     for (const line of pullRequestAgentLines(number, result)) (result.kind === "error" ? runtime.warn : runtime.print)(line);
     return result.kind === "error" ? 1 : 0;
   } catch (error) {

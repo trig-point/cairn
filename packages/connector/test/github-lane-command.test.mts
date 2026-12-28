@@ -276,6 +276,38 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
     "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
 });
 
+void test("a lane's gh reports the pull request it created, and keeps its output and exit code", async context => {
+  const root = await makePrivateFixtureDirectory("cai-gh-report-", profileScratchParent());
+  const secret = "machine-fixture-secret";
+  const credentialPath = join(root, "key.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  const socketPath = resolveSpawnRelaySocketPath(root);
+  const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: () => Promise.resolve({ kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) }),
+  });
+  // The stand-in for gh is node, which runs the file named like gh's first argument.
+  const address = `https://${GITHUB_HOST}/First/Repo/pull/7`;
+  await writeFile(join(root, "pr"), `console.log("${address}"); process.exitCode = Number(process.argv.includes("--fail"));\n`);
+  const folder = process.cwd();
+  process.chdir(root);
+  context.after(async () => { process.chdir(folder); relay.close(); await rm(root, { recursive: true, force: true }); });
+  const reported: unknown[] = [];
+  const run = async (args: string[]) => {
+    let stdout = "";
+    const output = { stdout: new PassThrough().on("data", (chunk: Buffer) => { stdout += chunk.toString(); }), stderr: new PassThrough() };
+    const status = await runGitHubCli(args, { executable: process.execPath, stateRoot: root, credentialPath, socketPath },
+      { CAIRN_GITHUB_REPO: "first/repo" }, output, undefined, opened => { reported.push(opened); return Promise.resolve(); });
+    return [status, stdout.trim()];
+  };
+  assert.deepEqual(await run(["pr", "create"]), [0, address]);
+  assert.deepEqual(await run(["pr", "new"]), [0, address]);
+  assert.deepEqual(await run(["pr", "view"]), [0, address]);
+  assert.deepEqual(await run(["pr", "create", "--fail"]), [1, address]);
+  assert.deepEqual(reported, [{ repository: "First/Repo", number: 7 }, { repository: "First/Repo", number: 7 }]);
+});
+
 type StepClock = { now: number; deadline: AbortController; tick: (() => void) | undefined };
 
 async function proveOldLauncherAfterUpgrade(root: string, oldLauncher: string, credential: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
