@@ -158,7 +158,8 @@ export class SwitchStarts {
       return false;
     }
     delete progress.busySince;
-    return true;
+    // The move can begin while the prompt is read.
+    return !this.heldByMove(saved);
   }
 
   /** What may pass by itself has one start's time, all of it counted together. */

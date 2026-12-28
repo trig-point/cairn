@@ -1447,12 +1447,12 @@ export class ActionExecutor {
       "cause" in reason ? reason.cause : undefined);
   }
 
-  // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
   private async runCounted(entry: PendingAction): Promise<void> {
     if (entry.request.action !== "agent.start" || this.countStart === undefined) return await this.run(entry);
     return await this.countStart(async () => { await this.run(entry); });
   }
 
+  // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
   public receive(request: ConnectorActionRequestFrame, link: ActionControlLink): void {
     if (!this.accepting) {
       return;
@@ -5762,8 +5762,7 @@ export class ActionExecutor {
       if (error instanceof ActionRefusalError) throw error;
       this.onDiagnostic("Pinned Claude resume failed.", error);
       if (written && error instanceof AggregateError) throw error;
-      const cause = "Claude resume could not be verified.";
-      throw new ActionRefusalError(written ? "daemon-refused" : "profile-unverified", cause, cause);
+      throw pinnedResumeRefusal(error, written);
     } finally {
       await this.finishGitHubWorktree(finishGit, written);
       this.startingClaudeSessions.delete(held.sessionId);
@@ -8879,6 +8878,13 @@ function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false
     return new ActionRefusalError(route.code, cause, cause);
   }
   return new ActionRefusalError(route.code ?? "invalid-payload", route.reason, route.startCause ?? route.reason);
+}
+
+function pinnedResumeRefusal(error: unknown, written: boolean): ActionRefusalError {
+  // The launch's route check throws the refusal's reason.
+  const moving = error instanceof Error && error.message === GATEWAYS_MOVING;
+  const cause = moving ? GATEWAYS_MOVING : "Claude resume could not be verified.";
+  return new ActionRefusalError(moving ? "gateway-unreachable" : written ? "daemon-refused" : "profile-unverified", cause, cause);
 }
 
 function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {

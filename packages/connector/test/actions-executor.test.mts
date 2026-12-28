@@ -2045,6 +2045,32 @@ void test("a relaunch's ticket is recorded after the daemon write and replaces t
     assert.deepEqual(await ticketedRelaunch(context, false), { before: "CAI-1", outcome: "ok", daemonStarts: 1, after: "CAI-2" });
   });
 
+void test("a pinned Claude resume refused by a move says that the gateways move", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const pane = { pane_id: "pane-a", terminal_id: "terminal-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", { result: { type: "workspace_created", workspace: { workspace_id: "workspace-a" }, root_pane: pane } });
+  for (let reading = 0; reading < 3; reading++) client.enqueue("pane.get", { result: { type: "pane_info", pane } });
+  client.enqueue("agent.list", { result: { type: "agent_list", agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { diagnostics, claudeResume: {
+    verify: () => Promise.resolve(identity),
+    // What the launch's route check throws.
+    launch: () => Promise.reject(new Error("Gateways are moving")),
+    launchInPane: () => Promise.reject(new Error("unused")),
+  } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: "/work", label: "lane", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create"), world.link);
+  await until(() => replies(world.link).length === 1, context.signal);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: "/work", resumeSessionId: sessionId,
+  }, "start"), world.link);
+  await until(() => replies(world.link).length === 2, context.signal);
+  assert.ok(diagnostics.includes('agent.start refused: {"code":"gateway-unreachable","cause":"Gateways are moving"}'), diagnostics.join("\n"));
+});
+
 void test("a pinned Claude resume's report clears the older ticket", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-resume-ticket-")));
   const store = new StartAttempts(directory, NODE_ID);
