@@ -2,7 +2,6 @@
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
-import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
@@ -620,7 +619,6 @@ export async function buildConnector(
     ? new PublicationJobReader({ paths: resolveCorpusSyncPaths(environment), environment, nodeId: credential.nodeId })
     : undefined;
   const publication = await corpusPublication(connectorConfig);
-  const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const claudeExecutable = () => {
     const { claude } = inspectAgentEnvironment({ environment, workingDirectory: homedir() });
     return claude.status === "found" ? claude.path : undefined;
@@ -659,7 +657,6 @@ export async function buildConnector(
     ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
       async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
-    readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,

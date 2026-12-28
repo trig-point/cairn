@@ -107,7 +107,6 @@ async function main(): Promise<void> {
     } catch {
       process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
     }
-    const { readLocalPushChecks } = await import("@cairn/connector");
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
       hostSince: hostStart.since,
@@ -116,7 +115,6 @@ async function main(): Promise<void> {
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
       commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
-      readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal),
     });
     if (!shutdownRequested && process.connected) {
       process.send?.({ type: "cairn-sidecar-listening", browserPort: sidecar.address.port, uplinkPort: sidecar.connectorUplink?.address().port }, (error) => {

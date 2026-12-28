@@ -25,7 +25,6 @@ import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
 import { parseGatewayHealth, type GatewayHealth } from "./gateway-health.ts";
-import { parsePushCheckSample, type PushCheckSample } from "./push-checks.ts";
 import {
   parseProviderUsageEcho, parseProviderUsageEnvelope, parseProviderUsageProbe, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageInboundFrame, type ProviderUsageProbe,
@@ -2180,7 +2179,6 @@ type ConnectorHeartbeatFrame = Readonly<{
   corpusPublication?: HeartbeatCorpusPublication;
   laneCalibration?: LaneCalibrationSample;
   machineLoad?: MachineLoadSample;
-  pushChecks?: PushCheckSample;
   signInPairRequest?: SignInPairRequest;
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityUpdate;
@@ -2406,7 +2404,6 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   corpusPublication?: CorpusPublicationSample | undefined;
   laneCalibration?: LaneCalibrationSample;
   machineLoad?: MachineLoadSample;
-  pushChecks?: PushCheckSample;
   signInPairRequest?: SignInPairRequest;
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
@@ -6056,17 +6053,12 @@ function parseHeartbeatFrame(
   const corpusHelper = optionalCorpusHelperOf(record, options.onLaunchStatusDropped);
   const laneCalibration = parseLaneCalibrationSample(record.laneCalibration);
   if (record.laneCalibration !== undefined && laneCalibration === undefined) options.onLaunchStatusDropped?.(["laneCalibration: invalid evidence sample"]);
-  const pushChecks = parsePushCheckSample(record.pushChecks);
-  if (record.pushChecks !== undefined && (pushChecks === undefined || pushChecks.unavailable === "invalid-sample")) {
-    options.onLaunchStatusDropped?.(["pushChecks: invalid sample"]);
-  }
   const machineLoad = parseMachineLoad(record.machineLoad);
   if (record.machineLoad !== undefined && machineLoad === undefined) options.onLaunchStatusDropped?.(["machineLoad: invalid sample position"]);
   const nonce = requiredString(record, "nonce");
   const heartbeat = {
     type: "connector.heartbeat",
     ...(machineLoad === undefined ? {} : { machineLoad }),
-    ...(pushChecks === undefined ? {} : { pushChecks }),
     ...(laneCalibration === undefined ? {} : { laneCalibration }),
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
