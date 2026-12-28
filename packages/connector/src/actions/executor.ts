@@ -3882,7 +3882,7 @@ export class ActionExecutor {
     return await switchModel({ sessionId, terminalId, model }, {
       agent: async () => await this.paneAgent(entry, paneId, { readOnly: true }),
       read: async () => await this.visibleScreen(entry, paneId, { readOnly: true }),
-      inputLine: async () => await this.inputLineOf(entry, paneId),
+      codexInputLine: async () => readDeliveryScreen("codex", await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi")),
       resizesSettled: async () => await this.resizesSettled(entry, paneId),
       claudeGuard: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, terminalId); },
       prompt: async (text, beforeWrite) => {

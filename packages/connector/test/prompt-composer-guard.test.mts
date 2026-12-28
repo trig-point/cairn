@@ -703,6 +703,15 @@ void test("a session command refuses a working agent over an empty line", hang, 
   assert.equal(daemon.typed(), false);
 });
 
+void test("a model switch opens Codex's menu only over its empty input line", hang, async () => {
+  for (const [name, opened] of [["codex-0.179.0-empty-ansi", true], ["codex-0.179.0-twoline-ansi", false]] as const) {
+    const daemon = new GuardDaemon("codex", fixture(name));
+    daemon.status = "idle";
+    await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, sessionCommand: "/session-model gpt-6-sol" });
+    assert.equal(daemon.calls.some(({ method }) => method === "agent.prompt"), opened, name);
+  }
+});
+
 void test("a model switch opens no menu over a working agent", hang, async () => {
   const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
   daemon.status = "working";

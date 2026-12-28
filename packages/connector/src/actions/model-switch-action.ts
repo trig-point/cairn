@@ -2,15 +2,13 @@ import { modelMenuName } from "@cairn/contract";
 import type { PromptActionResult } from "@cairn/contract/fleet";
 
 import { switchThroughMenu, type MenuKey, type MenuKind, type readDefaultModel } from "../model-switch.ts";
-import { classifyPaneAgent } from "./claude-prompt-input.ts";
-
-type InputLine = Readonly<{ state: "empty" | "unclear" } | { state: "text"; rows: readonly string[] }>;
+import { classifyPaneAgent, type DeliveryScreenReading } from "./claude-prompt-input.ts";
 
 /** What the switch needs of the executor, bound to one pane and one action. */
 export interface ModelSwitchPane {
   readonly agent: () => Promise<unknown>;
   readonly read: () => Promise<string>;
-  readonly inputLine: () => Promise<InputLine>;
+  readonly codexInputLine: () => Promise<DeliveryScreenReading>;
   readonly resizesSettled: () => Promise<void>;
   /** Refuses unless this Claude session is idle over an empty input line. */
   readonly claudeGuard: () => Promise<void>;
@@ -42,8 +40,8 @@ async function refuseUnlessCodexIdleAndEmpty({ sessionId, terminalId }: Target, 
     pane.refuse("not-found", "Agent session changed");
   }
   if (agent?.agent_status !== "idle" && agent?.agent_status !== "done") pane.refuse("busy", "the agent is not idle");
-  const line = await pane.inputLine();
-  if (line.state === "text") pane.refuseDraft(line.rows);
+  const line = await pane.codexInputLine();
+  if (line.state === "draft") pane.refuseDraft(line.rows);
   if (line.state !== "empty") pane.refuse("prompt-composer-unconfirmed", "Input line unreadable");
 }
 
