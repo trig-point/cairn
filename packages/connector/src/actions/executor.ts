@@ -5085,13 +5085,8 @@ export class ActionExecutor {
     if (pane?.terminal_id !== terminalId) throw this.switchChanged(saved, "pane terminal other");
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
     const gemini = await this.isGeminiSwitch(saved);
-    let sessions: ReadonlyMap<number, string> | undefined;
-    if (gemini) {
-      const held = await this.switchCheck("process", async () => await this.switchGeminiConversation?.(target.pid));
-      // Windows names no lock, so the arguments the process started with stand for it.
-      const named = held === undefined && windows && argvNamesSession("gemini", await this.switchCheck("process", readInfo), sessionId);
-      sessions = held === undefined ? (named ? new Map([[target.pid, sessionId]]) : undefined) : new Map([[target.pid, held]]);
-    } else sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
+    const sessions = await this.switchCheck("process", async () => gemini
+      ? await this.geminiSwitchSessions(saved, readInfo) : await this.switchClaudeSessions?.());
     const running = sessions?.get(target.pid);
     // Not read is not changed: only another session that was read is another conversation.
     if (sessions === undefined || running === undefined) throw switchRefusal("process");
@@ -5215,6 +5210,15 @@ export class ActionExecutor {
     const screen = await this.readSwitchScreen(entry, paneId, deadline, "ansi");
     const read = screen === undefined ? undefined : readDeliveryScreen("gemini", screen);
     return read?.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
+  }
+
+  /** The conversation the checked agy holds. Windows names no lock, so its starting arguments stand for it. */
+  private async geminiSwitchSessions({ process: target, sessionId }: SavedSwitch,
+    readInfo: () => Promise<unknown>): Promise<ReadonlyMap<number, string> | undefined> {
+    const held = await this.switchGeminiConversation?.(target.pid);
+    if (held !== undefined) return new Map([[target.pid, held]]);
+    if (this.platform !== "win32" || !argvNamesSession("gemini", await readInfo(), sessionId)) return undefined;
+    return new Map([[target.pid, sessionId]]);
   }
 
   private async isGeminiSwitch({ id }: SavedSwitch): Promise<boolean> {

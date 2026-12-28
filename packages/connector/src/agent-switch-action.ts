@@ -219,10 +219,8 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
   const session = agent?.agent_session;
-  const kind = session?.agent === "claude" ? "claude" : session?.agent === "agy" ? "gemini" : undefined;
-  if (agent === undefined || session === undefined || session === null || kind === undefined || session.value !== sessionId) {
-    throw refuse("not-found", WORDS.gone);
-  }
+  const kind = switchKind(session?.agent);
+  if (agent === undefined || !session || kind === undefined || session.value !== sessionId) throw refuse("not-found", WORDS.gone);
   if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
   if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
   const info = await deps.processInfo(paneId);
@@ -232,15 +230,8 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const known = records.find((record) => sameConversation(record, sessionId));
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
-  // A hand-started agent has no record, and its arguments only say the mode it began in.
-  const live = known?.launchSettings !== undefined || kind === "gemini" ? undefined : await deps.readMode(sessionId).catch((error: unknown) => {
-    deps.onError?.("Could not read the session's mode", error);
-    return undefined;
-  });
-  // agy changes its mode by no command, so the arguments it runs with say it.
-  const argv = kind === "gemini" ? harnessArgv(info) : undefined;
-  const mode = known?.launchSettings?.permissionMode ?? (argv !== undefined ? (geminiArgvBypass(argv) ? "bypass" : "default")
-    : live === undefined ? undefined : live === "bypass" ? "bypass" : "default");
+  const mode = known?.launchSettings?.permissionMode
+    ?? await unrecordedMode(deps, kind, sessionId, info);
   const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
   return {
     cairnAgentId: deps.newAgentId(),
@@ -259,6 +250,26 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(route === undefined ? {} : { expectedRoute: route }),
       ...(paidKey === undefined ? {} : { paidKey }) },
   };
+}
+
+function switchKind(listed: string | undefined): "claude" | "gemini" | undefined {
+  if (listed === "claude") return "claude";
+  return listed === "agy" ? "gemini" : undefined;
+}
+
+/** A hand-started agent has no record, and its arguments only say the mode it began in. */
+async function unrecordedMode(deps: AgentSwitchDependencies, kind: "claude" | "gemini", sessionId: string,
+  processInfo: unknown): Promise<"bypass" | "default" | undefined> {
+  // agy changes its mode by no command, so the arguments it runs with say it.
+  const argv = kind === "gemini" ? harnessArgv(processInfo) : undefined;
+  if (argv !== undefined) return geminiArgvBypass(argv) ? "bypass" : "default";
+  if (kind === "gemini") return undefined;
+  const live = await deps.readMode(sessionId).catch((error: unknown) => {
+    deps.onError?.("Could not read the session's mode", error);
+    return undefined;
+  });
+  if (live === undefined) return undefined;
+  return live === "bypass" ? "bypass" : "default";
 }
 
 function geminiSavedRoute(deps: AgentSwitchDependencies, paneId: string, sessionId: string): ManagedRoute | undefined {
