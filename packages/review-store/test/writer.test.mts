@@ -13,13 +13,14 @@ import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
 import { subscriptionJudgeIdentities } from "@cairn/critic-harness/judge-identity-node";
+import { reviewPanelRoster } from "@cairn/critic-harness";
 import { judgeLeaseMilliseconds } from "../src/judge-owner.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission,
   type SubscriptionJudgeChoice } from "../src/judge-round.ts";
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
-import { countReview, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
+import { countReview, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { loadSql } from "./support.mts";
 
@@ -2082,8 +2083,9 @@ const countRun = (runId: string, seats: Seats, more: Partial<CountRun> = {}): Co
 const judged = (runs: CountRun[], more: Partial<CountRound> = {}): CountRound =>
   ({ runs: runs.map(({ machine, runId }) => ({ machine, runId })), declinedHolds: [], findings: [], ...more });
 const counted = (runs: CountRun[], more: Partial<CountInput> = {}) =>
-  countReview({ runs, rounds: [judged(runs)], setUp: [], required: [], at: "2026-12-28T12:00:00.000Z", ...more });
-const reported = (at: string, ...seatIds: string[]) => ({ machine: "one", at, reviewers: seatIds.map((seatId) => ({ seatId, state: "set-up" as const })) });
+  countReview({ runs, others: [], rounds: [judged(runs)], setUp: [], required: [], at: "2026-12-28T12:00:00.000Z", ...more });
+const reported = (at: string, ...seatIds: string[]) =>
+  ({ machine: "one", at, receivedAt: at, reviewers: seatIds.map((seatId) => ({ seatId, state: "set-up" as const })) });
 const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
 
 void test("a commit's result is counted from its stored verdicts by companies, models, declines and recorded findings", () => {
@@ -2091,7 +2093,14 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   const split = [countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/b.ts"] }),
     countRun("r2", [[glm, "SHIP"], ["qwen3.8-gw", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/a.ts"] })];
   const heldSplit = [split[0]!, countRun("r2", [[glm, "HOLD"], ["qwen3.8-gw", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/a.ts"] })];
+  const elsewhere = (seats: Seats) => countRun("r9", seats, { mergeBase: "d".repeat(40) });
+  const beside = (other: CountRun, more: Partial<CountRound> = {}) => counted([both], { others: [other], rounds: [judged([both, other], more)] });
   const cases: [name: string, count: ReturnType<typeof countReview>, result: string][] = [
+    ["a HOLD against another merge base stays", beside(elsewhere([[sol, "HOLD"]])), "held"],
+    ["HOLDs that read nothing here count against every file", beside(elsewhere([[glm, "HOLD"], ["qwen3.8-gw", "HOLD"]])), "held"],
+    ["a run of another merge base nobody judged", counted([both], { others: [elsewhere([[glm, "SHIP"]])] }), "findings-not-recorded"],
+    ["a critical finding of another merge base", beside(elsewhere([[glm, "SHIP"]]), { findings: [{ severity: "high", critical: true }] }), "held"],
+    ["a reviewer the list does not know", counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], ["new-model", "HOLD"]])]), "no-result"],
     ["three HOLDs", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], [glm, "HOLD"]])]), "held"],
     ["two verdicts from one model", counted([countRun("r1", [["codex", "SHIP", { askedModel: "same" }], ["sonnet", "SHIP", { askedModel: "same-high" }]])]), "no-result"],
     ["one company is set up", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])]), "passed"],
@@ -2115,6 +2124,17 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["no stored run", counted([]), "not-recorded"],
   ];
   for (const [name, count, result] of cases) assert.equal(count.result, result, `${name}: ${count.missing.join("; ")}`);
+  const named = (name: string) => cases.find((entry) => entry[0] === name)![1].missing;
+  assert.ok(named("a critical finding").includes("a critical finding is open"));
+  assert.ok(named("a reviewer the list does not know").includes("new-model answered and is not on the reviewer list"));
+
+  for (const { id } of reviewPanelRoster) {
+    assert.ok(sameReviewer(id, id), `${id} is not on the reviewer list`);
+    const held = [countRun("r1", [[id, "HOLD"]])];
+    const [open] = counted(held).openHolds;
+    const declinedByName = counted(held, { rounds: [judged(held, { declinedHolds: [{ machine: "one", runId: "r1", reviewer: open!.reviewer, reason: "no" }] })] });
+    assert.deepEqual([declinedByName.openHolds, sameReviewer(id, open!.reviewer)], [[], true], `${id}: ${open!.reviewer}`);
+  }
 
   const declined = counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], ["conventions", "SHIP"]])], { rounds: [judged(
     [countRun("r1", [])], { declinedHolds: [{ machine: "one", runId: "r1", reviewer: sol, reason: "not reachable" }] })] });
@@ -2127,6 +2147,8 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   const asked = (setUp: CountInput["setUp"]) => counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])], { setUp }).result;
   assert.equal(asked([reported("2026-12-28T13:00:00.000Z", sol)]), "passed", "a later login changes nothing");
   assert.equal(asked([reported("2026-11-01T00:00:00.000Z", sol)]), "passed", "a report older than 30 days");
+  const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
 });
 
 void test("the store counts a commit's runs, keeps a round's declined HOLDs and never reads a broken store as passed", (context) => {
@@ -2156,7 +2178,8 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
   const round = { correlationId: "round-1", repo: "Owner/Repo", targetRef: "a".repeat(40), changedFiles: ["a.ts"], findings: [],
     census: [{ seatId: "sonnet", outcome: { status: "harness_error", reason: "none" }, inspected: [] }], runs: [named] };
   const hold = { ...named, reviewer: sol, reason: "not reachable" };
-  for (const wrong of [{ runs: [{ ...named, runId: "other" }] }, { declinedHolds: [{ ...hold, reviewer: "sonnet" }] }]) {
+  for (const wrong of [{ runs: [{ ...named, runId: "other" }] }, { declinedHolds: [{ ...hold, reviewer: "sonnet" }] },
+    { runs: [], declinedHolds: [hold] }]) {
     assert.equal(call("review_record", { ...round, ...wrong }).code, "BAD_INPUT", JSON.stringify(wrong));
   }
   const first = call("review_record", { ...round, declinedHolds: [hold] }, "two");
@@ -2174,6 +2197,27 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
     runs: [], declinedHolds: [] };
   call("review_record", cleared);
   assert.equal(count().result, "findings-not-recorded", "an empty list clears them");
+  // A run of another commit is never opened, so a broken one changes nothing here.
+  call("review_run_record", panelRun({ runId: "elsewhere", commit: "e".repeat(40), setUp: [{ seatId: sol, state: "set-up" }] }));
+  sql.exec("UPDATE review_panel_run SET body_json = 'broken' WHERE run_id = 'elsewhere'");
+  assert.equal(count().result, "findings-not-recorded");
+  // The run that started last chooses the group, although the host received it first.
+  const startedAt = (day: string) => [panelSeat("sonnet", "VERDICT: SHIP", { startedAt: `2026-12-${day}T00:00:00.000Z` })];
+  const commit = "f".repeat(40);
+  call("review_run_record", panelRun({ runId: "newer", commit, mergeBase: "d".repeat(40), seats: startedAt("27") }));
+  call("review_run_record", panelRun({ runId: "older", commit, seats: [{ ...startedAt("20")[0]!, text: "VERDICT: HOLD" }] }));
+  const chosen = call("review_run_read", { ...at, commit }).count as unknown as ReturnType<typeof countReview>;
+  // The HOLD of the other merge base stands.
+  assert.deepEqual([chosen.mergeBase, chosen.openHolds.map((open) => open.runId)], ["d".repeat(40), ["older"]]);
+  // After a rename the runs stored under the old name still count, and a round under the new name can name them.
+  const renamed = "9".repeat(40);
+  call("review_run_record", panelRun({ runId: "before-rename", commit: renamed }));
+  writer.changeRepositoryLink({ action: "link", githubId: 7, from: "owner/repo", to: "owner/renamed" });
+  const read = () => (call("review_run_read", { repository: "owner/renamed", commit: renamed }).count as unknown as ReturnType<typeof countReview>);
+  assert.deepEqual(read().openHolds.map((open) => open.runId), ["before-rename"]);
+  const later = call("review_record", { ...round, repo: "owner/renamed", targetRef: renamed, correlationId: "round-2",
+    runs: [{ machine: "one", runId: "before-rename" }] });
+  assert.equal(later.status, "recorded", JSON.stringify(later));
   sql.exec("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', 'gone')");
   assert.equal(count().result, "not-read");
 });

@@ -36,6 +36,9 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
   for (const id of reviewer.folder ?? []) bySeat.set(id, { name, ...reviewer, readsFolder: true });
 }
 
+/** The reviewer a seat ID or a reviewer's own name stands for. */
+const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
+
 /** The model's name without its effort, tier, date and contributor mark. */
 function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
@@ -53,9 +56,12 @@ export type CountRun = CountKey & Readonly<{
 export type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
 export type CountRound = Readonly<{ runs: readonly CountKey[]; declinedHolds: readonly DeclinedHold[]; findings: FindingMarks | null }>;
-export type CountSetUp = Readonly<{ machine: string; at: string; reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
+export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
 export type CountInput = Readonly<{
-  runs: readonly CountRun[]; rounds: readonly CountRound[]; setUp: readonly CountSetUp[]; required: readonly ReviewCompany[];
+  runs: readonly CountRun[];
+  /** The commit's runs against another target branch or merge base: they read nothing here, but what stands in them counts. */
+  others: readonly CountRun[];
+  rounds: readonly CountRound[]; setUp: readonly CountSetUp[]; required: readonly ReviewCompany[];
   /** The time "what is set up" is asked for. */
   at: string;
 }>;
@@ -104,33 +110,47 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
   });
 }
 
-/** One entry per reviewer that votes. A HOLD stays until it is declined, whatever the same reviewer says later. */
-function voters(seats: readonly Seat[], declined: readonly DeclinedHold[]) {
-  return [...Map.groupBy(seats.filter((seat) => seat.votes), (seat) => seat.reviewer)].map(([reviewer, own]) => {
-    const answers = own.filter((seat) => seat.word === "HOLD")
-      .map((seat) => declined.find((entry) => keyOf(entry) === keyOf(seat) && bySeat.get(entry.reviewer)?.name === reviewer));
+const declineOf = (seat: Seat, declined: readonly DeclinedHold[]) =>
+  declined.find((entry) => keyOf(entry) === keyOf(seat) && reviewerOf(entry.reviewer) === seat.reviewer);
+
+/** One entry per reviewer that votes; a HOLD stays until declined, whatever it says later.
+ * `standing` are HOLDs of runs outside the group: they give the vote and count as having read no file. */
+function voters(seats: readonly Seat[], standing: readonly Seat[], declined: readonly DeclinedHold[]) {
+  const here = new Set(seats);
+  return [...Map.groupBy([...seats, ...standing].filter((seat) => seat.votes), (seat) => seat.reviewer)].map(([reviewer, own]) => {
+    const answers = own.filter((seat) => seat.word === "HOLD").map((seat) => declineOf(seat, declined));
     const word: Word = answers.length ? "HOLD" : "SHIP";
     const effective: Effective = answers.length && answers.every((entry) => entry !== undefined) ? "declined" : word;
     return { reviewer, company: own[0]!.company, aside: own[0]!.aside, models: [...new Set(own.map((seat) => seat.model))],
       own: word, effective, reasons: answers.flatMap((entry) => entry?.reason ?? []), seats: own,
-      read: new Set(own.flatMap((seat) => [...seat.read])) };
+      inGroup: own.some((seat) => here.has(seat)), read: new Set(own.flatMap((seat) => here.has(seat) ? [...seat.read] : [])) };
   });
 }
 type Voter = ReturnType<typeof voters>[number];
 
-/** The companies set up at `at`: the newest report of each computer from the 30 days before it, and whoever answered. */
+/** The companies set up at `at`: for each computer and reviewer the newest answer of the 30 days before it, and whoever answered. */
 function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]): Set<ReviewCompany> {
   const until = Date.parse(at);
   const recent = setUp.filter((report) => Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000)
-    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
-  const newest = new Map(recent.map((report) => [report.machine, report]));
-  const reported = [...newest.values()].flatMap((report) => report.reviewers)
-    .flatMap(({ seatId, state }) => state === "set-up" ? bySeat.get(seatId)?.company ?? [] : []);
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
+  const newest = new Map<string, { company: ReviewCompany; setUp: boolean }>();
+  for (const report of recent) {
+    // One reviewer can be reached in more than one way, and any way that is set up will do.
+    const answers = new Map<string, { company: ReviewCompany; setUp: boolean }>();
+    for (const { seatId, state } of report.reviewers) {
+      const known = bySeat.get(seatId);
+      if (!known || state === "unknown") continue;
+      answers.set(known.name, { company: known.company, setUp: state === "set-up" || answers.get(known.name)?.setUp === true });
+    }
+    for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
+  }
+  const reported = [...newest.values()].filter((answer) => answer.setUp).map((answer) => answer.company);
   return new Set([...reported, ...required, ...seats.map((seat) => seat.company)]);
 }
 
-/** What one file still lacks, or whether its readers' votes pass it. */
-function judgeFile(readers: readonly Voter[], companies: ReadonlySet<ReviewCompany>, required: readonly ReviewCompany[]) {
+/** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */
+function judgeFile(readers: readonly Voter[], against: readonly Voter[], companies: ReadonlySet<ReviewCompany>,
+  required: readonly ReviewCompany[]) {
   const full = readers.filter((voter) => !voter.aside);
   const read = new Set(full.map((voter) => voter.company));
   const missing = [
@@ -139,7 +159,7 @@ function judgeFile(readers: readonly Voter[], companies: ReadonlySet<ReviewCompa
     ...required.filter((company) => !read.has(company)).map((company) => `the required company ${company}`),
   ];
   const ship = readers.filter((voter) => voter.effective === "SHIP").length;
-  return { missing, passes: ship > readers.filter((voter) => voter.effective === "HOLD").length };
+  return { missing, passes: ship > [...readers, ...against].filter((voter) => voter.effective === "HOLD").length };
 }
 
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
@@ -171,27 +191,32 @@ export function countReview(input: CountInput): ReviewCount {
   if (input.runs.some((run) => run.commit !== first.commit || run.targetBranch !== first.targetBranch || run.mergeBase !== first.mergeBase)) {
     throw new Error("Stored runs of different commits, target branches or merge bases cannot be counted together");
   }
+  const all = [...input.runs, ...input.others];
   const seats = verdicts(input.runs);
+  const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const declined = input.rounds.flatMap((round) => round.declinedHolds);
-  const voted = voters(seats, declined);
-  const companies = companiesSetUp(input, seats);
+  const voted = voters(seats, standing, declined);
+  const companies = companiesSetUp(input, [...seats, ...standing]);
   const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
   // With no file that needs a reader, the rule is applied once, to the whole change.
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
-  const judged = (files.length ? files : [{ readers: voted }]).map(({ readers }) => judgeFile(readers, companies, input.required));
-  const findings = findingsOf(input.runs, input.rounds);
-  const lacking = [...new Set(judged.flatMap((file) => file.missing))];
+  const judged = (files.length ? files : [{ readers: voted.filter((voter) => voter.inGroup) }]).map(({ readers }) =>
+    judgeFile(readers, voted.filter((voter) => !readers.includes(voter) && voter.read.size === 0), companies, input.required));
+  const findings = findingsOf(all, input.rounds);
+  const unknown = [...new Set(all.flatMap((run) => run.seats)
+    .filter((seat) => seat.verdict !== null && !bySeat.has(seat.seatId)).map((seat) => `${seat.seatId} answered and is not on the reviewer list`))];
+  const lacking = [...new Set([...judged.flatMap((file) => file.missing), ...unknown])];
   const held = findings.critical || judged.some((file) => file.missing.length === 0 && !file.passes);
   return {
     version: REVIEW_COUNT_VERSION,
     result: held ? "held" : findings.missing.length ? "findings-not-recorded" : lacking.length ? "no-result" : "passed",
-    missing: [...lacking, ...findings.missing],
+    missing: [...lacking, ...findings.missing, ...(findings.critical ? ["a critical finding is open"] : [])],
     own: tally(voted.map((voter) => voter.own)),
     counted: tally(voted.map((voter) => voter.effective)),
     reviewers: voted.map(({ reviewer, company, models, own, effective, reasons, seats: answered }) =>
       ({ reviewer, company, models, own, effective, reasons, runs: answered.map(({ machine, runId }) => ({ machine, runId })) })),
     openHolds: voted.filter((voter) => voter.effective === "HOLD").flatMap((voter) => voter.seats
-      .filter((seat) => seat.word === "HOLD" && !declined.some((entry) => keyOf(entry) === keyOf(seat) && bySeat.get(entry.reviewer)?.name === voter.reviewer))
+      .filter((seat) => seat.word === "HOLD" && !declineOf(seat, declined))
       .map(({ machine, runId }) => ({ machine, runId, reviewer: voter.reviewer }))),
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
     commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,
@@ -200,4 +225,4 @@ export function countReview(input: CountInput): ReviewCount {
 }
 
 /** Whether this seat ID and that one are the same reviewer. */
-export const sameReviewer = (left: string, right: string) => bySeat.get(left) !== undefined && bySeat.get(left)?.name === bySeat.get(right)?.name;
+export const sameReviewer = (left: string, right: string) => reviewerOf(left) !== undefined && reviewerOf(left) === reviewerOf(right);

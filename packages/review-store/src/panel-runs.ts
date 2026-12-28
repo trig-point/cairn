@@ -4,6 +4,8 @@ import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
+import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
@@ -21,7 +23,29 @@ const definition = `CREATE TABLE ${table} (
   PRIMARY KEY (node_id, run_id)
 ) STRICT, WITHOUT ROWID`;
 const tableExists = (database: DatabaseSync) => exactTableExists(database, table, definition, "Panel run table is incompatible");
+/** What each run's computer said was set up, apart from the runs so that reading it touches no answer of another commit. */
+const setUpTable = "review_panel_set_up";
+const setUpDefinition = `CREATE TABLE ${setUpTable} (
+  node_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  ran_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  set_up_json TEXT NOT NULL,
+  PRIMARY KEY (node_id, run_id)
+) STRICT, WITHOUT ROWID`;
+const setUpExists = (database: DatabaseSync) => exactTableExists(database, setUpTable, setUpDefinition, "Panel set-up table is incompatible");
 const pageSize = 20;
+
+/** A run's own time: when its last seat started. The time the host received it can be much later. */
+const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...seats.map((seat) => Date.parse(seat.startedAt)))).toISOString();
+
+/** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
+function runRepositories(database: DatabaseSync, repo: string): string[] {
+  const stored = database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[];
+  const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
+  const resolution = resolveRepoSpellings(repo, known, readRepoLinks(database));
+  return resolution.ok ? [...resolution.spellings] : [];
+}
 
 type Row = { node_id: string; run_id: string; received_at: string; body_json: string; brief_gzip: Uint8Array };
 type Body = Omit<PanelRunRecord, "brief"> & { brief: Omit<PanelRunRecord["brief"], "text"> };
@@ -45,6 +69,14 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   }
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?)`),
     nodeId, run.runId, run.repository, run.commit, receivedAt, body, gzipSync(brief.text));
+  if (run.setUp !== undefined && run.seats.length > 0) {
+    if (!setUpExists(database)) {
+      database.exec(setUpDefinition);
+      database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
+    }
+    changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
+      nodeId, run.runId, ranAt(run.seats), receivedAt, JSON.stringify(run.setUp));
+  }
   return { ok: true, status: "recorded", runId: run.runId };
 }
 
@@ -53,15 +85,17 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   commit: string): string[] {
   if (runs.length + declinedHolds.length === 0) return [];
   const exists = tableExists(database);
-  const name = repo.toLowerCase();
+  const names = exists ? runRepositories(database, repo) : [];
+  const unnamed = declinedHolds.filter((hold) => !runs.some((run) => run.machine === hold.machine && run.runId === hold.runId));
   const stored = ({ machine, runId }: { machine: string; runId: string }) => {
     const row = exists ? database.prepare(`SELECT repository, commit_id, body_json FROM main.${table} WHERE node_id = ? AND run_id = ?`)
       .get(machine, runId) as { repository: string; commit_id: string; body_json: string } | undefined : undefined;
-    const matches = row && row.commit_id === commit && (row.repository === name || row.repository.endsWith(`/${name}`));
+    const matches = row && row.commit_id === commit && names.includes(row.repository);
     return matches ? JSON.parse(row.body_json) as Body : undefined;
   };
   return [
     ...runs.filter((run) => !stored(run)).map((run) => `no stored run ${run.runId} of ${run.machine} for ${targetRef}`),
+    ...unnamed.map((hold) => `the decline for run ${hold.runId} of ${hold.machine} needs that run among this round's runs`),
     ...declinedHolds.filter((hold) => !stored(hold)?.seats.some((seat) => seat.verdict === "HOLD" && sameReviewer(seat.seatId, hold.reviewer)))
       .map((hold) => `run ${hold.runId} of ${hold.machine} has no HOLD of ${hold.reviewer} to decline`),
   ];
@@ -79,21 +113,30 @@ function roundsOf(database: DatabaseSync, commit: string): CountRound[] {
   });
 }
 
-function setUpReports(database: DatabaseSync): CountSetUp[] {
-  const rows = database.prepare(`SELECT node_id, received_at, body_json -> '$.setUp' AS set_up FROM main.${table}
-    WHERE set_up IS NOT NULL`).all() as { node_id: string; received_at: string; set_up: string }[];
-  return rows.map((row) => ({ machine: row.node_id, at: row.received_at, reviewers: JSON.parse(row.set_up) as CountSetUp["reviewers"] }));
+/** The reports of the 30 days up to a run's time. */
+function setUpReports(database: DatabaseSync, at: string): CountSetUp[] {
+  if (!setUpExists(database)) return [];
+  const from = new Date(Date.parse(at) - 30 * 86_400_000).toISOString();
+  const rows = database.prepare(`SELECT node_id, ran_at, received_at, set_up_json FROM main.${setUpTable} WHERE ran_at BETWEEN ? AND ?`)
+    .all(from, at) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
+  return rows.map((row) => ({ machine: row.node_id, at: row.ran_at, receivedAt: row.received_at,
+    reviewers: JSON.parse(row.set_up_json) as CountSetUp["reviewers"] }));
 }
 
 /** The result of one commit: its runs against one target branch and merge base, the newest run's unless a branch is named. */
 function countCommit(database: DatabaseSync, rows: readonly Row[], commit: string, targetBranch: string | undefined,
   required: readonly ReviewCompany[]): ReviewCount {
-  const runs: CountRun[] = rows.map((row) => ({ ...JSON.parse(row.body_json) as Body, machine: row.node_id, receivedAt: row.received_at }));
-  const newest = runs.filter((run) => targetBranch === undefined || run.targetBranch === targetBranch).at(-1);
+  const runs = rows.map((row) => {
+    const body = JSON.parse(row.body_json) as Body;
+    return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
+  });
+  const newest = runs.filter((run) => targetBranch === undefined || run.targetBranch === targetBranch)
+    .sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)).at(-1);
   if (!newest) return uncounted("not-recorded", "no stored run");
+  const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
   return countReview({
-    runs: runs.filter((run) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase),
-    rounds: roundsOf(database, commit), setUp: setUpReports(database), required, at: newest.receivedAt,
+    runs: runs.filter(group), others: runs.filter((run) => !group(run)),
+    rounds: roundsOf(database, commit), setUp: setUpReports(database, newest.at), required, at: newest.at,
   });
 }
 
@@ -109,19 +152,17 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } } };
   }
   const page = asked.page ?? 1;
-  const rows = exists ? database.prepare(`SELECT * FROM main.${table} WHERE repository = ? AND commit_id = ?
-    ORDER BY received_at, node_id, run_id LIMIT ? OFFSET ?`)
-    .all(asked.repository, asked.commit, pageSize + 1, (page - 1) * pageSize) as Row[] : [];
+  const rows = exists ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+    WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
+    .all(JSON.stringify(runRepositories(database, asked.repository)), asked.commit) as Row[] : [];
   let count: ReviewCount;
   try {
-    const all = exists ? database.prepare(`SELECT * FROM main.${table} WHERE repository = ? AND commit_id = ?
-      ORDER BY received_at, node_id, run_id`).all(asked.repository, asked.commit) as Row[] : [];
-    count = countCommit(database, all, asked.commit, asked.targetBranch, required);
+    count = countCommit(database, rows, asked.commit, asked.targetBranch, required);
   } catch (error) {
     // A count that could not be made is never read as passed.
     count = uncounted("not-read", error instanceof Error ? error.message : String(error));
   }
-  return { page, more: rows.length > pageSize, count, runs: rows.slice(0, pageSize).map((row) => {
+  return { page, more: rows.length > page * pageSize, count, runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
     const { seats, brief, changedFiles, filesNotInPatch, ...body } = JSON.parse(row.body_json) as Body;
     return { machine: row.node_id, receivedAt: row.received_at, ...body, brief, changedFiles: changedFiles.length, filesNotInPatch,
       seats: seats.map(seat => ({ ...seat, text: undefined })) };

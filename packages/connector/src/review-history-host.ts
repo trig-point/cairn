@@ -136,7 +136,7 @@ export function createReviewHistoryHost(
       process.emitWarning("Windows review clock unavailable", { code: "CAIRN_REVIEW_BOOT" });
     }
   }
-  // Opened for each call, like every other use of the store here.
+  // Opened for each call, like every other use of the store here. The one place that builds the store's options.
   const databaseOptions = () => ({
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
     requiredCompanies: config.reviewHistory?.requiredCompanies,
@@ -210,7 +210,7 @@ export function createReviewHistoryHost(
       let preflightFailed = false;
       const options = () => {
         try {
-          return { databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites };
+          return databaseOptions();
         } catch (cause) {
           preflightFailed = true;
           throw cause;
