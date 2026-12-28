@@ -1314,6 +1314,17 @@ export type UsageSnapshotMessage = {
   type: "usage.snapshot";
   requestId: string;
   snapshot: string;
+  balancers?: {
+    claude?: {
+      machine?: string | undefined;
+    } | undefined;
+    codex?: {
+      machine?: string | undefined;
+    } | undefined;
+    gemini?: {
+      machine?: string | undefined;
+    } | undefined;
+  } | undefined;
 };
 
 export type TrackedWorkPageGetMessage = {
