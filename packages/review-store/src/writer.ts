@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordRepairWithin } from "./repair-checks.ts";
 import { numberRoundWithin, recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { recordNoPanelWithin } from "./risk/no-panel.ts";
 import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
@@ -274,6 +275,9 @@ function writeReceipted(
     case "panel-run":
       verifyWriterSchema(database);
       return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
+    case "repair-check":
+      verifyWriterSchema(database);
+      return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, required);
     case "run-findings": {
       const { input } = request;
       const caller = identity.callerNodeId;

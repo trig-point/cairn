@@ -1,4 +1,4 @@
-import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type FleetResolvableAgent } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type AgentSpawnedMessage, type FleetResolvableAgent, type ServerMessage } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, matchNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
@@ -108,4 +108,68 @@ export function directorRoleDisposition(options: Options): RouterDispositionTabl
     }
     context.send({ type: "director.role.result", requestId, ...answer });
   } };
+}
+
+type StartRoleOptions = Readonly<{
+  feed: Pick<FeedConsumer, "getRoster">;
+  identities: Pick<SenderIdentityStore, "setRole" | "roleForRef">;
+  published: () => void;
+  onError: (error: Error) => void;
+}>;
+
+type StartedFacts = Pick<AgentSpawnedMessage, "nodeId" | "occurrenceId" | "cairnAgentId" | "cairnAgentIdStatus">;
+
+/** The role the operator chose for one start: written by the start alone, and reported from what the store holds. */
+export function operatorStartRole({ feed, identities, published, onError }: StartRoleOptions) {
+  let failed = false;
+  // The conversation is used only where the Cairn ID is not recorded: a row under both outlives the operator's next change.
+  const refOf = ({ nodeId, occurrenceId, cairnAgentId, cairnAgentIdStatus }: StartedFacts): AgentRoleRef | undefined => {
+    if (cairnAgentIdStatus === "recorded" && cairnAgentId !== undefined) return { kind: "cairn", node: nodeId, value: cairnAgentId };
+    const listed = feed.getRoster({ completedOnly: true })
+      .find(entry => entry.nodeId === nodeId && entry.message.occurrenceId === occurrenceId);
+    return listed === undefined ? undefined : stableAgentRef({ ...toGroupable(listed), cairnAgentIdStatus: undefined });
+  };
+  const saved = (ref: AgentRoleRef) => identities.roleForRef(ref, { explicitOnly: true }) !== undefined;
+  const notSaved = "The role chosen for a new agent was not saved";
+  const write = (ref: AgentRoleRef) => {
+    if (saved(ref)) return;
+    identities.setRole(ref, "orchestrator");
+    try { published(); }
+    catch (error: unknown) { onError(new Error("A new agent's role was saved but open pages were not told", { cause: error })); }
+  };
+  const missing = (facts: StartedFacts): boolean => {
+    try {
+      const ref = refOf(facts);
+      return ref === undefined || !saved(ref);
+    } catch (error: unknown) {
+      onError(new Error("The role chosen for a new agent could not be read", { cause: error }));
+      return true;
+    }
+  };
+  return {
+    minted: (nodeId: string, cairnAgentId: string): void => {
+      try { write({ kind: "cairn", node: nodeId, value: cairnAgentId }); }
+      catch (error: unknown) {
+        failed = true;
+        onError(new Error(notSaved, { cause: error }));
+      }
+    },
+    started: (spawned: AgentSpawnedMessage): void => {
+      try {
+        const ref = refOf(spawned);
+        if (ref !== undefined) write(ref);
+        else onError(new Error(`The new orchestrator on ${spawned.nodeId} has no recorded Cairn ID and no conversation, so its role is not set`));
+      } catch (error: unknown) {
+        failed = true;
+        onError(new Error(notSaved, { cause: error }));
+      }
+    },
+    answered: (reply: ServerMessage): ServerMessage => {
+      // A pending reply names no agent, so only this request's own failed write can speak for it.
+      if (reply.type === "agent.spawn.pending") return failed ? { ...reply, orchestratorRole: "not-set" } : reply;
+      if (reply.type === "agent.spawned") return missing(reply) ? { ...reply, orchestratorRole: "not-set" } : reply;
+      if (reply.type !== "agent.spawn.placement" || reply.result === undefined) return reply;
+      return missing(reply.result) ? { ...reply, orchestratorRole: "not-set" } : reply;
+    },
+  };
 }
