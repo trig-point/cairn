@@ -1186,7 +1186,8 @@ void test("a Muse start with no Gemini port yet says the port is not ready, or t
   restore.generationChanged(1);
   let held: string | undefined;
   const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
-    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, held: () => held });
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, held: () => held,
+    ...(process.platform === "win32" ? { windowsPrivacy: fakePrivacy({ file: true, directory: true }, { files: [], directories: [] }) } : {}) });
   context.after(() => route.stop());
   assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Muse gateway port not ready." });
   await route.startGeminiIngress();
