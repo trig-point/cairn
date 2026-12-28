@@ -40,6 +40,7 @@ import { awaitUplinkOperation, withBoundedUplinkFixture } from "./connector-upli
 
 const MEMBER: MachineCredential = { nodeId: "mac", secret: "mac-relay-secret-value-here" };
 const CANONICAL: MachineCredential = { nodeId: "jetliner", secret: "jetliner-relay-secret-value" };
+const OTHER_MEMBER: MachineCredential = { nodeId: "um870", secret: "um870-relay-secret-value-here" };
 const OPERATION_ID = "caller:relay-operation-1";
 const MEMBER_STAMP = "cairn-plane:node:mac";
 const KNOWLEDGE_RECEIPT: KnowledgeRecordReceipt = {topicId: "11111111-1111-4111-8111-111111111111",
@@ -264,7 +265,7 @@ async function startSidecar(
   const server = await startUplink(register, {
     bindHost: "127.0.0.1",
     port: 0,
-    verifier: new StaticMachineRegistry([MEMBER, CANONICAL]),
+    verifier: new StaticMachineRegistry([MEMBER, CANONICAL, OTHER_MEMBER]),
     canonicalCorpusNodeId: options.canonicalNodeId ?? CANONICAL.nodeId,
     helloTimeoutMs: 2_000,
     closeDeadlineMs: 10,
@@ -316,7 +317,7 @@ type World = Readonly<{ memory: MemoryUplink; sidecar: Sidecar; canonical: Canon
 /** `canonicalProtocol` null leaves the canonical machine unconnected. */
 async function world(register: ResourceRegistrar, options: Parameters<typeof startSidecar>[2] = {}, canonicalProtocol?: number | null): Promise<World> {
   const memory = memoryUplink((secret) =>
-    [MEMBER, CANONICAL].find((credential) => credential.secret === secret)?.nodeId);
+    [MEMBER, CANONICAL, OTHER_MEMBER].find((credential) => credential.secret === secret)?.nodeId);
   const sidecar = await startSidecar(register, memory, options);
   const canonical = new CanonicalConnector();
   if (canonicalProtocol !== null) canonical.dial(memory, canonicalProtocol);
@@ -636,25 +637,31 @@ void test("a topic list crosses only when the member and the canonical leg both 
   }
 });
 
-void test("eight reads stay open beside four writes, the ninth is refused at once, and a reconnect keeps the count", async () => {
+void test("32 reads of one machine stay open beside four writes, the 33rd is refused at once after a reconnect too, and another machine gets through", async () => {
   await withBoundedUplinkFixture((register) => world(register), async ({ memory, canonical }) => {
     canonical.publisher.hold();
     const member = memberControl(memory);
     for (let index = 0; index < 4; index += 1) member.send(relayFrame(`write-${String(index)}`, { operationId: `caller:held-${String(index)}` }));
     await canonical.publisher.started(4);
-    for (let index = 0; index < 8; index += 1) member.send(readFrame(`read-${String(index)}`));
-    await canonical.served(8);
-    member.send(readFrame("ninth"));
-    assert.equal(canonical.serves.length, 8);
-    assert.equal(refusalOf(await readOutcome(member, "ninth")), "read-limit-reached");
+    for (let index = 0; index < 32; index += 1) member.send(readFrame(`read-${String(index)}`));
+    await canonical.served(32);
+    member.send(readFrame("over"));
+    assert.equal(canonical.serves.length, 32);
+    assert.equal(refusalOf(await readOutcome(member, "over")), "read-limit-reached");
     const again = memberControl(memory);
     again.send(readFrame("after-reconnect"));
-    assert.equal(canonical.serves.length, 8);
+    assert.equal(canonical.serves.length, 32);
     assert.equal(refusalOf(await readOutcome(again, "after-reconnect")), "read-limit-reached");
+    const other = dialLeg(memory, OTHER_MEMBER);
+    becomeControl(other);
+    other.send(readFrame("other"));
+    await canonical.served(33);
+    canonical.answer(32, ANSWERED);
+    assert.deepEqual(await readOutcome(other, "other"), ANSWERED);
     canonical.answer(0, ANSWERED);
     again.send(readFrame("freed"));
-    await canonical.served(9);
-    canonical.answer(8, ANSWERED);
+    await canonical.served(34);
+    canonical.answer(33, ANSWERED);
     assert.deepEqual(await readOutcome(again, "freed"), ANSWERED);
     canonical.publisher.release();
     assert.equal(canonical.publisher.calls.length, 4);
