@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
-import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, type EarlierWork, type Judgment,
-  type ReadStartReasons, type StartReason, type StartReasonsOptions, type StartReasons, type StartToJudge, type Worked } from "../src/tracked-work-judge-start.ts";
+import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, type EarlierWork, type Judgment, type ReadStartReasons, type StartReason, type StartReasonsOptions, type StartReasons, type StartToJudge } from "../src/tracked-work-judge-start.ts";
+import type { Worked } from "../src/start-earlier-work.ts";
 
 const HOLD: StartReason = { kind: "blocker", connectionId: "work", issueId: "uuid-9", ticket: "CAI-9", holds: true };
 const UNREAD = { kind: "description" };

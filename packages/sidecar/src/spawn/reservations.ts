@@ -1,4 +1,4 @@
-import type { EarlierStart, Worked } from "../tracked-work-judge-start.ts";
+import type { EarlierStart, Worked } from "../start-earlier-work.ts";
 import { BulkMoveStore } from "../bulk-moves.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/connector";

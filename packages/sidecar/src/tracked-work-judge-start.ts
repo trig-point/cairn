@@ -3,6 +3,7 @@ import { KEEL_NOT_FOUND, type ExternalRef, type KeelSource, type WorkflowCategor
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import type { GitHubMergeReader } from "./tracked-work-github.ts";
+import type { EarlierStart, Worked } from "./start-earlier-work.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicket, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -205,7 +206,6 @@ async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: Keel
     if (held.waitsFor === undefined && open.length === 0 && unknown.length === 0 && !planned.ready.includes(held.task)) found.unread.push({ kind: "plan-not-ready", task: held.task });
 }
 
-export type Worked = "yes" | "no" | "unread";
 export type Verdict = Readonly<{ answer: "clear" | "waits" | "not-read"; wouldRefuse: boolean | null }>;
 
 /** The one table of answers. `worked` matters only for a ticket in progress. */
@@ -223,7 +223,6 @@ export function startVerdict(facts: Pick<StartReasons, "status" | "reasons" | "u
   return { answer: "not-read", wouldRefuse: inWork && worked === "yes" ? false : null };
 }
 
-export type EarlierStart = Readonly<{ startId: string; attemptId: string | undefined; keys: readonly string[]; beforeMs: number }>;
 /** Sources of work on a ticket before a start, never that start's own. */
 export type EarlierWork = Readonly<{
   /** Required: a host without the record says "unread", never that nobody worked. */

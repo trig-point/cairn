@@ -4,7 +4,8 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
-import type { EarlierStart, Judgment, StartToJudge, Worked } from "./tracked-work-judge-start.ts";
+import type { Judgment, StartToJudge } from "./tracked-work-judge-start.ts";
+import type { EarlierStart, Worked } from "./start-earlier-work.ts";
 import type { AttemptProof } from "./spawn/reservations.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
