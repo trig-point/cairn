@@ -8,7 +8,7 @@ import type { PublisherCommand } from "./mcp-stdio.ts";
 import { killWindowsTree } from "../launch-models.ts";
 
 // A search over the whole corpus gives way to other reads, so this bounds one read and not the queue.
-export const CORPUS_READER_CALL_TIMEOUT_MS = 60_000;
+const CORPUS_READER_CALL_TIMEOUT_MS = 60_000;
 
 // The document validator can refuse malformed fields without restarting the reader.
 const typedReadResult = CallToolResultSchema.omit({ structuredContent: true });

@@ -43,7 +43,7 @@ export interface CorpusReaderPort {
 }
 
 /** How many separate stalls, with no answer between them, replace a helper. */
-export const CORPUS_READER_STALLS = 2;
+const CORPUS_READER_STALLS = 2;
 
 type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; stalls: number; stalledThrough: number };
 const restarting = (): CorpusReaderReply => ({ outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
