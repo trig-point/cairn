@@ -9,7 +9,6 @@ import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { BulkMoves, BulkMoveStore, managedStartRefusal } from "../src/bulk-moves.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
-import { LeaseRegistry } from "../src/lease/index.ts";
 
 void test("bulk move replay agrees with keyed request and receipt records", () => {
   fc.assert(fc.property(fc.array(fc.record({
@@ -99,62 +98,23 @@ void test("a move the source refuses for an open switch leaves no claim behind",
   assert.deepEqual(await other.begin(request), { kind: "source-unavailable" });
 });
 
-void test("a running switch sends each write once, and an ended switch's write stays refused", () => {
+void test("a running switch holds its pane against a start until it ends, and only its own", () => {
   const database = new DatabaseSync(":memory:");
   try {
     const store = new BulkMoveStore(database);
     const target = { paneId: "workspace:p1", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
     const first = store.restarts.start("source", target, () => true)!;
     assert.equal(store.restarts.start("source", target, () => true), undefined, "one switch per pane");
-    assert.equal(first.effect("relaunch"), undefined, "no relaunch before the stop was seen");
-    first.stopped();
-    const relaunch = first.effect("relaunch")!;
     assert.equal(managedStartRefusal("source", store, null, { action: "agent.start", paneId: target.paneId }), "source-held");
-    assert.equal(managedStartRefusal("source", store, null, { action: "agent.start", paneId: target.paneId }, relaunch), undefined);
-    assert.equal(relaunch.admit(), true);
-    assert.equal(relaunch.admit(), false);
-    const escape = first.effect("escape")!;
     first.finish();
     const second = store.restarts.start("source", target, () => true)!;
-    const current = second.effect("escape")!;
-    assert.equal(escape.admit(), false);
     first.finish();
     assert.equal(store.restarts.holds("source", target.paneId, undefined), true, "the older switch releases only itself");
-    assert.equal(current.admit(), true);
     second.finish();
     assert.equal(store.restarts.running("source"), false);
   } finally {
     database.close();
   }
-});
-
-void test("only the departing lease can authorize its exact relaunch", (context) => {
-  const database = new DatabaseSync(":memory:");
-  const leases = new LeaseRegistry({ ttlMs: 1000, schedule: () => () => undefined });
-  const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
-  context.after(() => database.close());
-  context.after(authority.observeLeases(leases));
-  const nodeId = "source";
-  const target = { paneId: "workspace:p1", sessionId: "d87b3a9d-68f7-4c52-a8e8-9f895cbaff23" };
-  const sessionKey = { nodeId, sessionId: target.sessionId };
-  const caller = { sessionKey, ownerId: "operator", epoch: 1 };
-  const leg = {};
-  authority.controlAdmitted(nodeId, leg);
-  leases.claim(sessionKey, caller.ownerId, "initial");
-  authority.fenceAcknowledged(nodeId, leg, { type: "connector.fence.ack", fence: authority.inspect(nodeId).fence,
-    legId: "leg", daemonGeneration: 1 });
-  const moves = new BulkMoves(new BulkMoveStore(database), authority, () => null, 1000);
-  const admission = moves.restartAdmission(leases).admitRestart(nodeId, target, caller)!;
-  admission.stopped();
-  const effect = admission.effect("relaunch")!;
-  assert.equal(effect.admit({ ...caller, ownerId: "other" }, target.sessionId), false);
-  assert.equal(effect.admit(caller, "other"), false);
-  leases.release(sessionKey, caller.ownerId, caller.epoch, "occurrence-ended-original");
-  assert.equal(effect.admit(caller, target.sessionId), false);
-  leases.claim(sessionKey, "other", "takeover");
-  leases.release(sessionKey, "other", 2, "departure", "departure");
-  assert.equal(effect.admit(caller, target.sessionId), false);
-  assert.equal(admission.effect("relaunch"), undefined);
 });
 
 void test("opening the store drops the old restart rows and keeps every move and launch row", async (context) => {

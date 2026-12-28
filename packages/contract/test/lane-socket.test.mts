@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LANE_MESSAGE_TYPES, laneSenderSuffix, withLaneSender } from "../src/fleet.ts";
 
-void test("a lane may send orchestration messages, parent and ticket changes, profile actions, operator ask and ruling requests, tracked-work reads and the named director's tracked-work and role writes, and repository renames only", () => {
+void test("a lane may send orchestration messages, parent and ticket changes, profile actions, operator ask and ruling requests, design decisions, tracked-work reads and the named director's tracked-work and role writes, and repository renames only", () => {
   const expected = [
     "agent.command.request",
     "agent.feed.subscribe",
@@ -17,6 +17,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "corpus.discard",
     "corpus.inbox",
     "corpus.promote",
+    "design-decision.request",
     "director.crew.request",
     "director.gateway.request",
     "director.inbox.request",
@@ -26,6 +27,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "fleet.health.get",
     "gateway.move.agents.request",
     "gateway.pause.request",
+    "lane.copies.request",
     "lease.claim",
     "lease.release",
     "operator.ask.request",

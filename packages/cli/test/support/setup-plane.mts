@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 
-import type { DirectorInboxRequestMessage, WorkflowChangeRequestMessage } from "@cairn/contract";
+import type { DirectorInboxRequestMessage, DesignDecisionRequestMessage, WorkflowChangeRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
@@ -56,6 +56,7 @@ export type FakePlaneOptions = Readonly<{
   rulingReplies?: (message: OperatorRulingRequestMessage) => readonly ServerMessage[];
   directorReplies?: (message: DirectorInboxRequestMessage, protocols: string | undefined) => readonly ServerMessage[];
   workflowReplies?: (message: WorkflowChangeRequestMessage) => readonly ServerMessage[];
+  decisionReplies?: (message: DesignDecisionRequestMessage) => readonly ServerMessage[];
   /** Replies to each tracked-work read; the hello.ack offers `capabilities`. */
   trackedWorkReplies?: (message: ClientMessage) => readonly ServerMessage[];
   capabilities?: readonly string[];
@@ -77,6 +78,14 @@ export type FakePlane = Readonly<{
 function laneState(state: AgentStateMessage["state"], sessionId: string | null): AgentStateMessage {
   return { type: "agent.state", nodeId: REMOTE_NODE, agentId: "agent-lane", occurrenceId: LANE_OCCURRENCE,
     name: "child-lane", sessionId, paneId: "w9:p1", parentAgentId: ORCHESTRATOR_AGENT_ID, questionId: state === "question" ? "question-lane" : null, state };
+}
+
+/** The case's own replies for this message type, else the shared script's. */
+function repliesFor(message: ClientMessage, protocols: string | undefined, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
+  if (message.type === "workflow-change.request") return options.workflowReplies?.(message);
+  if (message.type === "design-decision.request") return options.decisionReplies?.(message);
+  return scriptedReplies(message, options);
 }
 
 /** A plane on a real local socket that answers each request the way the deployed sidecar does. */
@@ -101,9 +110,7 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
       const message = JSON.parse(Buffer.from(Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? new Uint8Array(data) : data).toString("utf8")) as ClientMessage;
       received.push(message);
       options.onRequest?.(message);
-      const scripted = message.type === "director.inbox.request"
-        ? options.directorReplies?.(message, request.headers["sec-websocket-protocol"])
-        : message.type === "workflow-change.request" ? options.workflowReplies?.(message) : scriptedReplies(message, options);
+      const scripted = repliesFor(message, request.headers["sec-websocket-protocol"], options);
       if (scripted !== undefined) {
         for (const response of scripted) reply(response);
         return;

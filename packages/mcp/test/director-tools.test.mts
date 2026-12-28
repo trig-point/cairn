@@ -40,6 +40,7 @@ const DIRECTOR_TOOLS = [
 	"gateway_endpoint_change",
 	"gateway_endpoints_read",
 	"gateway_keys_read",
+	"lane_copies_read",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
@@ -57,7 +58,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -85,6 +86,7 @@ const LEASE_NOTICE = {type: "lease.released", nodeId: "member", sessionId: "sess
 const commandPlane = (answer: Record<string, unknown>, notices: Record<string, unknown>[] = [LEASE_NOTICE]) => (frame: Record<string, unknown>) =>
 	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [...notices, {type: "agent.command.result", ...answer}];
 const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
+const COPIES_RESULT = ["lane", "copies", "result"].join(".");
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
 const ENDPOINTS = {name: "gateway_endpoints_read", arguments: {}};
@@ -537,6 +539,25 @@ void test("the not-back read sends the machine only when one is named, sends no 
 	}
 });
 
+void test("the lane copies read asks all machines or the named one and keeps an unread machine apart from an empty one", async context => {
+	const machines = [{nodeId: "alpha", state: "listed", copies: []}, {nodeId: "beta", state: "no-answer", reason: "not connected"}];
+	for (const machineName of [undefined, "beta"]) {
+		const sidecar = await host(context, frame => ({type: COPIES_RESULT, requestId: frame.requestId, machines}));
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call({name: "lane_copies_read", arguments: machineName === undefined ? {} : {machine: machineName}}),
+			{text: JSON.stringify(machines), isError: false});
+		const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+		assert.equal(typeof requestId, "string");
+		assert.deepEqual(request, {type: "lane.copies.request", ...(machineName === undefined ? {} : {nodeId: machineName})});
+	}
+});
+
+void test("the lane copies read is an error where the host could not read the fleet", async context => {
+	const sidecar = await host(context, frame => ({type: COPIES_RESULT, requestId: frame.requestId, fleetNotRead: true, machines: []}));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call({name: "lane_copies_read", arguments: {}}), {text: "[fleet-unread] The fleet could not be read.", isError: true});
+});
+
 void test("a not-back dismissal sends the machine and the agent ID and answers the list that is left", async context => {
 	const sidecar = await host(context, () => restarts(LISTED));
 	const {call} = await machine(context, sidecar.port, {});
@@ -861,6 +882,32 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
 	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
+});
+
+void test("design_decision lists without a pane on a Mac host's shared process, names the command for a write and refuses an extra field", async context => {
+	const sidecar = await host(context, () => ({type: ["design-decision", "result"].join("."), result: {kind: "list", decisions: [], total: 0}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "design_decision", arguments: {action: "list"}}), {text: "No design decisions.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", action: "list", offset: 0});
+	const connected = sidecar.connections.length;
+	for (const action of ["add", "build"]) {
+		assert.deepEqual(await shared.call({name: "design_decision", arguments: {action}}),
+			{text: `[pane-proof-needed] Run \`cairn decision ${action}\` instead.`, isError: true});
+	}
+	const own = await machine(context, sidecar.port);
+	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
+	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const broken = await host(context, () => ({type: "error", code: "internal", message: "broke"}));
+	const {call} = await machine(context, broken.port);
+	const id = "ABCDEF11-1111-4111-8111-111111111111";
+	assert.match((await call({name: "design_decision", arguments: {action: "build", id}})).text, /^\[unconfirmed\]/u);
+	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", id: id.toLowerCase()});
+	const different = await call({name: "design_decision", arguments: JSON.parse('{"action":"add","different":true}') as Record<string, string>});
+	assert.match(different.text, /^\[decision-unconfirmed\] .*wait ten seconds/u);
 });
 
 void test("the answer for each state of a kept terminal size, and there is no other state", () => {

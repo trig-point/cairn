@@ -160,6 +160,7 @@ void test("a relayed caller reads a Gemini gateway refusal without a request num
   const { nodeId, ...request } = frame;
   for (const [message, expected] of [
     ["Gemini gateway port not ready.", "Gemini gateway port not ready."],
+    ["May be open in gem-one.", "May be open in gem-one."],
     ["Agent did not start", "Agent did not start (request=r1)"],
   ] as const) {
     const spawn = { handleManagedMessage: () => Promise.resolve({ type: "error", requestId: "r", code: "spawn-failed", message, dispatch: "request=r1" }) };
