@@ -101,7 +101,7 @@ export const SHARED_WRITES = ["S/setup-cloudflare/node/credentials.json", "S/set
   "S/fleet-revocation.json.architecture.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/fleet-revocation.json.machine-reports.json",
   "S/fleet-revocation.json.machine-reports.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/fleet-revocation.json.proven-builds.json",
   "S/fleet-revocation.json.proven-builds.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/install-admission/request.json", "S/corpus-bootstrap.json", "S/corpus-bootstrap-known-hosts",
-  "S/corpus-write-lock.db", "S/corpus-write-lock.db-wal", "S/corpus-write-lock.db-shm", "S/setup-lock.db", "S/deploy-keys.json", "S/move-question.json", "S/move-answer.json", "S/logs/connector.log",
+  "S/corpus-write-lock.db", "S/corpus-write-lock.db-wal", "S/corpus-write-lock.db-shm", "S/setup-lock.db", "S/deploy-keys.json", "S/move-question.json", "S/move-answer.json", "S/local-sign-ins.json", "S/local-sign-ins.json.123.00000000-0000-4000-8000-000000000000.tmp", "S/logs/connector.log",
   "S/logs/connector.log.1", "S/logs/sidecar.log.3", "S/logs/relay.log.2",
   "S/credentials/old-node.json", "S/keys/cairn-old-node-corpus", "S/backup/canonical/job.json", "S/corpus-sync/job.json",
   "S/.cairn-corpus-sync-node/scratch", "S/corpus/logs/install.out.log", "S/corpus/installer.lock",

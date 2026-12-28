@@ -807,7 +807,7 @@ void test("a terminal attach streams the recorded pane under the terminal ID and
 void test("a stream stops when operator access ends, and the frame that arrives after it is not sent", async (context) => {
   const state = viewWorld(context);
   const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
-  const page = state.viewer({ operatorAccess: access as never });
+  const page = state.viewer({ operatorAccess: access });
   await page.streaming();
   access.expiresAt = 0;
   state.pane.output("secret");
@@ -882,7 +882,7 @@ void test("scrollback is read from a terminal's pane the feed does not list, onl
   const rows = ok({ text: "$ ls", truncated: false, coverage: "complete" });
   state.answer("pane.read", rows);
   const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
-  const page = state.viewer({ operatorAccess: access as never });
+  const page = state.viewer({ operatorAccess: access });
   assert.deepEqual(await page.recent(), { type: "terminal.recent", requestId: "s", id: "one", text: "$ ls", truncated: false, coverage: "complete" });
   assert.deepEqual(state.sent, [{ action: "pane.read", payload: { paneId: "p1", source: "recent", lines: 1_000, expectedTerminalId: "t1" } }]);
   const held = Promise.withResolvers<Reply>();
@@ -957,7 +957,7 @@ void test("an attach to a machine that is away is answered at once", async (cont
 void test("a detach after the sign-in ended releases the stream and still refuses", async (context) => {
   const state = viewWorld(context);
   const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
-  const page = state.viewer({ operatorAccess: access as never });
+  const page = state.viewer({ operatorAccess: access });
   await page.streaming();
   access.expiresAt = 0;
   page.detach();
@@ -1012,7 +1012,7 @@ void test("only a live operator resizes a terminal, and a sign-in that ends mean
   const held = Promise.withResolvers<Reply>();
   state.answer("pane.resize", held.promise);
   const access = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER };
-  const page = state.viewer({ operatorAccess: access as never });
+  const page = state.viewer({ operatorAccess: access });
   const pending = page.resize(90, 20);
   access.expiresAt = 0;
   assert.equal(state.sendChecks.at(-1)!(), "not-authorized");
