@@ -37,14 +37,17 @@ export function selectPackages(paths: string[] | null, packages: WorkspacePackag
 }
 
 /** `touchedNightly` lists nightly-only files the diff touched; every entry is win32, so any of them needs the Windows job. */
+/** Every guarded suite runs through these, and what they do differs by system. */
+const TEST_RUN_GUARD = ["scripts/test-process-guard.mts", "test-support/home-variables.mts"];
+
 export function selectPlatforms(paths: string[] | null, touchedNightly: readonly string[] = []): { windows: boolean; macos: boolean } {
   if (paths === null) return { windows: true, macos: true };
   return {
     windows: touchedNightly.length > 0 || paths.some((path) => /^packages\/(?:host-service|sidecar|review-store)\//u.test(path)
       || /^packages\/(?:cli|connector|herdr-client|knowledge-model|mcp|movement)\/(?:src|test)\//u.test(path)
-      || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
+      || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [...TEST_RUN_GUARD, ".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
     macos: paths.some((path) => /^packages\/(?!journeys\/)[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
-      || /^packages\/(?!journeys\/)[^/]+\/.*\.plist$/u.test(path) || [".github/workflows/ci.yml", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
+      || /^packages\/(?!journeys\/)[^/]+\/.*\.plist$/u.test(path) || [...TEST_RUN_GUARD, ".github/workflows/ci.yml", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
   };
 }
 
