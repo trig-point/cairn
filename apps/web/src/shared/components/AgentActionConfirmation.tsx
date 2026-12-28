@@ -10,13 +10,15 @@ interface AgentActionConfirmationProps {
   readonly onConfirm?: (() => void) | undefined;
   readonly children?: React.ReactNode;
   readonly modal?: boolean;
+  /** Modal only: takes the focus on close when the opener cannot. */
+  readonly fallbackFocus?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 const panelStyle = "gap-3 border border-border-strong bg-surface p-4";
 const titleStyle = "m-0 text-step-1 font-semibold text-ink";
 
 export function AgentActionConfirmation({
-  title, label, confirmText, onCancel, onConfirm, children, modal = false,
+  title, label, confirmText, onCancel, onConfirm, children, modal = false, fallbackFocus,
 }: AgentActionConfirmationProps): React.JSX.Element {
   const opener = useRef<HTMLElement | null>(null);
   const actions = (
@@ -45,7 +47,9 @@ export function AgentActionConfirmation({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            opener.current?.focus();
+            const back = opener.current;
+            back?.focus();
+            if (back === null || back === document.body || document.activeElement !== back) fallbackFocus?.()?.focus();
           }}
         >
           <DialogTitle className={titleStyle}>{title}</DialogTitle>
