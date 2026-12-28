@@ -426,6 +426,31 @@ void test("CAI-6526: a terminal that opens after its run was given up is closed 
   }
 });
 
+void test("CAI-7451: a run asks for a shell of its own, and types nothing when that shell did not start", async (context) => {
+  for (const [name, opened, note] of [["refused", refused("daemon-refused"), "The shell did not start"], ["unknown", lost, "Terminal open not confirmed"]] as const) {
+    const state = world(context);
+    const sidecar = state.start();
+    const open = Promise.withResolvers<Reply>();
+    state.answer("terminal.open", open.promise);
+    const posted = await sidecar.post();
+    await sidecar.run(posted, randomUUID());
+    const { payload } = state.sent.find(({ action }) => action === "terminal.open")!;
+    assert.equal(payload.forCommand, true, name);
+    // Herdr still lists the workspace, with the person's own shell in it.
+    state.answer("terminal.list", ok({ terminals: [{ id: payload.id, ...pane }], panes: [] }), gone);
+    state.answer("terminal.close", closedOk);
+    open.resolve(opened);
+    await settle();
+    await sidecar.tick();
+    const { state: ended, note: said } = (await sidecar.state(posted.id, sidecar.operatorCaller))!;
+    assert.deepEqual([ended, said, state.count("terminal.run"), state.count("terminal.close"), sidecar.record.rows()], ["not-started", note, 0, 1, []], name);
+  }
+  const state = world(context);
+  const sidecar = state.start();
+  await sidecar.open(randomUUID());
+  assert.equal("forCommand" in state.sent[0]!.payload, false, "the operator's own terminal");
+});
+
 void test("CAI-6526: a run that never started leaves typing to the operator", async (context) => {
   const state = await clicked(context, refused("busy"));
   state.answer("pane.input", ok({ accepted: true }));
