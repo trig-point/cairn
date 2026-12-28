@@ -411,12 +411,19 @@ async function sourced(context: TestContext, message = "yes, keep it") {
     identities: { keptWords: (asked: string) => asked === MESSAGE
       ? { text, source: "sent" as const, recordedAt: 0, sender: { kind: "operator", via: "web" } as const } : undefined } };
   const path = join(directory, "state");
-  const store = openOperatorRulings(path, (receipt, words) => checkReceipt(options, receipt, words));
+  const stores: Array<ReturnType<typeof openOperatorRulings>> = [];
+  const open = (check: Parameters<typeof openOperatorRulings>[1]) => {
+    const opened = openOperatorRulings(path, check);
+    stores.push(opened);
+    return opened;
+  };
+  const store = open((receipt, words) => checkReceipt(options, receipt, words));
+  // Windows cannot delete the folder while any store is open.
   context.after(() => {
-    store.close();
+    for (const opened of stores) opened.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { store, path: path + ".operator-rulings", says: (next: string) => { text = next; } };
+  return { store, open, path: path + ".operator-rulings", says: (next: string) => { text = next; } };
 }
 
 const both = { rawSource: source, confirmedSource: source };
@@ -501,8 +508,7 @@ void test("a repeated request changes neither the entry nor its receipts", async
 });
 
 void test("a row from an earlier version reads not checked, and a scope change keeps each receipt in its place", async context => {
-  const { openOperatorRulings } = await import("../src/operator-rulings.ts");
-  const { store, path } = await sourced(context);
+  const { store, open, path } = await sourced(context);
   const entry = { ...ruling("old", { scope: ["two"] }), earlierScopes: [
     { confirmed: ruling("old").confirmed }, { scope: ["one"], confirmed: ruling("old", { scope: ["one"] }).confirmed },
   ] };
@@ -513,8 +519,7 @@ void test("a row from an earlier version reads not checked, and a scope change k
   } finally {
     db.close();
   }
-  const upgraded = openOperatorRulings(path.slice(0, -".operator-rulings".length), () => found);
-  context.after(upgraded.close);
+  const upgraded = open(() => found);
   const before = resultKind(upgraded.list(true, later), "list").entries[0]!;
   assert.deepEqual(before.receipts, { raw: unchecked, confirmed: unchecked, earlier: [unchecked, unchecked] });
   const confirmed = ruling("old", { scope: ["three"] }).confirmed;
