@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const LINEAR_CONNECTIONS_PATH = "/settings/linear-connections";
+/** The Linear section's address on the Settings page. */
+export const LINEAR_ACCESS_SECTION_ID = "linear-access";
 
 /** The workspace segment of linear.app URLs, as the host config's `workspace` takes it. */
 export const LINEAR_WORKSPACE_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;

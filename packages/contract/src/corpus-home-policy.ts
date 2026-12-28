@@ -2,8 +2,9 @@ import { constants } from "node:fs";
 import { access, lstat, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 
+import { corpusWriteLockPath } from "./cairn-folders.ts";
+
 const CORPUS_HOME_LOCK_DB_ENV = "CAIRN_CORPUS_WRITE_LOCK_DB";
-const CORPUS_HOME_LOCK_RELATIVE_PATH = ".local/state/cairn/corpus-write-lock.db";
 
 export type CorpusHomePolicyCode =
   | "HOME_INVALID"
@@ -77,7 +78,7 @@ async function validateLockOverride(environment: NodeJS.ProcessEnv, home: HomeId
   try {
     const selectedHome = home ?? await usableHome(environment.HOME, "HOME");
     if (!usableAbsolutePath(override)) throw new Error("the override is not a usable absolute path");
-    const canonicalDefault = await canonicalLockPath(join(selectedHome.path, ...CORPUS_HOME_LOCK_RELATIVE_PATH.split("/")));
+    const canonicalDefault = await canonicalLockPath(corpusWriteLockPath(selectedHome.path));
     const canonicalOverride = await canonicalLockPath(override);
     if (canonicalOverride !== canonicalDefault) throw new Error("the override names a different coordinator database");
     return canonicalDefault;

@@ -72,7 +72,7 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
   }
 }
 
-async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
+export async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-FpR", "--", file], {
@@ -158,7 +158,7 @@ async function openFilesFromProc(pids: readonly number[], options: GeminiLockOpt
   return open;
 }
 
-async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
+export async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-p", pids.join(","), "-Fpn"], {
@@ -169,7 +169,7 @@ async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOpt
     // lsof exits 1 when one of the pids has gone, and still lists the others without a complaint.
     const { code, stdout, stderr } = error as { code?: unknown; stdout?: string; stderr?: string };
     if (code !== 1 || stderr !== "" || stdout === undefined) {
-      options.onDiagnostic?.("Gemini conversation lock not read.", error);
+      options.onDiagnostic?.("Open files not read.", error);
       return new Map();
     }
     output = stdout;

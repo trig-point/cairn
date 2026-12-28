@@ -1,5 +1,6 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { cairnFolder, STATE_HOME_FALLBACK_SEGMENTS } from "@cairn/contract/config";
 import { ACTIVE_RUN_LABEL_MAX, type RawActiveRun, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
 
 import { isProcessAlive } from "./claude-session-status.ts";
@@ -10,7 +11,7 @@ const MAX_CEILING_MS = 2_147_483_647;
 
 /** Where run-and-notify publishes one record per herdr session and pane. */
 export function activeRunDirectory(environment: Readonly<{ XDG_STATE_HOME?: string }>, home: string): string {
-  return join(environment.XDG_STATE_HOME || join(home, ".local", "state"), "cairn", "run-and-notify");
+  return join(cairnFolder(environment.XDG_STATE_HOME || join(home, ...STATE_HOME_FALLBACK_SEGMENTS)), "run-and-notify");
 }
 
 type ReaderOptions = Readonly<{

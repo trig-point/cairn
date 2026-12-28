@@ -3,9 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { BUILDS_TAG, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 
-const repository = "trig-point/cairn";
+const repository = CAIRN_SOURCE_REPOSITORY;
+const pullLine = new RegExp(String.raw`^\*\s+(.+?)(?: by @\S+)? in https://github\.com/${repository.replaceAll(".", String.raw`\.`)}/pull/\d+\s*$`, "iu");
 const apiRoot = "repos/" + repository;
 const webRoot = `https://${GITHUB_HOST}/${repository}`;
 const stableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
@@ -24,14 +26,16 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
+type Listed = { tag_name: string; draft: boolean; prerelease: boolean };
+
 export function publicReleases(command: ReadCommand, repo = repository): PublicRelease[] {
-  return stableReleases<Omit<PublicRelease, "body"> & { body: string | null }>(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"]))
+  return stableReleases((JSON.parse(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"])) as (Listed & Omit<PublicRelease, "body"> & { body: string | null })[][]).flat())
     .map(release => ({ ...release, body: release.body ?? "" }));
 }
 
-/** The public vX.Y.Z releases in GitHub's paged release list, highest version first. */
-export function stableReleases<Listed extends { tag_name: string }>(pages: string): Listed[] {
-  return (JSON.parse(pages) as (Listed & { draft: boolean; prerelease: boolean })[][]).flat()
+/** The public vX.Y.Z releases in GitHub's release list, highest version first. */
+export function stableReleases<Release extends Listed>(releases: readonly Release[]): Release[] {
+  return releases
     .filter(release => release.draft === false && release.prerelease === false && stableTag.test(release.tag_name))
     .sort((left, right) => compareVersions(left.tag_name, right.tag_name));
 }
@@ -61,7 +65,7 @@ export function confirmedPageReleases(command: ReadCommand, repo: string, releas
 function groupedNotes(notes: string): string {
   const groups = new Map<string, string[]>();
   for (const line of notes.split("\n")) {
-    const pull = /^\*\s+(.+?)(?: by @\S+)? in https:\/\/github\.com\/trig-point\/cairn\/pull\/\d+\s*$/iu.exec(line);
+    const pull = pullLine.exec(line);
     if (!pull) continue;
     const area = /\b(install|deploy|bootstrap|rollback)\b/iu.test(pull[1]!) ? "Install and deploy"
       : /\b(web|browser|terminal|chat|UI)\b/iu.test(pull[1]!) ? "Web and terminal"

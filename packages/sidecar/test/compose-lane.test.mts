@@ -48,7 +48,7 @@ type World = Readonly<{
   sidecar: Awaited<ReturnType<typeof composeSidecar>>;
   uplinkPort: number;
   control: WebSocket;
-  openControl: (legId: string) => Promise<WebSocket>;
+  openControl: (legId: string, listless?: boolean) => Promise<WebSocket>;
   acknowledgedFences: number[];
   heldFences: Array<{ fence: number; acknowledge: () => void }>;
   actionRequests: ConnectorActionRequestFrame[];
@@ -143,6 +143,10 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
+    launchRoutes?: object;
+    hostAgents?: readonly Record<string, unknown>[];
+    noFirstList?: true;
+    readsClaudeStatus?: true;
     resolvesFolders?: true;
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
@@ -176,7 +180,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   await writeFile(laneCredential, JSON.stringify({ nodeId: LANE_NODE_ID, secret: LANE_SECRET }), { mode: 0o600 });
   await writeFile(otherCredential, JSON.stringify({ nodeId: OTHER_NODE_ID, secret: OTHER_SECRET }), { mode: 0o600 });
   const socketPath = daemonSocketPath(root);
-  const daemon = new CompositionFeedServer(socketPath, { agents: [] });
+  const daemon = new CompositionFeedServer(socketPath, { agents: report?.hostAgents ?? [] });
   await daemon.ready();
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
@@ -259,7 +263,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       ...(matches ? { receiptState: "saved" } : {}) };
   }
   let paneText = "lane target baseline";
-  const openControl = async (legId: string): Promise<WebSocket> => {
+  const openControl = async (legId: string, listless = report?.noFirstList === true): Promise<WebSocket> => {
     const control = await openUplinkSocket(register, uplinkPort, machineSubprotocols(LANE_SECRET));
     let fenceRequested = false;
     control.on("message", (data: RawData) => {
@@ -301,11 +305,13 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
+      ...(report?.readsClaudeStatus ? { claudeSessionStatus: "read" } : {}),
+      ...(report?.launchRoutes === undefined ? {} : { launchRoutes: report.launchRoutes, geminiKind: true }),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     await waitFor(() => fenceRequested, "the lane machine's fence request");
-    control.send(agentList("idle", undefined, report?.interactiveReady));
+    if (!listless) control.send(agentList("idle", undefined, report?.interactiveReady));
     return control;
   };
   const control = await openControl("lane-control");
@@ -2504,4 +2510,244 @@ void test("a composed host reads the move from its state folder: the lane's ques
       headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", "cf-access-jwt-assertion": assertion }, body: JSON.stringify(body) });
     assert.deepEqual(await reply.json(), { status: "unavailable", reason: "moving" }, path);
   }
+});
+
+function moveSnapshot(name: string, agent: string, status: RawAgentSnapshot["agent_status"], extra: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
+  return { terminal_id: `${name}-terminal`, pane_id: `${name}-pane`, workspace_id: "move-workspace", name, agent, agent_status: status,
+    agent_session: { source: `herdr:${agent}`, agent, kind: "id", value: `${name}-session` }, ...extra };
+}
+
+function moveList(agents: readonly RawAgentSnapshot[]): string {
+  return serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } });
+}
+
+async function askMove(lane: Awaited<ReturnType<typeof openLane>>, busy?: Extract<ClientMessage, { type: "gateway.move.agents.request" }>["busy"]) {
+  const reply = await exchange(lane, { type: "gateway.move.agents.request", requestId: randomUUID(), ...(busy === undefined ? {} : { busy }) });
+  if (reply?.type !== "gateway.move.agents.result") throw new Error(`the host answered ${String(reply?.type)}`);
+  return reply.result;
+}
+
+type MoveResult = Awaited<ReturnType<typeof askMove>>;
+
+/** Asks until the host has applied what was sent and read the screens. */
+async function askUntil<Kind extends "busy" | "stopped">(lane: Awaited<ReturnType<typeof openLane>>, kind: Kind, ready: (result: Extract<MoveResult, { kind: Kind }>) => boolean,
+  busy?: Parameters<typeof askMove>[1]): Promise<Extract<MoveResult, { kind: Kind }>> {
+  // A missed deadline ends the asking too, so a failing case doesn't go on polling.
+  let settled = false;
+  return await withTestDeadline((async () => {
+    while (!settled) {
+      const result = await askMove(lane, busy);
+      if (result.kind !== kind) throw new Error(`the host answered ${result.kind}`);
+      const answer = result as Extract<MoveResult, { kind: Kind }>;
+      if (ready(answer)) return answer;
+    }
+    throw new Error("stopped asking");
+  })(), `the host's ${kind} answer`).finally(() => { settled = true; });
+}
+
+const named = (rows: readonly { name: string }[]) => rows.map(row => row.name);
+
+void test("CAI-7412: before a gateway move the host lists the busy agents, and afterwards those a person has to look at", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true,
+    launchRoutes: { claude: { route: "configured", label: "model gateway" }, codex: { route: "none" } } });
+  const lane = await openLane(world);
+  const paid = { paid_key: "work" };
+  const claude = moveSnapshot("claude-busy", "claude", "working");
+  const codex = moveSnapshot("codex-busy", "codex", "working", paid);
+  const agy = moveSnapshot("agy-busy", "agy", "blocked", { gemini_route: "gateway" });
+  const unnamedSession = moveSnapshot("codex-no-session", "codex", "working", { ...paid, agent_session: null });
+  const swapped = moveSnapshot("codex-swapped", "codex", "working", paid);
+  world.control.send(moveList([claude, codex, agy, unnamedSession, swapped, moveSnapshot("codex-gone", "codex", "working", paid),
+    moveSnapshot("codex-resumed", "codex", "working", paid), moveSnapshot("claude-background", "claude", "idle", { claude_session_status: "shell" }),
+    moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("codex-own", "codex", "working"),
+    moveSnapshot("claude-on-run", "claude", "idle", { claude_session_status: "idle", active_run: { label: "build", started_at: "2026-12-27T12:00:00.000Z" } })]));
+
+  // A screen is read after its list arrives, so the answer is asked for until every agent at work shows.
+  const atWorkNames = ["agy-busy", "claude-background", "claude-busy", "claude-on-run", "codex-busy", "codex-gone", "codex-resumed", "codex-swapped"];
+  const before = await askUntil(lane, "busy", result => atWorkNames.every(name => named(result.busy).includes(name)) && named(result.notKnown).includes("claude-unread")
+    // The host's own first list, without which it is named beside the other machine.
+    && !result.machines.includes("lane-host"));
+  assert.deepEqual(named(before.busy).toSorted(), atWorkNames);
+  // With no conversation yet Cairn shows a start, not work.
+  assert.deepEqual(named(before.notKnown).toSorted(), ["claude-unread", "codex-no-session"]);
+  const busyCodex = before.busy.find(row => row.name === "codex-busy")!;
+  assert.deepEqual([busyCodex.machine, busyCodex.kind, busyCodex.state, busyCodex.route], [LANE_NODE_ID, "codex", "working", "gateway"]);
+  assert.deepEqual(before.machines, [OTHER_NODE_ID]);
+
+  const elsewhere = { machine: OTHER_NODE_ID, agentId: "far-terminal", name: "far", kind: "codex" };
+  const earlier = [...before.busy, ...before.notKnown, elsewhere];
+  world.control.send(moveList([claude, { ...codex, name: "codex-renamed", agent_status: "idle" }, agy, unnamedSession,
+    { ...swapped, agent: "claude", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "codex-swapped-session" } },
+    moveSnapshot("codex-resumed", "codex", "idle", { agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "another-session" } }),
+    moveSnapshot("claude-background", "claude", "idle"), moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("claude-on-run", "claude", "idle")]));
+  const after = await askUntil(lane, "stopped", result => result.agents.some(row => row.name === "codex-gone" && row.reason === "gone"), earlier);
+  assert.deepEqual(Object.fromEntries(after.agents.map(row => [row.name, row.reason])), {
+    "claude-busy": "turn-cut", "agy-busy": "not-tried", "codex-gone": "gone", "codex-resumed": "restarted", "codex-no-session": "restarted",
+    "codex-swapped": "restarted", "claude-background": "turn-cut", "claude-unread": "turn-cut", "claude-on-run": "turn-cut", "far": "machine-not-known",
+  });
+
+  world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable" }));
+  const lost = await askUntil(lane, "stopped", result => result.machines.includes(LANE_NODE_ID), earlier);
+  assert.deepEqual(lost.agents.map(row => row.reason), earlier.map(() => "machine-not-known"));
+});
+
+void test("CAI-7412: a configured route under another label doesn't leave an agent out, and an unreported one doesn't either", async (context) => {
+  const world = await startWorld(context, undefined, { launchRoutes: { claude: { route: "configured", label: "corp proxy" } } });
+  const lane = await openLane(world);
+  world.control.send(moveList([moveSnapshot("other-label", "claude", "working"), moveSnapshot("unreported", "codex", "working")]));
+  const reply = await askUntil(lane, "busy", result => named(result.busy).includes("unreported"));
+  assert.deepEqual(reply.busy.map(row => [row.name, row.route]), [["other-label", "not-known"], ["unreported", "not-known"]]);
+});
+
+void test("CAI-7412: the host's own agents are listed", async (context) => {
+  const world = await startWorld(context, undefined, { hostAgents: [moveSnapshot("host-busy", "codex", "working")] });
+  const lane = await openLane(world);
+  const reply = await askUntil(lane, "busy", result => !result.machines.includes("lane-host"));
+  assert.deepEqual(reply.busy.map(row => [row.machine, row.name]), [["lane-host", "host-busy"]]);
+});
+
+void test("CAI-7412: a machine connected without a first list is not known", async (context) => {
+  const world = await startWorld(context, undefined, { noFirstList: true });
+  const lane = await openLane(world);
+  const reply = await askUntil(lane, "busy", result => !result.machines.includes("lane-host"));
+  assert.deepEqual(reply.machines.toSorted(), [LANE_NODE_ID, OTHER_NODE_ID].toSorted());
+});
+
+void test("CAI-7412: a machine whose connection is being replaced is not known, and is whole again after a pane closes meanwhile", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  const staying = moveSnapshot("staying", "codex", "working");
+  const leaving = moveSnapshot("leaving", "codex", "working");
+  world.control.send(moveList([staying, leaving]));
+  await askUntil(lane, "busy", result => result.busy.length === 2);
+  const next = await world.openControl("lane-control-next", true);
+  await askUntil(lane, "busy", result => result.machines.includes(LANE_NODE_ID));
+  next.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed", data: { pane_id: leaving.pane_id, workspace_id: leaving.workspace_id } } }));
+  next.send(moveList([staying]));
+  const whole = await askUntil(lane, "busy", result => !result.machines.includes(LANE_NODE_ID));
+  assert.deepEqual(named(whole.busy), ["staying"]);
+});
+
+function statusChange(snapshot: RawAgentSnapshot, status: RawAgentSnapshot["agent_status"]): string {
+  return serializeFrame({ type: "connector.feed", event: { event: "pane.agent_status_changed",
+    data: { pane_id: snapshot.pane_id, workspace_id: snapshot.workspace_id, agent_status: status, agent: snapshot.agent! } } });
+}
+
+async function restingScreens(): Promise<(paneId: string) => string> {
+  const [claude, codex, gemini] = await Promise.all(["claude-windows-idle.txt", "codex-mac-idle-ansi.txt", "agy-1.5.27-empty-plain.txt"]
+    .map(async name => await readFile(new URL(`./fixtures/prompt/${name}`, import.meta.url), "utf8")));
+  return paneId => paneId.startsWith("codex") ? codex! : paneId.startsWith("agy") ? gemini! : claude!;
+}
+
+/** Resolves once the host's feed shows each named agent waiting, after the message count given. */
+async function shownWaiting(lane: Awaited<ReturnType<typeof openLane>>, names: readonly string[], from = 0): Promise<void> {
+  await waitFor(() => names.every(name => lane.messages.slice(from).some(message =>
+    message.type === "agent.state" && message.name === name && message.state === "waiting")), `${names.join(", ")} shown waiting`);
+}
+
+void test("CAI-7412: rest after a status change isn't proven until the next list", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  const claude = moveSnapshot("claude-turn", "claude", "working", { claude_session_status: "busy" });
+  const codex = moveSnapshot("codex-turn", "codex", "working");
+  world.control.send(moveList([claude, codex]));
+  await askUntil(lane, "busy", result => result.busy.length === 2);
+  const changed = lane.messages.length;
+  world.control.send(statusChange(claude, "idle"));
+  world.control.send(statusChange(codex, "idle"));
+  await shownWaiting(lane, ["claude-turn", "codex-turn"], changed);
+  const between = await askMove(lane);
+  assert.ok(between.kind === "busy");
+  assert.deepEqual(named(between.notKnown).toSorted(), ["claude-turn", "codex-turn"]);
+
+  const listed = lane.messages.length;
+  world.control.send(moveList([{ ...claude, agent_status: "idle", claude_session_status: "idle" }, { ...codex, agent_status: "idle" },
+    moveSnapshot("claude-file-busy", "claude", "idle", { claude_session_status: "busy" }),
+    moveSnapshot("claude-starting", "claude", "working", { agent_session: null, interactive_ready: true })]));
+  await shownWaiting(lane, ["claude-file-busy"], listed);
+  const after = await askUntil(lane, "busy", result => !named(result.notKnown).includes("claude-turn") && !named(result.notKnown).includes("codex-turn")
+    && named(result.notKnown).includes("claude-starting"));
+  assert.deepEqual([named(after.busy), named(after.notKnown).toSorted()], [[], ["claude-file-busy", "claude-starting"]]);
+});
+
+void test("CAI-7412: without session readings a resting Claude and a resting Antigravity agent are not known", async (context) => {
+  const world = await startWorld(context, undefined, { launchRoutes: {}, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  world.control.send(moveList([moveSnapshot("claude-quiet", "claude", "idle"), moveSnapshot("agy-quiet", "agy", "idle"), moveSnapshot("codex-quiet", "codex", "idle")]));
+  await shownWaiting(lane, ["claude-quiet", "agy-quiet", "codex-quiet"]);
+  const reply = await askMove(lane);
+  assert.ok(reply.kind === "busy");
+  assert.deepEqual([named(reply.busy), named(reply.notKnown).toSorted()], [[], ["agy-quiet", "claude-quiet"]]);
+});
+
+void test("CAI-7412: an agent away for its permission switch is not known", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  const agent = moveSnapshot("claude-away", "claude", "idle", { claude_session_status: "idle" });
+  world.control.send(moveList([agent]));
+  await shownWaiting(lane, ["claude-away"]);
+  world.control.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [], open_switches: [{ id: "switch",
+    state: "waiting", permissionMode: "bypass", pane_id: agent.pane_id, terminal_id: agent.terminal_id, session_id: "claude-away-session" }] } }));
+  const reply = await askUntil(lane, "busy", result => result.notKnown.length === 1);
+  assert.deepEqual(named(reply.notKnown), ["claude-away"]);
+});
+
+void test("CAI-7412: a pane that closes after a replaced connection's first partial list leaves the machine whole", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  const staying = moveSnapshot("staying", "codex", "working");
+  const leaving = moveSnapshot("leaving", "codex", "working");
+  world.control.send(moveList([staying, leaving]));
+  await askUntil(lane, "busy", result => result.busy.length === 2);
+  const next = await world.openControl("lane-control-next", true);
+  next.send(moveList([staying]));
+  await askUntil(lane, "busy", result => result.machines.includes(LANE_NODE_ID));
+  next.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed", data: { pane_id: leaving.pane_id, workspace_id: leaving.workspace_id } } }));
+  next.send(moveList([staying]));
+  const whole = await askUntil(lane, "busy", result => !result.machines.includes(LANE_NODE_ID));
+  assert.deepEqual(named(whole.busy), ["staying"]);
+});
+
+void test("CAI-7412: a waiting that only Herdr's word gives isn't proven rest", async (context) => {
+  const world = await startWorld(context, undefined, { screenOf: () => "a screen nothing recognizes" });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  world.control.send(moveList([moveSnapshot("codex-unread-screen", "codex", "idle", { interactive_ready: true })]));
+  await shownWaiting(lane, ["codex-unread-screen"]);
+  const reply = await askMove(lane);
+  assert.ok(reply.kind === "busy");
+  assert.deepEqual(named(reply.notKnown), ["codex-unread-screen"]);
+});
+
+void test("CAI-7412: a ready Claude with no session reading is not known", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true });
+  const lane = await openLane(world);
+  world.control.send(moveList([moveSnapshot("claude-asking", "claude", "idle", { agent_session: null, interactive_ready: true })]));
+  const reply = await askUntil(lane, "busy", result => !result.machines.includes(LANE_NODE_ID) && !result.machines.includes("lane-host"));
+  assert.deepEqual(named(reply.notKnown), ["claude-asking"]);
+});
+
+void test("CAI-7412: a host that can't read who belongs to the fleet says so instead of listing", async (context) => {
+  const releases: Array<() => void | Promise<void>> = [];
+  context.after(async () => { for (const release of releases.reverse()) await release(); });
+  const root = await mkdtemp(join(tmpdir(), "cairn-compose-move-"));
+  releases.push(() => rm(root, { recursive: true, force: true }));
+  const socketPath = daemonSocketPath(root);
+  const daemon = new CompositionFeedServer(socketPath, { agents: [] });
+  await daemon.ready();
+  releases.push(() => daemon.close());
+  const statePath = join(root, "state", "fleet-revocation.json");
+  await mkdir(dirname(statePath), { recursive: true });
+  await writeFile(statePath, "not a revocation document", { mode: 0o600 });
+  const credential = join(root, "member.json");
+  await writeFile(credential, JSON.stringify({ nodeId: LANE_NODE_ID, secret: LANE_SECRET }), { mode: 0o600 });
+  const sidecar = await composeSidecar(laneConfig(socketPath, statePath, credential, credential), {
+    onDiagnostic: () => undefined, stateEnvironment: { XDG_STATE_HOME: join(root, "state-home") } });
+  releases.push(() => sidecar.close());
+  const browser = await openBrowser({ sidecar, register: (release: () => void) => { releases.push(release); } } as unknown as World);
+  assert.deepEqual(await exchange(browser, { type: "gateway.move.agents.request", requestId: "unread" }),
+    { type: "gateway.move.agents.result", requestId: "unread", result: { kind: "fleet-not-read" } });
 });
