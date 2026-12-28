@@ -11,6 +11,8 @@ import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
+import { queryPanelRuns } from "./panel-runs.ts";
+import type { PanelRunRead } from "@cairn/contract/review-history-tools";
 import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
@@ -134,6 +136,7 @@ export interface ReviewToolReads {
   queryJudgeRoutingCounts(roundKey: string): ReturnType<typeof queryJudgeRoutingCounts>;
   queryScorecard(filters: ScorecardFilters): ReviewScorecard;
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
+  queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns>;
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
 
@@ -269,6 +272,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
+      queryPanelRuns: (asked) => readWithin(opened, () => queryPanelRuns(opened, asked)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
         pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),

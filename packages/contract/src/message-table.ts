@@ -3071,6 +3071,7 @@ export const wireMessageTable = {
       slashCommands: machineSlashCommandsField,
       machineName: { kind: "string", pattern: machineNamePattern, optional: true },
       nodeId: { ...nodeIdField, optional: true },
+      os: { kind: "enum", values: ["darwin", "linux", "win32"], optional: true },
       status: { kind: "enum", values: ["feed-available", "feed-unavailable"] },
       // False while the agent list of an open feed has not arrived. Absent means the sidecar does not say.
       rosterComplete: { kind: "boolean", optional: true },

@@ -1204,6 +1204,7 @@ async function composeStartedSidecar(
           const changed = machineReports.record(nodeId, generation, report);
           const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
           const before = said();
+          if (changed && nodeId !== config.daemon.nodeId) composedConsumer.current?.restateStatuses([nodeId]);
           reportedBuilds.set(nodeId, report.build);
           // A refused connector's report names no tools, so the last full hello's stay.
           if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
@@ -1362,6 +1363,7 @@ async function composeStartedSidecar(
     },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
+    osFor: (nodeId: string) => machineReports.read(nodeId)?.os,
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],

@@ -547,10 +547,6 @@
     "count": 1,
     "reason": "readSharedRules: catch without a binding."
   },
-  "packages/cli/src/review-panel/ship-review.ts": {
-    "count": 1,
-    "reason": "runShipReviewCommand: caught error not rethrown, returned or recorded."
-  },
   "packages/cli/src/review-request.ts": {
     "count": 3,
     "reason": "readOperation: catch without a binding; runJudgeRequest: catch without a binding; runReviewRequest: catch without a binding."

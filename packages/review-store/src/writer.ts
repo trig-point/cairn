@@ -6,6 +6,7 @@ import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameF
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
+import { recordPanelRunWithin } from "./panel-runs.ts";
 import { AmbiguousRepoError, repoLinkOf, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import type { RepoLinks } from "./repo-key.ts";
 import { changeRepositoryLinkWithin, readRepoLinks } from "./repository-links.ts";
@@ -233,6 +234,9 @@ function writeReceipted(
       verifyWriterSchema(database);
       return recordReviewReceipt(database, identity, operation, input, () => recordApproachWithin(database, input));
     }
+    case "panel-run":
+      verifyWriterSchema(database);
+      return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
     case "legacy-reactivate": {
       const { targetBatchId } = request;
       if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();
