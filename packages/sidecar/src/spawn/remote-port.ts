@@ -1,7 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
-import { AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
@@ -1495,16 +1495,11 @@ function sessionNotFoundFailure(reason: unknown, machine: string, dispatch: stri
     : `Conversation not found on ${machine}.`, { code: "session-not-found", agentPresent: false, dispatch });
 }
 
-// Its own line: the bare code would read as an unreachable gateway.
-function movingStartFailure(reason: unknown, dispatch: Parameters<typeof codexVersionStartFailure>[1]): SpawnAdapterFailure | undefined {
-  if (typeof reason !== "object" || reason === null || !("cause" in reason) || reason.cause !== GATEWAYS_MOVING) return undefined;
-  return new SpawnAdapterFailure(GATEWAYS_MOVING, { agentPresent: false, dispatch });
-}
-
-// Its own line: the bare code would read as a hold for a move.
-function openSwitchStartFailure(reason: unknown, dispatch: Parameters<typeof codexVersionStartFailure>[1]): SpawnAdapterFailure | undefined {
-  if (typeof reason !== "object" || reason === null || !("cause" in reason) || reason.cause !== AGENT_SWITCH_REFUSALS.open) return undefined;
-  return new SpawnAdapterFailure(AGENT_SWITCH_REFUSALS.open, { agentPresent: false, dispatch });
+// Its own line: the bare code would read as a hold for a move, an open conversation or an unreachable gateway.
+function ownLineStartFailure(reason: unknown, dispatch: Parameters<typeof codexVersionStartFailure>[1]): SpawnAdapterFailure | undefined {
+  if (typeof reason !== "object" || reason === null || !("cause" in reason)) return undefined;
+  const line = [AGENT_SWITCH_REFUSALS.open, MUSE_UNCHECKED_REFUSALS.resume, GATEWAYS_MOVING].find(words => words === reason.cause);
+  return line === undefined ? undefined : new SpawnAdapterFailure(line, { agentPresent: false, dispatch });
 }
 
 function startFailure(settlement: Readonly<{
@@ -1515,8 +1510,6 @@ function startFailure(settlement: Readonly<{
 }>, pinnedClaude: boolean, machine: string, gemini = false): SpawnAdapterFailure {
   const reason = settlement.reason;
   const refusalCode = actionRefusalCode(reason);
-  const moving = movingStartFailure(reason, settlement.dispatch);
-  if (moving !== undefined) return moving;
   // A never-opened agy has its own line, which names the machine.
   const gatewayCause = gemini && refusalCode !== "gemini-never-opened" ? geminiGatewayCause(reason) : undefined;
   // Its own line, since a gateway refusal otherwise reads only as unreachable.
@@ -1524,7 +1517,7 @@ function startFailure(settlement: Readonly<{
     return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
   }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
-  const codexVersion = openSwitchStartFailure(reason, settlement.dispatch) ?? codexVersionStartFailure(reason, settlement.dispatch);
+  const codexVersion = ownLineStartFailure(reason, settlement.dispatch) ?? codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
   if (refusalCode === "session-not-found") return sessionNotFoundFailure(reason, machine, settlement.dispatch);
   if (refusalCode !== undefined && (PRE_START_REFUSAL_CODES.has(refusalCode)

@@ -215,6 +215,10 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
+function placementOff(kind: AgentSpawnManagedMessage["kind"]): string {
+  return kind === "gemini" ? "gemini-unqualified" : "Lane placement disabled";
+}
+
 function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
   route: ManagedRoute): PlacementOffer {
   return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
@@ -887,7 +891,7 @@ export class SpawnHandler {
     request: AgentSpawnManagedMessage,
     requester: SpawnRequester,
     progress?: SpawnProgress,
-    prepare?: (message: AgentSpawnManagedMessage) => AgentSpawnManagedMessage,
+    prepare?: (message: AgentSpawnManagedMessage) => AgentSpawnManagedMessage | Promise<AgentSpawnManagedMessage>,
     browserOutcome = false,
     onRefusal?: (code: ErrorMessage["code"]) => void,
   ): Promise<ServerMessage> {
@@ -899,7 +903,7 @@ export class SpawnHandler {
     const pool = this.#reservations;
     const placementPort = this.#placement;
     if (pool === undefined || placementPort === undefined) {
-      return response("reusable", { message: request.kind === "gemini" ? "gemini-unqualified" : "Lane placement disabled" });
+      return response("reusable", { message: placementOff(request.kind) });
     }
     let hold: { finish: LaneReservation["finish"] } | undefined;
     let reservation: LaneReservation | undefined;
@@ -927,7 +931,8 @@ export class SpawnHandler {
       if (claim !== undefined && "replay" in claim) return await replay(claim);
       hold = claim;
       pool.requirePlacementPolicy(placement.mode);
-      const selected = prepare?.(request) ?? request;
+      // Awaits only a hook: without one, a preview reaches its directory probe in the caller's own turn.
+      const selected = prepare === undefined ? request : await prepare(request);
       const workspace = placementWorkspace(selected);
       if (workspace === undefined) return response("reusable", { message: "Choose an explicit machine" });
       const eligible = await this.preparePlacement({ ...selected, workingDirectory: workspace }, requester, placementPort);
