@@ -256,8 +256,6 @@ void test("member uninstall does not retry another host refusal", async () => {
   assert.ok(retry.output.includes("Host refusal: validation"));
 });
 
-await finishTests();
-
 async function plantPersonal({ paths }: Fixture) {
   const cache = join(paths.home, ".cache", "cairn"), fleet = join(paths.cairnState, "fleet-revocation.json");
   const kept = [join(cache, "reviews.db"), join(cache, "reviews.db-wal"), `${fleet}.operator-asks`, `${fleet}.operator-rulings`, `${fleet}.tracked-work`];
@@ -298,3 +296,5 @@ void test("CAI-7539: an images folder that cannot be read is named as such", asy
   assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1);
   assert.ok(fixture.output.includes(`  Chat and answer images: could not check ${images}`), fixture.output.join("\n"));
 }));
+
+await finishTests();
