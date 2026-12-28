@@ -7,7 +7,6 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {openReviewHistory, openReviewRoundWriter} from '@cairn/review-store';
 import {ReviewStore, routeCall} from '../src/bot-round-sweep/store.ts';
-import {loadSql} from '../../review-store/test/support.mts';
 
 void test('prior queries only the qualified repository and includes resolved historical records', async () => {
   const store = new ReviewStore(async (_name, args) => {
@@ -137,7 +136,10 @@ void test('after a rename the sweep sees what it filed under the old name, so it
   const directory = mkdtempSync(join(tmpdir(), 'sweep-rename-'));
   const databasePath = join(directory, 'history.db');
   const sql = new DatabaseSync(databasePath);
-  loadSql(sql, readFileSync(new URL('../../review-store/test/revision-2.sql', import.meta.url), 'utf8'), "INSERT INTO store_meta VALUES ('schema_revision', '2')");
+  sql.exec("BEGIN");
+  sql.exec(readFileSync(new URL('../../review-store/test/revision-2.sql', import.meta.url), 'utf8'));
+  sql.exec("INSERT INTO store_meta VALUES ('schema_revision', '2')");
+  sql.exec("COMMIT");
   sql.exec('PRAGMA journal_mode = WAL');
   sql.prepare('SELECT COUNT(*) FROM store_meta').get();
   const options = {databasePath, environment: {}};
