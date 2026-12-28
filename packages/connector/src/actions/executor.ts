@@ -5325,10 +5325,8 @@ export class ActionExecutor {
   /** The model is one the agent's route serves, and the command line would name it. Nothing has ended yet. */
   private async checkGeminiSwitchModel({ model, effort }: ModelPair, gateway: boolean): Promise<void> {
     const built = buildLaunchFlags({ kind: "gemini", model, ...(effort === null ? {} : { effort }) });
-    const named = built.accepted ? built.flags[built.flags.indexOf("--model") + 1] : undefined;
-    const expected = effort !== null && geminiNamesEffort(parseGeminiModelAndEffort(model).model)
-      ? `${parseGeminiModelAndEffort(model).model}-${effort}` : model;
-    if (!built.accepted || !built.flags.includes("--model") || named !== expected) throw switchRefusal("modelNotPassed");
+    if (!built.accepted || !built.flags.includes("--model")) throw switchRefusal("modelNotPassed");
+    const named = built.flags[built.flags.indexOf("--model") + 1]!;
     if (gateway) {
       try { requireGatewayModel(true, built.flags); }
       catch (error: unknown) {
@@ -5339,7 +5337,7 @@ export class ActionExecutor {
     }
     const listed = await this.switchCheck("modelsUnread", async () => await this.geminiModels?.());
     if (listed === undefined) throw switchRefusal("modelsUnread");
-    if (!listed.includes(expected) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
+    if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
   private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {

@@ -359,7 +359,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     geminiModels: () => Promise.resolve(options.agy?.listedModels),
     ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
-      : { launchRoute: () => ({ accepted: true as const, flags: [], childEnv: {} }) }),
+      : { launchRoute: () => ({ accepted: true as const, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) }) }),
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
@@ -2389,6 +2389,12 @@ void test("a Windows end types /exit to agy and presses Enter only when the box 
 
 void test("a Gemini model switch ends agy only for a model its route serves and only while it is quiet", async (context) => {
   const signal = context.mock.method(process, "kill", () => true);
+  const previous = process.env.CAIRN_AGY_PATH;
+  process.env.CAIRN_AGY_PATH = process.execPath;
+  context.after(() => {
+    if (previous === undefined) delete process.env.CAIRN_AGY_PATH;
+    else process.env.CAIRN_AGY_PATH = previous;
+  });
   for (const [name, agy, words] of [
     ["gateway, served", { model: "gemini-4-neon", gateway: true }, undefined],
     ["gateway, unserved", { model: "gemini-9-nowhere", gateway: true }, AGENT_SWITCH_REFUSALS.modelNotServed],
