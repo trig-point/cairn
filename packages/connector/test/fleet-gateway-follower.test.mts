@@ -799,16 +799,24 @@ void test("a machine that doesn't serve looks again until nothing runs, and a se
   for (const serves of [false, true]) {
     let due: (() => void) | undefined;
     let looks = 0;
-    let status = "running";
+    // Docker is not up yet at the first look, as after a computer restart.
+    let status: "silent" | "running" | "exited" = "silent";
     const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => serves,
       clock: { now: () => 0, setTimeout: (callback) => { due = callback; return {}; }, clearTimeout: () => { due = undefined; } },
-      docker: () => async () => { looks += 1; return { exitCode: 0, stdout: `${status} /teamclaude\n` }; } });
+      docker: () => async (args) => {
+        if (args[0] === "container") looks += 1;
+        return { exitCode: status === "silent" ? 1 : 0, stdout: `${status} /teamclaude\n` };
+      } });
     const step = async () => { const fire = due; due = undefined; fire?.(); await look.settled(); };
     await look.look();
+    assert.equal(look.runs(), undefined);
+    status = "running";
+    await step();
+    assert.deepEqual(look.runs()?.containers, serves ? undefined : ["teamclaude"]);
     status = "exited";
     await step();
-    assert.equal(looks, serves ? 1 : 2);
-    assert.deepEqual(look.runs()?.containers, serves ? ["teamclaude"] : []);
+    assert.equal(looks, serves ? 1 : 3);
+    assert.deepEqual(look.runs()?.containers, serves ? undefined : []);
     assert.equal(due === undefined, !serves, "a finished look plans no further one");
     look.stop();
     assert.equal(due, undefined);

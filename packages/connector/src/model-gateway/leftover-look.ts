@@ -55,8 +55,8 @@ export class GatewayLeftoverLook {
   private containers: NonNullable<RoleReport["runs"]>["containers"];
   private turn: Promise<void> = Promise.resolve();
   private said: string | undefined;
-  /** The last look that could tell found one running. */
-  private found = false;
+  /** Only "looked, nothing runs" ends the repeating: after a restart Docker often starts later than the connector. */
+  private again = false;
   private timer: unknown;
   private watcher: FSWatcher | undefined;
   private stopped = false;
@@ -76,7 +76,10 @@ export class GatewayLeftoverLook {
     this.turn = this.turn.then(() => this.stopped ? undefined : this.read()).catch((error: unknown) => {
       this.containers = undefined;
       this.say(`model gateway: old gateway containers not checked (${error instanceof Error ? error.message : String(error)})`);
-    }).then(() => { this.repeat(); });
+    }).then(() => {
+      this.again = this.containers?.length !== 0;
+      this.repeat();
+    });
     return this.turn;
   }
 
@@ -99,7 +102,7 @@ export class GatewayLeftoverLook {
   /** The operator may stop a found container long before anything else causes a look. */
   private repeat(): void {
     this.clear();
-    if (this.stopped || !this.found) return;
+    if (this.stopped || !this.again) return;
     this.timer = (this.options.clock ?? systemClock).setTimeout(() => {
       this.timer = undefined;
       // A gateway that serves isn't asked again: on Windows each look opens connections into WSL.
@@ -147,7 +150,6 @@ export class GatewayLeftoverLook {
     }
     // Silence says nothing: it must not read as "nothing runs".
     this.containers = silent && running.size === 0 ? undefined : [...running];
-    this.found = this.containers === undefined ? this.found : this.containers.length > 0;
     if (silent) this.say("model gateway: Docker doesn't answer, old gateway containers not checked");
     else this.said = undefined;
   }
