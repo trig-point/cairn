@@ -253,7 +253,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
-  puts the old one back if the new one fails. Run it again if it was stopped partway.
+  puts the old one back if the new one fails. Run it again if it was stopped partway. If Docker
+  can't give a new container a network that reaches Anthropic, it says so and changes nothing.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.

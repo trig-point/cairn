@@ -495,7 +495,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Only the pin; the old one moves to the list of earlier versions from 11.2. Starts after 11.4, which can replace the container, and 11.3. The quota probe is 12.7. Moving the live balancer is a separate operator step. The operator saves its data volume by hand first, because 11.4 makes no copy.
 
-- [ ] 11.6 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
+- [x] 11.6 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
 
 - [ ] 11.7 Cairn itself alerts the operator when a model gateway stops answering, through the channel set in Settings, for any install (CAI-7197)
 
