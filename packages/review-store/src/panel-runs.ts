@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { changeOneReviewRow } from "./write-round.ts";
@@ -123,23 +123,39 @@ function setUpReports(database: DatabaseSync, at: string): CountSetUp[] {
     reviewers: JSON.parse(row.set_up_json) as CountSetUp["reviewers"] }));
 }
 
-/** The result of one commit: its runs against one target branch and merge base, the newest run's unless a branch is named. */
-function countCommit(database: DatabaseSync, rows: readonly Row[], commit: string, targetBranch: string | undefined,
-  required: readonly ReviewCompany[]): ReviewCount {
+type Group = Readonly<{ targetBranch?: string | undefined; mergeBase?: string | undefined }>;
+const commitRows = (database: DatabaseSync, repository: string, commit: string): Row[] => tableExists(database)
+  ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+      WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
+    .all(JSON.stringify(runRepositories(database, repository)), commit) as Row[] : [];
+
+/**
+ * The result of one commit: its runs against one target branch and merge base, the newest run's unless the caller names them.
+ * `at` is the newest run's time, and `unjudged` says that a review of the commit is in no recorded round.
+ */
+function countCommit(database: DatabaseSync, rows: readonly Row[], commit: string, asked: Group, required: readonly ReviewCompany[]) {
   const runs = rows.map((row) => {
     const body = JSON.parse(row.body_json) as Body;
     return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
   });
   const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
-  const newest = ordered.filter((run) => targetBranch === undefined || run.targetBranch === targetBranch).at(-1);
-  if (!newest) return uncounted("not-recorded", "no stored run");
+  const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
+    && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
+  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const { at } = ordered.at(-1)!;
   const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
-  return countReview({
-    runs: runs.filter(group), others: runs.filter((run) => !group(run)),
-    rounds: roundsOf(database, commit), setUp: setUpReports(database, at), required, at,
-  });
+  const rounds = roundsOf(database, commit);
+  const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
+  return { at, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
+    count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
+      setUp: setUpReports(database, at), required, at }) };
+}
+
+/** The count of one head commit, for the board's read. */
+export function countHead(database: DatabaseSync, { repository, head, ...group }: Group & Readonly<{ repository: string; head: string }>,
+  required: readonly ReviewCompany[]) {
+  return countCommit(database, commitRows(database, repository, head), head, group, required);
 }
 
 /** A page of the runs of one commit without their texts and the count of the commit, or one run with its texts and brief. */
@@ -154,12 +170,10 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } } };
   }
   const page = asked.page ?? 1;
-  const rows = exists ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
-    WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
-    .all(JSON.stringify(runRepositories(database, asked.repository)), asked.commit) as Row[] : [];
+  const rows = commitRows(database, asked.repository, asked.commit);
   let count: ReviewCount;
   try {
-    count = countCommit(database, rows, asked.commit, asked.targetBranch, required);
+    ({ count } = countCommit(database, rows, asked.commit, asked, required));
   } catch (error) {
     // A count that could not be made is never read as passed.
     count = uncounted("not-read", error instanceof Error ? error.message : String(error));

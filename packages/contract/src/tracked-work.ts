@@ -345,6 +345,14 @@ const prStatusSnapshotSchema = prStatusFields.extend({
 export const REVIEW_TOUCHES = ["security", "keys", "money", "concurrency", "data-migration"] as const;
 export type ReviewTouch = (typeof REVIEW_TOUCHES)[number];
 const NOT_RECORDED = "not-recorded";
+/** What the host's count of a commit's stored reviews can say. */
+export const REVIEW_COUNT_RESULTS = ["passed", "held", "no-result", "findings-not-recorded", "not-recorded", "not-read"] as const;
+export type ReviewCountResult = (typeof REVIEW_COUNT_RESULTS)[number];
+/** How a round says each answer of the count. "not-read" is a failed read and never the result of a round. */
+export const COUNTED_ROUND_RESULTS = { passed: "SHIP", held: "HOLD", "no-result": "no-result",
+  "findings-not-recorded": "findings-not-recorded", "not-recorded": NOT_RECORDED } as const satisfies Readonly<Record<Exclude<ReviewCountResult, "not-read">, string>>;
+/** How much of what a count is missing a round carries. */
+export const REVIEW_MISSING_LIMITS = { entries: 20, characters: 200 } as const;
 /**
  * `at` is when the round's first seat started, or when the round was recorded if no start is known; a correction without
  * a start takes it from the rounds it replaced. `worst` and `touches` describe the open findings of this one round at its
@@ -353,11 +361,13 @@ const NOT_RECORDED = "not-recorded";
  */
 const reviewRoundSchema = zod.object({
   number: sequence,
-  result: zod.enum(["SHIP", "HOLD", "not-recorded"]),
+  result: zod.enum(COUNTED_ROUND_RESULTS),
   commit: zod.string().min(1),
   at: timestamp,
   worst: zod.enum(["critical", "high", "medium", "low", "none", NOT_RECORDED]),
   touches: zod.array(zod.enum([...REVIEW_TOUCHES, NOT_RECORDED])),
+  /** The reviewers or runs a count without a result still lacks. */
+  missing: zod.array(zod.string().min(1).max(REVIEW_MISSING_LIMITS.characters)).max(REVIEW_MISSING_LIMITS.entries).optional(),
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
 /** A row stored before the open findings were read says so for both. */

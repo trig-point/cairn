@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn/contract/review-history-tools";
-import { REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { ReviewCompany } from "@cairn/contract/review-panel";
+import { COUNTED_ROUND_RESULTS, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
@@ -8,6 +9,7 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { canonicalReviewSeatId } from "./round/payload.ts";
+import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -285,11 +287,32 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
 }
 
 /** Each asked pull request's last round. Its number counts the rounds no later record replaced. */
-export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]): SourceSnapshot<"reviews">["pullRequests"] {
+export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
+  required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
   const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }) => ({ repository, number, count: own?.length ?? 0, last: own?.at(-1) }));
   const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
-  return asked.map(({ repository, number, count, last }) => ({ repository, number, round: last === undefined ? null
-    : { number: count, result: last.result ?? "not-recorded", commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
-      ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> } }));
+  return asked.map(({ repository, number, count, last }, index) => {
+    const typed = last === undefined ? null
+      : { number: count, result: last.result ?? "not-recorded" as const, commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
+        ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> };
+    const group = pullRequests[index]!;
+    return { repository, number, round: group.head === undefined ? typed
+      : countedRound(database, { ...group, head: group.head }, typed, count, required) };
+  });
+}
+
+/** The round of a head commit as its stored reviews count it. Findings are the last round's where it is about that commit. */
+function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
+  required: readonly ReviewCompany[]): ReviewRound | null {
+  const { count, at, unjudged } = countHead(database, asked, required);
+  if (count.result === "not-read") throw new Error(count.missing.join("; "));
+  if (count.result === "not-recorded" && last === null) return null;
+  const findings = last?.commit === asked.head ? { worst: last.worst, touches: last.touches }
+    : { worst: "not-recorded" as const, touches: ["not-recorded" as const] };
+  const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
+    ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
+  // A review no round names yet counts as the next one, so that the number is never 0.
+  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit: asked.head,
+    at: at ?? last!.at, ...findings, ...(lacking && { missing: lacking }) };
 }

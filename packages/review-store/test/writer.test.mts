@@ -20,6 +20,7 @@ import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCa
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
+import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { countReview, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { loadSql } from "./support.mts";
@@ -2238,4 +2239,47 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
   assert.equal(later.status, "recorded", JSON.stringify(later));
   sql.exec("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', 'gone')");
   assert.equal(count().result, "not-read");
+});
+
+void test("the board's read answers a head commit from the count of its stored reviews", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_record" | "review_run_record" | "host_reviews", sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const head = "a".repeat(40), unreviewed = "e".repeat(40);
+  const round = (number: number, at: object = {}) => (call("host_reviews", { pullRequests: [{ repository: "owner/repo", number, ...at }], tickets: [] })
+    .pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round;
+  assert.equal(round(7, { head }), null, "nothing recorded and nothing stored");
+  const two = [panelSeat(sol, "VERDICT: SHIP"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" })];
+  call("review_run_record", panelRun({ seats: two, setUp: [{ seatId: sol, state: "set-up" }] }));
+  const unjudged = round(7, { head, targetBranch: "main", mergeBase: "c".repeat(40) })!;
+  assert.deepEqual([unjudged.number, unjudged.result, unjudged.worst, unjudged.commit], [1, "findings-not-recorded", "not-recorded", head]);
+  assert.match(unjudged.missing!.join(), /no recorded round/u);
+  call("review_record", { correlationId: "pr:7", repo: "owner/repo", targetRef: head, changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }],
+    roundVerdict: "HOLD", runs: [{ machine: "one", runId: "panel-run-1" }] });
+  const passed = round(7, { head })!;
+  assert.deepEqual([passed.number, passed.result, passed.missing], [1, "SHIP", undefined]);
+  assert.equal(round(7)!.result, "HOLD", "without a head the typed result, as before");
+  assert.equal(round(7, { head, targetBranch: "release" })!.result, "not-recorded");
+  assert.equal(round(7, { head: unreviewed })!.result, "not-recorded");
+  // What another commit's round found says nothing about this one.
+  assert.equal(round(7)!.worst, "none");
+  call("review_run_record", panelRun({ runId: "other-commit", commit: unreviewed, seats: two }));
+  assert.equal(round(7, { head: unreviewed })!.worst, "not-recorded");
+  // A run no round names yet is the next number.
+  call("review_run_record", panelRun({ runId: "second", seats: two }));
+  assert.deepEqual([round(7, { head })!.number, round(7, { head })!.result], [2, "findings-not-recorded"]);
 });
