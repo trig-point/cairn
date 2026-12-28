@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { configureReviewHistoryHost } from "@cairn/connector";
+import { readWindowsBootIdentity } from "@cairn/host-service";
 import { createReviewHistory } from "@cairn/review-store";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
 import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -357,6 +358,8 @@ void test("a new host stores a review round and reads it back, and a second setu
   assert.deepEqual([problems, planned!.config.reviewHistory], [[], { dataHostNodeId: "fixture", databasePath: database, serveOnDataHost: true }]);
   await save(planned!);
   const saved = configSchema.parse(planned!.config);
+  // The host reads this once at its start; a remembered answer saves a PowerShell start on Windows.
+  readWindowsBootIdentity(() => "1/2026-01-01T00:00:00.0000000Z");
   // The corpus step, which runs later, names the canonical node.
   const route = await configureReviewHistoryHost({ config: { ...saved, corpus: { ...saved.corpus, canonicalNodeId: "fixture" } }, nodeId: "fixture", environment,
     relayRead: () => assert.fail("no relay read"), localReader: { call: () => assert.fail("no corpus read") } });
