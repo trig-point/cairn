@@ -37,8 +37,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
 
 type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId?: string | undefined }>;
 
-/** A stopping host has 10 seconds in all, and its drain takes up to 5. */
-const STOP_WAIT_MS = 3_000;
+/** Of a stopping host's 10 seconds, the drain takes up to 5 and closing the pages 2, which leaves one spare. */
+const STOP_WAIT_MS = 2_000;
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
@@ -81,13 +81,18 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     }
   }
 
+  /** A run for another build than the host's that reached it without a pass. Its terminal is closed first. */
+  const isSuperseded = (run: UpdateRun): boolean => run.expectKinds !== undefined && run.wantedBuild !== options.hostBuild
+    && run.reportedBuild === run.wantedBuild && machineUpdateOutcome(run) !== "unfinished" && run.close !== "due"
+    && run.check?.state !== "passed";
+
   /** Marks a run whose machine has reached the wanted build, and starts the check of a marked run. */
   function advanceCheck(db: DatabaseSync, nodeId: string): UpdateRun | undefined {
     let run = latestUpdate(db, nodeId);
-    // A host that was updated meanwhile offers its newer build at once instead of checking the old one.
-    if (run?.expectKinds !== undefined && run.wantedBuild !== options.hostBuild && (run.check?.state ?? "checking") === "checking") {
-      run = { ...run, expectKinds: undefined, check: undefined };
-      saveUpdate(db, run);
+    // A host that was updated meanwhile offers its newer build, and a run with no pass must never read "Updated".
+    if (run !== undefined && isSuperseded(run)) {
+      removeUpdates(db, nodeId);
+      run = undefined;
     }
     if (run?.expectKinds !== undefined && run.check === undefined && machineUpdateOutcome(run) === "updated") {
       run = { ...run, check: { state: "checking" } };
@@ -98,7 +103,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       going.controller.abort();
       checks.delete(nodeId);
     }
-    if (run?.check?.state === "checking" && !checks.has(nodeId) && !stopping) startCheck(run);
+    if (run?.check?.state === "checking" && run.wantedBuild === options.hostBuild && !checks.has(nodeId) && !stopping) startCheck(run);
     return run;
   }
 

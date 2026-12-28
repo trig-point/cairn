@@ -29,14 +29,15 @@ type Report = Readonly<{
   notices?: unknown;
 }>;
 
-type Read = Readonly<{ verdict: MachineUpdateCheck; notices?: readonly string[] }>;
+type Read = Readonly<{ verdict: MachineUpdateCheck; notices?: readonly string[]; said?: string | undefined }>;
 
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function readOutput(output: string, exitCode: number | null, target: CheckTarget, diagnostics: (message: string) => void): Read {
   const report = reportOf(output, diagnostics);
   const notices = Array.isArray(report?.notices) ? report.notices.filter(isText) : [];
-  return { verdict: verdictOf(report, exitCode, target), notices };
+  const reason = report?.failure?.reason;
+  return { verdict: verdictOf(report, exitCode, target), notices, said: isText(reason) ? reason : undefined };
 }
 
 function reportOf(output: string, diagnostics: (message: string) => void): Report | null {
@@ -109,12 +110,18 @@ export function createMachineCheck(options: CheckOptions): MachineCheck {
         cancel = timer(() => { child.kill("SIGKILL"); }, CLEANUP_MS);
       };
       const abort = () => stop(uncertain("check-stopped", "The check was stopped"));
-      const finish = ({ verdict, notices = [] }: Read) => {
+      let ended = false;
+      const finish = ({ verdict, notices = [], said: reason }: Read) => {
+        // A launch that fails is followed by "close".
+        if (ended) return;
+        ended = true;
         cancel();
         signal.removeEventListener("abort", abort);
         const result = stopped ?? verdict;
         const said = result.state === "passed" ? "passed" : `${String(result.fault)} ${String(result.code)}`;
-        diagnostics([`Machine check of ${nodeId}: ${said}`, ...notices].join(". "));
+        // A stopped check's own reason names an agent that may still be running.
+        const left = stopped === undefined || reason === undefined ? [] : [reason];
+        diagnostics([`Machine check of ${nodeId}: ${said}`, ...notices, ...left].join(". "));
         resolve(result);
       };
       child.stdin.on("error", error => diagnostics(`Machine check input failed: ${error.message}`));
