@@ -66,3 +66,9 @@
 - 2026-12-27 | 10.123 | added | operator | The third part of the risk service.
 - 2026-12-27 | 10.124 | added | operator | The fourth part of the risk service.
 - 2026-12-27 | 10.125 | added | operator | The fifth part of the risk service.
+- 2026-12-27 | 4.2, 4.3, 4.4, 5.2, 5.6, 6.20, 7.4, 7.7, 7.12, 8.1, 9.3, 9.5, 10.1, 10.8, 10.9, 10.12, 10.35, 10.58, 10.64 | removed | operator | Canceled tickets. The operator wants the plan and the tickets to agree.
+- 2026-12-27 | 1.6, 2.1, 10.16, 10.39, 10.40, 10.45, 10.67, 10.95, 10.106 | removed | operator | Their tickets belong to other projects now, or are closed there.
+- 2026-12-27 | 2.3, 2.2, 3.1, 3.3 | dependency | operator | They no longer name a row that is gone. All of them are done.
+- 2026-12-27 | 10.126 | added | operator | The operator takes Muse out of the full review.
+- 2026-12-27 | 10.127, 10.128 | added | missed | From the list of what one computer with one Claude login still needs.
+- 2026-12-27 | 10.129 | added | bug | The test failed once in CI on Dec 27, on a pull request that doesn't touch it.
