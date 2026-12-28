@@ -83,7 +83,7 @@ export function userNotes(pulls: readonly ListedPull[], { repository, webRoot, c
   command: (args: string[]) => string; report: (line: string) => void;
 }): string | undefined {
   const { answers, failure } = readPulls(pulls, repository, command);
-  const why = failure === undefined ? "" : " " + String(failure).replace(/\s+/gu, " ");
+  const why = failure === undefined ? "" : " " + (failure as Error).message.replace(/\s+/gu, " ");
   if (answers.size === 0) {
     report("Release notes: no pull request could be read, so the notes list GitHub's titles." + why);
     return undefined;
