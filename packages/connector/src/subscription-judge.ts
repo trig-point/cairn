@@ -1,5 +1,5 @@
 import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
-import type { UsageProviderState, UsageSnapshot } from "@cairn/contract/fleet";
+import { accountRoom, type UsageProviderState, type UsageSnapshot } from "@cairn/contract/fleet";
 import { ReviewAdmission, type ReviewAdmissionService } from "@cairn/critic-harness";
 import {
   codexJudgeIdentity, JudgePhaseTimer, JudgeSeatFailure, nativeJudgeIdentity, withQualifiedCodexJudge, withQualifiedPooledJudge, withQualifiedSubscriptionJudge,
@@ -91,11 +91,7 @@ export const judgeRoomFloor = 10;
 /** The most any measurable account has left, or null when none can be measured. */
 function providerRoom(state: UsageProviderState): number | null {
   if (state.status !== "fresh") return null;
-  // Codex accounts can report a week and no five-hour window.
-  const rooms = state.accounts.flatMap(({ accountState, fiveHour, weekly }) =>
-    accountState === "active" && weekly.status === "available" && !weekly.stale &&
-    (fiveHour.status === "unavailable" || !fiveHour.stale)
-      ? [100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed))] : []);
+  const rooms = state.accounts.map(accountRoom).filter(room => room !== null);
   return rooms.length === 0 ? null : Math.max(...rooms);
 }
 

@@ -627,6 +627,8 @@ void test("a history request whose store stays busy ends with the connector's bu
 void test("a busy record keeps one operation ID, and a record without one is never sent", async () => {
   const run = await requestAgainst({ name: "review_record", arguments: {}, operationId: "caller-record" }, asked => asked < 3 ? busy : answered);
   assert.deepEqual([run.exitCode, run.sent.map(operation => operation.operationId)], [0, ["caller-record", "caller-record", "caller-record"]]);
+  const decided = await requestAgainst({ name: "review_findings_record", arguments: {}, operationId: "decided" }, asked => asked < 2 ? busy : answered);
+  assert.deepEqual([decided.exitCode, decided.sent.map(operation => operation.operationId)], [0, ["decided", "decided"]]);
   const unnamed = await requestAgainst({ name: "review_record", arguments: {} }, () => busy);
   assert.deepEqual([unnamed.exitCode, unnamed.sent], [2, []]);
 });
@@ -641,4 +643,6 @@ void test("only the store's confirmation of that run counts, and only a named re
     ["invalid write", reply({ code: "BAD_INPUT", message: "no" }, true), "refused"], ["store error", reply({ code: "STORE_ERROR", message: "no" }, true), "unreached"],
     ["no host", { kind: "fleet" as const, result: { outcome: "unavailable" as const, reason: "data-host-unavailable" as const } }, "unreached"],
   ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
+  const failed = panelAnswer(reply({ code: "STORE_FAILED", message: "The store\nis locked" }, true), "run-1");
+  assert.deepEqual(failed, { kind: "unreached", why: "The store is locked" });
 });

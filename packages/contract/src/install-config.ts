@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
+import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "./balancer-pages.ts";
 import { cairnFolder } from "./cairn-folders.ts";
 import {
   ConfigResolutionError,
@@ -67,10 +68,7 @@ export const DEFAULT_INSTALL_SIDECAR_PORT = 8420;
 export const DEFAULT_INSTALL_UPLINK_PORT = 8422;
 export const DEFAULT_MODEL_RELAY_PORT = 8424;
 export const DEFAULT_INSTALL_WEBHOOK_PORT = 8426;
-/** The loopback ports the gateway machine's balancers publish, which its connector serves streams into. */
-export const TEAMCLAUDE_HOST_PORT = 3456;
-export const CODEX_LB_HOST_PORT = 2455;
-export const CLIPROXYAPI_HOST_PORT = 8317;
+export { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, TEAMCLAUDE_HOST_PORT };
 export const CLIPROXY_AUTH_DIR = "/data/auth";
 export const CODEX_LB_OAUTH_HOST_PORT = 1455;
 /** A client's loopback listeners sit apart from the balancers' own ports, so one machine can hold both. */
