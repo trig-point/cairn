@@ -600,6 +600,11 @@ export class TrackedWorkRefresher {
       }
     }
     try {
+      this.#notices?.tellTickets(round);
+    } catch (error) {
+      this.#diagnostics(`Tracked work: notice about ready tickets failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
       this.#notices?.tellUnreadable(judged, round);
     } catch (error) {
       this.#diagnostics(`Tracked work: notice about unreadable plans failed: ${error instanceof Error ? error.message : String(error)}`);
