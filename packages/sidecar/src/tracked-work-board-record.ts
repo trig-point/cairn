@@ -1,7 +1,7 @@
 import type { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
-import { BOARD_WINDOW_DAYS, type BoardList } from "@cairn/contract/tracked-work-page";
+import { BOARD_WINDOW_DAYS, boardPullRequestSchema, type BoardList } from "@cairn/contract/tracked-work-page";
 
 const DAY_MS = 24 * 60 * 60_000;
 export const BOARD_RECORD_KEEP_MS = 90 * DAY_MS;

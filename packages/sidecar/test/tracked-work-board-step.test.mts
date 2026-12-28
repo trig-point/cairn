@@ -283,7 +283,7 @@ void test("the board's step, stop and action names are the ones the shared words
   const stops = ["tickets-not-read", "plan-not-read", "earlier-task-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "pull-requests-not-read",
     "checks-not-read", "review-not-read", "review-too-old", "review-result-not-recorded", "review-worst-not-recorded", "review-touches-not-recorded", "class-not-read", "approach-not-read",
     "requirements-not-recorded", "merge-not-read", "start-not-confirmed", "same-stop-again", "waits-for-task", "waits-for-event", "waits-for-blocker", "checks-pending", "two-lanes",
-    "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "findings-without-lane",
+    "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "no-lane", "findings-without-lane",
     "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "not-in-plan", "no-pull-request-task",
     "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered", "waits-for-description"];
   assert.deepEqual([Object.keys(BOARD_STEPS), Object.keys(BOARD_STEP_WORDS), Object.keys(BOARD_STOPS), Object.keys(BOARD_STOP_WORDS)], [steps, steps, stops, stops]);
