@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { prepareMemberClaudeProfile } from "../src/claude-profile-launch.ts";
 import { GatewayClientPorts } from "../src/model-gateway/client-ports.ts";
 import { ModelGateway, launchArgsWith } from "../src/model-gateway/index.ts";
 import { openReviewCodexRoute } from "../src/model-gateway/launch-route.ts";
@@ -161,6 +162,20 @@ void test("a closed machine refuses an agent's launch and a review seat with who
   await writeFile(join(machine.environment.HOME, ".config", "cairn", "config.json"), JSON.stringify({ daemon: { nodeId: GATEWAY_NODE } }));
   assert.deepEqual(await openReviewCodexRoute({ modelGateway: machine.config, paths: { stateRoot: join(machine.environment.HOME, "connector") } },
     { environment: machine.environment }), { refusal: "new-machine runs the gateways." });
+  // A profile launch reads the record of the user it runs as.
+  const { HOME: home, XDG_STATE_HOME: stateHome } = process.env;
+  process.env.HOME = machine.environment.HOME;
+  delete process.env.XDG_STATE_HOME;
+  try {
+    const connector = { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {},
+      modelGateway: { ...machine.config, claude: { port: 1, caCertPath: join(machine.environment.HOME, "ca.pem") } } };
+    await assert.rejects(prepareMemberClaudeProfile(connector as unknown as Parameters<typeof prepareMemberClaudeProfile>[0],
+      { secret: GATEWAY_SECRET, nodeId: GATEWAY_NODE }, { environment: {}, permissionMode: "default", signal: new AbortController().signal } as unknown as Parameters<typeof prepareMemberClaudeProfile>[2]),
+    { message: "new-machine runs the gateways." });
+  } finally {
+    process.env.HOME = home;
+    if (stateHome !== undefined) process.env.XDG_STATE_HOME = stateHome;
+  }
 });
 
 void test("an unread record opens nothing at a start and is tried again, and closes nothing that runs", options, async (context) => {
