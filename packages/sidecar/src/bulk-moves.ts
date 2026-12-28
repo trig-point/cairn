@@ -174,7 +174,7 @@ export class BulkMoves {
   public restartAdmission({ deadlineMs, clock = () => performance.now(), timer = (callback, delayMs) => {
     const handle = setTimeout(callback, delayMs);
     return () => clearTimeout(handle);
-  } }: Readonly<{ deadlineMs: number; timer?: FenceReadinessTimer; clock?: () => number }>) {
+  } }: Readonly<{ deadlineMs: number; timer?: FenceReadinessTimer | undefined; clock?: (() => number) | undefined }>) {
     return { admitRestart: async (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
       const { leg } = this.authority.controlReadiness(nodeId);
       // Synchronous, so every check describes the moment the pane is held.
