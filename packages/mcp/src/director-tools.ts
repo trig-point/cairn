@@ -12,7 +12,7 @@ import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} fr
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -347,21 +347,59 @@ function waitsOf({readyWaits}: RailEntry): string[] {
 	return [readyWaits.judged === "no-plan" ? "Cairn has no plan for this project" : "No ready ticket seen waiting"];
 }
 
-function ticketsOf(entry: RailEntry, {readyTickets = [], members, keel}: SummaryDetail) {
+const inDoubt = ({readyWaits}: RailEntry): boolean => readyWaits !== undefined && (readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan"));
+
+/** The reads that decide which tickets there are and what the plans name; a ticket's own links and pull requests are told on its line. */
+const decidingReads = ({failedReads = []}: SummaryDetail) => failedReads.filter(({read}) => read === "project" || read === "membership" || read === "keel");
+
+function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
+	const {readyTickets = [], members, keel} = detail;
+	const failed = inDoubt(entry) ? decidingReads(detail).map(failedReadText) : [];
 	const rows = readyTickets.map(ticket => {
 		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
-	return {project: projectName(entry), waits: waitsOf(entry), waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+	return {project: projectName(entry), waits: waitsOf(entry), ...(failed.length === 0 ? {} : {failedReads: failed}),
+		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+}
+
+/**
+ * The reads that put projects in doubt. The host names them only in a project's detail, so two doubted projects of each
+ * Linear workspace are read: the second names the first, if that one is a cause.
+ */
+async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) {
+	const names = rail.map(projectName);
+	const causes = new Set<string>();
+	let notRead = false;
+	const taken = new Map<string, number>();
+	const sample = rail.filter(entry => {
+		if (!inDoubt(entry)) return false;
+		const workspace = entry.project?.url.split("/")[3] ?? "";
+		taken.set(workspace, (taken.get(workspace) ?? 0) + 1);
+		return taken.get(workspace)! <= 2;
+	});
+	for (const {itemId} of sample) {
+		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
+		if (typeof read === "string" || read.selection.kind !== "project") {
+			notRead = true;
+			continue;
+		}
+		for (const failed of decidingReads(read.selection.detail)) {
+			if (names.some(name => failed.subject === name || failed.subject?.startsWith(`${name}: `) === true)) causes.add(failedReadText(failed));
+		}
+	}
+	return {...(causes.size === 0 ? {} : {failedReads: [...causes]}), ...(notRead ? {failedReadsNotRead: true} : {})};
 }
 
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, {connection, signal}: Link, name: string | undefined) {
+async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined) {
+	const {connection, signal} = link;
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)}))}));
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)})),
+		...await causesOf(board, link)}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];

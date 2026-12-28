@@ -85,7 +85,7 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
           </p>
         )}
         {notes.noAccess.map((line) => <p key={line} className="tracked-work-project__meta">{line}</p>)}
-        <NoteList title="Failed reads in this project" lines={notes.failedReads} />
+        <NoteList title="Not read for this project" lines={notes.failedReads} />
         <NoteList title="Notes" lines={notes.notes} collapsible />
         <TabsList className="tracked-work-project__views" aria-label="Project views">
           <TabsTrigger value="issues">Issues</TabsTrigger>
