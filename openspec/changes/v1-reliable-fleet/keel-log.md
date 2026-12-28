@@ -6,3 +6,5 @@
 - 2026-12-27 | 4.3 | dependency | missed | The release waits for the smaller tool server
 - 2026-12-28 | 6.2 | dependency | split | The two work board tickets it waited for are merged; it follows 6.4.
 - 2026-12-28 | 6.4 | added | split | First part of 6.2, small enough for a pull request of its own.
+- 2026-12-28 | 6.5, 6.6, 6.7 | added | split | Parts two to four of 6.2, each small enough for a pull request of its own
+- 2026-12-28 | 6.2 | dependency | split | It is the last part and follows the other three
