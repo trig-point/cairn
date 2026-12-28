@@ -32,3 +32,13 @@
 - 2026-12-27 | 4.6 | dependency | operator | It takes in 4.7 and with it the wait for CAI-7365.
 - 2026-12-27 | 5.3 | removed | operator | It goes into 5.2, which handles the app's keys anyway.
 - 2026-12-27 | 7.1 | removed | operator | It goes into 2.2, whose proof already ran old merges through the same rules.
+- 2026-12-28 | 2.4 | added | split | The reading and its command are two pull requests.
+- 2026-12-28 | 4.2 | dependency | split | It shows the ledger's answer in the command of 2.4, so 4.1 doesn't wait for that.
+- 2026-12-28 | 9.1 | added | operator | A design decision was turned around without asking the operator, and nothing noticed.
+- 2026-12-28 | 9.2 | added | operator | Work against such a decision stops at a start, from the first day.
+- 2026-12-28 | 9.3 | added | operator | The same by hand until 9.1 is on every machine.
+- 2026-12-28 | 9.4 | added | operator | A pull request can leave the way its ticket follows.
+- 2026-12-28 | 3.2 | dependency | other | "After the first version" stood only in the sentence, so the board would have shown it as ready.
+- 2026-12-28 | 6.2 | dependency | other | The same.
+- 2026-12-28 | 8.3 | dependency | other | Linear had it waiting for CAI-7597; the plan didn't say so.
+- 2026-12-28 | 5.4 | dependency | operator | The required check has to know this reason too.
