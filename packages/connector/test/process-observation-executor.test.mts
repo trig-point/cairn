@@ -240,8 +240,8 @@ function offeredRoute(label: string | undefined) {
 }
 
 /** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
-function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true }>, sent: readonly string[],
-  keys: readonly string[]): string {
+function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true; busyAfterSave?: "task" | "working" }>,
+  sent: readonly string[], keys: readonly string[], saved: boolean): string {
   if (agy.asking === true) return "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel";
   const rule = "─".repeat(40);
   const typed = sent.length > 0 && !(agy.emptiesOnEnter === true && keys.length > 0);
@@ -249,7 +249,8 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
   const below = agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
     "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
     "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
-  return `  done\n${rule}\n>${box}\n${rule}\n${below}`;
+  const strip = saved && agy.busyAfterSave === "task" ? `  ● [06:30:07] sleep 7171 running\n${rule}\n` : "";
+  return `  done\n${rule}\n>${box}\n${rule}\n${strip}${below}`;
 }
 
 async function switchEndFixture(context: test.TestContext, options: {
@@ -327,10 +328,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      if (method === "pane.read" && options.agy !== undefined) {
-        const strip = saveAnswered && options.agy.busyAfterSave === "task" ? "\n  ● [06:30:07] sleep 7171 running\n" + "─".repeat(40) : "";
-        return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys).replace(/\n(\? for shortcuts)/u, `${strip}\n$1`) } });
-      }
+      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys, saveAnswered) } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);

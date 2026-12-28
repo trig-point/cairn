@@ -10214,7 +10214,9 @@ function switchedStart({ model, effort }: ModelPair) {
 function recordedPayload(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
   local: LocalResumeAttempt | undefined) {
   if (local?.target.launch === undefined) return payload;
-  const { model, effort, ...rest } = payload;
+  const rest = { ...payload } as { -readonly [Key in "model" | "effort"]?: (typeof payload)[Key] } & typeof payload;
+  delete rest.model;
+  delete rest.effort;
   const old = local.settings;
   return { ...rest, ...(old?.model === undefined ? {} : { model: old.model }), ...(old?.effort === undefined ? {} : { effort: old.effort }) };
 }

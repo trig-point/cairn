@@ -109,8 +109,8 @@ void test("a model restart names a model and an effort or null, and its result h
   for (const malformed of [{ effort: undefined }, { effort: "none" }, { model: "" }, { model: "a b" }]) {
     assert.throws(() => parseClientMessage({ ...modelRequest, ...malformed }), ZodError, JSON.stringify(malformed));
   }
-  const { epoch: _epoch, ...asked } = modelRequest;
-  const result = { ...asked, type: "agent.model.restart.result", outcome: "background-task" } as const;
+  const { requestId, nodeId, agentId, occurrenceId, model, effort } = modelRequest;
+  const result = { requestId, nodeId, agentId, occurrenceId, model, effort, type: "agent.model.restart.result", outcome: "background-task" } as const;
   assert.deepEqual(parseServerMessage(result), result);
   assert.throws(() => parseServerMessage({ ...result, outcome: "wrap-up-timeout" }), ZodError);
 });

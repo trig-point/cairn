@@ -580,7 +580,7 @@ export class FeedLeaseRouterController {
       "agent.parent.set": this.parentDisposition(),
       "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
-      "agent.model.restart": this.modelRestartDisposition(),
+      "agent.model.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
         : {
@@ -1793,13 +1793,8 @@ export class FeedLeaseRouterController {
     context.send(response);
   }
 
-  private modelRestartDisposition(): RouterDispositionTable["agent.model.restart"] {
-    return this.restartHandler === undefined
-      ? { kind: "unsupported" }
-      : { kind: "handler", handle: (message, context) => this.restartAgent(message, context) };
-  }
-
-  private restartDisposition(): RouterDispositionTable["agent.restart"] {
+  /** One handler for a switch of the permission mode and of the model. */
+  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] {
     return this.restartHandler === undefined
       ? { kind: "unsupported" }
       : { kind: "handler", handle: (message, context) => this.restartAgent(message, context) };

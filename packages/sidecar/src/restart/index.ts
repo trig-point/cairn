@@ -141,6 +141,11 @@ function errorMessage(requestId: string, code: ErrorMessage["code"], message: st
   return { type: "error", requestId, code, message };
 }
 
+/** Only a Gemini agent's model is switched by a restart. */
+function takes(message: RestartMessage, kind: RestartableKind): boolean {
+  return message.type === "agent.restart" || kind === "gemini";
+}
+
 function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
   return (snapshot.live_permission_mode ?? snapshot.permission_mode) === "bypass" ? "bypass" : "default";
 }
@@ -269,8 +274,7 @@ export class AgentRestartHandler {
     const kind = restartableKind(snapshot);
     const workingDirectory = snapshot.cwd ?? undefined;
     const name = snapshot.name ?? undefined;
-    const unsupportedKind = message.type === "agent.model.restart" && kind !== "gemini";
-    if (kind === undefined || unsupportedKind || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
+    if (kind === undefined || !takes(message, kind) || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
       return reply(this.#result(message, "unsupported"));
     }
     if (name === undefined || name.trim().length === 0) {

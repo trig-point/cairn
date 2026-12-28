@@ -44,8 +44,8 @@ export class LaunchRecordStore {
   public forgetModel(nodeId: string, paneId: string): void {
     const record = this.#records.get(launchKey(nodeId, paneId));
     if (record === undefined) return;
-    const { model, effort, ...kept } = record;
-    this.#records.set(launchKey(nodeId, paneId), kept);
+    const { agentName, harness } = record;
+    this.#records.set(launchKey(nodeId, paneId), { agentName, harness });
   }
 
   /** A machine whose feed died has no roster left, so its records describe nothing. */
