@@ -451,6 +451,8 @@ including `--template` for saved spawn templates.
 
 When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
 
+`cairn receipt check --words <text> --message <id>` (or `--ask <id>`) says whether you wrote those words there, and changes nothing. It ends with 0 when they are found, 1 when they are not in it, 2 on wrong use, 3 when somebody else sent the message, 4 when it could not be read, 5 when it is not checked yet, 6 when the request is refused and 7 when the host cannot be reached.
+
 ## Handing in a workflow change
 
 An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is

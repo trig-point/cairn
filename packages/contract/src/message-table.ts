@@ -228,6 +228,7 @@ const receiptCheckFields: FieldTable = {
   text: { ...nonEmptyStringField, optional: true },
   textLength: { kind: "integer", min: 1, optional: true },
   question: { ...nonEmptyStringField, optional: true },
+  questionLength: { kind: "integer", min: 1, optional: true },
 };
 const designDecisionViewFields: FieldTable = {
   id: askIdField,

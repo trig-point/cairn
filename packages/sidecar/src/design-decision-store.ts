@@ -36,10 +36,12 @@ export function readDesignDecisionsInForce(database: () => DatabaseSync | undefi
 
 export const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
 
-/** The entry that already records these words, if any. */
+/** The entry that already records these words, if any; one that also covers the same goes first. */
 export function findDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft): CheckedDesignDecision | undefined {
   const words = sameWords(draft.words);
-  return allOf(db).find(({ entry }) => sameWords(entry.words) === words && Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS);
+  const said = allOf(db).filter(({ entry }) => sameWords(entry.words) === words && Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS);
+  const covers = sameWords(draft.covers);
+  return said.find(({ entry }) => sameWords(entry.covers) === covers) ?? said[0];
 }
 
 export function saveReceiptCheck(db: DatabaseSync, id: string, check: ReceiptCheck, now: Date): CheckedDesignDecision["check"] {

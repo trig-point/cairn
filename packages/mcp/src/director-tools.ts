@@ -863,6 +863,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("receipt_check", {
 		roles: EVERY_AGENT,
 		title: "Check the operator's words",
+		annotations: {readOnlyHint: true},
 		description: "Whether the operator really wrote these words: give words with message (the id of a [cairn-sender: operator id=...] line) or ask (an answered ask's ID). " +
 			"It reads the host's own stores and changes nothing. Same as cairn receipt check.",
 		inputSchema: receiptCheckToolInputSchema,

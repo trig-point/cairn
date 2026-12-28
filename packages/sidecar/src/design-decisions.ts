@@ -10,7 +10,7 @@ import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
-import { checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
+import { briefSource, checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
 
@@ -106,7 +106,8 @@ export function designDecisionDisposition(options: Options): Handler {
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
     const next = offset + DESIGN_DECISION_PAGE_SIZE;
-    return { kind: "list", decisions: page.map((decision) => view(decision, read)), total: inForce.decisions.length,
+    const brief = (decision: DesignDecisionView): DesignDecisionView => ({ ...decision, check: briefSource(decision.check) });
+    return { kind: "list", decisions: page.map((decision) => brief(view(decision, read))), total: inForce.decisions.length,
       ...(next < inForce.decisions.length ? { nextOffset: next } : {}) };
   }
 

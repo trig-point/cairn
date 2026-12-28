@@ -521,6 +521,7 @@ export type ReceiptCheckResultMessage = {
       text?: string | undefined;
       textLength?: number | undefined;
       question?: string | undefined;
+      questionLength?: number | undefined;
     };
   } | {
     kind: "error";
@@ -563,6 +564,7 @@ export type DesignDecisionResultMessage = {
         text?: string | undefined;
         textLength?: number | undefined;
         question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -601,6 +603,7 @@ export type DesignDecisionResultMessage = {
         text?: string | undefined;
         textLength?: number | undefined;
         question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;
@@ -639,6 +642,7 @@ export type DesignDecisionResultMessage = {
         text?: string | undefined;
         textLength?: number | undefined;
         question?: string | undefined;
+        questionLength?: number | undefined;
         at?: string | undefined;
       };
       nobodyBuilds: boolean;

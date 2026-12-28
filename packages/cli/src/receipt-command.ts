@@ -99,7 +99,6 @@ export async function runReceiptCommand(args: readonly string[], io: Io): Promis
     exitCode = error instanceof Ended ? error.code : RECEIPT_EXIT_CODES.unreachable;
     io.warn(`cairn receipt: ${error instanceof Ended ? error.message : `Host not reachable: ${error instanceof Error ? error.message : String(error)}`}`);
   }
-  // A result that is not "found" is an answer, not a failed command.
-  await emitCommandRun("receipt", started, exitCode === RECEIPT_EXIT_CODES.usage || exitCode === RECEIPT_EXIT_CODES.unreachable ? 1 : 0, io.environment);
+  await emitCommandRun("receipt", started, exitCode, io.environment);
   return exitCode;
 }
