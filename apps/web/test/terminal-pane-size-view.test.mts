@@ -12,7 +12,7 @@ import {
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
 import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
-import { keptGrid } from "../src/features/terminal/fixedSize.ts";
+import { createPaneSizeSender, keptGrid } from "../src/features/terminal/fixedSize.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -347,4 +347,16 @@ void test("a view draws the kept grid, and the machine's own only when the size 
   const states = ["off", "kept", "setting", "cannot-keep", "unavailable", undefined] as const;
   assert.deepEqual(states.map((state) => keptGrid(state, native)), [undefined, kept, kept, native, undefined, undefined]);
   assert.deepEqual(keptGrid("cannot-keep", undefined), kept);
+});
+
+void test("a press the host did not save answers false, by its result or its error", async () => {
+  const sent: string[] = [];
+  const sender = createPaneSizeSender((payload) => { sent.push((JSON.parse(payload) as { requestId: string }).requestId); return true; });
+  const target = { nodeId: "node-1", paneId: "pane-1", cairnAgentId: "cairn-one" };
+  const presses = [sender.press(target, true), sender.press(target, true), sender.press(target, false)];
+  sender.receive({ type: "agent.pane-size.set.result", requestId: sent[0]!, outcome: "unavailable" });
+  sender.receive({ type: "error", requestId: sent[1]!, code: "unauthorized", message: "no" });
+  sender.receive({ type: "agent.pane-size.set.result", requestId: sent[2]!, outcome: "done" });
+  assert.deepEqual(await Promise.all(presses), [false, false, true]);
+  assert.equal(await createPaneSizeSender(() => false).press(target, true), false);
 });

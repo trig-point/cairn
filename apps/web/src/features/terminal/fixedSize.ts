@@ -1,10 +1,12 @@
 import { createContext } from "react";
-import { PINNED_PANE_SIZE, type AgentStateMessage } from "@cairn/contract";
+import { PINNED_PANE_SIZE, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { createClientRequestId } from "../transport/hello.ts";
 import type { PaneGeometry } from "./state-machine.ts";
 
 export type PaneSizeState = AgentStateMessage["paneSize"];
 
-export type SendPaneSize = (target: Readonly<{ nodeId: string; paneId: string; cairnAgentId: string }>, keep: boolean) => void;
+/** Resolves false when the host did not save the setting. */
+export type SendPaneSize = (target: Readonly<{ nodeId: string; paneId: string; cairnAgentId: string }>, keep: boolean) => Promise<boolean>;
 
 export const PaneSizeContext = createContext<SendPaneSize | null>(null);
 
@@ -18,4 +20,24 @@ export function keptGrid(state: PaneSizeState, native: PaneGeometry | undefined)
   if (!keepsSize(state)) return undefined;
   const kept = { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows };
   return state === "cannot-keep" ? native ?? kept : kept;
+}
+
+/** Sends the switch's presses and matches each answer to its press. */
+export function createPaneSizeSender(send: (payload: string) => boolean) {
+  const waiting = new Map<string, (saved: boolean) => void>();
+  const press: SendPaneSize = (target, keep) => {
+    const requestId = createClientRequestId("pane-size");
+    if (!send(JSON.stringify({ type: "agent.pane-size.set", requestId, ...target, keep }))) return Promise.resolve(false);
+    return new Promise((resolve) => { waiting.set(requestId, resolve); });
+  };
+  /** True when the message answered a press. */
+  const receive = (message: ServerMessage): boolean => {
+    if (message.type !== "agent.pane-size.set.result" && message.type !== "error") return false;
+    const resolve = waiting.get(message.requestId ?? "");
+    if (resolve === undefined) return false;
+    waiting.delete(message.requestId!);
+    resolve(message.type !== "error" && message.outcome === "done");
+    return true;
+  };
+  return { press, receive };
 }

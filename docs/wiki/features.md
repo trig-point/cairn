@@ -36,6 +36,9 @@ shows the departure page.
   (`Rewound here · messages above were abandoned`).
 - **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
   marker you can click. A clipped tool result offers **Show full output**.
+- **Fixed size** keeps the agent's terminal at 120 columns by 40 rows on every device; each view shrinks
+  the text to fit, then scrolls. It can't be kept while something on that machine, such as an attached
+  Herdr window, sets its own size, and the page then says so.
 - Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
 - Chat works for Claude Code, Codex and Gemini (`agy`) agents. The tab reads `Chat · unavailable`
   for a Muse agent, when the machine's feed isn't live, or when the machine's connector is too old

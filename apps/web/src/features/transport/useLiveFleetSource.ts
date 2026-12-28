@@ -1,4 +1,4 @@
-import type { SendPaneSize } from "../terminal/fixedSize.ts";
+import { createPaneSizeSender, type SendPaneSize } from "../terminal/fixedSize.ts";
 import type { CancelReply } from "../send/index.ts";
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
@@ -419,6 +419,7 @@ export function createLiveFleetSocketBridge(
     : keyboardStoreArgument ?? new KeyboardStateStore();
   const directoryResolveStore = directoryResolveStoreArgument;
   const publishApproval = createPublishApproval((payload) => refs.sendRef.current(payload));
+  const paneSize = createPaneSizeSender((payload) => refs.sendRef.current(payload));
   const fleetHealth = createFleetHealthReader((payload) => refs.sendRef.current(payload), refs.usageNow);
   const usage = createUsageReader((payload) => refs.sendRef.current(payload), refs.usageNow);
   const trackedWork = createTrackedWorkReader((payload) => refs.sendRef.current(payload), refs.usageNow);
@@ -780,6 +781,7 @@ export function createLiveFleetSocketBridge(
   function receiveApprovalMessage(message: ServerMessage): boolean {
     if (!authenticatedSocket) return false;
     if (publishApproval.receive(message)) return true;
+    if (paneSize.receive(message)) return true;
     if (message.type === "agent.feed.status" && message.nodeId !== undefined && message.nodeId === approvalNodeId) {
       const { nodeId, corpusApprovalEpoch } = message;
       publishApproval.observe(message.status === "feed-available" && corpusApprovalEpoch !== undefined
@@ -1639,10 +1641,6 @@ export function createLiveFleetSocketBridge(
       return false;
     }
   };
-  // The answer is the agent's next row, so nothing waits for a reply.
-  const sendPaneSize: SendPaneSize = (target, keep) => {
-    refs.sendRef.current(JSON.stringify({ type: "agent.pane-size.set", requestId: createClientRequestId("pane-size"), ...target, keep }));
-  };
   const sendRename = (target: RenameTarget, epoch: number, name: string): boolean => {
     const requestId = createClientRequestId("rename");
     renameStore.markSending(target.occurrenceId, requestId);
@@ -1966,7 +1964,7 @@ export function createLiveFleetSocketBridge(
     killTakeoverAvailable,
     sendForget,
     sendRename,
-    sendPaneSize,
+    sendPaneSize: paneSize.press,
     sendParent,
     sendRestart,
     restartAvailable,

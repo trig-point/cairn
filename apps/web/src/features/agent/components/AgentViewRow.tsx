@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import { keepsSize, PaneSizeContext } from "../../terminal/fixedSize.ts";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
@@ -77,6 +77,7 @@ export function AgentViewRow({
 function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | null {
   const send = useContext(PaneSizeContext);
   const { paneSize, cairnAgentId } = agent;
+  const [notSaved, setNotSaved] = useState(false);
   if (send === null || paneSize === undefined || cairnAgentId === undefined) return null;
   const unavailable = paneSize === "unavailable";
   return (
@@ -91,14 +92,20 @@ function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | nu
           data-fixed-size-toggle
           data-touch-exempt="agent-header"
           disabled={unavailable}
-          onChange={(event) => send({ nodeId: agent.machine, paneId: agent.paneId, cairnAgentId }, event.currentTarget.checked)}
+          onChange={(event) => {
+            setNotSaved(false);
+            void send({ nodeId: agent.machine, paneId: agent.paneId, cairnAgentId }, event.currentTarget.checked)
+              .then((saved) => setNotSaved(!saved));
+          }}
           type="checkbox"
         />
         Fixed size
       </label>
-      {paneSize === "cannot-keep"
-        ? <span className="text-step--1 text-ink" role="status" title="A Herdr window on that machine sets its own size">Can't keep the size.</span>
-        : null}
+      {notSaved
+        ? <span className="whitespace-nowrap text-step--1 text-ink" role="status">Not saved</span>
+        : paneSize === "cannot-keep"
+          ? <span className="whitespace-nowrap text-step--1 text-ink" role="status" title="A Herdr window on that machine sets its own size">Can't keep the size.</span>
+          : null}
     </>
   );
 }
