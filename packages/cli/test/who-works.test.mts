@@ -5,7 +5,7 @@ import { parseLaneStartArguments } from "../src/lane-start.ts";
 import { unknownWorkerLine, whoWorks, type WhoWorksAsk } from "../src/review-panel/who-works.ts";
 
 type Answer = PullRequestAgentResultMessage["result"];
-const git = () => Promise.resolve("git@github.com:owner/repo.git\n");
+const git = () => Promise.resolve("https://github.com/owner/repo.git\n");
 const target = { git, baseRemote: "origin", targetBranch: "main", head: "a".repeat(40) };
 const answer = (state: Extract<Answer, { kind: "answer" }>["state"], more: object = {}): Answer =>
   ({ kind: "answer", repository: "owner/repo", number: 5, state, agents: [], ...more });

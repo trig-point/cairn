@@ -446,16 +446,19 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     verifyReplay: undefined,
     store: undefined,
     patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
-    whoWorks: async (signal: AbortSignal) => commits?.head && commits.base
-      ? whoWorks({ git: reviewGit(realpathSync.native(options.repo)), baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: commits.head },
-        AbortSignal.any([signal, AbortSignal.timeout(WHO_WORKS_LIMIT_MILLISECONDS)]), execution.askWhoWorks)
-      : undefined,
+    whoWorks: (signal: AbortSignal) => askWhoWorks(options, commits, execution.askWhoWorks, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
         { seatSetup, login, notSetUp, setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
+}
+
+async function askWhoWorks(options: PanelOptions, commits: Commits | undefined, ask: WhoWorksAsk | undefined, signal: AbortSignal) {
+  if (!commits?.head || !commits.base) return undefined;
+  return whoWorks({ git: reviewGit(realpathSync.native(options.repo)), baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: commits.head },
+    AbortSignal.any([signal, AbortSignal.timeout(WHO_WORKS_LIMIT_MILLISECONDS)]), ask);
 }
 
 async function readSeatSetup(repo: string | undefined, enabled: boolean) {
@@ -504,6 +507,13 @@ async function refusalForNobody(admission: ReviewAdmission, id: string, fingerpr
   }
   admission.keepNote(id, fingerprint, JSON.stringify(answer.record));
   return undefined;
+}
+
+async function startRefusal(admission: ReviewAdmission, id: string, fingerprint: string,
+  start: Awaited<ReturnType<typeof prepareStart>>, signal: AbortSignal): Promise<string | undefined> {
+  const tooLarge = await start.patchRefusal?.(signal);
+  if (tooLarge) return `${tooLarge.id}: ${tooLarge.reason}`;
+  return refusalForNobody(admission, id, fingerprint, start, signal);
 }
 
 function refuseStart(reason: string, execution: ReviewExecution): number {
@@ -576,10 +586,8 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       fingerprint = await start.fingerprint();
       // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
       const known = admission.lookup(runId, fingerprint);
-      const refused = known ? undefined : await start.patchRefusal?.(abort.signal);
-      if (refused) return refuseStart(`${refused.id}: ${refused.reason}`, execution);
-      const nobody = known ? undefined : await refusalForNobody(admission, runId, fingerprint, start, abort.signal);
-      if (nobody !== undefined) return refuseStart(nobody, execution);
+      const refusal = known ? undefined : await startRefusal(admission, runId, fingerprint, start, abort.signal);
+      if (refusal !== undefined) return refuseStart(refusal, execution);
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
