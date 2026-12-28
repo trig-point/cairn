@@ -711,23 +711,32 @@ foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskNa
 // locks that `host-state save` and `restore` hold, so if a task restarts this release's sidecar, they refuse rather than copy a live store.
 const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerTaskJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
 $names=$env:CAIRN_RUNNER_STOP -split ','
-foreach($name in $names){ Stop-ScheduledTask -TaskPath '\' -TaskName $name }
+$present=@(Get-ScheduledTask -TaskPath '\' | ForEach-Object { $_.TaskName })
+foreach($name in $names){ if($present -contains $name){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
-do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=(Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString(); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -ne 'Ready' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
+do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+
+/** Runs `change` again while another program holds the file for a moment. */
+function whileHeld<Result>(change: () => Result): Result {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return change(); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== "EPERM" && code !== "EBUSY") || attempt >= 5) throw error;
+    }
+  }
+}
 
 /** Writes `path` only if it does not exist yet: a temp file is hard-linked into place, so nothing is ever replaced. */
 export function writeOnce(path: string, body: string): boolean {
   const temporary = `${path}.${String(process.pid)}.tmp`;
   writeFileSync(temporary, body, { flag: "wx" });
   try {
-    for (let attempt = 0; ; attempt += 1) {
-      try { linkSync(temporary, path); return true; } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EEXIST") return false;
-        if ((code !== "EPERM" && code !== "EBUSY") || attempt >= 5) throw error;
-      }
-    }
+    whileHeld(() => { linkSync(temporary, path); });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
   } finally { unlinkSync(temporary); }
 }
 
@@ -735,7 +744,10 @@ export function writeOnce(path: string, body: string): boolean {
 function replaceReceipt(path: string, body: string): void {
   const temporary = `${path}.${String(process.pid)}.tmp`;
   writeFileSync(temporary, body);
-  renameSync(temporary, path);
+  try { whileHeld(() => { renameSync(temporary, path); }); } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 async function loopbackRead(configPath: string): Promise<{ served: string | undefined; health: string | undefined }> {
@@ -1142,9 +1154,12 @@ const message = (error: unknown): string => (error instanceof Error ? error.mess
 /** Every Cairn task but cairn.herdr, on both tracks: the backup needs the sidecar stopped, and Herdr's panes must live. */
 const cairnTasks = (go: Pick<Go, "expectedTasks">): string[] => go.expectedTasks.filter((name) => name !== "cairn.herdr");
 
-async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number): Promise<void> {
+/** A failed install can leave a task off or take it away, so on the way back that counts as stopped. */
+const STOPPED = { before: ["Ready"], wayBack: ["Ready", "Disabled", "Gone"] };
+
+async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number, stopped = STOPPED.before): Promise<void> {
   const states = (await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: names.join(",") }, timeoutMs)).tasks as Record<string, string>;
-  const running = names.filter((name) => states[name] !== "Ready");
+  const running = names.filter((name) => !stopped.includes(states[name] ?? ""));
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
 }
 
@@ -1199,7 +1214,7 @@ class RollbackUnsafe extends Error {}
 
 /** Saves or restores the host's state with the target's command, which runs no installer. */
 async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number): Promise<string[]> {
-  const result = await io.runChild(process.execPath, [bin, "host-state", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
+  const result = await io.runChild(process.execPath, ["--disable-warning=ExperimentalWarning", bin, "host-state", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
   const lines = (result.stderr ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
   // Its progress lines frame the cause. An error outside the command carries the same prefix.
   const cause = lines.filter((line) => !line.startsWith("cairn: ")), said = (cause.length > 0 ? cause : lines).join(" ");
@@ -1281,16 +1296,16 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
 type WayBack = Pick<Run, "paths" | "step" | "receipt"> & { go: UpdateFacts["go"] };
 
 /**
- * The restore writes its plan before its first change. It can still fail after it removed the plan at its end; the old
- * release is back by then, so without exit 2 the link must still name the new one.
+ * The new release may start again only while the link names it: a failed install points it back, and so does a restore that
+ * fails after it removed its plan. The restore writes that plan before its first change.
  */
 function changedNothing({ paths, receipt }: WayBack, error: unknown, releaseDir: string, backup: string, io: DeployIo): boolean {
   try {
+    if (realpathSync.native(join(releasePaths(io, paths).releases, "current")) !== realpathSync.native(releaseDir)) return false;
     const planPath = join(backup, RESTORE_PLAN_FILE);
+    if (lstatSync(planPath, { throwIfNoEntry: false }) === undefined) return true;
     // Exit 2 over a plan without a step: an earlier run at most switched tasks off, and somebody wrote since.
-    if (lstatSync(planPath, { throwIfNoEntry: false }) !== undefined) return error instanceof HostStateFailure && error.exitCode === 2 && readJson(planPath).step === undefined;
-    return error instanceof HostStateFailure && error.exitCode === 2
-      || realpathSync.native(join(releasePaths(io, paths).releases, "current")) === realpathSync.native(releaseDir);
+    return error instanceof HostStateFailure && error.exitCode === 2 && readJson(planPath).step === undefined;
   } catch (unread) {
     receipt.restoreUnclear = message(unread);
     return false;
@@ -1370,7 +1385,7 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     try { await checked.waitForJudge(); } catch (error) { receipt.reviewCutOff = message(error); }
   }
   step("rollback-stop");
-  await stopCairnTasks(io, stopped, budget(90_000));
+  await stopCairnTasks(io, stopped, budget(90_000), STOPPED.wayBack);
   const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io);
   const herdrWentBack = await startRestored(run, checked, said, stopped, budget, io);
   if (baseline !== undefined && !herdrWentBack) {

@@ -851,12 +851,13 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       }
       return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
     },
-    runChild: (_file, args) => {
+    runChild: (_file, given) => {
+      const quiet = given[0] === "--disable-warning=ExperimentalWarning", args = quiet ? given.slice(1) : given;
       children.push(args);
       if (args.includes("--check")) return Promise.resolve({ code: 0, stdout: "Host install check passed\n", timedOut: false });
       events.push(args.slice(1, 3).join(" "));
       const scripted = options.child?.(args);
-      if (scripted !== undefined) return Promise.resolve(scripted);
+      if (scripted !== undefined) return Promise.resolve(quiet || scripted.stderr === undefined ? scripted : { ...scripted, stderr: `(node:1) ExperimentalWarning: SQLite\n${scripted.stderr}` });
       if (args[1] === "host-state") {
         if (args[2] === "restore") installed = rollback;
         else mkdirSync(args[3]!, { recursive: true });
@@ -1225,6 +1226,13 @@ void test("after a passed update only its own saved set stays, and after a faile
 });
 
 const planOf = (paths: Paths): string => join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`, runner.RESTORE_PLAN_FILE);
+/** The folder whose `current` names `folder`, as the link to the running release does. */
+function currentNames(paths: Paths, folder: string): string {
+  const releases = join(paths.root, "releases");
+  mkdirSync(releases, { recursive: true });
+  if (!existsSync(join(releases, "current"))) symlinkSync(folder, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+  return releases;
+}
 /** An update whose way back is cut off inside the restore, as a restart of Windows does it. */
 async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "files" | undefined, receiptStays = false) {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
@@ -1240,7 +1248,7 @@ async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "f
   const recordPath = join(paths.root, "state", "install-record.json");
   return { paths, steps, recordPath, resume: async (options: FakeOptions = {}) => {
     const after = fakeIo({ code: 0 }, options);
-    after.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+    after.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath };
     return { code: await runner.resumeRestore(paths, after.io), ...after };
   } };
 }
@@ -1368,6 +1376,7 @@ void test("a refused restore leaves the candidate installed and restarts only th
       const served = await read(configPath);
       return restartFails && fake.events.includes("host-state restore") ? { ...served, health: "unhealthy" } : served;
     };
+    fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(paths.root, "install-record.json") };
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, failure);
     const receipt = receiptOf(paths);
@@ -1381,8 +1390,28 @@ void test("a refused restore leaves the candidate installed and restarts only th
   }
 });
 
+void test("the way back goes on over a task that the failed install left off or took away", async (context) => {
+  for (const state of ["Disabled", "Gone"]) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 1 }, { child: (args) => {
+      if (args[1] === "install") Object.assign(tasks, { "cairn.connector": state });
+      return undefined;
+    } }), tasks: Record<string, string> = {}, powershell = fake.io.powershell;
+    fake.io.powershell = async (script, env, timeout) => {
+      const answer = await powershell(script, env, timeout) as { tasks: Record<string, string> };
+      return env.CAIRN_RUNNER_STOP === undefined ? answer : { tasks: { ...answer.tasks, ...tasks } };
+    };
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual([receiptOf(paths).outcome, fake.events.slice(-2)], ["ROLLED-BACK", ["host-state restore", `start ${cairnOnly}`]], state);
+  }
+});
+
 void test("after a failed restore the new release starts again only when nothing was changed", async (context) => {
   const cases: [string, { code: number | null; timedOut?: true; plan?: true; link: "new" | "old" | "none" }, boolean][] = [
+    ["somebody wrote since", { code: 2, link: "new" }, true],
+    ["somebody wrote since, but the install went back to the old release", { code: 2, link: "old" }, false],
+    ["somebody wrote since, over an earlier run", { code: 2, plan: true, link: "old" }, false],
     ["a store that cannot be compared", { code: 1, link: "new" }, true],
     ["out of time before the first change", { code: null, timedOut: true, link: "new" }, true],
     ["the first change was made", { code: 1, plan: true, link: "new" }, false],
@@ -1396,7 +1425,7 @@ void test("after a failed restore the new release starts again only when nothing
     const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
       if (args[2] !== "restore") return undefined;
       if (plan) writeFileSync(planOf(paths), "{}");
-      if (link !== "none") symlinkSync(link === "new" ? releaseDir : neighbour, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+      if (link !== "none") currentNames(paths, link === "new" ? releaseDir : neighbour);
       return { code, stdout: "", timedOut, stderr: "Cannot compare the tracked-work store.\n" };
     } });
     fake.io.releasePaths = { releases, recordPath: join(paths.root, "state", "install-record.json") };
@@ -1595,7 +1624,7 @@ void test("install's coded Herdr refusal rolls back with the coded line first, r
   wire(steps, releaseDir, fake.io);
   let restoredWithTarget = false;
   const restoring = fake.io.runChild;
-  fake.io.runChild = (file, args, ...rest) => { if (args[2] === "restore") restoredWithTarget = existsSync(releaseDir); return restoring(file, args, ...rest); };
+  fake.io.runChild = (file, args, ...rest) => { if (args.includes("restore")) restoredWithTarget = existsSync(releaseDir); return restoring(file, args, ...rest); };
   assert.equal(await runGo(paths, steps), 1);
   const receipt = receiptOf(paths);
   assert.equal(receipt.outcome, "ROLLED-BACK");
