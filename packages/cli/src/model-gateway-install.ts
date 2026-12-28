@@ -2164,7 +2164,7 @@ async function createOrStartContainer({ adapter, record }: Pick<ModelGatewayReso
   const identityProblem = recordedContainerIdentityProblem(record, container.name, current.settings.id);
   if (identityProblem !== undefined) return { reason: identityProblem };
   const created = containerWasCreatedByCairn(record, container.name, current.settings.id);
-  const restartWas = !keepSettings && container.restartPolicy === "always" && isLegacyRestart(current.settings.restart, created) ? current.settings.restart : undefined;
+  const restartWas = restartToUndo(container, current.settings.restart, created, keepSettings);
   if (restartWas !== undefined) {
     if (await runDiscardingOutput(adapter, ["container", "update", "--restart", container.restartPolicy, current.settings.id]) !== undefined) {
       return { reason: `Docker could not change the restart policy of container ${container.name}.` };
@@ -2650,6 +2650,10 @@ async function compareContainer({ adapter, codexGatewayImage }: Pick<ModelGatewa
 
 /** `no` is what `stop` leaves on a machine the record closed, so it is undone only on a container Cairn made. */
 const isLegacyRestart = (restart: string, created: boolean) => restart === "unless-stopped" || created && restart === "no";
+
+function restartToUndo(container: ContainerPlan, restart: string, created: boolean, keepSettings: boolean): string | undefined {
+  return !keepSettings && container.restartPolicy === "always" && isLegacyRestart(restart, created) ? restart : undefined;
+}
 
 function containerDifferences(plan: ContainerPlan, settings: ContainerSettings, defaults: ImageSettings, { created, inactiveOwned = false }: ContainerOrigin): string[] {
   const differences: string[] = [];

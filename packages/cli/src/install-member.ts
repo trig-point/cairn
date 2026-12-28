@@ -256,7 +256,8 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const decision = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, nodeId);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
-  const elsewhere = await recordedElsewhere(context.environment, decision, nodeId);
+  // Asked again: the wait for the host's approval can be long, and only one machine may start the gateways.
+  const elsewhere = decision.kind === "gateway-machine" ? await readGatewayMoveRefusal(context.environment, nodeId) : undefined;
   if (elsewhere !== undefined) return { status: "refused", reason: refusalWithRecord(elsewhere, admitted.modelGateway, recordPath) };
   // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
   const kindsProblem = namedKindsProblem(request, gateway);
@@ -511,14 +512,19 @@ function validateRequest(request: MemberInstallRequest, context: ResolvedMemberC
 /** A retained admission keeps its services as they are, whatever the request says. */
 const replacesServices = (request: MemberInstallRequest, retainedAdmission: boolean): boolean => request.overwrite && !retainedAdmission;
 
+/** Asked before the first write. A retained admission gets no exception: the flag still asks to run the gateways. */
+async function refusedBeforeWriting(request: MemberInstallRequest, environment: NodeJS.ProcessEnv, nodeId: string): Promise<InstallOutcome | undefined> {
+  const closed = request.modelGateway === true ? await readGatewayMoveRefusal(environment, nodeId) : undefined;
+  return closed === undefined ? undefined : { status: "refused", reason: `${closed} Nothing was written.` };
+}
+
 async function installMemberUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, herdr: string, copies: string[], gateway: GatewayPass | undefined, corpusNode: string | undefined,
   folders: readonly (readonly [string, Ownership])[], settleFleetMode?: () => string | undefined): Promise<PreparedMember | InstallOutcome> {
   const problems: string[] = [];
   const planned = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
   if (planned === undefined || problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
-  // Asked before the first write. A retained admission gets no exception: the flag still asks to run the gateways.
-  const closed = request.modelGateway === true ? await readGatewayMoveRefusal(context.environment, planned.nodeId) : undefined;
-  if (closed !== undefined) return { status: "refused", reason: `${closed} Nothing was written.` };
+  const closed = await refusedBeforeWriting(request, context.environment, planned.nodeId);
+  if (closed !== undefined) return closed;
   const manager = context.manager;
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => inspectCheckedMaterials(planned.paths, planned.nodeId, context, problems), () => problems.length === 0);
   if (planned.record.member !== undefined && materials.credential === undefined) problems.push("credential-missing: a recorded member credential is never reminted or rotated; manually repair or reprovision with the original host");
@@ -782,11 +788,6 @@ function planGatewayRoute(plan: MemberConfigPlan, request: MemberInstallRequest,
   return request.gatewayClientPorts === undefined ? plan : withGatewayRoute(plan, withGatewayClientPorts(saved, request.gatewayClientPorts));
 }
 
-/** The host's word can be older than this machine's record, and only one machine may start the gateways. */
-async function recordedElsewhere(environment: NodeJS.ProcessEnv, decision: MemberGatewayDecision, nodeId: string): Promise<string | undefined> {
-  return decision.kind === "gateway-machine" ? await readGatewayMoveRefusal(environment, nodeId) : undefined;
-}
-
 async function qualifyGatewayBeforeReplacement(context: ResolvedMemberContext, request: MemberInstallRequest,
   plan: MemberConfigPlan, credential: MemberMaterials["credential"]): Promise<GatewayPass | undefined> {
   if (context.guidedSetup !== true || credential === undefined || plan.record.member?.retainedAdmission !== undefined) return undefined;
@@ -809,8 +810,6 @@ async function qualifyGatewayBeforeReplacement(context: ResolvedMemberContext, r
   if (host.nodeId !== plan.nodeId) throw new GatewayPortFailure("Host gateway plan names another member.");
   const decision = decideRecordedGateway(saved, host.modelGateway, request.modelGateway === true, plan.nodeId);
   if (decision.kind === "refuse") throw new GatewayPortFailure(decision.reason);
-  const elsewhere = await recordedElsewhere(context.environment, decision, plan.nodeId);
-  if (elsewhere !== undefined) throw new GatewayPortFailure(elsewhere);
   return decision.kind === "keep" ? undefined : decision;
 }
 

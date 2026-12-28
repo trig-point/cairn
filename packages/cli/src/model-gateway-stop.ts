@@ -91,12 +91,7 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
 async function stopEverywhere(context: GatewayStopContext, record: InstallRecord, { paths, clock, progress }: Omit<OpenedRecord, "record">,
   agreed: boolean, signals: StopRun["signals"], failed: StopRun["failed"]): Promise<number> {
   const dockerAt = context.dockerAt ?? ((host) => createModelGatewayDockerAdapter(process.platform, undefined, undefined, undefined, undefined, () => host));
-  let presentHost: string | undefined;
-  try { presentHost = configuredGatewayDockerEndpoint(context.environment); }
-  catch (error) {
-    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-    throw new MoveProblem(`Can't read ${resolveConfigFilePath(context.environment)}: ${cause instanceof Error ? cause.message : String(cause)}`);
-  }
+  const presentHost = presentDockerHost(context.environment);
   const { gateway, keptGateways } = recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, dockerAt);
   const targets = [...gateway === undefined ? [] : [{ gateway: withUpdateContainers(gateway), docker: context.adapter }], ...keptGateways]
     .filter((target) => target.gateway.resources.some((resource) => resource.kind === "container"));
@@ -106,31 +101,46 @@ async function stopEverywhere(context: GatewayStopContext, record: InstallRecord
   for (const [index, target] of targets.entries()) {
     failed.line = NOTHING_STOPPED;
     const run: StopRun = { ...stopRun({ ...context, adapter: target.docker }, { gateway: target.gateway, clock, progress }, signals, failed), byId: true, ...goAhead === undefined ? {} : { goAhead } };
-    try { exitCode = Math.max(exitCode, await stop(run, agreed)); }
-    catch (error) {
-      if (targets.length === 1 || error instanceof NotAgreed && index === 0) throw error;
-      if (error instanceof NoServers && error.removed !== undefined && await findForeign(run, []) === undefined) {
-        for (const name of error.removed) context.print(`${name} is gone.`);
-        continue;
-      }
-      context.print(`Docker at ${ownAddress(target.docker) ?? "this computer"}: ${reason(error, "The gateway stop failed.")}`);
-      exitCode = 1;
-    }
+    exitCode = Math.max(exitCode, await stopOne(run, agreed, { only: targets.length === 1, first: index === 0 }));
     if (signals.count > 0) break;
   }
-  if (goAhead !== undefined) {
-    if (exitCode !== 0 || signals.count > 0) context.print(STOP_UNKNOWN);
-    else if (await unreadLine(context) !== undefined) {
-      context.print((await unreadLine(context))!);
-      context.print(STOP_UNKNOWN);
-      exitCode = 1;
-    } else {
-      const refusal = await readGatewayMoveRefusal(context.environment);
-      if (refusal !== undefined) context.print(refusal);
-      context.print(goAhead.inWsl ? "You can stop WSL now." : "Gateways stopped.");
-    }
-  }
+  if (goAhead !== undefined) exitCode = await printGoAhead(context, goAhead.inWsl, exitCode !== 0 || signals.count > 0);
   return signals.count > 0 ? 1 : exitCode;
+}
+
+function presentDockerHost(environment: GatewayStopContext["environment"]): string | undefined {
+  try { return configuredGatewayDockerEndpoint(environment); }
+  catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    throw new MoveProblem(`Can't read ${resolveConfigFilePath(environment)}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+/** One of several Dockers: its failure is named and the others go on. */
+async function stopOne(run: StopRun, agreed: boolean, { only, first }: Readonly<{ only: boolean; first: boolean }>): Promise<number> {
+  try { return await stop(run, agreed); }
+  catch (error) {
+    if (only || error instanceof NotAgreed && first) throw error;
+    if (error instanceof NoServers && error.removed !== undefined && await findForeign(run, []) === undefined) {
+      for (const name of error.removed) run.context.print(`${name} is gone.`);
+      return 0;
+    }
+    run.context.print(`Docker at ${ownAddress(run.context.adapter) ?? "this computer"}: ${reason(error, "The gateway stop failed.")}`);
+    return 1;
+  }
+}
+
+async function printGoAhead(context: GatewayStopContext, inWsl: boolean, failed: boolean): Promise<number> {
+  const unread = failed ? undefined : await unreadLine(context);
+  if (unread !== undefined) context.print(unread);
+  if (failed || unread !== undefined) {
+    context.print(STOP_UNKNOWN);
+    return 1;
+  }
+  const refusal = await readGatewayMoveRefusal(context.environment);
+  if (refusal !== undefined) context.print(refusal);
+  context.print(inWsl ? "You can stop WSL now." : "Gateways stopped.");
+  return 0;
 }
 
 /** An unfinished update no longer matters where nothing starts again: both its containers are stopped, and the record keeps it. */
@@ -425,6 +435,13 @@ type Servers = Readonly<{ servers: readonly Server[]; helpers: readonly ServerSt
 
 export const readServers = (run: StopRun): Promise<Servers> => installWait(run, "reading the gateways", run.clock, () => findServers(run));
 
+async function readRecorded(adapter: ModelGatewayDockerAdapter, entry: ModelGatewayContainerRecord, moved: boolean): Promise<ServerState | "gone" | undefined> {
+  const byId = (entry.created || moved) && entry.containerId !== undefined;
+  const state = await readState(adapter, byId ? entry.containerId : entry.name, byId);
+  // An owner may have replaced their container under the same name.
+  return state === "gone" && byId && !entry.created ? readState(adapter, entry.name, false) : state;
+}
+
 /** Every recorded server that is still there, whether or not Cairn made it or still selects its kind. */
 async function findServers({ adapter, gateway, byId: moved }: StopRun): Promise<Servers> {
   if (!await dockerAvailable(adapter)) throw new MoveProblem(adapter.unavailableReason ?? "Docker did not answer.");
@@ -436,14 +453,13 @@ async function findServers({ adapter, gateway, byId: moved }: StopRun): Promise<
   for (const entry of gateway.resources) {
     if (entry.kind !== "container") continue;
     const helper = entry.created && entry.name.endsWith("-login");
-    const byId = (entry.created || moved === true) && entry.containerId !== undefined;
-    let state = await readState(adapter, byId ? entry.containerId : entry.name, byId);
-    // An owner may have replaced their container under the same name.
-    if (state === "gone" && byId && !entry.created) state = await readState(adapter, entry.name, false);
+    const state = await readRecorded(adapter, entry, moved === true);
     if (state === undefined) throw new MoveProblem(`Docker could not read ${entry.name}.`);
     if (state === "gone" || !state.volumes.includes(entry.volume)) {
-      if (!helper) gone.push(entry.name);
-      if (!helper && state !== "gone") unremoved = true;
+      if (!helper) {
+        gone.push(entry.name);
+        unremoved ||= state !== "gone";
+      }
     } else if (helper) helpers.push(state);
     else {
       present.add(entry.name);
