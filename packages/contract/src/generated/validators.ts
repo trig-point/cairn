@@ -2689,7 +2689,7 @@ export const agentStateSchema = zod.object({
   }).strip().optional(),
   "effortObservation": zod.object({
     "value": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]),
-    "source": zod.enum(["live", "at-start"]),
+    "source": zod.enum(["live", "at-start", "unconfirmed"]),
   }).strip().optional(),
   "unknownReason": zod.enum(["screen-pending", "screen-unreadable", "screen-unparsed", "prompt-unrecognized", "not-observed", "background-unread", "record-unreadable", "record-unrecognized", "record-gap"]).optional(),
   "background": zod.boolean().optional(),

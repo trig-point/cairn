@@ -13,6 +13,7 @@ import { absentBuildFiles, buildFileNames, checkedProof, isOrphanProof, uploaded
 import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { isMainModule } from "./main-module.mts";
+import { isMainCiRun } from "./main-ci-runs.mts";
 
 /** The newest builds that stay. Counted by main merges, it covers the longest install run several times over. */
 export const KEEP_BUILDS = 180;
@@ -216,12 +217,12 @@ export async function downloadBuildArchive(github: GitHub, files: readonly Relea
 
 type WorkflowRun = Readonly<{ id: number; run_attempt: number; path: string; event: string; head_branch: string; head_sha: string; status: string; conclusion: string | null }>;
 
-/** This repository's runs of one workflow for a push of this commit to main. */
-export async function readPushRuns(github: GitHub, workflow: string, commit: string): Promise<WorkflowRun[]> {
-  const path = `actions/workflows/${workflow}/runs?${new URLSearchParams({ head_sha: commit, event: "push", branch: "main", per_page: "100" })}`;
+/** This repository's runs of one workflow that count for this commit on main. */
+export async function readMainRuns(github: GitHub, workflow: string, commit: string): Promise<WorkflowRun[]> {
+  const path = `actions/workflows/${workflow}/runs?${new URLSearchParams({ head_sha: commit, branch: "main", per_page: "100" })}`;
   const runs = (await read(github, path) as { workflow_runs?: WorkflowRun[] } | undefined)?.workflow_runs;
   if (!Array.isArray(runs)) throw new Error(`Cannot read the runs of ${workflow}`);
-  return runs.filter(run => run.path === `.github/workflows/${workflow}` && run.event === "push" && run.head_branch === "main" && run.head_sha === commit);
+  return runs.filter(run => run.path === `.github/workflows/${workflow}` && isMainCiRun(run) && run.head_sha === commit);
 }
 
 export type ProvenBuild = Readonly<{ commit: string; proof: BuildProof; file: ReleaseFile }>;

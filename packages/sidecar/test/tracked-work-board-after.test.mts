@@ -293,6 +293,16 @@ void test("a merged pull request's round stands at its start as the review store
   ]);
 });
 
+void test("a step that stands on commits nobody reviewed says so in its open line and in its history", (context) => {
+  const { pass, step, linesAt, answer } = board(context);
+  pass(0);
+  const found = step(5, "CAI-1", "clear-to-merge");
+  pass(5, { answers: [{ ...found, answer: { ...found.answer, notJudged: ["commits-since-review"] } }] });
+  const text = "Clear to merge, later commits not reviewed";
+  assert.ok(boardListLines(answer(6), (stamp) => stamp).some((line) => line.includes(`Step: ${text}, since`)));
+  assert.ok(linesAt(6).some((line) => line.includes(`CAI-1  ${text}, first seen`)));
+});
+
 void test("this part keeps its own two limits, with the steps in force first, and goes before any open step when the reply is too large", (context) => {
   const read = (name: string, open: number, ended: number) => {
     const { pass, step, answer } = board(context);
