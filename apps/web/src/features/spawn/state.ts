@@ -415,6 +415,18 @@ export function isPaidKeyKind(kind: string): kind is PaidKeyKind {
   return kind === "claude" || kind === "codex";
 }
 
+function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
+  // A level the new harness does not accept would be refused at the connector, so it is
+  // dropped here rather than left in a picker that no longer offers it.
+  const keepsEffort = currentDraft.effort === ""
+    || kindAcceptsEffort(nextKind, currentDraft.effort);
+  // A model belongs to the kind it was picked for.
+  const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+  const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+  // A ticked box the new type refuses would be shut and still block Start.
+  return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -434,18 +446,8 @@ export function updateSpawnDraft(
     }
     case "name":
       return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
-    case "kind": {
-      const nextKind = fieldValue ?? "";
-      // A level the new harness does not accept would be refused at the connector, so it is
-      // dropped here rather than left in a picker that no longer offers it.
-      const keepsEffort = currentDraft.effort === ""
-        || kindAcceptsEffort(nextKind, currentDraft.effort);
-      // A model belongs to the kind it was picked for.
-      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-      const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-      // A ticked box the new type refuses would be shut and still block Start.
-      return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
-    }
+    case "kind":
+      return draftForKind(currentDraft, fieldValue ?? "");
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
     case "model":
