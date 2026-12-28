@@ -899,7 +899,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     timeout-minutes: 150
     env:
       CAIRN_TEST_SELECTION: pr
