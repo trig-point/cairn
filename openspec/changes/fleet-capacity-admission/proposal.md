@@ -23,4 +23,4 @@ Cairn has a benchmark for push checks, but it cannot tell how many lanes each fl
 
 ## Impact
 
-The change affects the sidecar, connector, CLI lane start and web spawn. It builds on the existing benchmark harness, task ledger, live lane counts and load admission. CAI-2492 is allowed during the Web V1 freeze by the operator's Nov 20 request recorded on the ticket.
+The change affects the sidecar, connector, CLI lane start and web spawn. It builds on the existing benchmark harness, live lane counts and load admission. CAI-2492 is allowed during the Web V1 freeze by the operator's Nov 20 request recorded on the ticket.

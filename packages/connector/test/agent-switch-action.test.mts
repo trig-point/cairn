@@ -774,5 +774,5 @@ void test("a Claude that leaves while its start is read is proved gone, and the 
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
-  assert.equal((await identities.port.cancelSwitch(SAVED.id, () => undefined)).kind, "in-effect");
+  assert.equal((await identities.port.cancelSwitch!(SAVED.id, () => undefined)).kind, "in-effect");
 });

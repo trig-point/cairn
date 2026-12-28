@@ -80,10 +80,11 @@ async function stampAfterRead(reader: ClaudeSessionStatusReader, list: RawFeedEv
   return stampsOf(reader.apply(list));
 }
 
-void test("the captured file parses to its five fields and nothing else", () => {
+void test("the captured file parses to its six fields and nothing else", () => {
   const withExtras = fileText({ cwd: "/somewhere/private", messagingSocketPath: "/tmp/cc-socks/1.sock", name: "lane" });
   assert.deepEqual(parseClaudeSessionFile(CAPTURED_FILE, withExtras), {
     pid: 69223,
+    startedAt: 1791385624200,
     sessionId: "88da7fb0-deae-48f4-b825-84330a299c75",
     procStart: "Wed Oct  7 15:07:03 2026",
     status: "idle",

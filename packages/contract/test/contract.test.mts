@@ -1115,6 +1115,7 @@ void test("every refused switch step has its fixed words", () => {
     unnamed: "Give it a name first",
     folder: "Folder unread",
     process: "Process unread",
+    paneUnread: "Pane unread",
     processChanged: "Process changed",
     folderUnavailable: "Folder unavailable",
     nameTaken: "Agent name is taken",

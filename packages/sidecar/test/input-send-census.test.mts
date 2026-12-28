@@ -57,6 +57,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverStop :: this.#port.sendKeys :: ":
     "operator Stop under the session lease, through a connector that checks the pane",
+  "packages/sidecar/src/input/index.ts :: #deliverCancel :: this.#port.sendKeys :: ":
+    "operator's Cancel under the session lease, in the agent's order, on the Up key only",
   "packages/sidecar/src/input/index.ts :: #deliverClearLine :: this.#port.sendKeys :: ":
     "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendText :: ":
@@ -110,12 +112,20 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "one Escape into the checked session after a working screen with no dialog",
   "packages/connector/src/actions/executor.ts :: executeClearLine :: this.requestDaemon :: pane.send_keys":
     "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
+  // Test contract corrected because: CAI-7274 adds Cancel, which takes the operator's own waiting messages back into the input line.
+  "packages/connector/src/actions/executor.ts :: executeCancelWaiting :: this.requestDaemon :: pane.send_keys":
+    "operator's Cancel under the session lease, one Up into an empty input line while only his own messages wait",
+  "packages/connector/src/actions/executor.ts :: leaveHistory :: this.requestDaemon :: pane.send_keys":
+    "one Down that leaves the typed history Up opens when nothing was waiting any more",
   "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
+  // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.
+  "packages/connector/src/actions/executor.ts :: answerBackgroundWorkDialog :: this.requestDaemon :: pane.send_keys":
+    "a saved switch's end on Windows: Enter only while the checked Claude lives and a screen just read has the first option marked",
   // Test contract corrected because: CAI-2506 adds the Enter agent.prompt presses again while
   // Claude Code's composer still holds an image prompt, inside the same admitted action.
   "packages/connector/src/actions/executor.ts :: enterIfStillHeld :: this.requestDaemon :: pane.send_keys":
