@@ -15,6 +15,9 @@ export const AGENT_SWITCH_REASONS = [
 ] as const;
 export type AgentSwitchReason = (typeof AGENT_SWITCH_REASONS)[number];
 
+/** The `detail` of a waiting switch whose Claude still asks, in its terminal, what to do with its background work. */
+export const SWITCH_ASKS_ABOUT_BACKGROUND_WORK = "Claude asks about background work";
+
 /** What rows carry. `detail` holds Cairn's own words, never text from a screen or a key. */
 export type AgentSwitch = Readonly<{
   id: string;
@@ -36,7 +39,9 @@ export type AgentSwitchActionPayload =
     expectedRoute?: ManagedRoute;
     paidKey?: string;
   }>
-  | Readonly<{ step: "end" | "start" | "cancel"; switchId: string }>;
+  | Readonly<{ step: "end" | "start"; switchId: string }>
+  /** `onlyOpen`: a closed switch stays, for its row to say why. Without it a cancel also dismisses. */
+  | Readonly<{ step: "cancel"; switchId: string; onlyOpen?: true }>;
 
 export type AgentSwitchActionResult = Readonly<{ switch: AgentSwitch }>;
 
@@ -58,6 +63,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   unnamed: "Give it a name first",
   folder: "Folder unread",
   process: "Process unread",
+  paneUnread: "Pane unread",
   processChanged: "Process changed",
   folderUnavailable: "Folder unavailable",
   nameTaken: "Agent name is taken",

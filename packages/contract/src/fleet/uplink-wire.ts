@@ -1,3 +1,4 @@
+import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -769,6 +770,8 @@ export type AgentStartActionPayload = Readonly<{
   ticket?: string;
   /** The started agent's stored role; null means it has none, absent means the sidecar could not find out. */
   agentRole?: AgentRole | null;
+  /** A resume only: every role stored for this machine by Cairn agent ID, sent when the role store was read. */
+  resumeRoles?: Readonly<Record<string, AgentRole>>;
   /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
 }>;
@@ -1271,7 +1274,7 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 /** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
-export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
 /** Either the model of a new start, or the conversation whose saved model its machine reads. */
 export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
@@ -2030,6 +2033,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
@@ -3184,13 +3189,27 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
-    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...parseResume(payload),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
     ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function parseResume(payload: Readonly<Record<string, unknown>>): Pick<AgentStartActionPayload, "resumeSessionId" | "resumeRoles"> {
+  return {
+    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...(payload.resumeRoles === undefined ? {} : { resumeRoles: requiredResumeRoles(payload.resumeRoles) }),
+  };
+}
+
+function requiredResumeRoles(value: unknown): Readonly<Record<string, AgentRole>> {
+  return Object.fromEntries(Object.entries(asRecord(value, "Uplink agent.start payload field resumeRoles")).map(([cairnAgentId, role]) => {
+    if (!isAgentRole(role)) throw new UplinkWireError("Uplink agent.start payload field resumeRoles holds an unknown role");
+    return [cairnAgentId, role];
+  }));
 }
 
 function nullableAgentRole(record: Readonly<Record<string, unknown>>): AgentRole | null {
@@ -3517,6 +3536,7 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const payload = asRecord(value, context);
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
+  if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
   if (step !== "save") return { step, switchId };
   return {
     step,
@@ -5899,6 +5919,12 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
+// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
+  const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
+  return parsed.success ? { corpusTools: parsed.data } : {};
+}
+
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
   const route = result.route;
   if (route === undefined) return {};
@@ -5960,6 +5986,7 @@ function parseHelloFrame(
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
     ...geminiKindField(record),
+    ...corpusToolsField(record),
     ...directorRoleField(record),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
