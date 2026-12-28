@@ -3,7 +3,6 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 import { occurrenceLeaseKey } from "@cairn/sidecar";
-import { pageBefore } from "../../../connector/src/transcript/indexed-paging.ts";
 
 import type { DirectorInboxRequestMessage, WorkflowChangeRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
@@ -285,13 +284,11 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
   if (brief && options.readingAfterBrief === undefined) reply({ ...laneState("waiting", message.sessionId), name: world.spawnedName });
 }
 
-/** Serves rows given oldest first through the real reader's paging, so a page comes back in its order. */
+/** Pages rows given oldest first as the connector does: newest first, from the cursor's position down. */
 function pagedTranscript(rows: readonly TranscriptPageMessage["items"][number][], limit: number, from: string | undefined): Pick<TranscriptPageMessage, "items" | "cursor" | "reachedEnd"> {
-  const index = { end: rows.length, endOffset: rows.length, items: rows.map((row, position) => ({ row, position })), firstIndexAtOrAfter: (position: number) => position };
-  const codec = { startOf: (_state: unknown, cursor: { position: number }) => ({ from: cursor.position }), encode: (_state: unknown, position: number) => String(position) };
-  const page = pageBefore({ index } as never, (from === undefined ? undefined : { position: Number(from) }) as never, limit, codec as never,
-    ((item: { row: TranscriptPageMessage["items"][number] }) => item.row) as never);
-  return { items: page.entries.map(entry => entry.item as TranscriptPageMessage["items"][number]), cursor: page.cursor, reachedEnd: page.reachedEnd };
+  const below = from === undefined ? rows.length : Number(from);
+  const first = Math.max(0, below - limit);
+  return { items: rows.slice(first, below).reverse(), cursor: String(first), reachedEnd: first === 0 };
 }
 
 function answerKill(message: Extract<ClientMessage, { type: "agent.kill" }>,
