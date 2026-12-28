@@ -11,9 +11,11 @@ const SAVED = "made-up-saved-key";
 const FILES = ["github-access/tokens.dpapi", "linear-connections/connections.dpapi", "linear-webhooks/webhooks.dpapi",
   "github-apps/apps.dpapi", "github-apps/probe.dpapi", "github-workflow-push/apps.dpapi", "github-workflow-push/probe.dpapi"];
 const FOLDERS = ["github-access", "linear-connections", "linear-webhooks", "github-apps", "github-workflow-push"];
-const HOSTS = ["cairn-github-access.invalid", "cairn-linear-connections.invalid", "cairn-linear-webhooks.invalid", "cairn-github-apps.invalid",
-  "cairn-github-apps-probe.invalid", "cairn-github-workflow-push.invalid", "cairn-github-workflow-push-probe.invalid"];
-const NEIGHBOURS = ["cairn-github-access.invalid another-state-folder", "github.com person"];
+/** The Keychain's server name of a vault. */
+const hostOf = (name: string) => `${name}.invalid`;
+const HOSTS = ["cairn-github-access", "cairn-linear-connections", "cairn-linear-webhooks", "cairn-github-apps",
+  "cairn-github-apps-probe", "cairn-github-workflow-push", "cairn-github-workflow-push-probe"].map(hostOf);
+const NEIGHBOURS = [`${hostOf("cairn-github-access")} another-state-folder`, `${hostOf("git")} person`];
 
 const LOST = ["  Saved GitHub and Linear keys", "  GitHub app keys"];
 
@@ -81,13 +83,13 @@ void test("uninstall names each key that stays in the Keychain, erases the other
   await plantFolders(fixture);
   const keychain = fakeKeychain(fixture);
   const line = (label: string, host: string) => `Kept a saved ${label} key in the Keychain. Remove it with: security delete-internet-password -s ${host} -a ${accountOf(fixture)}`;
-  keychain.stuck.rejects = new Set(["cairn-github-access.invalid", "cairn-linear-webhooks.invalid"]);
+  keychain.stuck.rejects = new Set([hostOf("cairn-github-access"), hostOf("cairn-linear-webhooks")]);
   assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 1);
   assert.deepEqual(fixture.output.filter((text) => text.startsWith("Kept a saved")),
-    [line("GitHub", "cairn-github-access.invalid"), line("Linear webhook", "cairn-linear-webhooks.invalid")]);
+    [line("GitHub", hostOf("cairn-github-access")), line("Linear webhook", hostOf("cairn-linear-webhooks"))]);
   assert.ok(fixture.output.includes("Cairn uninstall incomplete: saved keys are still in the Keychain; unlock the login Keychain and run uninstall again."), fixture.output.join("\n"));
   assert.equal(fixture.output.join("\n").includes(SAVED), false);
-  assert.deepEqual([...keychain.entries], ["cairn-github-access.invalid", "cairn-linear-webhooks.invalid"].map((host) => `${host} ${accountOf(fixture)}`).concat(NEIGHBOURS));
+  assert.deepEqual([...keychain.entries], [hostOf("cairn-github-access"), hostOf("cairn-linear-webhooks")].map((host) => `${host} ${accountOf(fixture)}`).concat(NEIGHBOURS));
 
   // A locked Keychain can also report no error and erase nothing.
   keychain.stuck.rejects.clear();
@@ -107,7 +109,7 @@ void test("uninstall names each key that stays in the Keychain, erases the other
 void test("one vault folder is enough to erase its key, and without any folder the Keychain is not asked", async () => {
   for (const [index, folder] of FOLDERS.entries()) await sandbox(async (fixture) => {
     await put(join(fixture.paths.cairnState, folder, "write.sqlite"), "");
-    const keychain = fakeKeychain(fixture, [["cairn-github-access.invalid", "cairn-linear-connections.invalid", "cairn-linear-webhooks.invalid", "cairn-github-apps.invalid", "cairn-github-workflow-push.invalid"][index]!]);
+    const keychain = fakeKeychain(fixture, [[hostOf("cairn-github-access"), hostOf("cairn-linear-connections"), hostOf("cairn-linear-webhooks"), hostOf("cairn-github-apps"), hostOf("cairn-github-workflow-push")][index]!]);
     assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
     assert.deepEqual([...keychain.entries], NEIGHBOURS, folder);
     assert.deepEqual(listed(fixture.output), [folder.startsWith("github-apps") || folder === "github-workflow-push" ? LOST[1] : LOST[0]], folder);
