@@ -76,7 +76,7 @@ void test("a result or error settles only the switch it answers", () => {
   assert.equal(store.receive({ type: "error", requestId: "someone-else", code: "internal", message: "no" }), false);
   assert.equal(store.get(target)?.status, "sending");
   assert.equal(store.receive({ type: "error", requestId: "restart-1", code: "no-lease", message: "no" }), true);
-  assert.equal(restartNotice(store.get(target)), "Input held elsewhere");
+  assert.equal(restartNotice(store.get(target)), "Restart failed");
   store.clear(target);
   assert.equal(store.get(target), undefined);
 });

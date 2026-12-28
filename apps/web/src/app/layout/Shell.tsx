@@ -5,6 +5,7 @@ import { DropdownMenu } from "radix-ui";
 import { useOptionalAuth } from "../auth.js";
 import { useAskSession } from "../operator-asks.tsx";
 import { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 import { useOptionalBuildRevisionNotice } from "../BuildRevisionProvider.tsx";
 import { webConfig } from "../config.ts";
@@ -127,8 +128,10 @@ export function Shell({
 
 
   return (
+    // The frame and both scrollers are positioned, so that they clip hidden absolute text in their rows.
+    // Otherwise that text makes the whole page as long as the list.
     <div
-      className={`grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`relative grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (
@@ -155,7 +158,7 @@ export function Shell({
           >
             {/* A pinned ask row covers the rail's top edge and sets this scroller's clearance to its own height. */}
             <div
-              className="min-h-0 min-w-0 flex-1 overflow-auto [&:has([data-operator-asks-pinned])]:scroll-pt-11"
+              className="relative min-h-0 min-w-0 flex-1 overflow-auto [&:has([data-operator-asks-pinned])]:scroll-pt-11"
               data-rail-scroller=""
               ref={railScrollElement}
             >
@@ -164,7 +167,7 @@ export function Shell({
             {railShown ? railHandle : null}
           </div>
         </RailEffectiveWidthContext.Provider>
-        <main className="min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
+        <main className="relative min-h-0 min-w-[var(--cairn-center-min-width)] overflow-auto" ref={centerScrollElement}>
           {/* On a short inner screen the center keeps a working height and scrolls under the app bar. */}
           <div className={inner ? "h-full min-h-[28rem] has-[[data-soft-keyboard=open]]:min-h-0" : "contents"} data-shell-center="">{center}</div>
         </main>
@@ -302,7 +305,7 @@ function useBuildRevisionBanner(): ReactNode {
 }
 
 interface ShellHeaderProps {
-  /** The desktop shows Tidewaiter as plain text; the phone and inner screen link it home. */
+  /** The desktop shows the name as plain text; the phone and inner screen link it home. */
   readonly homeLink: boolean;
   readonly backToAgents: boolean;
   readonly corpusSearch: ReturnType<typeof useRememberedCorpusSearch>;
@@ -311,7 +314,7 @@ interface ShellHeaderProps {
   readonly menuItems: readonly ShellMenuItem[];
 }
 
-/** The app bar in every range: Tidewaiter, the page's counts, and the menu. */
+/** The app bar in every range: the product's name, the page's counts, and the menu. */
 function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerContent, menuItems }: ShellHeaderProps): React.JSX.Element {
   const auth = useOptionalAuth();
   const showSignOut = canSignOut(auth);
@@ -319,10 +322,10 @@ function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerCo
     <header className="cairn-app-bar">
       {backToAgents ? <BackToAgents hasRouter={hasRouter} walk="back-to-agents" /> : null}
       {!homeLink
-        ? <span className={HOME_CLASS_NAME}>Tidewaiter</span>
+        ? <span className={HOME_CLASS_NAME}>{PRODUCT_NAME}</span>
         : hasRouter
-          ? <Link aria-label="Tidewaiter home" className={HOME_CLASS_NAME} to="/">Tidewaiter</Link>
-          : <a aria-label="Tidewaiter home" className={HOME_CLASS_NAME} href="/">Tidewaiter</a>}
+          ? <Link aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} to="/">{PRODUCT_NAME}</Link>
+          : <a aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} href="/">{PRODUCT_NAME}</a>}
       <div className="cairn-app-bar__content">{headerContent}</div>
       <AppBarMenu
         corpusSearch={corpusSearch}

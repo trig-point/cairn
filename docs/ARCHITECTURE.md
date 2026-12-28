@@ -18,7 +18,7 @@ A host deploy that finishes and verifies tags its commit, publishes a GitHub rel
 republishes the Pages site (`scripts/host-deploy-go.mts`, `scripts/deploy-release.mts`).
 A watchdog on another machine alerts when an update or the host fails, and names the page that says
 [what to do](wiki/install/go-back.md) (`scripts/deploy-watchdog.mts`). It never changes the host. An update refuses to start without a live
-watchdog.
+watchdog. It also sends one alert for each fleet machine's disk that the host reports as low; that alert names no page.
 
 The watchdog's machine file requires `alertCommand` for phone alerts and accepts an optional
 `agentCommand` for agent alerts. Each is a JSON array containing the program followed by its

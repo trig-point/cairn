@@ -30,7 +30,7 @@ Constraints that bind the build:
 
 ### 1. One Cairn-owned JSON model, compiled into the page
 
-The model is one JSON file in the web feature folder, imported by the page at build time, written with one box or connection per line so that a change to one entry is a one-line diff. Its box kinds are plain words (`outside-service`, `program`, `part`) that map one to one onto C4's (`external-system`, `container`, `component`), so an export to LikeC4 or Structurizr later is a small job. The prototype used the C4 words; the port renames them.
+The model is one JSON file in the web feature folder, imported by the page at build time, written with one field per line so that changes to neighboring boxes merge without a conflict. Its box kinds are plain words (`outside-service`, `program`, `part`) that map one to one onto C4's (`external-system`, `container`, `component`), so an export to LikeC4 or Structurizr later is a small job. The prototype used the C4 words; the port renames them.
 
 Alternatives: LikeC4 `.c4` files or the Structurizr DSL. All three critics rejected both, because their main value is their own viewer, and Cairn draws on React Flow. A model file per package was rejected too (decision 2).
 

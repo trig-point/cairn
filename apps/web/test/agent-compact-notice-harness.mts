@@ -25,6 +25,8 @@ export interface CompactNoticeStory {
   loseAnswer(): void;
   /** The send comes back delivered. */
   deliver(): void;
+  /** The machine refuses the send with this reason. */
+  refuse(reason: string): void;
 }
 
 export function mountCompactNotice(): CompactNoticeStory {
@@ -51,7 +53,7 @@ export function mountCompactNotice(): CompactNoticeStory {
   let sessions = 1;
   let offered: CommandActions | undefined = actions;
   const show = (): void => root.render(createElement(HeaderCommands,
-    { agent: agent as never, actions: offered, canSend: true, asking: false, noticeTarget: notices }));
+    { agent: agent as never, actions: offered, modelSwitch: { send: actions.send, models: ["opus", "haiku"] }, canSend: true, asking: false, noticeTarget: notices }));
   show();
   return {
     read: () => onRead?.(true),
@@ -64,5 +66,6 @@ export function mountCompactNotice(): CompactNoticeStory {
     sent: () => sent,
     loseAnswer: () => answer?.({ outcome: "unknown", reason: "connection lost" }),
     deliver: () => answer?.({ outcome: "delivered" }),
+    refuse: (reason) => answer?.({ outcome: "refused", reason }),
   };
 }

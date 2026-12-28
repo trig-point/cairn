@@ -396,3 +396,30 @@ void test("a pane change over a closed socket leaves its old detach failure hidd
   assert.equal(error, null);
   await page.close();
 });
+
+void test("opening an agent with a kept size sends nothing in the name of the pane being left", async () => {
+  for (const leaseOwner of ["operator", "someone-else"]) {
+    const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", leaseOwner });
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { paneSize: "off", nativeRows: 30, nativeColumns: 90 },
+    }));
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    // The agent page attaches again as the pane settles, so the screen goes to the attach at the pane's size.
+    await page.waitForFunction(() => window.terminalPage.sent.some((message) => message.type === "pane.attach" && (message.geometry as { width: number }).width === 90));
+    const { requestId, paneId, geometry } = (await sentOf(page, "pane.attach")).at(-1)!;
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+    const before = await page.evaluate(() => window.terminalPage.sent.length);
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-billing-webhooks": { paneSize: "kept", nativeRows: 40, nativeColumns: 120 },
+    }, "/agents/session-billing-webhooks?view=terminal"));
+    await page.waitForFunction(({ before, left }) => window.terminalPage.sent.slice(before).some((message) => message.type === "pane.attach" && message.paneId !== left),
+      { before, left: paneId });
+    const late = await page.evaluate(({ before, left }) => window.terminalPage.sent.slice(before)
+      .filter((message) => message.paneId === left && message.type !== "pane.detach").map((message) => `${message.type} ${JSON.stringify(message.geometry)}`),
+      { before, left: paneId as string });
+    assert.deepEqual(late, [], leaseOwner);
+    await page.close();
+  }
+});

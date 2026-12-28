@@ -1,4 +1,4 @@
-import { isGroupLeader, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, stableAgentRef, type FleetParentRef, type AgentParentSetMessage, type AgentParentSetResultMessage, type ServerMessage } from "@cairn/contract";
+import { isGroupLeader, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, stableAgentRef, type FleetParentRef, type AgentParentSetMessage, type AgentParentSetResultMessage, type ErrorMessage, type ServerMessage } from "@cairn/contract";
 
 import type { AgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseKey, LeaseTransportContextValue } from "../lease/index.ts";
@@ -46,6 +46,14 @@ function parentOutcomeNotice(outcome: ParentOutcome): string {
   }
 }
 
+function parentErrorNotice(code: ErrorMessage["code"]): string {
+  switch (code) {
+    case "target-not-found": return "Agent not found";
+    case "machine-not-connected": return "Machine offline";
+    default: return "Assignment failed";
+  }
+}
+
 /** The live orchestrators the child may be put under; the child itself is never one of them. */
 export function listOrchestrators(rows: readonly AgentRow[], child?: Pick<AgentRow, "machine" | "id">): readonly AgentRow[] {
   return rows.filter((row) => isGroupLeader(row.role) && row.isParentStub !== true && row.feed === "live"
@@ -69,7 +77,7 @@ export function watchParentLease(
   let claimSent = false;
   const advance = (): void => {
     if (store.get(record.occurrenceId)?.status !== "claiming") return;
-    const step = renameLeaseStep(lease.store.get(key), claimSent);
+    const step = renameLeaseStep(lease.store.get(key), claimSent, lease.takeoverAvailable?.() === true);
     switch (step.kind) {
       case "send":
         if (!send(record, step.epoch, { parentNodeId: record.parentNodeId, parentAgentId: record.parentAgentId })) {
@@ -80,7 +88,7 @@ export function watchParentLease(
         claimSent = true;
         if (!lease.claimLease(key)) store.fail(record.occurrenceId, "Assignment failed");
         break;
-      case "fail": store.fail(record.occurrenceId, "Input held elsewhere"); break;
+      case "fail": store.fail(record.occurrenceId, "Assignment failed"); break;
       case "wait": break;
     }
   };
@@ -125,7 +133,7 @@ export class ParentStateStore {
       && candidate.requestId === message.requestId);
     if (record === undefined) return false;
     if (message.type === "error") {
-      this.fail(record.occurrenceId, message.code === "target-not-found" ? "Agent not found" : "Assignment failed");
+      this.fail(record.occurrenceId, parentErrorNotice(message.code));
     } else {
       if (message.nodeId !== record.nodeId || message.agentId !== record.agentId || message.occurrenceId !== record.occurrenceId) {
         this.fail(record.occurrenceId, "Agent changed; try again");

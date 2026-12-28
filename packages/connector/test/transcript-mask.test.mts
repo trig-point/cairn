@@ -37,6 +37,7 @@ void test("a key of every known shape is masked whole and the text around it sta
     Anthropic: `sk${"-ant-"}api03-${made(40)}`,
     "Google ending in a hyphen": `AI${"za"}${made(34)}-`,
     JWT: jwt,
+    passphrase: `Sidecar passphrase: ${made(43)}`,
     gateway: generatedGatewayKey(),
   };
   for (const [name, key] of Object.entries(keys)) {
