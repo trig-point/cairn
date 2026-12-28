@@ -8,7 +8,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
-import { githubAppReturn, rememberStartedApp, startedApp } from "./githubAppReturn.ts";
+import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, startedApp } from "./githubAppReturn.ts";
 import { githubAppKeys } from "./queries/queryKeys.ts";
 
 const SECTION_ID = "github-apps";
@@ -17,25 +17,18 @@ const TITLE = "GitHub apps";
 const usedUpReturns = new Set([
   "Start the GitHub app again", "GitHub refused the code. Start again", "GitHub made this app for another account",
   "An app for this account is already saved", "GitHub's answer could not be read. Start again", "Invalid GitHub app request",
+  "GitHub did not answer. Start again",
 ]);
 const knownErrors = new Set([
   ...usedUpReturns, "Operator sign-in required", "GitHub app credential store unavailable", "GitHub app settings request refused",
   "Another GitHub app save is in progress", "GitHub did not answer. Try again", "No GitHub account has this name", "GitHub app limit reached",
-  "This computer could not store a GitHub app key", "Reload GitHub apps", "GitHub app not removed",
+  "This computer could not store a GitHub app key", "Reload GitHub apps", "GitHub app not removed", "GitHub app not saved. Try again",
 ]);
 const kindText: Readonly<Record<GitHubApp["kind"], string>> = { checks: "Sends checks that a GitHub rule can require" };
 const statusText: Readonly<Record<GitHubAppStatus["status"], string>> = {
   "not-installed": "Not installed", all: "Installed on all repositories", selected: "Installed on chosen repositories",
   suspended: "Suspended on GitHub", unverified: "Status not confirmed",
 };
-
-class ReturnFailure extends Error {
-  readonly usable: boolean;
-  constructor(usable: boolean, cause: unknown) {
-    super("The app may already exist on GitHub", { cause });
-    this.usable = usable;
-  }
-}
 
 async function read(response: Response): Promise<unknown> {
   await throwKnownRefusal(response, knownErrors);
@@ -79,28 +72,38 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
     enabled: (apps?.length ?? 0) > 0, retry: false, gcTime: 0,
   });
   const returned = githubAppReturn();
-  // Kept for the page's life, so the one code is sent once and only Try again sends it again.
+  // A first read still running would be reused, and it may predate the save.
+  const readListAgain = async () => {
+    await queryClient.cancelQueries({ queryKey });
+    await queryClient.invalidateQueries({ queryKey });
+  };
+  // Sends the code by itself only once; after that, only Try again does.
   const finishing = useQuery({
     queryKey: githubAppKeys.finish(returned?.state ?? ""),
     queryFn: async () => {
+      const held = returned!;
+      held.sent = true;
       try {
-        const { app } = githubAppSavedSchema.parse(await post({ operation: "finish", ...returned! }));
-        await queryClient.invalidateQueries({ queryKey });
-        return app;
+        const { app } = githubAppSavedSchema.parse(await post({ operation: "finish", state: held.state, code: held.code! }));
+        held.code = undefined;
+        held.note = { saved: true, owner: app.owner };
+        await readListAgain();
       } catch (error) {
+        console.warn("GitHub app not saved", error);
+        const reason = error instanceof Error && knownErrors.has(error.message) ? error.message : undefined;
+        if (usedUpReturns.has(reason ?? "")) held.code = undefined;
+        held.note = { saved: false, reason, owner: startedApp()?.owner };
         // A save whose answer was lost shows up in the list.
-        await queryClient.refetchQueries({ queryKey });
-        throw new ReturnFailure(!usedUpReturns.has(error instanceof Error ? error.message : ""), error);
+        await readListAgain();
       }
+      return null;
     },
-    enabled: returned !== undefined, retry: false, retryOnMount: false, staleTime: Infinity, gcTime: Infinity,
-    refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    enabled: returned !== undefined && !returned.sent, retry: false, gcTime: Infinity,
   });
   const { removing, setRemoving, pending, locked, notice: saveNotice, setNotice, save, reloadListing } = useCredentialChanges<
     Readonly<{ apps: GitHubApp[] }>, never, number
   >({
     queryKey, known: knownErrors, fallback: "Could not change GitHub apps", reload: "Reload GitHub apps",
-    outcomes: { refused: "GitHub app not saved", unconfirmed: "GitHub app save unconfirmed" },
   });
   const [starting, setStarting] = useState(false);
   const notice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : saveNotice;
@@ -123,7 +126,8 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
     }
   }
 
-  const failure = finishing.error instanceof ReturnFailure ? finishing.error : undefined;
+  const note = finishing.isFetching ? undefined : returned?.note;
+  const failure = note?.saved === false ? note : undefined;
   const started = failure === undefined ? undefined : startedApp();
   const savedId = apps?.find(app => app.owner === started?.owner)?.appId;
   const savedPage = statuses.data?.find(status => status.appId === savedId)?.url;
@@ -131,14 +135,15 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
   return (
     <CredentialSection id={SECTION_ID} title={TITLE}>
       {finishing.isFetching ? <p className="m-0 text-ink-2" role="status">Saving the GitHub app</p> : null}
-      {finishing.isSuccess ? <p className="m-0 text-ink-2" role="status">GitHub app saved</p> : null}
-      {failure === undefined || finishing.isFetching ? null : (
+      {note?.saved === true ? <p className="m-0 text-ink-2" role="status">GitHub app saved</p> : null}
+      {failure === undefined ? null : (
         <div className="grid justify-items-start gap-2">
-          <p className="m-0 text-ink-2" role="alert">{failure.message}</p>
+          <p className="m-0 text-ink-2" role="alert">The app may already exist on GitHub</p>
+          {failure.reason === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{failure.reason}</p>}
           <a className="underline" href={savedPage ?? started?.settings ?? `${GITHUB_WEB_ORIGIN}/settings/apps`} rel="noreferrer" target="_blank">
             {savedPage === undefined ? "Open GitHub app settings" : "Open the app on GitHub"}
           </a>
-          {failure.usable && savedId === undefined ? <Button type="button" variant="outline" onClick={() => { void finishing.refetch(); }}>Try again</Button> : null}
+          {returned?.code !== undefined && savedId === undefined ? <Button type="button" variant="outline" onClick={() => { void finishing.refetch(); }}>Try again</Button> : null}
         </div>
       )}
       {list.isPending ? <p className="m-0 text-ink-2">Loading GitHub apps</p> : null}
@@ -153,7 +158,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
                 <p className="m-0 text-step--1 text-ink-2">{app.owner}</p>
                 <p className="m-0 text-step--1 text-ink-2">{kindText[app.kind]}</p>
                 <p className="m-0 text-step--1 text-ink-2" role="status">
-                  {statuses.isFetching ? "Checking status" : statusText[status?.status ?? "unverified"]}
+                  {statuses.isFetching ? "Checking status" : statusText[statuses.isError ? "unverified" : status?.status ?? "unverified"]}
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   {status?.url === undefined ? null : <a className="underline" href={`${status.url}/installations/new`} rel="noreferrer" target="_blank">Install on GitHub</a>}
@@ -164,7 +169,11 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
                 <RowActions
                   confirming={removing === app.appId} pending={locked} replaceLabel=""
                   onRemove={() => setRemoving(app.appId)} onCancel={() => setRemoving(undefined)}
-                  onConfirm={() => { void save(true, async () => githubAppListSchema.parse(await post({ operation: "remove", appId: app.appId }))); }}
+                  onConfirm={() => { void save(true, async () => {
+                    const rest = githubAppListSchema.parse(await post({ operation: "remove", appId: app.appId }));
+                    forgetGitHubAppReturn(app.owner);
+                    return rest;
+                  }); }}
                 />
                 {removing !== app.appId ? null : (
                   <div className="text-step--1 text-ink-2">

@@ -221,6 +221,14 @@ void test("GitHub app finish tries the same code again after a 5xx or a time-out
   assert.equal(exchanges(), 3 + GITHUB_APP_EXCHANGE_ATTEMPTS);
 }));
 
+void test("GitHub app finish says to start again on the last unanswered exchange", () => using({}, async ({ begin, finish, github }) => {
+  const state = await begin();
+  github.answers.conversion = () => new Response("down", { status: 502 });
+  const said: (string | undefined)[] = [];
+  for (let attempt = 0; attempt < GITHUB_APP_EXCHANGE_ATTEMPTS; attempt++) said.push((await finish(state)).body.error);
+  assert.deepEqual([...new Set(said.slice(0, -1)), said.at(-1)], ["GitHub did not answer. Try again", "GitHub did not answer. Start again"]);
+}));
+
 void test("GitHub app finish uses up the mark on a 4xx from GitHub", () => using({}, async ({ begin, finish, github, exchanges }) => {
   const state = await begin();
   github.answers.conversion = () => new Response("{}", { status: 404 });

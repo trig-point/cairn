@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
-import { chromium } from "playwright";
+import { chromium, type WebSocketRoute } from "playwright";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 const ORIGIN = "https://cairn.test";
@@ -14,18 +14,22 @@ const TYPES: Readonly<Record<string, string>> = { ".js": "text/javascript", ".cs
 const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
 const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
 
-type Answer = Readonly<{ status: number; body: object }>;
+/** `saves` is a host that saved the app although its answer says otherwise. */
+type Answer = Readonly<{ status: number; body: object; saves?: boolean }>;
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[] }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
   const posts: { origin: string | undefined; authorization: string | undefined; body: Record<string, unknown> }[] = [];
   const forms: { url: string; method: string; body: string }[] = [];
   const violations: string[] = [];
-  tab.on("console", (message) => { if (message.text().includes("form-action")) violations.push(message.text()); });
-  await tab.routeWebSocket(/./u, () => undefined);
+  const logs: string[] = [];
+  let socket: WebSocketRoute | undefined;
+  let answerFirstList: (() => Promise<void>) | undefined;
+  tab.on("console", (message) => { if (message.text().includes("form-action")) violations.push(message.text()); else logs.push(message.text()); });
+  await tab.routeWebSocket(/./u, (route) => { socket = route; });
   await tab.route(`${GITHUB_WEB_ORIGIN}/**`, async (route) => {
     forms.push({ url: route.request().url(), method: route.request().method(), body: route.request().postData() ?? "" });
     await route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Create GitHub App</title>" });
@@ -34,17 +38,27 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (path === GITHUB_APP_STATUS_PATH) return json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
+    if (path === GITHUB_APP_STATUS_PATH) return host.statusFails ? json(503, {}) : json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
     if (path === GITHUB_APPS_PATH) {
-      if (request.method() === "GET") return json(200, { apps: host.apps });
+      if (request.method() === "GET") {
+        if (host.holdsFirstList !== true) return json(200, { apps: host.apps });
+        const before = { apps: [...host.apps] };
+        host.holdsFirstList = false;
+        answerFirstList = () => json(200, before);
+        return;
+      }
       const headers = await request.allHeaders();
       const body = request.postDataJSON() as Record<string, unknown>;
       posts.push({ origin: headers.origin, authorization: headers.authorization, body });
       if (body.operation === "begin") return json(200, { action: host.action ?? `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new?state=mark`, manifest: { name: app.name } });
       if (body.operation === "remove") { host.apps = []; return json(200, { apps: [] }); }
       const answer = host.finishes!.shift()!;
-      if (answer.status === 200) host.apps = [app];
-      return json(answer.status, answer.body);
+      if (answer.status === 200 || answer.saves === true) host.apps = [app];
+      await json(answer.status, answer.body);
+      if (answerFirstList === undefined) return;
+      // Two frames, so the page has acted on the save's answer. A read it gave up on refuses a late one.
+      await tab.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      return answerFirstList().catch((error: unknown) => context.diagnostic(`first list read was given up: ${String(error)}`));
     }
     if (extname(path) !== "") {
       return route.fulfill({ contentType: TYPES[extname(path)] ?? "application/octet-stream", body: await readFile(join(dist, path)) });
@@ -59,8 +73,23 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
   const fill = () => section.getByLabel("Owner").fill("Trig-Point");
   const submit = section.getByRole("button", { name: "Create GitHub app" });
   const create = async () => { await fill(); await submit.click(); };
-  return { tab, section, create, fill, submit, posts, forms, violations };
+  /** The page's own way to clear what it has loaded: a refused sign-in, "Sign in again", and back without a load. */
+  const signInAgain = async () => {
+    socket!.send(JSON.stringify({ type: "error", code: "access-assertion-invalid", message: "refused" }));
+    await tab.getByRole("button", { name: "Sign in again" }).click();
+    await tab.waitForURL(`${ORIGIN}/login**`);
+    await tab.evaluate(() => history.pushState({}, "", "/settings"));
+  };
+  const remove = async () => {
+    await section.getByRole("button", { name: "Remove" }).click();
+    await section.getByRole("button", { name: "Confirm removal" }).click();
+    await section.getByText("No GitHub apps").waitFor();
+  };
+  const finishes = () => posts.filter(({ body }) => body.operation === "finish").length;
+  return { tab, section, create, fill, submit, posts, forms, violations, logs, signInAgain, remove, finishes };
 }
+
+const back = `${ORIGIN}/settings?code=made-up&state=mark`;
 
 void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, posts, forms } = await open(context, { apps: [] });
@@ -74,7 +103,7 @@ void test("a fresh install without a token offers a new GitHub app", { timeout: 
 
 void test("the page sends GitHub's form to GitHub only, also after coming to Settings from Home", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [] };
-  const { tab, section, create, fill, submit, forms, violations } = await open(context, host);
+  const { tab, section, create, forms, violations } = await open(context, host);
   const settingsFromHome = async () => {
     await tab.goto(ORIGIN);
     await tab.getByRole("button", { name: "Menu" }).click();
@@ -90,12 +119,17 @@ void test("the page sends GitHub's form to GitHub only, also after coming to Set
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   assert.deepEqual(forms, sent);
   assert.deepEqual(violations, []);
-  // A click would wait for a navigation that a blocked form never makes.
   host.action = "https://elsewhere.test/new";
   await settingsFromHome();
+  await create();
+  await section.getByText("Could not start the GitHub app").waitFor();
   const refused = tab.waitForEvent("console", (message) => message.text().includes("form-action"));
-  await fill();
-  await submit.dispatchEvent("click");
+  await tab.evaluate(() => {
+    const form = document.body.appendChild(document.createElement("form"));
+    form.method = "post";
+    form.action = "https://elsewhere.test/new";
+    form.submit();
+  });
   await refused;
   assert.deepEqual(forms, sent);
 });
@@ -121,10 +155,11 @@ void test("GitHub's way back leaves the address before the router starts, and it
 });
 
 void test("a failed return links the owner's app settings and saves on Try again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section, create, posts } = await open(context, { apps: [], finishes: [
+  const host: Parameters<typeof open>[1] = { apps: [], finishes: [
     { status: 503, body: { error: "GitHub did not answer. Try again" } }, { status: 200, body: { app } },
     { status: 409, body: { error: "Start the GitHub app again" } },
-  ] });
+  ] };
+  const { tab, section, create, posts } = await open(context, host);
   await tab.goto(`${ORIGIN}/settings`);
   await create();
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
@@ -138,6 +173,13 @@ void test("a failed return links the owner's app settings and saves on Try again
   await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
   await section.getByRole("link", { name: "Open the app on GitHub" }).waitFor();
   assert.equal(await section.getByRole("link", { name: "Open the app on GitHub" }).getAttribute("href"), page);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
+  await section.getByRole("button", { name: "Remove" }).click();
+  await section.getByRole("button", { name: "Confirm removal" }).click();
+  await section.getByText("No GitHub apps").waitFor();
+  host.finishes!.push({ status: 409, body: { error: "GitHub refused the code. Start again" } });
+  await tab.goto(`${ORIGIN}/settings?code=made-up&state=mark`);
+  await section.getByText("GitHub refused the code. Start again").waitFor();
   assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
 });
 
@@ -154,4 +196,75 @@ void test("a saved app installs from GitHub's address, shows its reach and is re
   await section.getByRole("button", { name: "Confirm removal" }).click();
   await section.getByText("No GitHub apps").waitFor();
   assert.deepEqual(posts.map(({ body }) => body), [{ operation: "remove", appId: 77 }]);
+});
+
+void test("a cleared cache after a save sends the code no second time", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, signInAgain, finishes } = await open(context, { apps: [], finishes: [{ status: 200, body: { app } }] });
+  await tab.goto(back);
+  await section.getByText("GitHub app saved").waitFor();
+  await signInAgain();
+  await section.getByText("Installed on chosen repositories").waitFor();
+  assert.equal(finishes(), 1);
+  assert.equal(await section.getByRole("alert").count(), 0);
+});
+
+void test("a cleared cache after a repeatable failure sends nothing until Try again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const unanswered = { status: 503, body: { error: "GitHub did not answer. Try again" } };
+  const { tab, section, signInAgain, finishes } = await open(context, { apps: [], finishes: [unanswered, { status: 200, body: { app } }] });
+  await tab.goto(back);
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  await signInAgain();
+  await section.getByText("No GitHub apps").waitFor();
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  assert.equal(finishes(), 1);
+  await section.getByRole("button", { name: "Try again" }).click();
+  await section.getByText("GitHub app saved").waitFor();
+  assert.equal(finishes(), 2);
+});
+
+void test("a failed return says why, and logs it without the code", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, logs } = await open(context, { apps: [], finishes: [{ status: 503, body: { error: "GitHub app not saved. Try again" } }] });
+  await tab.goto(back);
+  await section.getByRole("alert").filter({ hasText: "The app may already exist on GitHub" }).waitFor();
+  assert.equal(await section.getByText("GitHub app not saved. Try again").count(), 1);
+  assert.ok(logs.some(line => line.startsWith("GitHub app not saved")), logs.join("\n"));
+  assert.ok(!logs.some(line => line.includes("made-up")), logs.join("\n"));
+});
+
+void test("a failed check shows the status as not confirmed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const host: Parameters<typeof open>[1] = { apps: [app] };
+  const { tab, section } = await open(context, host);
+  await tab.goto(`${ORIGIN}/settings`);
+  await section.getByText("Installed on chosen repositories").waitFor();
+  host.statusFails = true;
+  const failed = tab.waitForResponse((response) => response.url().endsWith(GITHUB_APP_STATUS_PATH) && response.status() === 503);
+  await section.getByRole("button", { name: "Check again" }).click();
+  await failed;
+  await section.getByText("Status not confirmed").waitFor();
+});
+
+async function removedAppEndsNote(context: TestContext, answer: Answer, shown: string): Promise<void> {
+  const { tab, section, create, remove } = await open(context, { apps: [], finishes: [answer] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await create();
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  await tab.goto(back);
+  await section.getByText(shown).waitFor();
+  await remove();
+  assert.equal(await section.getByText("GitHub app saved").count(), 0);
+  assert.equal(await section.getByRole("alert").count(), 0);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
+}
+
+void test("the saved note ends with its removed app", { timeout: WEB_TEST_HANG_CEILING_MS }, (context) =>
+  removedAppEndsNote(context, { status: 200, body: { app } }, "GitHub app saved"));
+
+void test("a lost answer's note ends with its removed app", { timeout: WEB_TEST_HANG_CEILING_MS }, (context) =>
+  removedAppEndsNote(context, { status: 500, body: {}, saves: true }, "The app may already exist on GitHub"));
+
+void test("a list read that started before the save does not hide the saved app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section } = await open(context, { apps: [], finishes: [{ status: 200, body: { app } }], holdsFirstList: true });
+  await tab.goto(back);
+  await section.getByText("GitHub app saved").waitFor();
+  await section.getByText(app.name).waitFor();
 });

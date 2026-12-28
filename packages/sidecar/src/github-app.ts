@@ -272,8 +272,9 @@ export class GitHubAppRoutes {
     pending.attempts++;
     const usedUp = () => { this.#pending.delete(state); };
     const retry = () => {
-      if (pending.attempts >= GITHUB_APP_EXCHANGE_ATTEMPTS) usedUp();
-      return refusal(503, "GitHub did not answer. Try again");
+      if (pending.attempts < GITHUB_APP_EXCHANGE_ATTEMPTS) return refusal(503, "GitHub did not answer. Try again");
+      usedUp();
+      return refusal(503, "GitHub did not answer. Start again");
     };
     let converted: unknown;
     try {

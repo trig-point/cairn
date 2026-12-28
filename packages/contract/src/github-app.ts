@@ -39,7 +39,7 @@ export const githubAppVaultSchema = z.array(githubAppVaultRowSchema).max(GITHUB_
 
 export const githubAppListSchema = z.object({ apps: z.array(githubAppSchema) }).strict();
 export const githubAppBeginSchema = z.object({
-  action: z.string().url(),
+  action: z.string().url().startsWith(`${GITHUB_WEB_ORIGIN}/`),
   manifest: z.record(z.string(), z.unknown()),
 }).strict();
 export const githubAppSavedSchema = z.object({ app: githubAppSchema }).strict();
