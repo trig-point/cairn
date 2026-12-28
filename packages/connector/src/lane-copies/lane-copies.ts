@@ -9,6 +9,7 @@ import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
 import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
+import { EMPTIED, listedByGit, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
 import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
@@ -78,8 +79,11 @@ export class LaneCopies {
   }
 
   /** Where the other copies made for this copy's ticket are started. */
-  public others({ attemptId, ticket }: LaneCopy): readonly string[] {
-    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined)).map(copy => copy.startFolder);
+  public async others({ attemptId, ticket }: LaneCopy, signal: AbortSignal): Promise<readonly string[]> {
+    const rest = this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined));
+    // A record can outlive its worktree, and nothing can be started in what is left of one.
+    const there = await Promise.all(rest.map(async copy => await exists(join(copy.root, ".git")) && await listedByGit(copy, this.limited(signal))));
+    return rest.filter((_copy, index) => there[index]).map(copy => copy.startFolder);
   }
 
   /** A checkout that already holds GitHub's branches is not what failed, and the person should know. */
@@ -296,7 +300,8 @@ export class LaneCopies {
     if (!isSameDirectory(real, record.root) || !isInsideRoot(copies, real)) return "Its folder is not where it was made.";
     if (!await exists(join(real, ".git"))) {
       // Git here would answer for a repository above it, so only an empty folder goes.
-      if (!halfMade || (await readdir(real)).length > 0) return "Its folder is no longer a checkout.";
+      const empty = halfMade ? (await readdir(real)).length === 0 : await onlyEmptied(record, git);
+      if (!empty) return "Its folder is no longer a checkout.";
       return () => rmdir(real);
     }
     // A cut-off add can end before the marker is written.
@@ -315,7 +320,13 @@ export class LaneCopies {
       // Asked last: everything above takes time, in which an agent can arrive or the host can give up.
       const reason = await inUse(record.root);
       if (reason !== undefined) return this.keep(record, reason);
-      await takeFolder();
+      const failure = await takeFolder().then(() => undefined, (error: unknown) => ({ error }));
+      if (failure !== undefined) {
+        // Windows keeps a folder that a program has open, after Git has taken everything in it.
+        if (!await onlyEmptied(record, git)) throw failure.error;
+        store.write({ ...record, kept: "Its empty folder could not be taken away." });
+        return { removed: false, kept: EMPTIED, root: record.root };
+      }
       await this.deleteBranch(record, git);
     } catch (error) {
       if (error instanceof LaneCopyRefusal) throw error;

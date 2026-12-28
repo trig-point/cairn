@@ -32,13 +32,14 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
       let stayed = ` Own copy may remain: ${root}`;
       try {
         const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
-        stayed = removed.removed ? "" : ` Own copy kept: ${removed.kept} ${root}`;
+        // A reason ending in a colon is a whole line that only needs the folder.
+        stayed = removed.removed ? "" : ` ${removed.kept.endsWith(":") ? "" : "Own copy kept: "}${removed.kept} ${root}`;
       } catch (error) { machine.onRefusal("Could not take the copy away.", error); }
       return { kind: "refused", line: `Codex trust for the copy could not be written.${stayed}` };
     }
     // The list is only for the answer, so one that cannot be read does not refuse the start.
     let others: readonly string[] = [];
-    try { others = copies.others(made.copy); }
+    try { others = await copies.others(made.copy, machine.signal); }
     catch (error) { machine.onRefusal("Could not list the other copies.", error); }
     return { kind: "copy", root, startFolder, mainCheckout, branch, others };
   } catch (error) {

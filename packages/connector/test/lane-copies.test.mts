@@ -41,6 +41,19 @@ async function fixture(context: { after(run: () => Promise<void>): void }) {
   return { base, main, commit, store, copies };
 }
 
+/** As on Windows with a program in the folder: Git takes everything in it, and the folder itself stays. */
+function heldFolder(store: LaneCopyStore, main: string, root: string) {
+  const real = copyGit("git", environment);
+  return new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32",
+    fetchBase: () => Promise.reject(new Error("unused")),
+    git: async (cwd, args, options) => {
+      const answer = await real(cwd, args, options);
+      if (args[0] !== "worktree" || args[1] !== "remove") return answer;
+      await mkdir(root);
+      throw new Error("the folder is open");
+    } });
+}
+
 const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
 const running = () => new AbortController().signal;
 const free = () => Promise.resolve(undefined);
@@ -65,8 +78,8 @@ void describe("a lane's own copy", () => {
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
     const second = await made(copies(), main, "attempt-2");
-    assert.deepEqual(copies().others(copy), [second.startFolder]);
-    assert.deepEqual(copies().others(second), [copy.startFolder]);
+    assert.deepEqual(await copies().others(copy, running()), [second.startFolder]);
+    assert.deepEqual(await copies().others(second, running()), [copy.startFolder]);
     await copies().remove("attempt-2", free, running());
     assert.deepEqual(store.list(), [copy]);
   });
@@ -386,6 +399,32 @@ void describe("a lane's own copy", () => {
     await assert.rejects(one.remove("attempt-1", free, limit.signal), /Could not take the copy away/u);
     assert.ok(existsSync(copy.root));
     assert.deepEqual(await one.remove("attempt-1", free, running()), { removed: true });
+  });
+
+  void test("emptied but not deleted is offered nowhere, says so, and goes with the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const other = await made(copies(), main, "attempt-2");
+    const held = heldFolder(store, main, copy.root);
+    const line = "The copy is gone; its empty folder is still open in a program:";
+    assert.deepEqual(await held.remove("attempt-1", free, running()), { removed: false, kept: line, root: copy.root });
+    assert.deepEqual(await copies().others(other, running()), []);
+    const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
+    assert.deepEqual([listed.why, listed.push], [`${line} ${copy.root}`, undefined]);
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+    assert.equal(store.read("attempt-1")!.phase, "removed");
+  });
+
+  void test("emptied but not deleted stays once anything is put in it", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await writeFile(join(copy.root, "note"), "x");
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root });
+    assert.equal(await readFile(join(copy.root, "note"), "utf8"), "x");
+    assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
   });
 
   void test("leaves a branch and a folder that were already there", async context => {

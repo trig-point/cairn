@@ -4,6 +4,7 @@ import type { LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
+import { EMPTIED, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents } from "./holds-nothing.ts";
 import type { LaneCopy } from "./store.ts";
@@ -71,14 +72,16 @@ async function placesOf(machine: Machine): Promise<Places | undefined> {
   return { agents: spellings(panes.filter(pane => pane.agent)), all: spellings(panes), proved };
 }
 
-type Contents = Readonly<{ why: string; branch?: string }>;
+type Contents = Readonly<{ why: string; branch?: string; gone?: true }>;
 
 async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Promise<Contents> {
   if (await missing(copy.root)) return { why: "Its folder is away." };
-  // Without this, Git would answer for a repository above the folder.
-  if (await missing(join(copy.root, ".git"))) return { why: "Its folder is no longer a checkout." };
   // An agent may still work in the repository, so no read may take a lock or refresh its index.
   const reading: CopyGit = (cwd, args, options) => git(cwd, ["--no-optional-locks", ...args], { ...options, signal });
+  // Without this, Git would answer for a repository above the folder.
+  if (await missing(join(copy.root, ".git"))) {
+    return await onlyEmptied(copy, reading) ? { why: `${EMPTIED} ${copy.root}`, gone: true } : { why: "Its folder is no longer a checkout." };
+  }
   const head = (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   const why = await keptForContents(reading, copy.root, copy.commit, copy.branch, false) ?? "It holds no work.";
   return head === "HEAD" ? { why } : { why, branch: head };
@@ -110,7 +113,8 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
   if (copy.phase === "adding") return { ...listed, why: `Half made: its start did not finish making it.${kept}` };
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
-  const { why, branch } = await lookInto(copy, git, machine);
+  const { why, branch, gone } = await lookInto(copy, git, machine);
+  if (gone === true) return { ...listed, why };
   return { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
 }
