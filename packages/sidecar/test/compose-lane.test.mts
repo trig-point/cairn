@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
-import { inspect } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -2510,6 +2510,11 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
+  // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
+  for (const corpusTools of [{ codex: "missing" }, { claude: "missing", codex: "registered" }] as const) {
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools, harness: harness(oldBuild, 8) }));
+    await waitFor(() => isDeepStrictEqual(status()?.corpusTools, corpusTools), "the pages to hear the machine's new tool report");
+  }
   const click = async (runId: string, endedRunId?: string) => {
     operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId, build }));
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");

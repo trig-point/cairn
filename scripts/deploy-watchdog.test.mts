@@ -164,6 +164,14 @@ void test("Cairn's sign-in check being off alerts on an address behind sign-in",
   assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
 });
 
+void test("a host that signs browsers in itself alerts on an address behind sign-in", async (context) => {
+  const { machine, world, cycle } = await setup(context, live);
+  machine.accessFile = "/access";
+  world.host = { served: release, health: "ok", signIn: "local" };
+  await cycle();
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
+});
+
 void test("an unreachable host is called unreachable, and a recovery arms the next alert", async (context) => {
   const { world, cycle } = await setup(context, live);
   world.host = "unreachable";

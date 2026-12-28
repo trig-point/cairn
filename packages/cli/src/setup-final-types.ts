@@ -4,9 +4,12 @@ import { SetupInputError } from "./setup-input-error.ts";
 import type { SetupCheckFault } from "./setup-check-fault.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
-export { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
+export { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_PROBE_DIRECTORY, SETUP_TOOL_REPORT_WAIT_MS } from "@cairn/contract";
 export type SetupFinalAgent = SetupAgent | "gemini";
 export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string };
+export const TOOL_REPORT_POLL_MILLISECONDS = 2_000;
+/** The helper prints this line when it starts to wait for the machines' tool reports. */
+export const SETUP_TOOLS_WAIT_LINE = JSON.stringify({ version: 1, waiting: "tools" });
 /** What the check proved about Cairn's tools for one agent. */
 export type SetupToolProof = "answered" | "answered-locally" | "not-registered" | "not-reported";
 /** What the caller of a one-machine check says must be there. */
@@ -29,7 +32,7 @@ export interface SetupPlaneReport {
 /** The two names the plane check needs: this machine and the host. */
 export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
 export interface SetupFinalRuntime {
-  plane(signal: AbortSignal, only?: string, expect?: SetupCheckExpectation): Promise<SetupPlaneReport>;
+  plane(signal: AbortSignal, only?: string, expect?: SetupCheckExpectation, onToolsWait?: () => void): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
 }
 

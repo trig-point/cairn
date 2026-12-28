@@ -5,6 +5,7 @@ import type { ClientMessage } from "@cairn/contract";
 import { createPaneTerminalController } from "../src/features/terminal/controller.ts";
 import {
   SEND_FAILURE_NOTES,
+  paneSizeEvent,
   paneLeaseChangedEvent,
   type PaneLeaseReading,
 } from "../src/features/terminal/state-machine.ts";
@@ -218,4 +219,14 @@ void test("the send-failure note table holds exactly these three pairs and nothi
     expectedPairs.map(([commandType]) => commandType).sort(),
     "the table covers every command type and nothing else",
   );
+});
+
+void test("leaving a kept pane for one that is not kept sends no size in the old pane's name", () => {
+  const { controller, sent } = drive({ kind: "yours", epoch: 9 }, 180);
+  controller.handle(paneSizeEvent(controller.getState(), { ...paneConfig, fixedSize: true }));
+  const before = sent.length;
+  controller.handle(paneSizeEvent(controller.getState(), { ...paneConfig, paneId: "w1D:p2", sessionId: "session-2", fixedSize: false }));
+  assert.deepEqual(resizes(sent.slice(before)), []);
+  assert.equal(controller.getState().paneId, "w1D:p2");
+  assert.equal(controller.getState().fixedSize, false);
 });
