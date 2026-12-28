@@ -56,10 +56,10 @@ function linked(context: TestContext) {
   context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   const projectRef: ExternalRef = { connectionId: "linear", externalId: "board" };
   const issueRef: ExternalRef = { connectionId: "linear", externalId: "id-1" };
-  const commit = (subject: ExternalRef, scope: RefreshScope, snapshot: object) => {
-    const begun = store.beginRefresh(subject, scope, at(0));
+  const commit = (subject: ExternalRef, scope: RefreshScope, snapshot: object, startedAt = 0, readAt = 0) => {
+    const begun = store.beginRefresh(subject, scope, at(startedAt));
     assert.ok(begun.kind === "begun");
-    assert.equal(store.commitRefresh(begun.ticket, { readAt: at(0), sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: at(readAt), sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
   };
   assert.equal(store.register({ projectRef, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
   const member = (key: string, externalId: string, category = "started") => ({ issueRef: { connectionId: "linear", externalId }, presence: "present", identifier: key, title: "t",
@@ -67,7 +67,7 @@ function linked(context: TestContext) {
     category, priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(0), completedAt: category === "completed" ? at(0) : null });
   commit(projectRef, { role: "membership" }, { members: [member("CAI-1", "id-1"), member("CAI-2", "id-2"), member("CAI-3", "id-3", "completed"), member("CAI-4", "id-4", "backlog")] });
   commit(issueRef, { role: "open-links" }, { links: [] });
-  return store;
+  return Object.assign(store, { commit, member });
 }
 
 const nobody: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "nobody", agents: [] };
@@ -82,29 +82,61 @@ async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefine
     agents: { dispatch: ({ number }) => Promise.resolve(answers[number] ?? nobody) } },
   { type: "pull-request-agent.find", requestId: "r", repository: REPOSITORY, headOid: HEAD, baseBranch: "main" }, "m1");
   assert.ok(result.kind === "answer");
-  return [result.state, result.number, result.reason];
+  return [result.state, result.number, result.reason, result.agents[0]?.name];
 }
 
 void test("only a running lane whose ticket the host has not seen through keeps nobody away", async (context) => {
   const store = linked(context);
   const board = { store: () => store };
-  const free = ["nobody", 5, undefined];
-  const unknown = (reason: string) => ["not-known", 5, reason];
+  const free = ["nobody", 5, undefined, undefined];
+  const unknown = (reason: string, lane: string) => ["not-known", 5, reason, lane];
+  const stale = "a lane's ticket links were not read since the pull request opened";
+  const unlisted = "a lane's ticket may be in a project whose tickets were never read";
   assert.deepEqual(await ask(board, [lane("seen", "CAI-1"), lane("review", undefined), lane("other", "CAI-2", { githubRepo: "owner/else" })]), free);
   assert.deepEqual(await ask(board, [lane("done", "CAI-3"), lane("parked", "CAI-4"), lane("off-board", "CAI-9")]), free);
   assert.deepEqual(await ask(undefined, [lane("plain", "CAI-2")]), free);
   assert.deepEqual(await ask(board, [lane("early", "CAI-2", { githubRepo: "Trig-Point/Cairn" })]),
-    unknown("the links of CAI-2 were not read since the pull request opened (lane early)"));
+    unknown(stale, "early"));
   assert.deepEqual(await ask(board, [lane("seen", "CAI-1")], { openedAt: at(1) }),
-    unknown("the links of CAI-1 were not read since the pull request opened (lane seen)"));
-  assert.deepEqual(await ask({ store: () => undefined }, [lane("seen", "CAI-1")]), unknown("tickets are not read on the host (lane seen)"));
-  assert.deepEqual(await ask(board, [{ ...lane("far", undefined), nodeId: "old" }]), unknown("the ticket of lane far was not read"));
+    unknown(stale, "seen"));
+  assert.deepEqual(await ask({ store: () => undefined }, [lane("seen", "CAI-1")]), unknown("tickets are not read on the host", "seen"));
+  assert.deepEqual(await ask(board, [{ ...lane("far", undefined), nodeId: "old" }]), unknown("a lane's ticket was not read", "far"));
   assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "new", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  assert.deepEqual(await ask(board, [lane("off-board", "CAI-9")]), unknown("CAI-9 may be in a project whose tickets were never read (lane off-board)"));
+  assert.deepEqual(await ask(board, [lane("off-board", "CAI-9")]), unknown(unlisted, "off-board"));
 });
 
 void test("pull requests with one commit and base give nobody only when each has nobody", async () => {
   const worker: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "worker", agents: [] };
-  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6] }), ["nobody", 5, undefined]);
-  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6], answers: { 6: worker } }), ["worker", 6, undefined]);
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6] }), ["nobody", 5, undefined, undefined]);
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6], answers: { 6: worker } }), ["worker", 6, undefined, undefined]);
+  const unknown: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "not-known", agents: [] };
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6], answers: { 5: unknown, 6: worker } }), ["worker", 6, undefined, undefined]);
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6], answers: { 6: unknown } }), ["not-known", 6, undefined, undefined]);
+});
+
+void test("the ticket is found as the board finds it: counted projects, the newest read and earlier keys, and links that began after the opening", async (context) => {
+  const store = linked(context);
+  const board = { store: () => store };
+  const found = async (key: string, openedAt = at(-1)) => (await ask(board, [lane("builder", key)], { openedAt }))[0];
+  const project = (externalId: string) => {
+    const registered = store.register({ projectRef: { connectionId: "linear", externalId }, words: externalId, tier: "now", doneCheck: { kind: "merged-prs" } });
+    assert.ok(registered.kind === "registered");
+    return store.item(registered.itemId)!;
+  };
+  const issue: ExternalRef = { connectionId: "linear", externalId: "id-2" };
+  store.commit(issue, { role: "open-links" }, { links: [] }, 0, 10);
+  // The read began before the opening and ended after it.
+  assert.equal(await found("CAI-2", at(5)), "not-known");
+
+  const later = project("later");
+  const moved = { ...store.member("CAI-20", "id-2", "completed"), previousIdentifiers: ["CAI-2"] };
+  store.commit(later.projectRef, { role: "membership" }, { members: [moved] }, 1, 1);
+  assert.deepEqual([await found("CAI-2", at(5)), await found("CAI-20", at(5))], ["nobody", "nobody"]);
+
+  assert.equal(store.updateInputs(later.itemId, later.version, { abandoned: true }).kind, "updated");
+  assert.equal(await found("CAI-2", at(5)), "not-known");
+
+  const givenUp = project("never-read");
+  assert.equal(store.updateInputs(givenUp.itemId, givenUp.version, { abandoned: true }).kind, "updated");
+  assert.equal(await found("CAI-9"), "nobody");
 });

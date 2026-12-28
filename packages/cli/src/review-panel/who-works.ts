@@ -46,11 +46,11 @@ function whyNotAsked(error: unknown, signal: AbortSignal): string {
 const nobodyWorks = (repository: string, number: number): string => [
   `Nobody works on ${repository}#${number}.`,
   `Name an agent: ${nameAgentCommand(repository, number)}`,
-  `Or start a lane, then name it: cairn lane start <name> --standalone --kind claude --model <model> --cwd <checkout> --brief <file>`,
+  `Or start a lane, then name it: cairn lane start <name> --machine <node> --kind claude --model <model> --effort <effort> --cwd <checkout> --brief <file>`,
 ].join("\n");
 
 /** What the start prints when the round goes ahead without a known worker. */
-export function unknownWorkerLine({ state, reason }: PullRequestAgentRecord): string | undefined {
+export function unknownWorkerLine({ state, reason, agent }: PullRequestAgentRecord): string | undefined {
   return state === "worker" || state === "orchestrator" ? undefined
-    : `Review panel: who works on the pull request is ${state === "not-open" ? "not asked for" : "not known"}: ${reason ?? "no reason given"}`;
+    : `Review panel: who works on the pull request is ${state === "not-open" ? "not asked for" : "not known"}: ${reason ?? "no reason given"}${agent === undefined ? "" : ` (lane ${agent})`}`;
 }

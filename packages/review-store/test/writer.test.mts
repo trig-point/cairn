@@ -2055,7 +2055,7 @@ void test("the day's report counts each run that started without knowing once, b
   context.after(() => reader.close());
   const today = easternDay(Date.now());
   const { day } = reader.queryReport(today, new Date().toISOString());
-  assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 2 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
+  assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 3 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
 });
 
 void test("a stored panel run takes its verdict from the text, is never replaced, and is kept apart for each machine", (context) => {

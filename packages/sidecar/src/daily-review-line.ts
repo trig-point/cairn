@@ -14,6 +14,7 @@ const DUE_HOUR = 6;
 const FIRST_DAY = "2026-12-17";
 const OLDEST_DAYS_BACK = 30;
 const SEATS_NAMED = 5;
+const REASONS_NAMED = 5;
 
 const easternHour = new Intl.DateTimeFormat("en-US", { timeZone: reportTimeZone, hour: "2-digit", hourCycle: "h23" });
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
@@ -64,7 +65,8 @@ function workerText(reports: readonly ReviewReportFigures[]): string | undefined
     noAnswer += day.unknownWorker?.noAnswer ?? 0;
     for (const { reason, runs } of day.unknownWorker?.reasons ?? []) reasons.set(reason, (reasons.get(reason) ?? 0) + runs);
   }
-  const listed = [...reasons].sort((left, right) => right[1] - left[1]).map(([reason, runs]) => `${reason}: ${runs}`);
+  const listed = [...reasons].sort((left, right) => right[1] - left[1]).slice(0, REASONS_NAMED).map(([reason, runs]) => `${reason}: ${runs}`);
+  if (reasons.size > REASONS_NAMED) listed.push(`${reasons.size - REASONS_NAMED} more`);
   const parts = [
     listed.length === 0 ? undefined : `Started without knowing who works on the pull request: ${listed.join("; ")}.`,
     noAnswer === 0 ? undefined : `Rounds with no answer on who works: ${noAnswer}.`,

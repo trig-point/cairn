@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PullRequestAgentResultMessage } from "@cairn/contract";
+import { parseLaneStartArguments } from "../src/lane-start.ts";
 import { unknownWorkerLine, whoWorks, type WhoWorksAsk } from "../src/review-panel/who-works.ts";
 
 type Answer = PullRequestAgentResultMessage["result"];
@@ -21,7 +22,9 @@ void test("a pull request nobody works on is refused with the command that names
   assert.ok(found.kind === "nobody");
   const [first, name, start] = found.message.split("\n");
   assert.deepEqual([first, name], ["Nobody works on owner/repo#5.", "Name an agent: cairn lane pull-request 5 <agent> --repository owner/repo"]);
-  assert.match(start!, /^Or start a lane, then name it: cairn lane start /u);
+  const filled: Record<string, string> = { "<name>": "builder-1", "<node>": "m1", "<model>": "claude-model", "<effort>": "high", "<checkout>": "/tmp/checkout", "<file>": "brief.md" };
+  const words = start!.split("cairn lane ")[1]!.split(" ").map((word) => filled[word] ?? word);
+  assert.partialDeepStrictEqual(parseLaneStartArguments(words, {}), { name: "builder-1", nodeId: "m1", briefPath: "brief.md" });
 });
 
 void test("an orchestrator is kept as one, with how it was found", async () => {
@@ -40,4 +43,8 @@ void test("whatever keeps the answer away starts the round and says why", async 
   assert.deepEqual(await record((_asked, signal) => Promise.reject(signal.reason), AbortSignal.abort()), unknown("the host did not answer in time"));
   assert.equal(unknownWorkerLine({ commit: "c", askedAt: "t", state: "not-known", reason: "m5 is not connected" }),
     "Review panel: who works on the pull request is not known: m5 is not connected");
+  const agents = [{ name: "builder", node: "m1", ticket: "CAI-1" }];
+  assert.deepEqual(await record(() => Promise.resolve(answer("not-known", { agents, reason: "links are old" }))), ["not-known", "builder", "CAI-1", "links are old"]);
+  assert.equal(unknownWorkerLine({ commit: "c", askedAt: "t", state: "not-known", reason: "links are old", agent: "builder" }),
+    "Review panel: who works on the pull request is not known: links are old (lane builder)");
 });

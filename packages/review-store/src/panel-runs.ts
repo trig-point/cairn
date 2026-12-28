@@ -75,7 +75,7 @@ export function storedRunCommits(database: DatabaseSync): { repository: string; 
 export function unknownWorkerRuns(database: DatabaseSync, from: number, to: number) {
   const reasons = new Map<string, number>();
   let noAnswer = 0;
-  const rows = tableExists(database) ? database.prepare(`SELECT body_json FROM main.${table} WHERE received_at >= ? AND received_at < ? GROUP BY run_id`)
+  const rows = tableExists(database) ? database.prepare(`SELECT body_json FROM main.${table} WHERE received_at >= ? AND received_at < ?`)
     .all(new Date(from).toISOString(), new Date(to).toISOString()) as Pick<Row, "body_json">[] : [];
   for (const { body_json } of rows) {
     const answer = (JSON.parse(body_json) as Body).pullRequestAgent;

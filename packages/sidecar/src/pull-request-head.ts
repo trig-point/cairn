@@ -4,11 +4,11 @@ import { createRepositoryLookUp, readRepository, type LookUpOptions, type Read }
 import { isCurrentLane } from "./operator-asks.ts";
 import { roleOf, type PullRequestAgents } from "./pull-request-agents.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
-import { confirmedMembers } from "./tracked-work-attention.ts";
-import { newestConfirmed } from "./tracked-work-state.ts";
+import { ticketIndex, type FleetReading } from "./tracked-work-owners.ts";
+import { countedFor, newestReads } from "./tracked-work-plan-reading.ts";
+import { newestConfirmed, refKey } from "./tracked-work-state.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { record } from "./tracked-work-github.ts";
-import type { FleetReading } from "./tracked-work-owners.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Result = PullRequestAgentResultMessage["result"];
@@ -79,44 +79,51 @@ export function createOpenPullRequestFind(options: LookUpOptions): FindOpenPullR
 
 type Tracked = Readonly<{ store(): TrackedWorkStore | undefined }> | undefined;
 
+type Unseen = Readonly<{ reason: string; agent: Extract<Result, { kind: "answer" }>["agents"][number] }>;
+
 /**
- * Why a running lane of this repository may work on the pull request unseen; null when none can.
+ * Why a running lane of this repository may work on the pull request unseen; null when none can. No reason names a lane or a ticket.
  * A lane outside the board doesn't count: the host never reads its links, and branch, title and `gh` name it without them.
  */
-function unseenLane(tracked: Tracked, fleet: FleetReading, repository: string, openedAt: string): string | null {
+function unseenLane(tracked: Tracked, fleet: FleetReading, repository: string, openedAt: string): Unseen | null {
   const store = tracked?.store();
   const names = storedRepositoryNames(store);
   const filed = (name: string) => names.first(normalizeRepositoryKey(name) ?? name).toLowerCase();
   const lanes = fleet.roster.filter((agent) => roleOf(agent) === "lane"
     && (agent.message.githubRepo === undefined || filed(agent.message.githubRepo) === filed(repository)));
+  const unread = store === undefined ? undefined : linksReader(store, Date.parse(openedAt));
   for (const { nodeId, message: { name, ticket } } of lanes) {
-    if (!fleet.stamping.has(nodeId)) return `the ticket of lane ${name} was not read`;
+    const lane = { name, node: nodeId };
+    if (!fleet.stamping.has(nodeId)) return { reason: "a lane's ticket was not read", agent: lane };
     // Without a ticket a lane can only be named, and without Linear there are no links to read.
     if (ticket?.status !== "known" || tracked === undefined) continue;
-    const unseen = store === undefined ? "tickets are not read on the host" : unreadLinks(store, ticket.key.toUpperCase(), Date.parse(openedAt));
-    if (unseen !== null) return `${unseen} (lane ${name})`;
+    const reason = unread === undefined ? "tickets are not read on the host" : unread(ticket.key);
+    if (reason !== null) return { reason, agent: { ...lane, ticket: ticket.key } };
   }
   return null;
 }
 
-function unreadLinks(store: TrackedWorkStore, key: string, since: number): string | null {
+/** Reads the board once, and says for each ticket key why its links can't be trusted; null when they can. */
+function linksReader(store: TrackedWorkStore, since: number): (key: string) => string | null {
   return store.withObservationRows(() => {
-    let unlisted = false;
-    for (const { projectRef } of store.listItems()) {
-      const project = store.listObservations("project", projectRef);
-      const membership = store.listObservations("membership", projectRef);
-      const member = confirmedMembers({ project, membership })?.find(({ identifier }) => identifier.toUpperCase() === key);
-      if (member === undefined) {
-        unlisted ||= newestConfirmed(membership) === null && newestConfirmed(project)?.outcome !== "absent";
-        continue;
-      }
+    const entries = countedFor(store.listItems().map((item) => ({ item, evidence: {
+      project: store.listObservations("project", item.projectRef), membership: store.listObservations("membership", item.projectRef),
+    } })));
+    const issueOf = ticketIndex(entries as Parameters<typeof ticketIndex>[0]);
+    const newest = newestReads(entries as Parameters<typeof newestReads>[0]);
+    const unlisted = entries.some(({ evidence }) => newestConfirmed(evidence.membership) === null
+      && newestConfirmed(evidence.project)?.outcome !== "absent");
+    return (key) => {
+      const issueRef = issueOf(key);
+      const member = issueRef && newest.get(refKey(issueRef))?.member;
+      if (member === undefined) return unlisted ? "a lane's ticket may be in a project whose tickets were never read" : null;
       // Linear starts a ticket with its first pull request, and only started tickets get their links read again.
       if (member.category !== "started") return null;
       const row = store.readObservation(member.issueRef, { role: "open-links" });
-      const read = "latest" in row && Date.parse(row.confirmed?.readAt ?? "") >= since;
-      return read ? null : `the links of ${key} were not read since the pull request opened`;
-    }
-    return unlisted ? `${key} may be in a project whose tickets were never read` : null;
+      // A read under way when the pull request opened may have missed it.
+      const read = "latest" in row && Date.parse(row.confirmed?.startedAt ?? "") >= since;
+      return read ? null : "a lane's ticket links were not read since the pull request opened";
+    };
   });
 }
 
@@ -140,17 +147,16 @@ export async function findPullRequestAgent({ agents, find, tracked, fleet }: Omi
     const answer = await agents.dispatch({ type: "pull-request-agent.request", requestId, repository, number, operation: { action: "read" } }, node);
     if (answer.kind !== "answer") return answer;
     const unseen = answer.state === "nobody" ? unseenLane(tracked(), fleet(), repository, openedAt) : null;
-    return unseen === null ? { ...answer, number } : { ...answer, number, state: "not-known", reason: unseen };
+    return unseen === null ? { ...answer, number } : { ...answer, number, state: "not-known", reason: unseen.reason, agents: [unseen.agent] };
   };
-  // Two open pull requests can share a commit and a base, so nobody has to hold for each of them.
-  let nobody: Result | undefined;
-  for (const pull of found.pulls) {
-    const answer = await of(pull);
-    if (answer.kind !== "answer" || answer.state !== "nobody") return answer;
-    nobody ??= answer;
-  }
-  return nobody!;
+  // Two open pull requests can share a commit and a base: somebody on any of them counts, and nobody has to hold for each.
+  const answers: Result[] = [];
+  for (const pull of found.pulls) answers.push(await of(pull));
+  return answers.reduce((best, answer) => rankOf(answer) < rankOf(best) ? answer : best);
 }
+
+const RANKS = ["worker", "orchestrator", "not-known", "not-open", "nobody"];
+const rankOf = (result: Result): number => RANKS.indexOf(result.kind === "answer" ? result.state : "not-known");
 
 export function pullRequestFindDisposition(options: FindOptions): RouterDispositionTable["pull-request-agent.find"] {
   return {
