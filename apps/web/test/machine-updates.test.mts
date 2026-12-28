@@ -319,3 +319,30 @@ void test("a failed line goes once the host has no update for that machine", () 
     await line(page).waitFor({ state: "detached" });
     assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));
+
+void test("a failed check shows its reason and Check again, which asks for the check alone", () =>
+  withFleet(async (page) => {
+    // As after a finished update: the host has nothing to update the machine to.
+    const current = notBehind();
+    await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
+      const offered = { ...feed };
+      delete offered.updateCommand;
+      delete offered.updateBuild;
+      return offered;
+    }) });
+    const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "checking" } });
+    await listed(page, run);
+    await line(page).getByText("Checking").waitFor();
+    const failed = ran("exited", { exitCode: 0, reportedBuild: WANTED,
+      check: { state: "failed", fault: "outside", code: "signed-out", reason: "Claude is signed out" } });
+    await listed(page, failed);
+    await line(page).getByText("Claude is signed out").waitFor();
+    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
+    await line(page).getByRole("button", { name: "Check again" }).click();
+    await nextFrame(page, "machine.update.subscribe", 1);
+    await listed(page, failed);
+    const asked = await nextFrame(page, "machine.update.check");
+    assert.deepEqual([asked.nodeId, asked.runId, (await sentFrames(page, "machine.update.run")).length], [NODE, FIRST, 0]);
+    await receive(page, { type: "machine.update.result", requestId: asked.requestId, result: { kind: "run", run } });
+    await line(page).getByText("Checking").waitFor();
+  }));

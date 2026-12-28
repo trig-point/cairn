@@ -53,6 +53,7 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
+import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { createTerminalView } from "./terminal-view.ts";
@@ -1133,6 +1134,7 @@ async function composeStartedSidecar(
     cairnDriftFor: harnessStatus.cairnDriftFor,
     feed: () => composedConsumer.current,
     lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
+    buildAtFault: (nodeId) => machineUpdates.current?.buildAtFault(nodeId) === true,
   });
   const restateHost = (): void => composedConsumer.current?.restateStatuses([config.daemon.nodeId]);
   const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
@@ -1952,7 +1954,9 @@ async function composeStartedSidecar(
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
-    opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
+    opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
+    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, config.modelRelay?.balancers,
+      () => consumer.readFeedStatuses(), diagnostics) });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),

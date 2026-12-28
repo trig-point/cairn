@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { machineUpdateOutcome } from "@cairn/contract";
+import { checkOffered, machineUpdateLine, machineUpdateOutcome, updateOffered } from "@cairn/contract";
 
 const wantedBuild = "new";
 
@@ -19,4 +19,19 @@ void test("CAI-7075: an update is done once the machine reports the wanted build
   ] as const) {
     assert.equal(machineUpdateOutcome({ wantedBuild, ...run }), expected, name);
   }
+});
+
+void test("CAI-7329: a run with a check says what the check says, and the director reads the same words", () => {
+  const run = { id: "1", nodeId: "node", state: "exited", exitCode: 0, wantedBuild, reportedBuild: wantedBuild } as const;
+  const failed = (fault: "build" | "outside" | "uncertain") => ({ state: "failed", fault, code: "c", reason: "Claude is signed out" }) as const;
+  for (const [name, check, machine, line, again] of [
+    ["going", { state: "checking" }, {}, "Checking", false],
+    ["passed", { state: "passed" }, {}, "Updated", false],
+    ["outside, with nothing to update to", failed("outside"), {}, "Claude is signed out", true],
+    ["uncertain", failed("uncertain"), {}, "Claude is signed out", true],
+    ["the build, offered again", failed("build"), { updateCommand: "install" }, "Claude is signed out", false],
+  ] as const) {
+    assert.deepEqual([machineUpdateLine(machine, { ...run, check }), checkOffered({ ...run, check })], [line, again], name);
+  }
+  assert.equal(updateOffered({ updateCommand: "install" }, { ...run, check: { state: "checking" } }), false, "no update beside a check");
 });
