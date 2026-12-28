@@ -12,6 +12,7 @@
       "@cairn/contract/install-config": ["../contract/src/install-config.ts"],
       "@cairn/contract/fleet": ["../contract/src/fleet.ts"],
       "@cairn/connector": ["../connector/src/index.ts"],
+      "@cairn/connector/mcp-registration": ["../connector/src/mcp-registration.ts"],
       "@cairn/connector/yo-adapter": ["../connector/src/yo-adapter/setup.ts"],
       "@cairn/critic-harness": ["../critic-harness/src/index.ts"],
       "@cairn/corpus-core/backup-inputs": ["../corpus-core/dist/backup-inputs.d.ts"],
@@ -26,7 +27,8 @@
       "@cairn/host-service/plane-client": ["../host-service/src/plane-client.ts"],
       "@cairn/host-service/native-file/testing": ["../host-service/src/native-file.testing.ts"],
       "@cairn/sidecar": ["../sidecar/src/index.ts"],
-      "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"]
+      "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"],
+      "@cairn/sidecar/credential-vault": ["../sidecar/src/credential-vault.ts"]
     }
   },
   "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"],

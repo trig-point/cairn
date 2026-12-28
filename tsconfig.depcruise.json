@@ -28,6 +28,7 @@
       "@cairn/chat-view/windowsPaths": ["packages/chat-view/src/windowsPaths.ts"],
       "@cairn/cli": ["packages/cli/src/bin.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
+      "@cairn/connector/mcp-registration": ["packages/connector/src/mcp-registration.ts"],
       "@cairn/connector/yo-adapter": ["packages/connector/src/yo-adapter/setup.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],
       "@cairn/contract/config": ["packages/contract/src/config.ts"],
@@ -68,7 +69,8 @@
       "@cairn/knowledge-model": ["packages/knowledge-model/src/index.ts"],
       "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
       "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
-      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
+      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"],
+      "@cairn/sidecar/credential-vault": ["packages/sidecar/src/credential-vault.ts"]
     }
   }
 }

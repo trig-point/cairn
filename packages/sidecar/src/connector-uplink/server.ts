@@ -10,7 +10,7 @@ import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
 import type { ProviderUsageReadings } from "./provider-usage.ts";
 import { ReviewHistoryRouter, type ReviewHistoryControlLeg } from "./review-history.ts";
 import type { ManagedRoutes } from "@cairn/contract/fleet";
-import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample, type PushCheckObservation } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample } from "@cairn/contract/fleet";
 import { LaneCalibrationReadings, type LaneCalibrationReading } from "./lane-calibration.ts";
 import { disconnectedReviewCapacity, reviewCapacityClock, ReviewCapacityReadings, visibleReviewCalibration, type ReviewCapacityClock, type ReviewCapacityReading } from "./review-capacity.ts";
 import { FleetAgentProfiles, type AgentProfileAuthorizationStore, type ApprovedAgentProfileReader } from "./agent-profile.ts";
@@ -261,6 +261,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
+  /** Read at every acknowledgement; true only while a gateways move is open. */
+  gatewaysMoving?: () => boolean;
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
@@ -406,6 +408,7 @@ type AdmittedLeg = {
   report?: MachineReport;
   /** From the hello; passed on once the machine's report is saved. */
   roles?: readonly RoleReport[] | undefined;
+  gatewaysMovingHeard?: boolean;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -448,7 +451,6 @@ type AdmittedLeg = {
     versions?: MemberLaunchVersions | undefined;
   };
   machineLoad?: Readonly<{ sample: MachineLoadSample; sessionId: string; receivedAt: number }>;
-  pushChecks?: PushCheckObservation;
   laneCalibration?: LaneCalibrationReadings;
   laneCalibrationNegotiated?: boolean;
   reviewCapacity?: ReviewCapacityReadings;
@@ -878,6 +880,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
+  private readonly gatewaysMoving: ConnectorUplinkServerOptions["gatewaysMoving"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -953,6 +956,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
+    this.gatewaysMoving = options.gatewaysMoving;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1189,11 +1193,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   public machineLoadFor(nodeId: string, credentialGeneration: number) {
     const leg = this.connections.get(nodeId)?.leg;
     return leg?.credentialGeneration === credentialGeneration ? leg.machineLoad : undefined;
-  }
-
-  public pushCheckReadings() {
-    return [...this.connections].flatMap(([nodeId, { leg }]) => leg.pushChecks === undefined
-      ? [] : [[nodeId, leg.pushChecks] as const]);
   }
 
   public laneCalibrationFor(nodeId: string, credentialGeneration?: number): LaneCalibrationReading {
@@ -1638,7 +1637,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion, ...passwordNeed(frame) };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion, ...passwordNeed(frame),
+      ...(frame.corpusTools === undefined ? {} : { corpusTools: frame.corpusTools }) };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -1718,13 +1718,32 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
   }
 
+  private tellMove(leg: AdmittedLeg): { gatewaysMoving?: true } {
+    const moving = this.gatewaysMoving?.() === true;
+    // Heard is about this move: an answer without the flag forgets it.
+    if (!moving) leg.gatewaysMovingHeard = false;
+    return moving ? { gatewaysMoving: true } : {};
+  }
+
+  /**
+   * The connected machines that have not said they heard the move, one that has sent no feed frame yet included. A
+   * dropped one leaves, and is told at its next hello.
+   */
+  public machinesNotHeard(): string[] {
+    const waiting = [...this.legs].filter((leg) => leg.helloAccepted && !leg.closed && leg.role !== "session"
+      && (leg.role === "unassigned" || this.connections.get(leg.nodeId)?.leg === leg) && leg.gatewaysMovingHeard !== true);
+    return [...new Set(waiting.map((leg) => leg.nodeId))];
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
+    const moving = this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
+      ...moving,
       startRefusalCause: true,
       museRelay: true,
       geminiRelay: true,
@@ -2516,6 +2535,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);
+      leg.gatewaysMovingHeard = frame.gatewaysMovingHeard === true;
       this.takeLaneCredentials(leg, frame.laneCredentials);
       leg.reviewCredentials = frame.reviewCredentials === undefined ? undefined : {
         readings: frame.reviewCredentials, receivedAt: performance.now(),
@@ -2596,9 +2616,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (currentControl && frame.machineLoad !== undefined && frame.machineLoad.sequence > (leg.machineLoad?.sample.sequence ?? 0)) {
       leg.machineLoad = { sessionId: leg.id, sample: frame.machineLoad, receivedAt: performance.now() };
     }
-    if (currentControl && frame.pushChecks !== undefined && frame.pushChecks.sequence > (leg.pushChecks?.sample.sequence ?? 0)) {
-      leg.pushChecks = { sessionId: leg.id, sample: frame.pushChecks, receivedAt: performance.now() };
-    }
     const laneCalibrationReceipt = currentControl && leg.laneCalibrationNegotiated === true
       ? leg.laneCalibration?.receive(leg.nodeId, frame.nonce, frame.laneCalibration) : undefined;
     const reviewProbe = currentControl && frame.reviewCapacityProbe === true;
@@ -2609,6 +2626,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const sendHeartbeat = (providerUsage?: ProviderUsageEcho) => this.sendOn(leg, {
       type: "connector.heartbeat.ack",
       nonce: frame.nonce,
+      ...this.tellMove(leg),
       ...this.signInPairFields(leg, frame.signInPairRequest),
       ...(currentControl ? { laneCalibrationSupported: true } : {}),
       ...(laneCalibrationReceipt === undefined ? {} : { laneCalibrationReceipt }),

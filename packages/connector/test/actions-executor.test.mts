@@ -4,6 +4,8 @@ import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
+import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -22,7 +24,7 @@ import {
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
 import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
-import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
+import { MANAGED_CODEX_VERSION, wrapBracketedPaste } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
@@ -64,6 +66,7 @@ import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import type { LocalResume } from "../src/local-resume.ts";
 import { launchArgsWith, ModelGateway } from "../src/model-gateway/index.ts";
+import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { once } from "node:events";
@@ -82,6 +85,7 @@ import { quote, runScript, withSharedPowerShell } from "@cairn/host-service";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { claudeProfileLaunchSettings } from "../src/claude-profile-launch.ts";
 import { CODEX_HOOK_TRUST_BYPASS_FLAG } from "../src/actions/launch-flags.ts";
 import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
@@ -328,9 +332,10 @@ function actionWorld(
     githubLane?: Pick<ActionExecutorOptions, "githubLaneCommands" | "githubLaneReady" | "processTable" | "supportsStartRefusalCause"> | undefined;
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
     records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
     commands?: Pick<ActionExecutorOptions, "commandProof">;
-    workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
+    workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust" | "laneCopies">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
     observesProfileEpoch?: ActionExecutorOptions["observesProfileEpoch"];
@@ -343,9 +348,12 @@ function actionWorld(
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
     platform?: NodeJS.Platform;
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
+    attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
+    geminiHome?: ActionExecutorOptions["geminiHome"];
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
+    reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -363,6 +371,8 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
+    laneHiddenSkills: options.laneHiddenSkills,
+    ...options.reading,
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
@@ -407,6 +417,8 @@ function actionWorld(
     sessionSettings: options.sessionSettings,
     ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...options.attachments,
+    geminiHome: options.geminiHome,
     ...options.terminals,
   });
   return {
@@ -2044,6 +2056,32 @@ void test("a relaunch's ticket is recorded after the daemon write and replaces t
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
     assert.deepEqual(await ticketedRelaunch(context, false), { before: "CAI-1", outcome: "ok", daemonStarts: 1, after: "CAI-2" });
   });
+
+void test("a pinned Claude resume refused by a move says that the gateways move", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const pane = { pane_id: "pane-a", terminal_id: "terminal-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", { result: { type: "workspace_created", workspace: { workspace_id: "workspace-a" }, root_pane: pane } });
+  for (let reading = 0; reading < 3; reading++) client.enqueue("pane.get", { result: { type: "pane_info", pane } });
+  client.enqueue("agent.list", { result: { type: "agent_list", agents: [] } });
+  const diagnostics: string[] = [];
+  const world = actionWorld(client, { diagnostics, claudeResume: {
+    verify: () => Promise.resolve(identity),
+    // What the launch's route check throws.
+    launch: () => Promise.reject(new Error("Gateways are moving")),
+    launchInPane: () => Promise.reject(new Error("unused")),
+  } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: "/work", label: "lane", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create"), world.link);
+  await until(() => replies(world.link).length === 1, context.signal);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: "/work", resumeSessionId: sessionId,
+  }, "start"), world.link);
+  await until(() => replies(world.link).length === 2, context.signal);
+  assert.ok(diagnostics.includes('agent.start refused: {"code":"gateway-unreachable","cause":"Gateways are moving"}'), diagnostics.join("\n"));
+});
 
 void test("a pinned Claude resume's report clears the older ticket", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "cairn-resume-ticket-")));
@@ -6160,10 +6198,10 @@ void test("cancelling a balancer account list aborts the read", async () => {
   assert.equal(signal?.aborted, true);
 });
 
-void test("a Claude account list reaches the Claude port, and reads not configured without one", async (context) => {
+void test("a Claude account list reaches the Claude port, and reads not in the gateway without one", async (context) => {
   const unused = () => Promise.reject(new Error("unused"));
   const listed = { status: "unavailable", reason: "unsupported" } as const;
-  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-configured" }]] as const) {
+  for (const [claude, result] of [[{ list: () => Promise.resolve(listed), signIn: unused, write: unused }, listed], [undefined, { status: "unavailable", reason: "not-in-gateway" }]] as const) {
     const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: {
       codex: { list: unused, write: unused, signIn: unused }, ...(claude === undefined ? {} : { claude }) } } });
     world.executor.receive(actionRequest("balancer.accounts", { balancer: "claude", op: "list" }, "claude-list"), world.link);
@@ -6780,7 +6818,607 @@ for (const scenario of clearLineCases) {
   });
 }
 
+void test("agent.start hides configured skills for Claude and Codex lanes outside kept repositories and keeps them for other roles, Gemini, and kept repositories", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-lane-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const plain = join(root, "plain");
+  const keptRepoDir = join(root, "kept-repo");
+  const otherRepoDir = join(root, "other-repo");
+  const laneBin = join(root, "bin", "lane-bin");
+  for (const directory of [plain, keptRepoDir, otherRepoDir, laneBin]) mkdirSync(directory, { recursive: true });
+  for (const directory of [laneBin, dirname(laneBin)]) await writeGitRelayConfig(directory, 51927);
+  const keptGit = await gitHubFixture(keptRepoDir, context.signal);
+  assert.ok((await keptGit(keptRepoDir, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/Example/Kept-Repo.git`], context.signal)).ok);
+  const otherGit = await gitHubFixture(otherRepoDir, context.signal);
+  assert.ok((await otherGit(otherRepoDir, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/Example/Other-Repo.git`], context.signal)).ok);
+
+  const setting = { skills: ["alpha-skill", "beta-skill"], keepInRepositories: ["example/kept-repo"] };
+  const runStart = async (input: Readonly<{
+    kind: "claude" | "codex" | "gemini"; role?: "lane" | "orchestrator" | "director" | null; name?: string;
+    parentAgentId?: string | null; cwd: string;
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"]; id: string; withGithubCommands?: boolean;
+  }>) => {
+    const client = new FakeDaemonClient();
+    const recordSession = input.kind !== "gemini";
+    const threadId = randomUUID();
+    const cairnAgentId = recordSession ? randomUUID() : undefined;
+    const shell = { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: "zsh" }] };
+    if (recordSession) client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const ready = /'([^']+[\\/]ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1];
+      if (input.withGithubCommands !== false) assert.ok(ready !== undefined, "Missing ready marker");
+      if (ready !== undefined) writeFileSync(ready, "");
+    } });
+    for (let index = 0; index < 8; index += 1) {
+      client.enqueue("pane.process_info", { result: processInfoResult(shell) });
+    }
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    if (recordSession) {
+      client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+      client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: threadId } } } });
+    }
+    const routeCalls: unknown[] = [];
+    const diagnostics: string[] = [];
+    const identitiesPath = resolveAgentIdentitiesPath(join(root, `claude-settings-${input.id}`, "dispatch-roster.json"));
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-settings-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    const identities = {
+      ...fileIdentities(identitiesPath),
+      newClaudeSessionId: () => threadId,
+      openCodexThread: () => Promise.resolve({ threadId, reap: () => Promise.resolve() }),
+    };
+    const world = actionWorld(client, {
+      ...sampledClock(),
+      diagnostics,
+      platform: "darwin",
+      laneHiddenSkills: input.laneHiddenSkills,
+      agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
+      ...(input.withGithubCommands === false ? {} : { githubLane: { githubLaneCommands: laneBin } }),
+      ...(recordSession ? {
+        sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+        identities,
+      } : {}),
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
+        routeCalls.push(extraSettings);
+        return launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings);
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: input.name ?? (input.role === "orchestrator" ? "orch" : "lane"), kind: input.kind, args: [],
+      workingDirectory: input.cwd,
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
+      ...(input.role === undefined ? {} : { agentRole: input.role }),
+      ...(input.parentAgentId === undefined ? {} : { parentAgentId: input.parentAgentId }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    const reply = replies(world.link)[0];
+    assert.equal(reply?.outcome, "ok", `${JSON.stringify(reply)}\n${diagnostics.join("\n")}`);
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    const rawStored = recordSession && existsSync(identitiesPath)
+      ? (JSON.parse(readFileSync(identitiesPath, "utf8")) as { records: Record<string, Record<string, unknown>> }).records[cairnAgentId!]
+      : undefined;
+    return { args, settings, routeCalls, rawStored, identitiesPath, cairnAgentId, threadId, diagnostics };
+  };
+
+  const claudePlain = await runStart({ kind: "claude", role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "claude-plain" });
+  assert.deepEqual(claudePlain.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+  assert.deepEqual(claudePlain.rawStored?.hiddenSkills, ["alpha-skill", "beta-skill"]);
+
+  const codexPlain = await runStart({ kind: "codex", role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "codex-plain" });
+  assert.ok(codexPlain.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"), JSON.stringify(codexPlain.args));
+  assert.deepEqual(codexPlain.rawStored?.hiddenSkills, ["alpha-skill", "beta-skill"]);
+
+  const codexUnknownParent = await runStart({ kind: "codex", role: null, cwd: plain, laneHiddenSkills: setting, id: "codex-unknown-parent" });
+  assert.ok(codexUnknownParent.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"));
+
+  const claudeOther = await runStart({ kind: "claude", role: "lane", cwd: otherRepoDir, laneHiddenSkills: setting, id: "claude-other" });
+  assert.deepEqual(claudeOther.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+
+  const codexOther = await runStart({ kind: "codex", role: "lane", cwd: otherRepoDir, laneHiddenSkills: setting, id: "codex-other" });
+  assert.ok(codexOther.args.includes("skills.config=[{name='alpha-skill',enabled=false},{name='beta-skill',enabled=false}]"));
+
+  const claudeKept = await runStart({ kind: "claude", role: null, parentAgentId: "term-orch", cwd: keptRepoDir, laneHiddenSkills: setting, id: "claude-kept" });
+  assert.equal(claudeKept.settings?.skillOverrides, undefined);
+  assert.equal(Object.hasOwn(claudeKept.rawStored!, "hiddenSkills"), false);
+
+  const codexKept = await runStart({ kind: "codex", role: "lane", cwd: keptRepoDir, laneHiddenSkills: setting, id: "codex-kept" });
+  assert.equal(codexKept.args.some((arg) => arg.includes("skills.config")), false);
+  assert.equal(Object.hasOwn(codexKept.rawStored!, "hiddenSkills"), false);
+
+  const claudeNoCommands = await runStart({ kind: "claude", role: "lane", cwd: keptRepoDir, laneHiddenSkills: setting, id: "claude-no-commands", withGithubCommands: false });
+  assert.deepEqual(claudeNoCommands.settings?.skillOverrides, { "alpha-skill": "off", "beta-skill": "off" });
+
+  const claudeColon = await runStart({
+    kind: "claude", role: null, parentAgentId: "term-orch", cwd: plain,
+    laneHiddenSkills: { skills: ["alpha-skill", "plugin:gamma"], keepInRepositories: [] }, id: "claude-colon",
+  });
+  assert.ok(claudeColon.diagnostics.some((line) => line.includes("plugin:gamma") && line.includes("skillOverrides")));
+
+  for (const [label, params] of [
+    ["orchestrator role", { kind: "codex" as const, role: "orchestrator" as const, cwd: plain, laneHiddenSkills: setting, id: "codex-orch" }],
+    ["director role", { kind: "claude" as const, role: "director" as const, cwd: plain, laneHiddenSkills: setting, id: "claude-dir" }],
+    ["null role with -orch name", { kind: "codex" as const, role: null, name: "team-orch", parentAgentId: "term-dir", cwd: plain, laneHiddenSkills: setting, id: "codex-null-orch" }],
+    ["null role with -director name", { kind: "claude" as const, role: null, name: "cairn-director", cwd: plain, laneHiddenSkills: setting, id: "claude-null-dir" }],
+    ["null role standalone parent null", { kind: "codex" as const, role: null, name: "solo-agent", parentAgentId: null, cwd: plain, laneHiddenSkills: setting, id: "codex-standalone" }],
+    ["gemini lane", { kind: "gemini" as const, role: null, parentAgentId: "term-orch", cwd: plain, laneHiddenSkills: setting, id: "gemini-lane" }],
+    ["empty skills", { kind: "codex" as const, role: "lane" as const, cwd: plain, laneHiddenSkills: { skills: [], keepInRepositories: [] }, id: "codex-empty" }],
+    ["unset setting", { kind: "claude" as const, role: "lane" as const, cwd: plain, id: "claude-unset" }],
+  ] as const) {
+    const outcome = await runStart(params);
+    assert.equal(outcome.settings?.skillOverrides, undefined, label);
+    assert.equal(outcome.args.some((arg) => arg.includes("skills.config")), false, label);
+    assert.deepEqual(outcome.routeCalls, [undefined], label);
+    if (outcome.rawStored !== undefined) assert.equal(Object.hasOwn(outcome.rawStored, "hiddenSkills"), false, label);
+  }
+});
+
+void test("resuming a lane keeps the hidden skills from its start even when machine settings change or saved role is missing", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-resume-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const threadOne = "11111111-1111-4111-8111-111111111111";
+  const threadTwo = "22222222-2222-4222-8222-222222222222";
+  const threadNoRoleWithSkills = "33333333-3333-4333-8333-333333333333";
+  const identitiesPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  const baseIdentities = fileIdentities(identitiesPath);
+
+  const codexStart = async (input: Readonly<{
+    id: string; session?: string; cairnAgentId?: string; role?: "lane" | null; parentAgentId?: string | null; threadToMint?: string;
+    laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
+  }>) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.session ?? input.threadToMint } } } });
+    const world = actionWorld(client, {
+      platform: "darwin",
+      laneHiddenSkills: input.laneHiddenSkills,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: {
+        ...baseIdentities,
+        openCodexThread: () => Promise.resolve({ threadId: input.threadToMint!, reap: () => Promise.resolve() }),
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root,
+      ...(input.cairnAgentId === undefined ? {} : { cairnAgentId: input.cairnAgentId }),
+      ...(input.role === undefined ? {} : { agentRole: input.role }),
+      ...(input.parentAgentId === undefined ? {} : { parentAgentId: input.parentAgentId }),
+      ...(input.session === undefined ? {} : { resumeSessionId: input.session }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    return (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+  };
+
+  const agentOne = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const startArgs = await codexStart({
+    id: "start-one", cairnAgentId: agentOne, role: null, parentAgentId: "term-orch", threadToMint: threadOne,
+    laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+  });
+  assert.ok(startArgs.includes("skills.config=[{name='alpha-skill',enabled=false}]"));
+
+  const resumedChanged = await codexStart({
+    id: "resume-changed", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedChanged.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedChanged));
+  assert.equal(resumedChanged.some((arg) => arg.includes("beta-skill")), false);
+
+  const resumedSecond = await codexStart({
+    id: "resume-second", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["gamma-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedSecond.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedSecond));
+
+  const resumedAsOrchClient = new FakeDaemonClient();
+  resumedAsOrchClient.enqueue("agent.list", { result: { agents: [] } });
+  resumedAsOrchClient.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+  resumedAsOrchClient.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  resumedAsOrchClient.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: threadOne } } } });
+  const orchWorld = actionWorld(resumedAsOrchClient, {
+    platform: "darwin",
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    identities: baseIdentities,
+  });
+  orchWorld.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-a", name: "team-orch", kind: "codex", args: [], workingDirectory: root,
+    cairnAgentId: agentOne, agentRole: null, resumeSessionId: threadOne,
+  }, "resume-as-orch"), orchWorld.link);
+  await until(() => replies(orchWorld.link).length > 0, context.signal);
+  assert.equal(replies(orchWorld.link)[0]?.outcome, "ok", JSON.stringify(replies(orchWorld.link)[0]));
+  const orchArgs = (resumedAsOrchClient.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+  assert.equal(orchArgs.some((arg) => arg.includes("skills.config")), false);
+  const storedAfterOrch = JSON.parse(readFileSync(identitiesPath, "utf8")) as { records: Record<string, { hiddenSkills?: string[] }> };
+  assert.deepEqual(storedAfterOrch.records[agentOne]?.hiddenSkills, ["alpha-skill"]);
+
+  const resumedBackAsLaneNoRole = await codexStart({
+    id: "resume-back-as-lane", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedBackAsLaneNoRole.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedBackAsLaneNoRole));
+
+  const agentTwo = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const startEmpty = await codexStart({ id: "start-empty", cairnAgentId: agentTwo, role: "lane", threadToMint: threadTwo });
+  assert.equal(startEmpty.some((arg) => arg.includes("skills.config")), false);
+
+  const resumedEmptyAfterSetting = await codexStart({
+    id: "resume-empty", cairnAgentId: agentTwo, session: threadTwo,
+    laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+  });
+  assert.equal(resumedEmptyAfterSetting.some((arg) => arg.includes("skills.config")), false);
+
+  const agentNoRole = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: agentNoRole, herdrSession: "default", agentKind: "codex",
+    tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: threadNoRoleWithSkills },
+    launchSettings: { permissionMode: "default" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const resumedMissingRoleWithSaved = await codexStart({
+    id: "resume-no-role", cairnAgentId: agentNoRole, session: threadNoRoleWithSkills,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedMissingRoleWithSaved.includes("skills.config=[{name='alpha-skill',enabled=false}]"));
+});
+
+void test("resuming a lane without saved hiddenSkills ignores current machine settings for Claude and Codex and logs unreadable store", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-resume-no-hidden-skills-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const setting = { skills: ["alpha-skill"], keepInRepositories: [] };
+  const codexSession = "55555555-5555-4555-8555-555555555555";
+  const claudeSession = "66666666-6666-4666-8666-666666666666";
+  const codexUnrecorded = "77777777-7777-4777-8777-777777777777";
+  const identitiesPath = resolveAgentIdentitiesPath(join(root, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", herdrSession: "default", agentKind: "codex",
+    tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: codexSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: claudeSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+  }, [])).kind, "recorded");
+
+  const runResume = async (input: Readonly<{
+    id: string; kind: "claude" | "codex"; sessionId: string; cairnAgentId?: string; unreadable?: true;
+  }>) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    if (input.cairnAgentId !== undefined) {
+      client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+      client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: input.sessionId } } } });
+    }
+    const routeCalls: unknown[] = [];
+    const diagnostics: string[] = [];
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${input.id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    const base = fileIdentities(identitiesPath);
+    const world = actionWorld(client, {
+      diagnostics,
+      platform: "darwin",
+      laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: input.unreadable === true ? { ...base, read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }) } : base,
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
+        routeCalls.push(extraSettings);
+        return launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings);
+      },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: input.kind, args: [], workingDirectory: root,
+      resumeSessionId: input.sessionId, agentRole: "lane",
+      ...(input.cairnAgentId === undefined ? {} : { cairnAgentId: input.cairnAgentId }),
+    }, input.id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { args, settings, routeCalls, diagnostics };
+  };
+
+  const codexResumed = await runResume({ id: "codex-legacy", kind: "codex", sessionId: codexSession, cairnAgentId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" });
+  assert.equal(codexResumed.args.some((arg) => arg.includes("skills.config")), false);
+
+  const claudeResumed = await runResume({ id: "claude-legacy", kind: "claude", sessionId: claudeSession, cairnAgentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" });
+  assert.equal(claudeResumed.settings?.skillOverrides, undefined);
+  assert.deepEqual(claudeResumed.routeCalls, [undefined]);
+
+  const codexMissing = await runResume({ id: "codex-unrecorded", kind: "codex", sessionId: codexUnrecorded });
+  assert.equal(codexMissing.args.some((arg) => arg.includes("skills.config")), false);
+
+  const codexUnreadable = await runResume({ id: "codex-unreadable", kind: "codex", sessionId: codexSession, unreadable: true });
+  assert.equal(codexUnreadable.args.some((arg) => arg.includes("skills.config")), false);
+  assert.ok(codexUnreadable.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("fixture")));
+
+  const transientSession = "55555555-5555-4555-8555-555555555555";
+  const transientId = "98989898-9898-4898-8898-989898989898";
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: transientId, herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: transientSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const baseTransient = fileIdentities(identitiesPath);
+  const runTransientResume = async (id: string, failSecondRead: boolean) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+    client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: transientSession } } } });
+    const diagnostics: string[] = [];
+    const files = new ClaudeSettingsFiles({
+      routeDirectory: join(root, `claude-${id}`),
+      windowsPrivacy: {
+        fileIsPrivate: () => Promise.resolve(true),
+        makePrivateDirectory: (directory) => { mkdirSync(directory, { recursive: true }); return Promise.resolve(true); },
+        writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+      },
+    });
+    const table = new LaunchRouteTable(undefined);
+    let reads = 0;
+    const world = actionWorld(client, {
+      diagnostics, platform: "darwin", laneHiddenSkills: setting,
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+      identities: {
+        ...baseTransient,
+        read: () => failSecondRead && ++reads === 2
+          ? Promise.resolve({ kind: "unreadable", reason: "transient" })
+          : baseTransient.read(),
+      },
+      launchRoute: (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) =>
+        launchArgsWith(account, table, undefined, kind, paneId, waitMs, files, root, workingDirectory, undefined, undefined, managed, requireGateway, extraSettings),
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: "lane", kind: "claude", args: [], workingDirectory: root,
+      resumeSessionId: transientSession, agentRole: null, cairnAgentId: transientId, settingsFinal: true,
+    }, id), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = (client.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+    const settingsIndex = args.indexOf("--settings");
+    const settings = settingsIndex >= 0 ? JSON.parse(readFileSync(args[settingsIndex + 1]!, "utf8")) as Record<string, unknown> : undefined;
+    return { settings, diagnostics };
+  };
+  const firstTransient = await runTransientResume("transient-1", true);
+  assert.equal(firstTransient.settings?.skillOverrides, undefined);
+  assert.ok(firstTransient.diagnostics.some((line) => line.includes("Hidden skills unavailable") && line.includes("transient")));
+  const afterHealthy = await runTransientResume("transient-2", false);
+  assert.deepEqual(afterHealthy.settings?.skillOverrides, { "alpha-skill": "off" });
+});
+
+void test("pinned Claude resume for a lane includes skillOverrides in its verified settings", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  const cwd = mkdtempSync(join(tmpdir(), "cairn-pinned-lane-skills-"));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const sessionId = "44444444-4444-4444-8444-444444444444";
+  const identitiesPath = resolveAgentIdentitiesPath(join(cwd, "dispatch-roster.json"));
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  const identity = { hostId: "host", epoch: sessionId, revision: "a".repeat(64) };
+  const pane = { pane_id: "pane-a", terminal_id: "term-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-a" }, root_pane: pane } });
+  client.enqueue("pane.get", { result: { pane } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { ...pane, agent_session: { value: sessionId } } } });
+  const observedOverrides: unknown[] = [];
+  const world = actionWorld(client, {
+    platform: "darwin",
+    identities: fileIdentities(identitiesPath),
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    claudeResume: {
+      verify: () => Promise.resolve(identity),
+      launch: async ({ flags, skillOverrides, invoke, signal }) => {
+        observedOverrides.push(skillOverrides);
+        await invoke({ cwd, executable: process.execPath, sha256: identity.revision, flags, signal, env: {}, verify() {} });
+      },
+      launchInPane: () => Promise.resolve(0),
+    },
+  });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: cwd, label: "lane", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create"), world.link);
+  await until(() => replies(world.link).length === 1);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: pane.pane_id, name: "lane", kind: "claude", args: [], workingDirectory: cwd,
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  }, "resume"), world.link);
+  await until(() => replies(world.link).length === 2);
+  assert.equal(replies(world.link)[1]?.outcome, "ok", JSON.stringify(replies(world.link)[1]));
+
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-b" }, root_pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b", agent_session: { value: sessionId } } } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: cwd, label: "lane-2", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create-2"), world.link);
+  await until(() => replies(world.link).length === 3);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-b", name: "lane", kind: "claude", args: [], workingDirectory: cwd,
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  }, "resume-2"), world.link);
+  await until(() => replies(world.link).length === 4);
+  assert.equal(replies(world.link)[3]?.outcome, "ok", JSON.stringify(replies(world.link)[3]));
+  assert.deepEqual(observedOverrides, [{ "alpha-skill": "off" }, { "alpha-skill": "off" }]);
+  const builtSettings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }],
+    observedOverrides[0] as Record<string, "off">);
+  assert.deepEqual(builtSettings.skillOverrides, { "alpha-skill": "off" });
+  assert.equal(Object.hasOwn(claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }]), "skillOverrides"), false);
+});
+
+class ListReader implements TranscriptReader {
+  public read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "", reachedEnd: true }); }
+}
+const SEND = "a".repeat(32);
+const SECOND = "b".repeat(32);
+const mine = { content: "", sendId: SEND };
+const foreign = { content: "", sendId: undefined };
+const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
+const stillWaiting = { waiting: [mine], popped: [], taken: [] };
+const THIRTY = Array.from({ length: 30 }, (_, index) => `row ${String(index)}`);
+const LONG = Array.from({ length: 201 }, (_, index) => `row ${String(index)}`);
+const NONE = { rows: [] };
+for (const [title, waiting, told] of [
+  ["a newest page says that nothing waits with an empty list", [], []],
+  ["a newest page says nothing about a queue that holds something foreign", [SEND, undefined], undefined],
+] as const) {
+  void test(title, async () => {
+    class PageReader extends ListReader {
+      public override read(): ReturnType<TranscriptReader["read"]> { return Promise.resolve({ entries: [], cursor: "c", reachedEnd: true, waiting }); }
+    }
+    const world = actionWorld(new FakeDaemonClient(), { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new PageReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 }, controlBufferedBytes: () => 0 } });
+    world.executor.receive(actionRequest("transcript.read", { vendor: "claude", sessionId: "session-a", direction: "before", limit: 10 }, "page"), world.link);
+    await flushActionWork(100);
+    assert.deepEqual((successfulResult(world.link) as { waiting?: unknown }).waiting, told);
+  });
+}
+const cancelCases: readonly Readonly<{
+  title: string; queues: readonly ClaudeQueue[];
+  /** What the read just before the key finds, when it differs from the first. */
+  beforeKey?: ClaudeQueue; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+}>[] = [
+  { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel presses nothing while something foreign waits", keys: [], queues: [{ waiting: [mine, foreign], popped: [], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "refused", inputLine: NONE } },
+  { title: "Cancel says already received when the record shows the agent took it", keys: [], queues: [{ waiting: [], popped: [], taken: [SEND] }],
+    screens: [[""]], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "Cancel says canceled again for a send an earlier press took back", keys: [], queues: [{ waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel says unknown when the record shows neither", keys: [], queues: [{ waiting: [], popped: [], taken: [] }],
+    screens: [[""]], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "Cancel leaves text in the input line alone", keys: [], queues: [stillWaiting], screens: [["half a draft"]],
+    result: { accepted: true, cancel: "refused", inputLine: { rows: ["half a draft"] } } },
+  { title: "Cancel leaves the line when more came back than was asked", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], ["take me", "typed elsewhere"]],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me", "typed elsewhere"] } } },
+  { title: "Cancel closes the typed history when the agent was quicker", keys: ["up", "down"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], ["an older prompt"], [""]],
+    result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "Cancel presses no Down on a screen it cannot read", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], "no box"],
+    result: { accepted: true, cancel: "already-received", inputLine: { unread: true } } },
+  { title: "Cancel says the line is unread when no screen after popAll shows it", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ...Array.from({ length: 12 }, () => "no box" as const)],
+    result: { accepted: true, cancel: "canceled", inputLine: { unread: true } } },
+  { title: "Cancel passes on that the rows left standing are too long to send", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], LONG], result: { accepted: true, cancel: "partly", inputLine: { tooLong: true } } },
+  { title: "Cancel clears a thirty row take-back to the end", keys: ["up", ...THIRTY.map(() => "ctrl+u")],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], THIRTY, ...THIRTY.flatMap((_, index) => [THIRTY.slice(0, THIRTY.length - index), index === THIRTY.length - 1 ? [""] : THIRTY.slice(0, THIRTY.length - index - 1)])],
+    result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel still answers canceled when the line cannot be cleared after popAll", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ["take me"], "no box", ["take me"]], result: { accepted: true, cancel: "canceled", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel reads again when popAll is recorded before the box shows the text", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "Cancel presses nothing when something foreign joins between the reading and the key", keys: [], queues: [stillWaiting],
+    beforeKey: { waiting: [mine, foreign], popped: [], taken: [] }, screens: [[""]], result: { accepted: true, cancel: "refused", inputLine: NONE } },
+  { title: "Cancel stops waiting once each send is popped or taken", keys: ["up"], sends: [SEND, SECOND], maxMs: 500,
+    queues: [{ waiting: [mine, { content: "", sendId: SECOND }], popped: [], taken: [] }, { waiting: [], popped: [taken(SEND)], taken: [SECOND] }],
+    screens: [[""], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel gives a silent record only a short wait", keys: ["up"], maxMs: 3_000,
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [] }], screens: [[""], [""]], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "Cancel says an unreadable line was not read, with no key", keys: [], queues: [stillWaiting], screens: ["no box"],
+    result: { accepted: true, cancel: "refused", inputLine: { unread: true } } },
+  { title: "Cancel reads the line for a refusal it gives without a key", keys: [], queues: [{ waiting: [mine, foreign], popped: [], taken: [] }],
+    screens: [["typed since"]], result: { accepted: true, cancel: "refused", inputLine: { rows: ["typed since"] } } },
+  { title: "Cancel leaves the line when another take-back reaches the record before the clear", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
+];
+
+for (const [title, reply] of [["Cancel never says Not sent once the Up may have gone out", "up"]] as const) {
+  void test(title, async () => {
+    const client = new FakeDaemonClient();
+    for (let index = 0; index < 8; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    client.enqueue("pane.read", screenRead([""]));
+    client.enqueue("pane.send_keys", { error: new Error(`the reply to ${reply} was lost`) });
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    class QueueReader extends ListReader {
+      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(stillWaiting); }
+    }
+    const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+      cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+    await flushActionWork(200);
+    assert.notEqual(replies(world.link)[0]?.outcome, "refused");
+    assert.equal(replies(world.link).length, 1);
+    assert.doesNotMatch(JSON.stringify(replies(world.link)), /Not sent/u);
+  });
+}
+
+for (const scenario of cancelCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
+    // One spare: the fake asks for a script before the check that may stop the key.
+    for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
+    class QueueReader extends ListReader {
+      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
+    await flushActionWork(4_000);
+    assert.deepEqual(successfulResult(world.link), scenario.result);
+    if (scenario.maxMs !== undefined) assert.ok(clock.nowMs <= scenario.maxMs, `waited ${String(clock.nowMs)} ms`);
+    const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+    assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
+  });
+}
+
 const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+const sidecarPromptFixture = (name: string): string => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 const UNCLEAR_SCREEN = "mid-redraw, no box";
 const lineCases: readonly Readonly<{
   title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true;
@@ -6798,7 +7436,9 @@ const lineCases: readonly Readonly<{
   { title: "a marked prompt reads an unclear screen again", screens: [UNCLEAR_SCREEN, boxScreen(["left over"])], rows: ["left over"], reads: 2 },
   { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
   { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
-  { title: "a marked prompt to another kind is typed unread", screens: [], kind: "codex", reads: 0 },
+  { title: "a marked prompt to another kind is typed unread", screens: [], kind: "pi", reads: 0 },
+  { title: "a plain marked prompt without delivery leaves Codex unchecked", screens: [], kind: "codex", reads: 0 },
+  { title: "a plain marked prompt without delivery leaves Gemini unchecked", screens: [], kind: "agy", reads: 0 },
   { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
 ];
 
@@ -6836,7 +7476,7 @@ for (const lineCase of lineCases) {
       assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows } });
     } else assert.equal(replies(world.link)[0]?.outcome, "ok");
     const checks = diagnostics.filter((line) => line.includes("input-line request="));
-    assert.equal(checks.length, lineCase.unmarked === true || kind !== "claude" ? 0 : 1);
+    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" || kind === "codex" || kind === "agy" ? 0 : 1);
     assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
   });
 }
@@ -6860,6 +7500,813 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   const checks = diagnostics.filter((line) => line.includes("input-line request="));
   assert.equal(checks.length, 1);
   assert.doesNotMatch(checks.join(), /draft/u);
+});
+
+void test("agent.prompt delivery sends bracketed paste, measured keys, and checks pre-type, pre-key, and post-key screens across all six ways", async () => {
+  const RULE = "─".repeat(60);
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
+  writeFileSync(join(geminiHome, "settings.json"), JSON.stringify({ colorScheme: "dark" }), "utf8");
+  const claudeEmpty = ansiFixture("idle-suggestion-ansi");
+  const coloredRule = `\u001b[0m\u001b[38;2;136;136;136m${RULE}`;
+  const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+  const geminiEmpty = [RULE, " \u001b[38;2;138;180;248m>\u001b[0m", RULE].join("\n");
+  const multiline = "/slashLead\r\nline2\tcol2\n!bangEnd\u001b[201~spoof";
+  const draftLines = ["/slashLead", "  line2\tcol2", "  !bangEnd[201~spoof"];
+
+  try {
+    for (const scenario of [
+      { kind: "claude", delivery: "now" as const, expectedKeys: ["ctrl+x", "ctrl+s"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
+      { kind: "claude", delivery: "queue" as const, expectedKeys: ["ctrl+x", "enter"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
+      { kind: "codex", delivery: "now" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "codex", delivery: "queue" as const, expectedKeys: ["tab"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "agy", delivery: "now" as const, expectedKeys: ["alt+m"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "agy", delivery: "queue" as const, expectedKeys: ["enter"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+    ]) {
+      const client = new FakeDaemonClient();
+      const agent = { agent: scenario.kind, agent_status: "working",
+        agent_session: { agent: scenario.kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+      client.enqueue("agent.get", { result: { agent } });
+      if (scenario.kind === "agy") {
+        client.enqueue("pane.process_info", { result: { process_info: {
+          foreground_process_group_id: 1,
+          foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
+        } } });
+      }
+      client.enqueue("agent.get", { result: { agent } });
+      client.enqueue("pane.read", { result: { read: { text: scenario.emptyScreen } } });
+      client.enqueue("pane.send_text", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent } });
+      client.enqueue("pane.read", { result: { read: { text: scenario.draftScreen } } });
+      // Test contract corrected because: CAI-7400 Point 1 runs a final pre-key check in beforeWrite of pane.send_keys.
+      client.enqueue("agent.get", { result: { agent } });
+      client.enqueue("pane.read", { result: { read: { text: scenario.draftScreen } } });
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent } });
+      client.enqueue("pane.read", { result: { read: { text: scenario.emptyScreen } } });
+
+      const clock = new FakeClock();
+      const world = actionWorld(client, {
+        clock,
+        platform: "win32",
+        geminiHome,
+        timer: (callback, delayMs) => {
+          const cancel = clock.timer(callback, delayMs);
+          if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+          return cancel;
+        },
+      });
+      world.executor.receive(actionRequest("agent.prompt", {
+        paneId: "pane-a",
+        text: multiline,
+        delivery: scenario.delivery,
+      }, `delivery-${scenario.kind}-${scenario.delivery}`), world.link);
+      while (replies(world.link).length === 0) await new Promise(setImmediate);
+      assert.equal(replies(world.link)[0]?.outcome, "ok", `${scenario.kind} ${scenario.delivery}`);
+      assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
+      const sentTexts = client.calls.filter((call) => call.method === "pane.send_text" && call.written);
+      const sentKeys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+      assert.deepEqual(sentTexts.map((call) => call.params.text), [wrapBracketedPaste(multiline)]);
+      assert.deepEqual(sentKeys.map((call) => call.params.keys), [scenario.expectedKeys]);
+      const reads = client.calls.filter((call) => call.method === "pane.read");
+      assert.equal(reads.length, 4, "pre-type, draft-wait, beforeWrite pre-key, and post-key pane.read must all run");
+    }
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("Rule A refuses captured permission screens, blocked status, failed reads, and unclear screens with nothing typed", async () => {
+  type PermissionCase = Readonly<{
+    name: string;
+    kind: "claude" | "agy" | "codex";
+    code: string;
+    screen?: string;
+    lateMs?: number;
+    readError?: Error;
+    status?: string;
+  }>;
+  const permissionCases: readonly PermissionCase[] = [
+    { name: "claude-permission", kind: "claude", screen: ansiFixture("bash-permission-prompt"), code: "prompt-menu-open" },
+    { name: "agy-permission", kind: "agy", screen: sidecarPromptFixture("agy-1.5.27-approval-plain"), code: "prompt-menu-open" },
+    { name: "codex-permission", kind: "codex", screen: sidecarPromptFixture("codex-windows-approval-ansi"), code: "prompt-menu-open" },
+    { name: "unclear-screen", kind: "codex", screen: "mid-redraw, no box", code: "prompt-composer-unconfirmed" },
+    { name: "late-unclear", kind: "claude", screen: "mid-redraw, no box", lateMs: 800, code: "prompt-composer-unconfirmed" },
+    { name: "failed-read", kind: "claude", readError: new Error("pane.read failed"), code: "prompt-pane-unread" },
+    { name: "blocked-status", kind: "agy", status: "blocked", code: "daemon-refused" },
+  ];
+
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-rule-a-"));
+  try {
+    for (const scenario of permissionCases) {
+      const clock = new FakeClock();
+      const client = new FakeDaemonClient();
+      const agent = {
+        agent: scenario.kind,
+        agent_status: scenario.status ?? "working",
+        agent_session: { agent: scenario.kind, value: "session-a" },
+        terminal_id: "term-a",
+        pane_id: "pane-a",
+      };
+      client.enqueue("agent.get", { result: { agent } });
+      if (scenario.kind === "agy" && scenario.status === undefined) {
+        client.enqueue("pane.process_info", { result: { process_info: {
+          foreground_process_group_id: 1,
+          foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
+        } } });
+      }
+      client.enqueue("agent.get", { result: { agent } });
+      if (scenario.readError !== undefined) {
+        client.enqueue("pane.read", { error: scenario.readError });
+      } else if (scenario.screen !== undefined) {
+        const lateMs = scenario.lateMs;
+        for (let read = 0; read < 12; read += 1) {
+          client.enqueue("pane.read", {
+            result: { read: { text: scenario.screen } },
+            ...(lateMs === undefined ? {} : { afterAdmission: () => clock.advance(lateMs) }),
+          });
+        }
+      }
+      const world = actionWorld(client, {
+        clock,
+        platform: "win32",
+        geminiHome,
+        timer: (callback, delayMs) => {
+          const cancel = clock.timer(callback, delayMs);
+          if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+          return cancel;
+        },
+      });
+      world.executor.receive(actionRequest("agent.prompt", {
+        paneId: "pane-a", text: "must not approve", delivery: "queue",
+      }, scenario.name), world.link);
+      while (replies(world.link).length === 0) await new Promise(setImmediate);
+      assert.equal((refusalReason(world.link) as { code?: string } | undefined)?.code, scenario.code, scenario.name);
+      assert.equal(client.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0, scenario.name);
+      assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0, scenario.name);
+    }
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("Rule A pre-key holds without sending key on blocked status, permission screen, occupant swap, or missing draft", async () => {
+  const RULE = "─".repeat(60);
+  const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const codexAgent = { agent: "codex", agent_status: "idle", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+
+  // 1. Codex queue leaving draft held NEVER sends Enter fallback (idle or working)
+  const idleCodexClient = new FakeDaemonClient();
+  const codexDraft = [RULE, " \u001b[1m›\u001b[0m queue me", RULE].join("\n");
+  idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  idleCodexClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  idleCodexClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  idleCodexClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  idleCodexClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  idleCodexClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (let count = 0; count < 3; count += 1) {
+    idleCodexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+    idleCodexClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  }
+  const idleClock = new FakeClock();
+  const idleWorld = actionWorld(idleCodexClient, { clock: idleClock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = idleClock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { idleClock.advance(delayMs); idleClock.runDueTimers(); });
+    return cancel;
+  } });
+  idleWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "queue me", delivery: "queue" }, "codex-no-enter"), idleWorld.link);
+  while (replies(idleWorld.link).length === 0) await new Promise(setImmediate);
+  assert.deepEqual(idleCodexClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["tab"]]);
+  assert.equal((successfulResult(idleWorld.link) as { submission?: string }).submission, "held");
+
+  // 2. Pre-key agent becomes blocked, occupant switches, or permission prompt appears -> 0 keys, held
+  for (const preKeyCase of [
+    { name: "pre-key-blocked-status", preKeyAgent: { ...claudeAgent, agent_status: "blocked" }, preKeyScreen: claudeEmpty },
+    { name: "pre-key-permission-screen", preKeyAgent: claudeAgent, preKeyScreen: ansiFixture("bash-permission-prompt") },
+    { name: "pre-key-occupant-changed", preKeyAgent: { ...claudeAgent, agent_session: { agent: "claude", value: "session-other" } }, preKeyScreen: claudeEmpty },
+  ]) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: preKeyCase.preKeyAgent } });
+    client.enqueue("pane.read", { result: { read: { text: preKeyCase.preKeyScreen } } });
+    const world = actionWorld(client, { platform: "win32" });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "still here", delivery: "now" }, preKeyCase.name), world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", preKeyCase.name);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, "held", preKeyCase.name);
+    assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0, preKeyCase.name);
+  }
+
+  // 3. Claude 5k paste waits past 2s for Codex and skips Tab if unseen before deadline
+  const fiveK = `${"a".repeat(4980)}\nEND5K`;
+  const codexWaitClient = new FakeDaemonClient();
+  codexWaitClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexWaitClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexWaitClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  codexWaitClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  codexWaitClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  for (let count = 0; count < 25; count += 1) {
+    codexWaitClient.enqueue("pane.read", { result: { read: { text: [RULE, " \u001b[1m›\u001b[0m aaaa", RULE].join("\n") } } });
+  }
+  codexWaitClient.enqueue("pane.read", { result: { read: { text: [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n") } } });
+  codexWaitClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexWaitClient.enqueue("pane.read", { result: { read: { text: [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n") } } });
+  codexWaitClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  codexWaitClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexWaitClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  const waitClock = new FakeClock();
+  const waitWorld = actionWorld(codexWaitClient, { maxBudgetMilliseconds: 30_000, clock: waitClock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = waitClock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { waitClock.advance(delayMs); waitClock.runDueTimers(); });
+    return cancel;
+  } });
+  waitWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: fiveK, delivery: "queue" }, "codex-5k", 30_000), waitWorld.link);
+  while (replies(waitWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(waitWorld.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(waitWorld.link) as { submission?: string }).submission, "confirmed");
+  assert.deepEqual(codexWaitClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["tab"]]);
+
+  const codexTimeoutClient = new FakeDaemonClient();
+  codexTimeoutClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexTimeoutClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  codexTimeoutClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  codexTimeoutClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  codexTimeoutClient.enqueue("agent.get", { result: { agent: codexAgent } });
+  for (let count = 0; count < 40; count += 1) {
+    codexTimeoutClient.enqueue("pane.read", { result: { read: { text: [RULE, " \u001b[1m›\u001b[0m other text", RULE].join("\n") } } });
+  }
+  const timeoutClock = new FakeClock();
+  const timeoutWorld = actionWorld(codexTimeoutClient, { clock: timeoutClock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = timeoutClock.timer(callback, delayMs);
+    if (delayMs <= 2_000) setImmediate(() => { timeoutClock.advance(delayMs); timeoutClock.runDueTimers(); });
+    return cancel;
+  } });
+  timeoutWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "never seen", delivery: "queue" }, "codex-timeout", 5_000), timeoutWorld.link);
+  while (replies(timeoutWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(timeoutWorld.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(timeoutWorld.link) as { submission?: string }).submission, "held");
+  assert.equal(codexTimeoutClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+});
+
+void test("delivery re-verifies agent after staging images and holds without key when pre-key is blocked", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+
+  // 1. Agent switches after writePromptImages -> nothing is typed and images are removed
+  const removedPaths: string[] = [];
+  const switchedClient = new FakeDaemonClient();
+  switchedClient.enqueue("agent.get", { result: { agent: claudeAgent } });
+  switchedClient.enqueue("agent.get", { result: { agent: { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-b" }, terminal_id: "term-b", pane_id: "pane-a" } } });
+  const switchedWorld = actionWorld(switchedClient, {
+    platform: "win32",
+    attachments: { promptAttachments: { write: () => Promise.resolve(["C:\\tmp\\img1.png"]), remove: (paths) => { removedPaths.push(...paths); return Promise.resolve(); }, forgetPane: () => Promise.resolve() } },
+  });
+  switchedWorld.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a", text: "look",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }],
+    delivery: "queue",
+  }, "switched-post-image"), switchedWorld.link);
+  while (replies(switchedWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal((refusalReason(switchedWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+  assert.deepEqual(removedPaths, ["C:\\tmp\\img1.png"]);
+  assert.equal(switchedClient.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
+
+  // 2. Pre-key photo blocked refuses key and holds draft
+  const photoBlockedClient = new FakeDaemonClient();
+  photoBlockedClient.enqueue("agent.get", { result: { agent: claudeAgent } });
+  photoBlockedClient.enqueue("agent.get", { result: { agent: claudeAgent } });
+  photoBlockedClient.enqueue("agent.get", { result: { agent: claudeAgent } });
+  photoBlockedClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  photoBlockedClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  photoBlockedClient.enqueue("pane.read", { result: { read: { text: [RULE, "❯\u00a0[Image #1]", RULE].join("\n") } } });
+  photoBlockedClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  photoBlockedClient.enqueue("agent.get", { result: { agent: { ...claudeAgent, agent_status: "blocked" } } });
+  const photoBlockedWorld = actionWorld(photoBlockedClient, {
+    maxBudgetMilliseconds: 30_000,
+    platform: "win32",
+    attachments: { promptAttachments: { write: () => Promise.resolve(["C:\\tmp\\img1.png"]), remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+  });
+  photoBlockedWorld.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a", text: "look",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }],
+    delivery: "queue",
+  }, "photo-prekey-blocked", 30_000), photoBlockedWorld.link);
+  while (replies(photoBlockedWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal((successfulResult(photoBlockedWorld.link) as { submission?: string }).submission, "held");
+  assert.equal(photoBlockedClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+});
+
+void test("Rule B unifies queued Claude photos across 100/200/400 ms reads and retains panesWithImageDrafts unless confirmed", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+
+  type PhotoCase = Readonly<{
+    name: string;
+    caption: string;
+    stagedScreen: string;
+    postScreens?: readonly string[];
+    postError?: Error;
+    keyError?: Error;
+    expected: string;
+    keepsDraft: boolean;
+  }>;
+  const photoCases: readonly PhotoCase[] = [
+    {
+      name: "collapsed-paste-held",
+      caption: "line1\nline2\nline3",
+      stagedScreen: [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"),
+      postScreens: [
+        [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"),
+        [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"),
+        [RULE, "❯\u00a0[Image #1][Pasted text #2 +2 lines]", "  Attached image:", RULE].join("\n"),
+      ],
+      expected: "held",
+      keepsDraft: true,
+    },
+    {
+      name: "slow-redraw-confirmed",
+      caption: "look",
+      stagedScreen: [RULE, "❯\u00a0[Image #1]look", "  Attached image:", RULE].join("\n"),
+      postScreens: ["mid-redraw, no box", claudeEmpty],
+      expected: "confirmed",
+      keepsDraft: false,
+    },
+    {
+      name: "post-read-unclear",
+      caption: "look",
+      stagedScreen: [RULE, "❯\u00a0[Image #1]look", "  Attached image:", RULE].join("\n"),
+      postScreens: ["mid-redraw, no box", "mid-redraw, no box", "mid-redraw, no box"],
+      expected: "unconfirmed",
+      keepsDraft: true,
+    },
+    {
+      name: "post-read-error",
+      caption: "look",
+      stagedScreen: [RULE, "❯\u00a0[Image #1]look", "  Attached image:", RULE].join("\n"),
+      postError: new Error("screen read failed"),
+      expected: "unconfirmed",
+      keepsDraft: true,
+    },
+    {
+      name: "key-refused",
+      caption: "look",
+      stagedScreen: [RULE, "❯\u00a0[Image #1]look", "  Attached image:", RULE].join("\n"),
+      keyError: new HerdrDaemonResponseError("pane_not_found", "pane gone"),
+      expected: "held",
+      keepsDraft: true,
+    },
+    {
+      name: "key-lost",
+      caption: "look",
+      stagedScreen: [RULE, "❯\u00a0[Image #1]look", "  Attached image:", RULE].join("\n"),
+      keyError: new HerdrDaemonClientError("transport", "socket closed"),
+      expected: "unconfirmed",
+      keepsDraft: true,
+    },
+  ];
+
+  for (const scenario of photoCases) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("pane.read", { result: { read: { text: [RULE, "❯\u00a0[Image #1]", RULE].join("\n") } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: scenario.stagedScreen } } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: scenario.stagedScreen } } });
+    if (scenario.keyError !== undefined) {
+      client.enqueue("pane.send_keys", { error: scenario.keyError });
+    } else {
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      if (scenario.postError !== undefined) {
+        client.enqueue("agent.get", { result: { agent: claudeAgent } });
+        client.enqueue("pane.read", { error: scenario.postError });
+      } else if (scenario.postScreens !== undefined) {
+        for (const postScreen of scenario.postScreens) {
+          client.enqueue("agent.get", { result: { agent: claudeAgent } });
+          client.enqueue("pane.read", { result: { read: { text: postScreen } } });
+        }
+      }
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, {
+      maxBudgetMilliseconds: 30_000,
+      clock,
+      platform: "win32",
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+      attachments: {
+        promptAttachments: {
+          write: () => Promise.resolve(["C:\\tmp\\img1.png"]),
+          remove: () => Promise.resolve(),
+          forgetPane: () => Promise.resolve(),
+        },
+      },
+    });
+    world.executor.receive(actionRequest("agent.prompt", {
+      paneId: "pane-a",
+      text: scenario.caption,
+      attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }],
+      delivery: "queue",
+    }, `queued-photo-${scenario.name}`, 30_000), world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", scenario.name);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, scenario.expected, scenario.name);
+
+    // Next plain prompt sees held-image refusal ONLY when the draft was not confirmed.
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: [RULE, "❯\u00a0[Image #1]", RULE].join("\n") } } });
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "follow up" }, `follow-${scenario.name}`), world.link);
+    while (replies(world.link).length < 2) await new Promise(setImmediate);
+    if (scenario.keepsDraft) {
+      assert.equal((replies(world.link)[1] as { reason?: { code?: string } }).reason?.code, "prompt-image-draft-held", scenario.name);
+    } else {
+      assert.equal(replies(world.link)[1]?.outcome, "ok", scenario.name);
+    }
+  }
+});
+
+void test("Rule B text checks key loss, unclear 100/200/400ms retries, and slow redraw resolution", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0hello there", RULE].join("\n");
+  const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+
+  for (const scenario of [
+    { name: "key-lost", keyError: new HerdrDaemonClientError("transport", "socket closed"), expected: "unconfirmed" },
+    { name: "key-refused", keyError: new HerdrDaemonResponseError("invalid_key", "bad key"), expected: "held" },
+    { name: "unclear-three-times", postScreens: ["mid-redraw", "mid-redraw", "mid-redraw"], expected: "unconfirmed" },
+    { name: "slow-redraw-confirmed-at-400", postScreens: ["mid-redraw", draftScreen, claudeEmpty], expected: "confirmed" },
+    { name: "slow-redraw-held-at-400", postScreens: ["mid-redraw", draftScreen, draftScreen], expected: "held" },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+    client.enqueue("agent.get", { result: { agent: claudeAgent } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+    if ("keyError" in scenario && scenario.keyError !== undefined) {
+      client.enqueue("pane.send_keys", { error: scenario.keyError });
+    } else {
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      for (const postScreen of scenario.postScreens) {
+        client.enqueue("agent.get", { result: { agent: claudeAgent } });
+        client.enqueue("pane.read", { result: { read: { text: postScreen } } });
+      }
+    }
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello there", delivery: "now" }, scenario.name), world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", scenario.name);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, scenario.expected, scenario.name);
+  }
+});
+
+void test("delivery enforces agy pane settings, accepts only agy for Gemini, and refuses standing Codex/agy drafts", async () => {
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-configured-"));
+  const paneSettingsDir = mkdtempSync(join(tmpdir(), "cairn-gemini-pane-"));
+  const paneSettingsFile = join(paneSettingsDir, "pane-settings.json");
+  const relativeSettingsFile = "relative-settings.json";
+  writeFileSync(paneSettingsFile, JSON.stringify({ modelProvider: "gemini" }), "utf8");
+  writeFileSync(join(paneSettingsDir, relativeSettingsFile), JSON.stringify({ queuedMessages: "send-immediately" }), "utf8");
+  writeFileSync(
+    join(geminiHome, "settings.json"),
+    readFileSync(new URL("fixtures/claude-input/agy-1.6.4-queued-messages-settings.json", import.meta.url), "utf8"),
+    "utf8",
+  );
+  const overrideSettingsFile = join(paneSettingsDir, "queue-override.json");
+  writeFileSync(overrideSettingsFile, JSON.stringify({ queuedMessages: "queue" }), "utf8");
+
+  try {
+    // 1. Codex draft with delivery + inputLineCheck refuses with clearable: false using real twoline fixture
+    const codexClient = new FakeDaemonClient();
+    const codexAgent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+    codexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+    codexClient.enqueue("agent.get", { result: { agent: codexAgent } });
+    codexClient.enqueue("pane.read", { result: { read: { text: ansiFixture("codex-0.179.0-twoline-ansi") } } });
+    const codexWorld = actionWorld(codexClient, { platform: "win32" });
+    codexWorld.executor.receive(actionRequest("agent.prompt", {
+      paneId: "pane-a", text: "new", delivery: "queue", inputLineCheck: true,
+    }, "codex-draft-check"), codexWorld.link);
+    while (replies(codexWorld.link).length === 0) await new Promise(setImmediate);
+    assert.deepEqual(refusalReason(codexWorld.link), {
+      code: "prompt-draft-present",
+      inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
+    });
+
+    // 2. agy draft with delivery + inputLineCheck refuses with clearable: false when home settings allow Queue
+    const defaultGeminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-default-"));
+    try {
+      const geminiDraftClient = new FakeDaemonClient();
+      const agyAgent = { agent: "agy", agent_status: "working", agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+      geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
+      geminiDraftClient.enqueue("pane.process_info", { result: { process_info: {
+        foreground_process_group_id: 99,
+        foreground_processes: [{ pid: 99, cwd: paneSettingsDir, argv: ["agy.exe"] }],
+      } } });
+      geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
+      geminiDraftClient.enqueue("pane.read", { result: { read: { text: ansiFixture("agy-1.6.4-twoline-ansi") } } });
+      const geminiDraftWorld = actionWorld(geminiDraftClient, { platform: "win32", geminiHome: defaultGeminiHome });
+      geminiDraftWorld.executor.receive(actionRequest("agent.prompt", {
+        paneId: "pane-a", text: "new", delivery: "now", inputLineCheck: true,
+      }, "gemini-draft-check"), geminiDraftWorld.link);
+      while (replies(geminiDraftWorld.link).length === 0) await new Promise(setImmediate);
+      assert.deepEqual(refusalReason(geminiDraftWorld.link), {
+        code: "prompt-draft-present",
+        inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
+      });
+    } finally {
+      rmSync(defaultGeminiHome, { recursive: true, force: true });
+    }
+
+    // 3. Pane --settings sets nothing while home (captured agy-1.6.4-queued-messages-settings.json) sets send-immediately -> refused
+    const agyAgent = { agent: "agy", agent_status: "working", agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+    const paneUnsetClient = new FakeDaemonClient();
+    paneUnsetClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneUnsetClient.enqueue("pane.process_info", { result: { process_info: {
+      foreground_process_group_id: 100,
+      foreground_processes: [{ pid: 100, cwd: paneSettingsDir, argv: ["agy.exe", "--settings", paneSettingsFile] }],
+    } } });
+    const paneUnsetWorld = actionWorld(paneUnsetClient, { platform: "win32", geminiHome });
+    paneUnsetWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "now", delivery: "now" }, "gemini-home-fixture"), paneUnsetWorld.link);
+    while (replies(paneUnsetWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(paneUnsetWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-setting-changed");
+
+    // 4. Relative pane --settings resolved against cwd overrides home and refuses
+    const relativePaneClient = new FakeDaemonClient();
+    relativePaneClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    relativePaneClient.enqueue("pane.process_info", { result: { process_info: {
+      foreground_process_group_id: 101,
+      foreground_processes: [{ pid: 101, cwd: paneSettingsDir, argv: ["agy.exe", `--settings=${relativeSettingsFile}`] }],
+    } } });
+    const emptyGeminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-empty-"));
+    try {
+      const relativeWorld = actionWorld(relativePaneClient, { platform: "win32", geminiHome: emptyGeminiHome });
+      relativeWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "now", delivery: "now" }, "gemini-relative"), relativeWorld.link);
+      while (replies(relativeWorld.link).length === 0) await new Promise(setImmediate);
+      assert.equal((refusalReason(relativeWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-setting-changed");
+    } finally {
+      rmSync(emptyGeminiHome, { recursive: true, force: true });
+    }
+
+    // 5. Pane --settings explicitly setting queue overrides home send-immediately -> allowed
+    const paneOverrideClient = new FakeDaemonClient();
+    const geminiEmpty = ansiFixture("agy-1.6.4-empty-ansi");
+    const geminiDraft = ansiFixture("agy-1.6.4-twoline-ansi");
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.process_info", { result: { process_info: {
+      foreground_process_group_id: 102,
+      foreground_processes: [{ pid: 102, cwd: paneSettingsDir, argv: ["agy.exe", "--settings", overrideSettingsFile] }],
+    } } });
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiEmpty } } });
+    paneOverrideClient.enqueue("pane.send_text", { result: { type: "ok" } });
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiDraft } } });
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiDraft } } });
+    paneOverrideClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+    paneOverrideClient.enqueue("agent.get", { result: { agent: agyAgent } });
+    paneOverrideClient.enqueue("pane.read", { result: { read: { text: geminiEmpty } } });
+    const overrideClock = new FakeClock();
+    const paneOverrideWorld = actionWorld(paneOverrideClient, { clock: overrideClock, platform: "win32", geminiHome, timer: (callback, delayMs) => {
+      const cancel = overrideClock.timer(callback, delayMs);
+      if (delayMs <= 400) setImmediate(() => { overrideClock.advance(delayMs); overrideClock.runDueTimers(); });
+      return cancel;
+    } });
+    paneOverrideWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "first line draft\nsecond line draft", delivery: "now" }, "gemini-override"), paneOverrideWorld.link);
+    while (replies(paneOverrideWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(paneOverrideWorld.link)[0]?.outcome, "ok");
+    assert.equal((successfulResult(paneOverrideWorld.link) as { submission?: string }).submission, "confirmed");
+
+    // 6. Herdr agent "gemini" (distinct from measured "agy") is refused as unproven
+    const geminiCliClient = new FakeDaemonClient();
+    geminiCliClient.enqueue("agent.get", { result: { agent: { agent: "gemini", agent_status: "working",
+      agent_session: { agent: "gemini", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const geminiCliWorld = actionWorld(geminiCliClient, { platform: "win32" });
+    geminiCliWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "wait", delivery: "queue" }, "gemini-cli-kind"), geminiCliWorld.link);
+    while (replies(geminiCliWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(geminiCliWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+
+    // 7. Unproven platform (Claude queue on linux) & unproven photo delivery (Codex photo with delivery on darwin)
+    const linuxClient = new FakeDaemonClient();
+    linuxClient.enqueue("agent.get", { result: { agent: { agent: "claude", agent_status: "working",
+      agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const linuxWorld = actionWorld(linuxClient, { platform: "linux" });
+    linuxWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "wait", delivery: "queue" }, "unproven-os"), linuxWorld.link);
+    while (replies(linuxWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(linuxWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+
+    const photoClient = new FakeDaemonClient();
+    photoClient.enqueue("agent.get", { result: { agent: { agent: "codex", agent_status: "working",
+      agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const photoWorld = actionWorld(photoClient, {
+      platform: "darwin",
+      attachments: {
+        promptAttachments: {
+          write: () => Promise.resolve(["C:\\tmp\\img.png"]),
+          remove: () => Promise.resolve(),
+          forgetPane: () => Promise.resolve(),
+        },
+      },
+    });
+    photoWorld.executor.receive(actionRequest("agent.prompt", {
+      paneId: "pane-a", text: "look",
+      attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }],
+      delivery: "now",
+    }, "unproven-photo"), photoWorld.link);
+    while (replies(photoWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(photoWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+    assert.equal(photoClient.calls.filter((call) => call.written && call.method !== "agent.get").length, 0);
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+    rmSync(paneSettingsDir, { recursive: true, force: true });
+  }
+});
+
+void test("mid-turn delivery stops pane.send_keys in beforeWrite as held when blocked or permission opens right before key", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0hello there", RULE].join("\n");
+  const permissionScreen = readFileSync(new URL("fixtures/claude-input/bash-permission-prompt.txt", import.meta.url), "utf8");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeBlocked = { ...claudeWorking, agent_status: "blocked" };
+
+  for (const scenario of [
+    { name: "beforeWrite-blocked-status", beforeAgent: claudeBlocked, beforeScreen: undefined },
+    { name: "beforeWrite-permission-screen", beforeAgent: claudeWorking, beforeScreen: permissionScreen },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+    // Final beforeWrite check on pane.send_keys runs after connection admission and refuses key send.
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    client.enqueue("agent.get", { result: { agent: scenario.beforeAgent } });
+    if (scenario.beforeScreen !== undefined) {
+      client.enqueue("pane.read", { result: { read: { text: scenario.beforeScreen } } });
+    }
+    const world = actionWorld(client, { platform: "win32" });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello there", delivery: "now" }, scenario.name), world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", scenario.name);
+    assert.equal((successfulResult(world.link) as { submission?: string }).submission, "held", scenario.name);
+    assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0, scenario.name);
+  }
+});
+
+void test("delivery with firstClaudeBrief never invokes submitHeldFirstBrief", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0queued brief", RULE].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  // prepareExecutePromptGuard reads pane for composerGuard.
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (let readIndex = 0; readIndex < 3; readIndex += 1) {
+    client.enqueue("agent.get", { result: { agent: claudeWorking } });
+    client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  }
+  // If submitHeldFirstBrief wrongly runs with delivery, these queued replies let it send plain enter.
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a",
+    text: "queued brief",
+    delivery: "queue",
+    composerGuard: true,
+    firstClaudeBrief: { sessionId: "session-a", terminalId: "term-a" },
+  }, "delivery-no-first-brief-enter"), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "held");
+  const sentKeys = client.calls.filter((call) => call.method === "pane.send_keys").map((call) => call.params.keys);
+  assert.deepEqual(sentKeys, [["ctrl+x", "enter"]]);
+});
+
+void test("confirmDeliveryPostKey returns unconfirmed when deadline cuts short the planned post-key reads", async () => {
+  const RULE = "─".repeat(60);
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const draftScreen = [RULE, "❯\u00a0hello there", RULE].join("\n");
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  // Only the first post-key read (after 100ms) fits inside the 450ms budget before reply reserve.
+  client.enqueue("agent.get", { result: { agent: claudeWorking } });
+  client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello there", delivery: "now" }, "short-post-key", 450), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "unconfirmed");
+});
+
+void test("delivery to agy refuses with prompt-delivery-setting-changed when process_info lacks argv", async () => {
+  const agyAgent = { agent: "agy", agent_status: "working", agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: agyAgent } });
+  client.enqueue("pane.process_info", { result: { process_info: {} } });
+  const world = actionWorld(client, { platform: "win32" });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello", delivery: "now" }, "agy-missing-argv"), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal((refusalReason(world.link) as { code?: string } | undefined)?.code, "prompt-delivery-setting-changed");
+  assert.equal(client.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
+});
+
+void test("mid-turn Codex delivery waits beyond 2s for a 5000-char brief inside PROMPT_DELIVERY_DEADLINE_MILLISECONDS", async () => {
+  const { PROMPT_DELIVERY_DEADLINE_MILLISECONDS } = await import("@cairn/contract/fleet");
+  const RULE = "─".repeat(60);
+  const codexEmpty = [RULE, " › ", RULE].join("\n");
+  const codexDraft = [RULE, " › [Pasted Content 5000 chars]", RULE].join("\n");
+  const codexWorking = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  // Simulate 25 x 100ms polls (2.5s > plain 2s deadline) before the 5000-char paste marker appears.
+  for (let poll = 0; poll < 25; poll += 1) {
+    if (poll === 0) client.enqueue("agent.get", { result: { agent: codexWorking } });
+    client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  }
+  client.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: codexWorking } });
+  client.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+
+  const clock = new FakeClock();
+  const world = actionWorld(client, { maxBudgetMilliseconds: 60_000, clock, platform: "win32", timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a",
+    text: "x".repeat(5_000),
+    delivery: "queue",
+  }, "codex-5k-wait", PROMPT_DELIVERY_DEADLINE_MILLISECONDS), world.link);
+  while (replies(world.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
 });
 
 void test("the old gateway machine refuses every change by its own record, however late, and still reads and stores its own key", async (context) => {
@@ -6896,4 +8343,128 @@ void test("the old gateway machine refuses every change by its own record, howev
   moving = false;
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("a lane copy goes only from a folder no terminal stands in, and a Codex copy needs its trust entry", async () => {
+  const copy = { root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a" };
+  const laneCopies = {
+    make: () => Promise.resolve({ kind: "copy", copy }),
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      const kept = await inUse(copy.root);
+      return kept === undefined ? { removed: true } : { removed: false, kept };
+    },
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const trusted: string[] = [];
+  const ask = async (payload: unknown, panes: unknown) => {
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.list", { result: { panes } });
+    const world = actionWorld(client, { fence: { admit: () => ({ kind: verdict }), outstandingChanged: () => undefined },
+      isAdmittedLink: () => true, workspaceTrust: { laneCopies, seedTrust: request => {
+        trusted.push(request.workingDirectory);
+        return Promise.resolve("failed");
+      } } });
+    world.executor.receive(actionRequest("lane.copy", payload, "copy-1"), world.link);
+    await flushActionWork();
+    return successfulResult(world.link);
+  };
+  let verdict: "ok" | "stale-fence" = "ok";
+  const remove = { op: "remove", attemptId: "start-1" };
+  assert.deepEqual(await ask(remove, []), { kind: "removed" });
+  assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
+    { kind: "kept", line: "A terminal is still open there." });
+  const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
+  assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
+  assert.deepEqual(trusted, [copy.startFolder]);
+  verdict = "stale-fence";
+  assert.equal(await ask(remove, []), undefined);
+});
+
+void test("a failed lane copy removal says so, and nothing goes once the host was refused", async () => {
+  const lines: string[] = [];
+  const asked: (string | undefined)[] = [];
+  let failing = true;
+  const listed = Promise.withResolvers<void>();
+  const laneCopies = {
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      if (failing) throw new Error("fatal: Git's own text");
+      listed.resolve();
+      await gate.promise;
+      asked.push(await inUse("/copies/a").catch((error: Error) => `threw: ${error.message}`));
+      return { removed: true };
+    },
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const gate = Promise.withResolvers<void>();
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.list", { result: { panes: [] } });
+  let current = true;
+  const world = actionWorld(client, { diagnostics: lines, workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+    fence: { admit: () => ({ kind: current ? "ok" : "stale-fence" }), outstandingChanged: () => undefined } });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { kind: "refused", line: "Could not take the copy away." });
+  failing = false;
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-2"), world.link);
+  await listed.promise;
+  current = false;
+  gate.resolve();
+  await flushActionWork();
+  assert.deepEqual(asked, ["The host no longer waits for this."]);
+});
+
+void test("a lane copy stays where an agent may have started", async () => {
+  const laneCopies = {
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a") }),
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.list", { result: { panes: [] } });
+  const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    startAttempts: { launchMayBeWritten: () => true } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there." });
+});
+
+void test("after the last look a lane copy call is never answered as refused", async () => {
+  for (const late of ["deadline", "fence", "failure"] as const) {
+    const looked = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const laneCopies = {
+      remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+        await inUse("/copies/a");
+        looked.resolve();
+        await gate.promise;
+        if (late === "failure") throw new Error("removal cut off");
+        return { removed: true };
+      },
+    } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.list", { result: { panes: [] } });
+    let current = true;
+    const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: current ? "ok" : "stale-fence" }), outstandingChanged: () => undefined } });
+    world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+    await looked.promise;
+    if (late === "deadline") world.clock.advance(MAX_BUDGET_MILLISECONDS + 1);
+    if (late === "fence") current = false;
+    gate.resolve();
+    await flushActionWork();
+    assert.equal(replies(world.link)[0]?.outcome, late === "fence" ? "ok" : "unknown", late);
+  }
+});
+
+void test("only an effort key that reached its pane is reported", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { error: new HerdrDaemonResponseError("pane_not_found", "pane not found") });
+  const sent: string[] = [];
+  const world = actionWorld(client, { terminals: { onEffortKey: (paneId) => sent.push(paneId) } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-c", keys: ["shift+up"] }, "gone"), world.link);
+  await flushActionWork();
+  assert.deepEqual(sent, ["pane-b"]);
 });

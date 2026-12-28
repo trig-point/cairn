@@ -1,5 +1,7 @@
 import { setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
+import { SetupInputError } from "./setup-answer-schema.ts";
+import type { SetupCheckFault } from "./setup-check-fault.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
 export { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
@@ -7,18 +9,29 @@ export const SETUP_FINAL_CHECK_TIMEOUT_MS = 540_000;
 export const SETUP_FINAL_AGENTS = ["claude", "codex", "gemini"] as const;
 export type SetupFinalAgent = SetupAgent | "gemini";
 export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string };
+/** What the check proved about Cairn's tools for one agent. */
+export type SetupToolProof = "answered" | "answered-locally" | "not-registered" | "not-reported";
+/** What the caller of a one-machine check says must be there. */
+export type SetupCheckExpectation = Readonly<{ kinds?: readonly SetupFinalAgent[]; build?: string }>;
+export function readExpectation(kinds: string | undefined, build: string | undefined): SetupCheckExpectation {
+  const named = kinds?.split(",").map(kind => kind.trim());
+  if (named !== undefined && named.some(kind => !(SETUP_FINAL_AGENTS as readonly string[]).includes(kind))) throw new SetupInputError(`Expected kinds are ${SETUP_FINAL_AGENTS.join(", ")}.`);
+  if (build !== undefined && !/^[a-f0-9]{40}$/u.test(build)) throw new SetupInputError("A build is a full commit.");
+  return { ...(named === undefined ? {} : { kinds: named as SetupFinalAgent[] }), ...(build === undefined ? {} : { build }) };
+}
+
 export interface SetupPlaneReport {
   version: 1;
   ok: boolean;
   machines: { nodeId: string; kinds: SetupFinalAgent[] }[];
-  results: { machine: string; kind: SetupFinalAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string }[];
-  failure?: { machine: string; kind: SetupFinalAgent | "unknown"; stage: string; reason: string };
+  results: { machine: string; kind: SetupFinalAgent; ok: boolean; stage: string; cleanup: string; evidence: readonly unknown[]; reason?: string; cleanupReason?: string; name?: string; tools?: SetupToolProof }[];
+  failure?: { machine: string; kind: SetupFinalAgent | "unknown"; stage: string; reason: string; name?: string; fault?: SetupCheckFault; code?: string };
   notices?: readonly string[];
 }
 /** The two names the plane check needs: this machine and the host. */
 export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
 export interface SetupFinalRuntime {
-  plane(signal: AbortSignal, only?: string): Promise<SetupPlaneReport>;
+  plane(signal: AbortSignal, only?: string, expect?: SetupCheckExpectation): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
 }
 
@@ -51,13 +64,13 @@ export function readInterruptedSetupPlaneOutput(output: ToolProcessResult, expec
   if (output.outputLimitExceeded) {
     const cleanup = output.stdinCancelSent ? "Cleanup unconfirmed after output limit" : "Cleanup not attempted after output limit";
     return { version: 1, ok: false, machines: [], results: [], failure: {
-      machine: latestProgress?.machine ?? "unknown", kind: latestProgress?.kind ?? "unknown", stage: "start",
+      machine: latestProgress?.machine ?? "unknown", kind: latestProgress?.kind ?? "unknown", stage: "start", fault: "uncertain", code: "output-limit", ...(latestProgress === undefined ? {} : { name: latestProgress.name }),
       reason: latestProgress === undefined ? `${cleanup}: agent identity and cleanup unconfirmed.` : `${cleanup}: Agent ${latestProgress.name} may still be running.`,
     } };
   }
   if (latestFailure !== undefined) return latestFailure;
   if (latestProgress !== undefined) return { version: 1, ok: false, machines: [], results: [], failure: {
-    machine: latestProgress.machine, kind: latestProgress.kind, stage: "start", reason: `Agent ${latestProgress.name} may still be running: cleanup unconfirmed.`,
+    machine: latestProgress.machine, kind: latestProgress.kind, stage: "start", fault: "uncertain", code: "interrupted", name: latestProgress.name, reason: `Agent ${latestProgress.name} may still be running: cleanup unconfirmed.`,
   } };
   throw new AggregateError(parseFailure === undefined ? [] : [parseFailure], "Cannot read interrupted final check output.");
 }
@@ -71,7 +84,7 @@ export function readSetupPlaneOutput(stdout: string, expected: readonly string[]
       const progress = readProgress(raw);
       if (progress !== undefined) {
         return { version: 1, ok: false, machines: [], results: [], failure: { machine: progress.machine, kind: progress.kind,
-          stage: "start", reason: `Agent ${progress.name} may still be running: cleanup unconfirmed.` } };
+          stage: "start", fault: "uncertain", code: "interrupted", name: progress.name, reason: `Agent ${progress.name} may still be running: cleanup unconfirmed.` } };
       }
       const report = parseSetupPlaneReport(raw, expected);
       if (failure !== undefined && report.ok) throw new Error("Incomplete final check output.");

@@ -117,6 +117,10 @@
         "count": 1,
         "reason": "mockDockerSpawn patches the external Docker process for cancellation, terminal, diagnostic-tail and WSL outcomes."
       },
+      "packages/cli/test/workflow-change-command.test.mts": {
+        "count": 2,
+        "reason": "checkout: execFileSync builds a real git repository; test \"send refuses what it cannot hand in, each with its own message\": execFileSync makes a nested repository."
+      },
       "packages/cli/test/settings.test.mts": {
         "count": 1,
         "reason": "test \"command resolves connector IPC from the selected config and main bin dispatches it\": spawn(...) (child launch)."
@@ -216,6 +220,10 @@
       "packages/cli/test/uninstall-after-exit.test.mts": {
         "count": 2,
         "reason": "test \"CAI-3547: cleanup waits for verified exits and survives its parent\": spawn(...) (owned alive target); spawn(...) (owned parent using the built entry point)."
+      },
+      "packages/connector/test/lane-copies.test.mts": {
+        "count": 2,
+        "reason": "git: execFileSync of real Git in throwaway repositories; test relay upstream: spawn of git http-backend."
       },
       "packages/connector/test/agent-identity-binder.test.mts": {
         "count": 1,

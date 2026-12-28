@@ -24,6 +24,8 @@ export interface PanelSeatResult {
     readonly voteWeight?: 0;
   };
   readonly route?: SeatRoute;
+  /** The seat was never set up on this machine, so no vote was expected of it. */
+  readonly notSetUp?: true;
   readonly startedAt: string;
   readonly durationMs: number;
   readonly durationSource: ReviewDurationSource;
@@ -135,6 +137,7 @@ function serializeSeatResult(result: PanelSeatResult): SeatResultPayload {
     model: seat.model,
     metered: seat.metered,
     ...(seat.voteWeight === 0 && { voteWeight: 0 as const }),
+    ...(result.notSetUp && { notSetUp: true as const }),
     startedAt: result.startedAt,
     durationMs: result.durationMs,
     durationSource: result.durationSource,

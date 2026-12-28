@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
-import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
+import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, trackTransferredLease, type TrackedLease } from "./lane-start.ts";
 
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
@@ -18,7 +19,9 @@ type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean; retried?: boolean };
 type BriefSubmission = { fromIndex: number; sessionId: string | null };
-export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string }>;
+export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string;
+  /** Ask the agent for one call of Cairn's tool, and pass only on its answer. */
+  tool?: boolean }>;
 export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   ok: boolean;
   name: string;
@@ -27,6 +30,8 @@ export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   reason?: string;
   screenReadReason?: string;
   cleanupReason?: string;
+  fault?: SetupCheckFault;
+  code?: string;
   target?: Target;
   evidence: readonly ServerMessage[];
 }>;
@@ -239,6 +244,53 @@ function requireAgentPresent(plane: PlaneConnection, target: Target): void {
   if (plane.history().some(message => message.type === "agent.gone" && sameTarget(message, target))) throw new Error("Agent exited before replying.");
 }
 
+/** One page before `cursor`, turned round to oldest first: the reader serves it newest first. */
+async function readPage(plane: PlaneConnection, target: Target & { sessionId: string }, kind: SetupFinalAgent,
+  cursor: string | undefined, signal: AbortSignal): Promise<ServerMessage> {
+  const requestId = `check-reply-${randomUUID()}`;
+  plane.send({ type: "transcript.read", requestId, nodeId: target.nodeId, sessionId: target.sessionId, vendor: kind, direction: "before", limit: 20,
+    ...(cursor === undefined ? {} : { cursor }) });
+  const page = await plane.waitFor(message => {
+    if (message.type === "agent.gone" && sameTarget(message, target)) throw new Error("Agent exited before replying.");
+    return "requestId" in message && message.requestId === requestId ? message : undefined;
+  }, signal);
+  return page.type === "transcript.page" ? { ...page, items: [...page.items].reverse() } : page;
+}
+
+// A read refusal does not confirm output; only the sidecar's transient read failures are retried.
+function transientRead(page: ServerMessage): boolean {
+  return page.type === "error" && (page.code === "too-soon" || page.code === "feed-unavailable");
+}
+
+// A machine that dropped off keeps the plane's code, so the caller can tell it from a reply that never came.
+function readRefusal(page: Extract<ServerMessage, { type: "error" }>): Error {
+  const reason = `Cannot read this agent's reply: reply read answered error ${page.code}: ${page.message}`;
+  return page.code === "machine-not-connected" ? new SetupCheckFailure("uncertain", page.code, reason) : new Error(reason);
+}
+
+const PROMPT_SEARCH_PAGES = 10;
+
+/** Every row after the check's own prompt, read back as far as its oldest copy. */
+async function rowsSincePrompt(plane: PlaneConnection, target: Target, kind: SetupFinalAgent, marker: string, newest: ServerMessage,
+  signal: AbortSignal, wait: (signal: AbortSignal) => Promise<void>, evidence: ServerMessage[]): Promise<TranscriptPageMessage["items"]> {
+  if (newest.type !== "transcript.page" || target.sessionId === null) throw new Error("Agent has no session.");
+  const session = { ...target, sessionId: target.sessionId };
+  let rows = newest.items;
+  for (let pages = 1, last = newest; !last.reachedEnd && pages < PROMPT_SEARCH_PAGES;) {
+    const older = await readPage(plane, session, kind, last.cursor, signal);
+    if (transientRead(older)) { await wait(signal); continue; }
+    evidence.push(older);
+    if (older.type === "error") throw readRefusal(older);
+    if (older.type !== "transcript.page") throw new Error(`Cannot read this agent's reply: reply read answered ${older.type}.`);
+    rows = [...older.items, ...rows];
+    last = older;
+    pages += 1;
+  }
+  const asked = rows.findIndex(item => item.kind === "you" && item.text.includes(marker));
+  if (asked < 0) throw new SetupCheckFailure("uncertain", "prompt-not-found", "The check's own prompt is not in the transcript.");
+  return rows.slice(asked + 1);
+}
+
 async function readReply(plane: PlaneConnection, target: Target, kind: SetupFinalAgent, marker: string,
   signal: AbortSignal, wait: (signal: AbortSignal) => Promise<void>, evidence: ServerMessage[]): Promise<ServerMessage> {
   if (target.sessionId === null) throw new Error("Agent has no session.");
@@ -247,20 +299,14 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
     for (;;) {
       signal.throwIfAborted();
       requireAgentPresent(plane, target);
-      const requestId = `check-reply-${randomUUID()}`;
-      plane.send({ type: "transcript.read", requestId, nodeId: target.nodeId, sessionId: target.sessionId, vendor: kind, direction: "before", limit: 20 });
-      const page = await plane.waitFor(message => {
-        if (message.type === "agent.gone" && sameTarget(message, target)) throw new Error("Agent exited before replying.");
-        return "requestId" in message && message.requestId === requestId ? message : undefined;
-      }, signal);
+      const page = await readPage(plane, { ...target, sessionId: target.sessionId }, kind, undefined, signal);
       if (page.type === "error") evidence.push(page);
       const matched = page.type !== "error" && recordReplyPage(page, target, marker, evidence);
       signal.throwIfAborted();
       requireAgentPresent(plane, target);
       if (page.type === "error") {
         const detail = `error ${page.code}: ${page.message}`;
-        // A read refusal does not confirm output; retry only the sidecar's transient read failures.
-        if (page.code !== "too-soon" && page.code !== "feed-unavailable") throw new Error(`Cannot read this agent's reply: reply read answered ${detail}`);
+        if (!transientRead(page)) throw readRefusal(page);
         lastError = detail;
       } else if (matched) return page;
       await wait(signal);
@@ -352,9 +398,14 @@ function watchForBlock(plane: PlaneConnection, machine: string, name: string, sp
   return { signal: blocked.signal, stop: () => { disarm(); stopped.abort(); } };
 }
 
-function blockedReason(kind: PlaneAgentCheckInput["kind"], evidence: readonly ServerMessage[]): string {
+function usageReset(kind: PlaneAgentCheckInput["kind"], evidence: readonly ServerMessage[]): string | undefined {
   const screen = evidence.findLast((message) => message.type === "pane.recent");
   const reset = kind === "claude" && screen?.type === "pane.recent" ? limitResetTime(stripVTControlCharacters(screen.text)) : undefined;
+  return reset;
+}
+
+function blockedReason(kind: PlaneAgentCheckInput["kind"], evidence: readonly ServerMessage[]): string {
+  const reset = usageReset(kind, evidence);
   return reset === undefined ? "the agent waits for an answer on its screen"
     : `Claude Code has reached its usage limit; it resets ${reset}`;
 }
@@ -366,6 +417,35 @@ async function gatherFailure(plane: PlaneConnection, target: Target, stage: Stag
   const screenReadReason = stage === "prompt" || blocked ? await captureFailedPromptScreen(plane, target, evidence) : undefined;
   const found = blocked ? blockedReason(kind, evidence) : reason;
   return { reason: stage === "prompt" ? `${found}; do not resend.` : found, screenReadReason };
+}
+
+type Fault = { fault: SetupCheckFault; code: string };
+
+/** The code of a failure nothing more exact names. */
+export function fallbackCode(signal: AbortSignal, connectionLost: boolean, otherwise: string): string {
+  if (signal.aborted) return (signal.reason as { name?: unknown } | undefined)?.name === "TimeoutError" ? "time-limit" : "interrupted";
+  return connectionLost ? "connection-lost" : otherwise;
+}
+
+function checkPrompt(input: PlaneAgentCheckInput, marker: string): string {
+  return input.tool === true
+    ? `Call the ${SETUP_CHECK_CORPUS_TOOL} tool of the cairn-corpus server once and use no other tool. Then reply with exactly ${marker}.`
+    : `Reply with exactly ${marker}. Do not use tools.`;
+}
+
+async function requireTool(input: PlaneAgentCheckInput, ...read: Parameters<typeof rowsSincePrompt>): Promise<void> {
+  if (input.tool === true) requireToolAnswer(await rowsSincePrompt(...read));
+}
+
+function checkFault(failed: boolean, cleanup: PlaneAgentCheckResult["cleanup"], thrown: unknown, atLimit: boolean,
+  history: readonly ServerMessage[], spawnRequestId: string | undefined, fallback: string): Fault | undefined {
+  if (!failed && cleanup !== "unconfirmed") return undefined;
+  let found: Fault = { fault: "uncertain", code: fallback };
+  if (thrown instanceof SetupCheckFailure) found = { fault: thrown.fault, code: thrown.code };
+  else if (atLimit) found = { fault: "outside", code: "usage-limit" };
+  else found = startRefusalFault(history, spawnRequestId) ?? found;
+  // An agent that may still be running leaves the whole answer open.
+  return cleanup === "unconfirmed" ? { ...found, fault: "uncertain" } : found;
 }
 
 export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: NodeJS.ProcessEnv = process.env,
@@ -381,6 +461,8 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   let reason: string | undefined;
   let screenReadReason: string | undefined;
   const cleanupNotes: string[] = [];
+  let thrown: unknown;
+  let fault: Fault | undefined;
   const noteCleanup = (message: string): void => { cleanupNotes.push(message); };
   const evidence: ServerMessage[] = [];
   const nonce = (runtime.nonce ?? randomUUID)();
@@ -419,15 +501,19 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
       await waitForKnownInput(connection, input.machine, target.occurrenceId, unknownAt + 1,
         AbortSignal.any([waiting, (runtime.inputWaitSignal ?? (() => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS)))()]));
     }
-    if (!await promptSetupPlaneAgent(connection, target, `Reply with exactly ${marker}. Do not use tools.`, waiting)) throw new Error("Prompt was not confirmed");
+    if (!await promptSetupPlaneAgent(connection, target, checkPrompt(input, marker), waiting)) throw new Error("Prompt was not confirmed");
     stage = "reply";
     if (!await readSetupPlaneAgent(connection, target, waiting).catch(() => false)) throw new Error("Cannot read the agent's terminal.");
-    await readReply(connection, target, input.kind, marker, waiting,
-      runtime.pause ?? ((waitSignal) => pause(500, undefined, { signal: waitSignal })), evidence);
+    const wait = runtime.pause ?? ((waitSignal: AbortSignal) => pause(500, undefined, { signal: waitSignal }));
+    const page = await readReply(connection, target, input.kind, marker, waiting, wait, evidence);
+    await requireTool(input, connection, target, input.kind, marker, page, waiting, wait, evidence);
     block.stop();
     await killAndObserve(connection, target, kill, signal, setStage, evidence, noteCleanup);
     cleanup = "gone";
-  } catch (error) { reason = error instanceof Error ? error.message : "Plane check failed."; }
+  } catch (error) {
+    reason = error instanceof Error ? error.message : "Plane check failed.";
+    thrown = error;
+  }
   finally {
     block?.stop();
     const blocked = reason !== undefined && block?.signal.aborted === true;
@@ -436,13 +522,16 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
       ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
     }
     const refusal = refusedStart(plane, spawnRequestId, evidence);
+    const atLimit = blocked && usageReset(input.kind, evidence) !== undefined;
     // The sidecar's line leads with what to do, so it replaces the wrapped one.
     reason = refusal ?? reason;
     if (reason !== undefined) cleanup = await cleanupFailedCheck(plane, target, spawned, refusal !== undefined, kill,
       runtime.cleanupSignal ?? (() => AbortSignal.timeout(30_000)), evidence, noteCleanup);
+    fault = checkFault(reason !== undefined, cleanup, thrown, atLimit, plane?.history() ?? [], spawnRequestId,
+      fallbackCode(signal, plane?.closedError() !== undefined, `${stage}-failed`));
     plane?.close();
   }
-  return { ...input, name, ok: reason === undefined && cleanup === "gone", stage, cleanup, evidence,
+  return { ...input, name, ok: reason === undefined && cleanup === "gone", stage, cleanup, evidence, ...fault,
     ...(reason === undefined ? {} : { reason: `${input.machine} ${input.kind} ${stage}: ${reason}` }),
     ...(screenReadReason === undefined ? {} : { screenReadReason }),
     ...(cleanupNotes.length === 0 ? {} : { cleanupReason: cleanupNotes.join("; ") }), ...(target === undefined ? {} : { target }) };

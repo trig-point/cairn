@@ -1,13 +1,16 @@
-import { rmSync } from "node:fs";
-import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
-  type GeminiGatewayRoute, type SeatProviderRoute } from "@cairn/critic-harness";
+  type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
 export type SeatLogin =
-  | Readonly<{ kind: "own"; gemini?: NonNullable<CairnConfig["connector"]> }>
-  | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]>; gemini?: NonNullable<CairnConfig["connector"]> }>
+  | Readonly<{ kind: "own"; gemini?: NonNullable<CairnConfig["connector"]>; reviewGateway?: true }>
+  | Readonly<{ kind: "pool"; connector: NonNullable<CairnConfig["connector"]>; gemini?: NonNullable<CairnConfig["connector"]>; reviewGateway?: true }>
   | Readonly<{ kind: "unreadable"; reason: string }>;
 
 export function usesClaude(seat: Readonly<{ kind: string }>): boolean {
@@ -25,6 +28,74 @@ export function usesGemini(seat: Readonly<{ kind: string }>): boolean {
 
 export function usesLogin(seat: Readonly<{ kind: string }>): boolean {
   return usesClaude(seat) || usesCodex(seat) || usesGemini(seat);
+}
+
+// Only a confirmed absence is false: a file that cannot be looked at counts as there.
+function mayExist(error: unknown, absent: readonly string[] = ["ENOENT"]): boolean {
+  return !absent.includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+function present(path: string, absent?: readonly string[]): boolean {
+  try { lstatSync(path); return true; }
+  catch (error) { return mayExist(error, absent); }
+}
+
+function installed(program: string, path: string | undefined): boolean {
+  const names = process.platform === "win32" ? [`${program}.exe`, `${program}.cmd`] : [program];
+  return path === undefined || path.split(delimiter).some(directory =>
+    names.some(name => present(join(directory || ".", name), ["ENOENT", "ENOTDIR"])));
+}
+
+function claudeAccountHas(file: string, keys: readonly string[]): boolean {
+  try {
+    const account = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return keys.some(key => Boolean(account[key]));
+  } catch (error) { return mayExist(error); }
+}
+
+/** True when anything shows the program was ever set up here: a sign-in, a trace of use or a setting. */
+function cliWasSetUp(program: "codex" | "claude" | "muse", env: Readonly<Partial<Record<ReviewSetUpVariable, string>>>,
+  home: string): boolean {
+  if (program === "codex") {
+    // A sign-out removes auth.json and leaves the lock files and the login log behind.
+    return env.CODEX_HOME !== undefined || ["auth.json", "auth.lock", "auth.json.lock", "log", "sessions", "archived_sessions", "history.jsonl"]
+      .some(name => present(join(home, ".codex", name)));
+  }
+  if (program === "claude") {
+    // The keychain is never asked. Claude Code writes .claude.json before any sign-in, and Cairn writes its onboarding flag.
+    return env.CLAUDE_CONFIG_DIR !== undefined || [".credentials.json", "projects", "history.jsonl"].some(name => present(join(home, ".claude", name)))
+      || claudeAccountHas(join(home, ".claude.json"), ["oauthAccount", "knownAccounts", "claudeCodeFirstTokenDate"]);
+  }
+  const config = join(env.XDG_CONFIG_HOME || join(home, ".config"), "muse");
+  return env.MUSE_AUTH_PATH !== undefined || present(config) || present(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "muse"));
+}
+
+function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): string | undefined {
+  const settings = kind === "direct" ? ["CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"]
+    : ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "YO_PROXY_URL", "YO_PROXY_SECRET"];
+  const what = kind === "direct" ? "direct Google" : "review gateway";
+  return !settings.some(name => name in env) ? `This machine has no ${what} setting` : undefined;
+}
+
+/**
+ * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
+ * or when that cannot be told. Reads which fields of the Claude account file are set, prints none of them and starts no process.
+ */
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" }>, login: SeatLogin, codexCommand?: string,
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
+  // A Windows host can never run Neon, whatever the config says.
+  if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
+  if (login.kind === "unreadable") return undefined;
+  // A review gateway in the config is set up, even when this run was given none of its settings.
+  if (seat.kind === "gateway" && login.reviewGateway) return undefined;
+  if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
+  if (seat.kind === "neon" || seat.kind === "gemini") return login.gemini === undefined ? "This machine's config has no Gemini gateway route" : undefined;
+  const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
+  // A pool seat signs in through the gateway, so the pool setting alone sets it up.
+  if (cliWasSetUp(program, env, home) || (login.kind === "pool" && program !== "muse")) return undefined;
+  // Whether the program is found picks the words only, never the answer.
+  return (program === "codex" && codexCommand !== undefined) || installed(program, env.PATH)
+    ? `Nobody has signed in to ${program} on this machine` : `${program} is not installed`;
 }
 
 /** The one read of this machine's config that a round makes. */
@@ -49,11 +120,13 @@ export function reviewPanelSlots(config: ReviewConfig): number {
 }
 
 export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], config?: ReviewConfig): SeatLogin {
-  if (!seats.some(usesLogin)) return { kind: "own" };
+  const signsIn = seats.some(usesLogin);
+  if (!signsIn && !seats.some(seat => seat.kind === "gateway")) return { kind: "own" };
   const { connector, unreadable } = config ?? readReviewConfig();
   if (unreadable !== undefined) return { kind: "unreadable", reason: unreadable };
   const gemini = seats.some(usesGemini) && connector?.modelGateway?.gemini ? { gemini: connector } : {};
-  return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini } : { kind: "own", ...gemini };
+  const gateway = connector?.yoAdapter ? { reviewGateway: true as const } : {};
+  return signsIn && connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini, ...gateway } : { kind: "own", ...gemini, ...gateway };
 }
 
 export type SeatLoginRoute = Readonly<{ refusal?: string; cannotRunHere?: true; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute;
@@ -106,13 +179,18 @@ async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof open
 export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
   const geminiRefusal = neonHostRefusal();
-  const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
-  const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
+  // The panel doesn't hear the host; its connector does. No answer starts as before.
+  // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
+  let asked: ReturnType<typeof askGatewaysMoving> | undefined;
+  const unlessMoving = async <Route,>(connector: Parameters<typeof askGatewaysMoving>[0], open: () => Promise<Route>) =>
+    await (asked ??= askGatewaysMoving(connector, signal)) === "moving" ? { refusal: GATEWAYS_MOVING } : await open();
+  const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
+  const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
   const gemini = geminiConnector && geminiRefusal === undefined && seats.some(seat => seat.kind === "neon")
-    ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined;
+    ? unlessMoving(geminiConnector, () => openReviewGeminiRoute(geminiConnector, { signal })) : undefined;
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
-    ? openGeminiSeatRoute(geminiConnector, signal) : undefined;
+    ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
   return {
     listens: claude !== undefined || codex !== undefined || gemini !== undefined,
     async for(seat) {
