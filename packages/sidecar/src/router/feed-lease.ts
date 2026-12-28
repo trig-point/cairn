@@ -394,6 +394,7 @@ export class FeedLeaseRouterController {
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
       "workflow-change.request": { kind: "unsupported" },
+      "pull-request-agent.find": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },

@@ -43,6 +43,7 @@ import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
+import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
@@ -2052,6 +2053,7 @@ async function composeStartedSidecar(
   const pullRequestAgents = new PullRequestAgents({
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
+    repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()),
     onError: error => diagnostics(error),
   });
   // One for Settings and the director's tool.
@@ -2063,6 +2065,8 @@ async function composeStartedSidecar(
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
+      "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
+        tracked: () => trackedWork.access?.store(), onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
