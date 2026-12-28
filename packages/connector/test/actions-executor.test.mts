@@ -504,6 +504,16 @@ async function flushActionWork(rounds = 12): Promise<void> {
   }
 }
 
+// A wait can begin after any number of turns, so the clock moves whenever one is pending, until the reply is there.
+async function repliedOnSteppedClock(world: ActionWorld): Promise<void> {
+  while (replies(world.link).length === 0) {
+    await flushActionWork(1);
+    if (!world.clock.hasTimerWithin(READINESS_SAMPLE_INTERVAL_MS)) continue;
+    world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+    world.clock.runDueTimers();
+  }
+}
+
 async function driveReadinessWindow(world: ActionWorld, requestId: string): Promise<void> {
   world.executor.receive(
     actionRequest("pane.readiness", { paneId: "pane-a" }, requestId),
@@ -1730,7 +1740,7 @@ void test("a muse start whose route changed, before the start or at the launch, 
     } });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [],
       expectedRoute: { label: "Muse gateway", revision: expectedRevision } }, "muse-changed"), world.link);
-    await until(() => replies(world.link).length > 0);
+    await repliedOnSteppedClock(world);
     assert.equal(client.calls.some(call => call.method === "agent.start"), false);
     assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
   }
@@ -1754,12 +1764,7 @@ void test("a muse start is checked before the pane is typed and before each try"
       launchRoute: (...request) => ({ ...lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>,
         verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) }) as LaunchRouteOutcome });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", kind: "muse", name: "lane", args: [], attempt }, "muse-retry"), world.link);
-    for (let step = 0; step < 4 && replies(world.link).length === 0; step++) {
-      await flushActionWork();
-      world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
-      world.clock.runDueTimers();
-    }
-    await until(() => replies(world.link).length > 0);
+    await repliedOnSteppedClock(world);
     const written = client.calls.filter(call => call.method === "agent.start" && call.written).length;
     assert.equal(written, refusedFrom === 1 ? 0 : 1, `refused from check ${refusedFrom}`);
     assert.equal(client.calls.some(call => call.method === "pane.send_input"), refusedFrom !== 1);
