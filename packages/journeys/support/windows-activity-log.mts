@@ -10,7 +10,7 @@ const STOP_CEILING_MS = 30_000;
 
 // Bytes, pages, reads and writes are totals since the process or Windows started, so two lines are subtracted. Memory and
 // free bytes are current values. No command line is recorded.
-export const WINDOWS_ACTIVITY_SOURCE = String.raw`
+const WINDOWS_ACTIVITY_SOURCE = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
