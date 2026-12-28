@@ -18,7 +18,7 @@ void test("only gh's own \"not logged in\" without a saved file counts as no Git
   Object.assign(process.env, { GH_TOKEN: "job-token", GITHUB_STEP_SUMMARY: summary });
   await mkdir(dirname(hosts));
   for (const [file, answer, expected] of [
-    [false, signedOut, "no"], [true, signedOut, "yes"], [false, { code: 0, output: "Logged in to github.com account example" }, "yes"],
+    [false, signedOut, "no"], [true, signedOut, "yes"], [false, { code: 0, output: "Logged in as example" }, "yes"],
     [false, { code: 127, output: "command not found: gh" }, "not tested (gh auth status ended with 127)"],
     [false, { code: "none", output: "" }, "not tested (gh auth status ended with none)"],
   ] as const) {

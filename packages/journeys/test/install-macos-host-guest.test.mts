@@ -1144,10 +1144,11 @@ void test("the sweep names each saved login file as there, not there or unknown,
   context.after(() => rm(store, { recursive: true, force: true }));
   assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there");
   await mkdir(folder);
-  await writeFile(join(folder, "gh-hosts.yml.previous"), "private text");
+  const notAFolder = join(folder, "gh-hosts.yml.previous");
+  await writeFile(notAFolder, "private text");
   assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there");
   assert.match(await line({}), /gh-hosts\.yml unknown \(no store in the settings\)/u);
-  assert.match(await line({ store: join(folder, "gh-hosts.yml.previous") }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
+  assert.match(await line({ store: notAFolder }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
 });
 
 void test("service logs are kept privately before uninstall and a missing one is reported", async context => {
