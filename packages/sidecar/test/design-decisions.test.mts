@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   designDecisionRequestSchema, type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type LinearTicketResponse,
-  type WorkflowCategory,
 } from "@cairn/contract";
+import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { readDesignDecisionsInForce } from "../src/design-decision-store.ts";
 import { designDecisionDisposition } from "../src/design-decisions.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
