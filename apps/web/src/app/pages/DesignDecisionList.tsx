@@ -10,7 +10,7 @@ function DecisionRow({ decision }: { decision: DesignDecisionSummary }): React.J
   const { id, words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended } = decision;
   return <li className="min-w-0 rounded border border-border p-4" id={`decision-${id}`}>
     <p className="m-0 whitespace-pre-wrap break-words">{words === "" ? `Chose ${chose}` : words}</p>
-    {words === "" && <p className="m-0 whitespace-pre-wrap break-words text-ink-2">Agent: {proposal}</p>}
+    {proposal !== undefined && <p className="m-0 whitespace-pre-wrap break-words text-ink-2">Agent: {proposal}</p>}
     <p className="m-0 break-words text-ink-2">
       <time dateTime={saidAt}>{easternTime.format(new Date(saidAt))} ET</time> · {ended === undefined ? "In force"
         : ended.replacedBy === undefined ? "Ended" : <a className="underline" href={`#decision-${ended.replacedBy}`}>Replaced</a>}

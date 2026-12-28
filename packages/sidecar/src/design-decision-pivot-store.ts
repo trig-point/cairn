@@ -70,12 +70,13 @@ export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readon
   };
   db.prepare("UPDATE design_decision_pivots SET record = ? WHERE ask_id = ?")
     .run(JSON.stringify({ ...record, answer: { ...answer, saved: entry?.id } }), askId);
-  if (keep) return `Design decision ${decisionId} stays in force. Nothing to add.`;
+  const unsaved = answer.words === "" ? "" : " The typed words are not an entry yet.";
+  if (keep) return `Design decision ${decisionId} stays in force.${unsaved === "" ? " Nothing to add." : unsaved}`;
   if (entry !== undefined) db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
   const ending: Ending = { at: answer.at, askId, replacedBy: entry?.id };
   db.prepare("INSERT INTO design_decision_endings (id, record) VALUES (?, ?)").run(decisionId, JSON.stringify(ending));
   if (entry !== undefined) return `Design decision ${decisionId} ended. Saved as ${entry.id}: do not add this answer as another entry.`;
-  return `Design decision ${decisionId} ended.${answer.words === "" ? "" : " The typed words are not an entry yet."}`;
+  return `Design decision ${decisionId} ended.${unsaved}`;
 }
 
 /** The entries for the operator's list: in force first, then the ended ones if they are asked for. */

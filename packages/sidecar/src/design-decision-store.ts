@@ -53,11 +53,13 @@ export function readDesignDecisionsInForce(database: () => DatabaseSync | undefi
 
 const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
 
-/** The entry that an answered question left in force, which the same answer added again gives back. */
+/** The entry that an answered question left in force, which the same answer added again gives back. Words typed with "Keep it" are in none. */
 function savedByAnswer(db: DatabaseSync, askId: string): CheckedDesignDecision | undefined {
-  const row = db.prepare("SELECT decision_id, json_extract(record, '$.answer.choice') AS choice, json_extract(record, '$.answer.saved') AS saved " +
+  const row = db.prepare("SELECT decision_id, json_extract(record, '$.answer.choice') AS choice, json_extract(record, '$.answer.saved') AS saved, " +
+    "json_extract(record, '$.answer.words') AS words " +
     "FROM design_decision_pivots WHERE ask_id = ?").get(askId);
-  const id = row?.choice === DESIGN_DECISION_KEEP ? row.decision_id : row?.saved;
+  const kept = row?.words === "" ? row.decision_id : undefined;
+  const id = row?.choice === DESIGN_DECISION_KEEP ? kept : row?.saved;
   return typeof id === "string" ? entryOf(db, id) : undefined;
 }
 
@@ -98,4 +100,3 @@ export function addDesignDecisionTickets(db: DatabaseSync, id: string, keys: rea
     return { entry, check: before.check };
   });
 }
-

@@ -411,11 +411,18 @@ void test("an answer whose images do not fit leaves the decision as it was", { t
 
 void test("keep leaves the entry in force, and the same answer added again gives it back", { timeout }, async (context) => {
   const { id, askId, answer, ask, listed, rows, delivered } = await asked(context);
-  assert.equal(await answer(askId, "Keep it", "Not yet"), undefined);
+  assert.equal(await answer(askId, "Keep it"), undefined);
   assert.deepEqual([(await listed()).map((entry) => entry.id), rows().design_decision_endings], [[id], 0]);
-  assert.deepEqual(delivered, [`Keep it: Not yet | Design decision ${id} stays in force. Nothing to add.`]);
-  const again = await ask({ ...NO_RECEIPT, words: "Keep it: Not yet", ask: askId }, "same");
+  assert.deepEqual(delivered, [`Keep it | Design decision ${id} stays in force. Nothing to add.`]);
+  const again = await ask({ ...NO_RECEIPT, words: "Keep it", ask: askId }, "same");
   assert.equal(again.decision.id, id);
+});
+
+void test("words typed with keep are not an entry yet, and become one of their own", { timeout }, async (context) => {
+  const { id, askId, answer, add, delivered } = await asked(context);
+  assert.equal(await answer(askId, "Keep it", "Only on m1"), undefined);
+  assert.ok(delivered[0]!.endsWith(`Design decision ${id} stays in force. The typed words are not an entry yet.`), delivered[0]);
+  assert.notEqual((await add({ ...NO_RECEIPT, words: "Only on m1", ask: askId })).id, id);
 });
 
 for (const typed of ["Call Muse directly, from now on", ""]) {
